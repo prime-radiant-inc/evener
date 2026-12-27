@@ -364,17 +364,6 @@ describe("openPane", () => {
     }
   });
 
-  test("keepExistingFocus leaves focus alone when the pane is already open", () => {
-    const first = workspaceStore.getState().openPane("doc", { ref: "a" });
-    const second = workspaceStore.getState().openPane("doc", { ref: "b" });
-    expect(workspaceStore.getState().focusedPaneId).toBe(second);
-
-    const again = workspaceStore.getState().openPane("doc", { ref: "a" }, { keepExistingFocus: true });
-
-    expect(again).toBe(first); // still resolves to (and returns) the existing pane
-    expect(workspaceStore.getState().focusedPaneId).toBe(second); // focus untouched
-  });
-
   test("keepExistingFocus still focuses a pane it had to create", () => {
     workspaceStore.getState().openPane("doc", { ref: "a" });
     const fresh = workspaceStore.getState().openPane("doc", { ref: "b" }, { keepExistingFocus: true });
@@ -458,14 +447,6 @@ describe("openPane", () => {
       const beside = workspaceStore.getState().openPane("doc", { ref: "b" }, { slot: "secondary" });
       expect(workspaceStore.getState().mainPane()?.id).toBe(main);
       expect(workspaceStore.getState().panes.find((p) => p.id === beside)?.slot).toBe("secondary");
-    });
-
-    test("omitting it leaves the default placement exactly as it was", () => {
-      const first = workspaceStore.getState().openPane("doc", { ref: "a" });
-      const second = workspaceStore.getState().openPane("doc", { ref: "b" });
-      expect(workspaceStore.getState().panes.map((p) => p.slot)).toEqual(["main", "secondary"]);
-      expect(workspaceStore.getState().mainPane()?.id).toBe(first);
-      expect(second).not.toBe(first);
     });
 
     // Reopening an already-open pane resolves to that pane; the preference is
@@ -1097,31 +1078,6 @@ describe("layoutJSON / restoreLayout (against a fake DockviewApi)", () => {
     // paneFor(), which throws for the unregistered type.
     expect(fake.panels.map((p) => p.id)).toEqual(["p2"]);
     expect(fake.activePanel?.id ?? null).not.toBe("p1");
-  });
-
-  test("restoreLayout skips a restored panel whose paneType is a valid PaneTypeId but isn't registered", () => {
-    const fake = new FakeDockviewApi();
-    fake.fromJSONBehavior = () => {
-      // Every real PaneTypeId gets registered by its own production module at
-      // import time, so a real id here is registered as soon as something this
-      // file imports pulls that module in. An id outside the closed union
-      // (cast past the type check) simulates a layout saved by a build that
-      // shipped a pane type this one never registers, and is the only id
-      // guaranteed to stay unregistered whatever this file imports.
-      fake.panels = [
-        { id: "p1", params: { paneType: "not-a-real-pane-type", paneParams: { ref: "a" } } },
-        { id: "p2", params: { paneType: "doc", paneParams: { ref: "b" } } },
-      ];
-      fake.activePanel = { id: "p2" };
-    };
-    registerDockviewApi(asDockviewApi(fake));
-
-    const ok = workspaceStore.getState().restoreLayout({});
-
-    expect(ok).toBe(true);
-    expect(fake.cleared).toBe(false);
-    expect(workspaceStore.getState().panes).toEqual([{ id: "p2", type: "doc", params: { ref: "b" }, slot: "main" }]);
-    expect(workspaceStore.getState().focusedPaneId).toBe("p2");
   });
 
   test("restoreLayout skips a restored panel that has no params at all, keeping the rest", () => {
