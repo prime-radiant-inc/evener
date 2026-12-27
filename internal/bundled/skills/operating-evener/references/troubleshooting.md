@@ -63,9 +63,12 @@ to every check on the copy. Never test a repair by resuming the session.
 
 These commands inspect saved state without changing it. Substitute the
 `transcript_ref` from `sessions --json` for `SESSION`. If the reference is
-empty, use the known ID. Prefer `proj:PROJECT_ID:SESSION_ID` whenever
-you know the project. Take the project ID
-from the readable entry's `bucket`. An `unreadable` entry omits `bucket`.
+empty, use the known ID. For a standalone directory with its own
+`sessions/`, use `local:SESSION_ID` or the bare ID. Pass the same
+`--state-dir DIR` to each command.
+
+Under `evener/projects/`, prefer `proj:PROJECT_ID:SESSION_ID`.
+Take the project ID from the readable entry's `bucket`. An `unreadable` entry omits `bucket`.
 Inspect `error`. For each candidate, set `project_id` to the exact
 directory name and run `evener doctor sessions --bucket "$project_id" --json`.
 If metadata is missing, neither array lists the session. For a surviving

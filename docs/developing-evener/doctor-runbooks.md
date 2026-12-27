@@ -55,9 +55,12 @@ A [session sweep](../../agent/doctor/sessions.go) starts with metadata.
 For a known transcript without metadata, select it explicitly.
 [Lookup](../../agent/doctor/locate.go) follows transcripts, so even
 a single listed row can point to a different project from a bare ID
-lookup. Prefer a project-qualified selector and verify the resolved
-path with `locate`. In an
-ambiguous search, `bucket` identifies the project on a readable row.
+lookup. Verify the resolved path with `locate`. A standalone state
+directory with its own `sessions/` has no project ID. Use `local:ID`
+or the bare ID with the same `--state-dir` throughout.
+
+Under `evener/projects/`, prefer `proj:PROJECT:ID`.
+The `bucket` field identifies the project on a readable row.
 An `unreadable` row lacks that field. Inspect `error`. For each
 candidate, set `project_id` to the exact project directory name and
 run `evener doctor sessions --bucket "$project_id" --json`.

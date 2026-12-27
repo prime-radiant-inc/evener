@@ -26,8 +26,12 @@ On the session host, run `evener doctor sessions --json` and set
 `session` to the returned `transcript_ref`. A session without metadata
 can be absent from both arrays. If its transcript survives and you know
 the ID, use that ID or a [qualified selector](../../docs/cli.md#doctor-session-selectors)
-even if the row or reference is missing. Prefer the qualified selector
-when you know the project. Run `evener doctor locate "$session"` and
+even if the row or reference is missing. Under `evener/projects/`,
+prefer `proj:PROJECT_ID:SESSION_ID` for a known project. For a standalone
+directory with its own `sessions/`, use `local:SESSION_ID` or the bare
+ID and supply the same `--state-dir DIR` on every command.
+
+Run `evener doctor locate "$session"` and
 verify the transcript and API log paths. A bare ID can find a surviving
 transcript in a different project from the listed metadata. Then run
 `evener doctor apilog "$session" --summary`.

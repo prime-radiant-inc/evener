@@ -50,9 +50,13 @@ evener doctor sessions --json
 ```
 
 Check `sessions` and `unreadable` for the `transcript_ref`. Missing
-metadata can leave a session out of both arrays. Set `session` to a
-[qualified selector](cli.md#doctor-session-selectors) if you know
-the project. Otherwise use the known session ID.
+metadata can leave a session out of both arrays. Set `session` to
+the [selector](cli.md#doctor-session-selectors) for your layout.
+
+- Under `evener/projects/`, use `proj:PROJECT_ID:SESSION_ID` when you
+  know the project. Otherwise use the session ID.
+- In a standalone directory with its own `sessions/`, use the returned
+  `local:SESSION_ID` or the bare ID. Keep `--state-dir DIR` on each command.
 
 Run `evener doctor locate "$session"` and check the transcript path.
 The listed project and the one holding the transcript can differ
@@ -122,9 +126,14 @@ See [how to steer or stop work](daily-work.md#send-steer-or-stop).
 
 ## Inspect a saved session
 
-Set `session` to the [session selector](cli.md#doctor-session-selectors).
-Prefer a project-qualified selector. Confirm the transcript and log paths
-with `evener doctor locate "$session"` before reading. Even a single
+Choose a [session selector](cli.md#doctor-session-selectors).
+For a known project under `evener/projects/`, set `session` to
+`proj:PROJECT_ID:SESSION_ID`. For a standalone directory containing
+`sessions/`, set it to `local:SESSION_ID` or the bare ID. Add the same
+`--state-dir DIR` to every command, including the checks below.
+
+Confirm the transcript and log paths with
+`evener doctor locate "$session"` before reading. Even a single
 row in `evener doctor sessions --json` can refer to metadata in another
 project. These commands leave saved state unchanged.
 
@@ -136,6 +145,8 @@ evener doctor apilog "${session:?}" --errors
 Check the output for private information before sharing it.
 
 ### Check a missing reply
+
+[Set `session` and check the path with `locate`](#inspect-a-saved-session).
 
 Run `evener doctor mutations "$session" --json`. Find the receipt in `journal`.
 If Evener rejected the request, read the rejection message.
@@ -166,6 +177,8 @@ discarded the record. Check the conversation, files, and any external service
 before you send the request again.
 
 ### Check provider attempts
+
+[Set `session` and verify the API log path with `locate`](#inspect-a-saved-session).
 
 Evener leaves API logging off by default. An empty or missing log tells you
 nothing about how many requests reached the provider. If you need a new

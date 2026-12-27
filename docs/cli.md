@@ -158,10 +158,14 @@ A selector takes one of these forms:
 | `proj:PROJECT_ID:SESSION_ID` | One project, for an ID saved in several. |
 
 In `sessions --json`, check both `sessions` and `unreadable`.
-Prefer `proj:PROJECT_ID:SESSION_ID` when you know the project.
-Copy a qualified `transcript_ref` when available. A legacy project
-name can leave that field empty. A readable
-row supplies the project ID in `bucket`. Unreadable rows omit it.
+For a standalone `--state-dir DIR` with its own `sessions/`, use
+the returned `local:SESSION_ID` or the bare ID. Pass the same
+`--state-dir DIR` to every command. This root has no project ID.
+
+For a project under `evener/projects/`, prefer `proj:PROJECT_ID:SESSION_ID`.
+Copy the qualified `transcript_ref` when available. A legacy project
+name can leave that field empty. A readable row supplies the project
+ID in `bucket`. Unreadable rows omit it.
 Inspect `error`. For each candidate, set `project_id` to its exact
 directory name and run `evener doctor sessions --bucket "$project_id" --json`.
 If neither array lists the session but you know the ID and the transcript
