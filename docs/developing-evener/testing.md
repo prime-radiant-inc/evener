@@ -135,7 +135,8 @@ a file format), assert it through its structured form, as above. When it is
 copy a person reads, review it in the diff and test the behavior around it.
 The `test-hygiene-ratchets` check of `make lint-repo-audit` holds the test
 files to the number of assertions that match a string literal against an
-`Error()` result or a captured `Output` they carry today, whether through
+`Error()` result or a command's captured output (a name assigned from
+`Output` or `CombinedOutput`) they carry today, whether through
 `strings.Contains`, `HasPrefix`, `HasSuffix` or `EqualFold` with a string
 literal, or a name the file binds to one, as the match argument, or through
 a comparison with a string literal, so a new assertion over prose fails the
@@ -261,7 +262,7 @@ condition the work changes with `testwait.Until`, or run the test under
 `testing/synctest` so a sleep advances a fake clock. The
 `test-hygiene-ratchets` check of `make lint-repo-audit` holds the test files
 to the number of wall-clock waits they carry today (`time.Sleep`, or a bare
-`<-time.After`, outside a `synctest.Test` or `synctest.Run` body): a new one
+`<-time.After`, outside a `synctest.Test` body): a new one
 fails the lint, and a wait that cannot move raises the pinned count in
 `internal/devtool/repoaudit/testhygiene.go` with its reason in the commit.
 

@@ -5,10 +5,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"primeradiant.com/evener/internal/knobtable"
 )
 
 // testHygieneCounts holds how many sites of each load-sensitive test pattern a
@@ -20,35 +21,26 @@ type testHygieneCounts struct {
 	errorText int
 }
 
-// countTestHygieneSites parses every test file under root and counts the
-// sites of every pattern. testdata is pruned: its files are fixtures, not
-// tests the build runs. Files are counted per directory with that directory's
-// test functions indexed, so a bubble or fuzz target named by a helper in a
-// sibling test file resolves to its body.
+// countTestHygieneSites parses every test file git inventories under root
+// and counts the sites of every pattern. The inventory is git's, so an
+// ignored tree such as a reference checkout holds none of the repository's
+// tests; testdata is left out too, as its files are fixtures rather than
+// tests the build runs. Files are counted per directory with that
+// directory's test functions indexed, so a bubble or fuzz target named by a
+// helper in a sibling test file resolves to its body.
 func countTestHygieneSites(root string) (testHygieneCounts, error) {
-	pathsByDir := map[string][]string{}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path == root {
-				return nil // the root itself is never pruned; SkipDir here ends the walk
-			}
-			name := d.Name()
-			if name == "testdata" || name == "node_modules" || strings.HasPrefix(name, ".") {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if strings.HasSuffix(path, "_test.go") {
-			dir := filepath.Dir(path)
-			pathsByDir[dir] = append(pathsByDir[dir], path)
-		}
-		return nil
-	})
+	rels, err := knobtable.RepoFiles(root, "*.go")
 	if err != nil {
 		return testHygieneCounts{}, err
+	}
+	pathsByDir := map[string][]string{}
+	for _, rel := range rels {
+		if !strings.HasSuffix(rel, "_test.go") || strings.Contains(rel, "/testdata/") {
+			continue
+		}
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		dir := filepath.Dir(path)
+		pathsByDir[dir] = append(pathsByDir[dir], path)
 	}
 	var counts testHygieneCounts
 	for _, paths := range pathsByDir {
@@ -146,11 +138,12 @@ func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, i
 		})
 	}
 	stringsAlias, _ := importedAs(file, "strings")
-	literalNames := namesBoundToStringLiterals(file)
+	literalNames := boundNames(file, isStringLiteralText)
+	captureNames := boundNames(file, isCommandCapture)
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			if len(n.Args) > 1 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0]) &&
+			if len(n.Args) > 1 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0], captureNames) &&
 				isErrorTextMatch(n.Args[1], literalNames) {
 				c.errorText++
 			}
@@ -162,7 +155,7 @@ func (c *testHygieneCounts) add(file *ast.File, funcs map[string]declaredFunc, i
 			if !isNonEmptyStringLiteral(literal) {
 				literal, text = n.Y, n.X
 			}
-			if isNonEmptyStringLiteral(literal) && matchesErrorText(text) {
+			if isNonEmptyStringLiteral(literal) && matchesErrorText(text, captureNames) {
 				c.errorText++
 			}
 		}
@@ -244,7 +237,7 @@ func passedBodies(file *ast.File, funcs map[string]declaredFunc, match func(*ast
 }
 
 // synctestBubbles returns the bodies that testing/synctest runs on its
-// virtual clock: those passed to synctest.Test and synctest.Run.
+// virtual clock: those passed to synctest.Test.
 func synctestBubbles(file *ast.File, funcs map[string]declaredFunc) []calledBody {
 	alias, ok := importedAs(file, "testing/synctest")
 	if !ok {
@@ -252,7 +245,7 @@ func synctestBubbles(file *ast.File, funcs map[string]declaredFunc) []calledBody
 	}
 	return passedBodies(file, funcs, func(sel *ast.SelectorExpr) bool {
 		id, ok := sel.X.(*ast.Ident)
-		return ok && id.Name == alias && (sel.Sel.Name == "Test" || sel.Sel.Name == "Run")
+		return ok && id.Name == alias && sel.Sel.Name == "Test"
 	})
 }
 
@@ -269,9 +262,10 @@ func fuzzTargetBodies(file *ast.File, funcs map[string]declaredFunc) []ast.Node 
 }
 
 // matchesErrorText reports whether e reads an error's prose or a command's
-// captured output: a zero-argument Error() call, or a field or method whose
-// name ends in output (Output, CombinedOutput, output).
-func matchesErrorText(e ast.Expr) bool {
+// captured output: a zero-argument Error() call, or a name the file assigns
+// from Output or CombinedOutput. A field that merely holds output data, such
+// as a preserved fixture payload, is not a command's capture.
+func matchesErrorText(e ast.Expr, captureNames map[string]bool) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		if found {
@@ -282,14 +276,25 @@ func matchesErrorText(e ast.Expr) bool {
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" && len(n.Args) == 0 {
 				found = true
 			}
-		case *ast.SelectorExpr:
-			if strings.HasSuffix(strings.ToLower(n.Sel.Name), "output") {
+		case *ast.Ident:
+			if captureNames[n.Name] {
 				found = true
 			}
 		}
 		return !found
 	})
 	return found
+}
+
+// isCommandCapture reports whether e is an Output or CombinedOutput call,
+// the two ways a test takes a command's text.
+func isCommandCapture(e ast.Expr) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && (sel.Sel.Name == "Output" || sel.Sel.Name == "CombinedOutput")
 }
 
 // importedAs returns the name the file's code uses for the package imported
@@ -338,42 +343,38 @@ func isErrorTextMatch(e ast.Expr, literalNames map[string]bool) bool {
 	return ok && literalNames[ident.Name]
 }
 
-// namesBoundToStringLiterals returns every name file assigns or declares
-// with a string literal value, or a concatenation of them. The names are
-// file-wide rather than scope-wide, so a name bound to a literal anywhere in
-// the file counts at every use of that name in it.
-func namesBoundToStringLiterals(file *ast.File) map[string]bool {
+// boundNames returns every name file assigns or declares with a value that
+// match accepts, paired with its value as Go pairs them. The names are
+// file-wide rather than scope-wide, so a name bound to such a value anywhere
+// in the file counts at every use of that name in it.
+func boundNames(file *ast.File, match func(ast.Expr) bool) map[string]bool {
 	names := map[string]bool{}
+	bind := func(name, value ast.Expr) {
+		ident, ok := name.(*ast.Ident)
+		if ok && match(value) {
+			names[ident.Name] = true
+		}
+	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			if n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
 				for i, lhs := range n.Lhs {
 					if i < len(n.Rhs) {
-						bindLiteralName(names, lhs, n.Rhs[i])
+						bind(lhs, n.Rhs[i])
 					}
 				}
 			}
 		case *ast.ValueSpec:
 			for i, name := range n.Names {
 				if i < len(n.Values) {
-					bindLiteralName(names, ast.Expr(name), n.Values[i])
+					bind(ast.Expr(name), n.Values[i])
 				}
 			}
 		}
 		return true
 	})
 	return names
-}
-
-// bindLiteralName records name in names when value is a string literal or a
-// concatenation of them.
-func bindLiteralName(names map[string]bool, name, value ast.Expr) {
-	ident, ok := name.(*ast.Ident)
-	if !ok || !isStringLiteralText(value) {
-		return
-	}
-	names[ident.Name] = true
 }
 
 // isStringLiteralText reports whether e is a string literal other than "",
@@ -459,7 +460,7 @@ func testHygieneRatchets(a *audit) {
 var realSleepRatchet = testHygieneRule{
 	what:   "waits on the wall clock in tests outside a synctest bubble",
 	pinned: 226,
-	advice: "Run the wait on testing/synctest's virtual clock, in a synctest.Test or synctest.Run body, or wait on the event the code under test produces.",
+	advice: "Run the wait on testing/synctest's virtual clock, in a synctest.Test body, or wait on the event the code under test produces.",
 	count:  func(c testHygieneCounts) int { return c.realSleep },
 }
 
@@ -476,7 +477,8 @@ var fuzzHomeRatchet = testHygieneRule{
 }
 
 // errorTextRatchet holds the assertions that match a string literal against
-// an error's prose or a command's captured output: strings.Contains, HasPrefix,
+// an error's prose or a command's captured output (a name assigned from
+// Output or CombinedOutput): strings.Contains, HasPrefix,
 // HasSuffix or EqualFold with the literal as the match argument, or a
 // comparison of it with a string literal. The match argument may also be a
 // name the same file binds to a string literal. A value built at runtime, a
@@ -488,7 +490,7 @@ var fuzzHomeRatchet = testHygieneRule{
 // testing.md, "Copy Is Not a Test Oracle"; #6550).
 var errorTextRatchet = testHygieneRule{
 	what:   "hardcoded-string matches over error text or captured output in tests",
-	pinned: 1430,
+	pinned: 1137,
 	advice: "Assert a structured identity instead: errors.Is or errors.As against the sentinel or typed error, or the status code or field the message carries.",
 	count:  func(c testHygieneCounts) int { return c.errorText },
 }

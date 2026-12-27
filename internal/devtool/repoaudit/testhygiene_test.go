@@ -3,16 +3,20 @@ package repoaudit
 import (
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/gittest"
 )
 
-// writeTestTree writes files, keyed on paths relative to a fresh tree root,
-// and returns the root.
+// writeTestTree writes files, keyed on paths relative to a fresh git
+// repository's root, and returns the root: the ratchets count the files git
+// inventories, so the files stay untracked, as a new file would be.
 func writeTestTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for rel, content := range files {
 		writeScriptFixture(t, filepath.Join(root, filepath.FromSlash(rel)), content)
 	}
+	gittest.Run(t, root, "init", "-q")
 	return root
 }
 
@@ -25,7 +29,7 @@ func TestRealSleepCountExcludesSynctestBubblesAndNonTestFiles(t *testing.T) {
 			"func TestPlain(t *testing.T) {\n\ttime.Sleep(time.Second)\n\t<-time.After(time.Second)\n}\n",
 		"pkg/bubble_test.go": "package pkg\n\nimport (\n\t\"testing\"\n" + synctestImport + "\t\"time\"\n)\n\n" +
 			"func TestBubble(t *testing.T) {\n\tsynctest.Test(t, func(t *testing.T) {\n\t\ttime.Sleep(time.Hour)\n\t\t<-time.After(time.Hour)\n\t})\n" +
-			"\tsynctest.Run(func() { time.Sleep(time.Hour) })\n}\n",
+			"\tsynctest.Test(t, func(*testing.T) { time.Sleep(time.Hour) })\n}\n",
 		"pkg/aliased_test.go": "package pkg\n\nimport (\n\t\"testing\"\n\tclock \"testing/synctest\"\n\t\"time\"\n)\n\n" +
 			"func TestAliased(t *testing.T) {\n\tclock.Test(t, func(t *testing.T) { time.Sleep(time.Hour) })\n\ttime.Sleep(time.Second)\n}\n",
 		"pkg/timeout_test.go": "package pkg\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\n" +
@@ -45,7 +49,7 @@ import (
 
 func TestNamedBubble(t *testing.T) {
 	synctest.Test(t, bubbleBody)
-	synctest.Run(otherpkg.Body)
+	synctest.Test(t, otherpkg.Body)
 }
 `,
 		"pkg/named_body_test.go": `package pkg
@@ -117,11 +121,13 @@ func TestCopy(t *testing.T) {
 	res := result{}
 	_ = strings.Contains(err.Error(), "not found")
 	_ = strings.Contains(res.Err.Error(), "not found")
-	_ = strings.Contains(cmd.Output(), "not found")
-	_ = strings.Contains(cmd.CombinedOutput(), "not found")
-	_ = strings.Contains(res.output, "not found")
+	out, _ := cmd.Output()
+	combined, _ := cmd.CombinedOutput()
+	_ = strings.Contains(string(out), "not found")
+	_ = strings.HasPrefix(string(combined), "not found")
+	_ = strings.Contains(res.output, "fixture bytes")
 	_ = strings.HasPrefix(err.Error(), "not found")
-	_ = strings.EqualFold(res.output, "not found")
+	_ = strings.EqualFold(res.payload, "not found")
 	_ = strings.Contains(err.Error(), encoded)
 	_ = strings.Contains(err.Error(), "")
 	phrase := "not found"
@@ -142,7 +148,7 @@ var encoded string
 func do() error { return nil }
 
 type result struct {
-	output, stderr string
+	output, stderr, payload string
 	Err error
 }
 
@@ -163,12 +169,14 @@ func matches(err error) bool { return strings.Contains(err.Error(), "not found")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Contains x6, HasPrefix, EqualFold, and three literal comparisons count;
-	// the second-argument match, a match argument that is an unbound variable
-	// or "", the stderr field, errors.Is, the comparison against a variable,
+	// Contains x3, HasPrefix x2, and three literal comparisons count: the
+	// error's prose, and a capture assigned from Output or CombinedOutput. The
+	// second-argument match, a match argument that is an unbound variable or
+	// "", an Output or payload field holding data rather than a command's
+	// capture, the stderr field, errors.Is, the comparison against a variable,
 	// and the comparisons with "" stay out.
-	if got := counts.errorText; got != 11 {
-		t.Fatalf("text matches over error or output = %d, want 11", got)
+	if got := counts.errorText; got != 8 {
+		t.Fatalf("text matches over error or output = %d, want 8", got)
 	}
 }
 
@@ -200,6 +208,24 @@ func TestTestHygieneRatchetsAreRegistered(t *testing.T) {
 		}
 	}
 	t.Errorf("test-hygiene-ratchets is not in checks")
+}
+
+func TestHygieneCountsLeaveOutGitIgnoredTestTrees(t *testing.T) {
+	t.Parallel()
+	sleepy := "package pkg\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSleepy(t *testing.T) { time.Sleep(time.Second) }\n"
+	counts, err := countTestHygieneSites(writeTestTree(t, map[string]string{
+		".gitignore":             "inspo/\n",
+		"pkg/sleepy_test.go":     sleepy,
+		"inspo/pkg/copy_test.go": sleepy,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A reference checkout under an ignored tree is not one of the
+	// repository's tests, so only the tracked-tree sleep counts.
+	if got := counts.realSleep; got != 1 {
+		t.Fatalf("real sleeps = %d, want 1", got)
+	}
 }
 
 func TestTestHygieneRatchetsReportASleepingFixture(t *testing.T) {

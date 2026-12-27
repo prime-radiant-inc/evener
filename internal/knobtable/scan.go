@@ -20,13 +20,13 @@ type goSource struct {
 
 func (s goSource) dir() string { return filepath.ToSlash(filepath.Dir(s.path)) }
 
-// repoFiles lists the files git tracks or would track (untracked, not
-// ignored) under the given pathspecs, as slash paths relative to root. Asking
-// git keeps ignored trees (reference copies, review caches, nested checkouts)
-// out of the inventory, so it does not depend on what a particular checkout
-// happens to hold. Test files, testdata and files deleted from this checkout
-// are left out.
-func repoFiles(root string, pathspecs ...string) ([]string, error) {
+// RepoFiles lists the files git tracks or would track (untracked, not
+// ignored) under the given pathspecs, as slash paths relative to root, and
+// leaves out files deleted from this checkout. Asking git keeps ignored
+// trees (reference copies, review caches, nested checkouts) out of the
+// inventory, so it does not depend on what a particular checkout happens
+// to hold.
+func RepoFiles(root string, pathspecs ...string) ([]string, error) {
 	args := append([]string{"-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}, pathspecs...)
 	listing, err := exec.CommandContext(context.Background(), "git", args...).Output()
 	if err != nil {
@@ -34,13 +34,29 @@ func repoFiles(root string, pathspecs ...string) ([]string, error) {
 	}
 	var out []string
 	for rel := range strings.SplitSeq(string(listing), "\x00") {
-		if rel == "" || strings.HasSuffix(rel, "_test.go") || underTestdata(rel) {
+		if rel == "" {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		out = append(out, rel)
+	}
+	return out, nil
+}
+
+// repoFiles lists the non-test Go source files RepoFiles inventories: test
+// files and testdata are left out.
+func repoFiles(root string, pathspecs ...string) ([]string, error) {
+	rels, err := RepoFiles(root, pathspecs...)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, rel := range rels {
+		if !strings.HasSuffix(rel, "_test.go") && !underTestdata(rel) {
+			out = append(out, rel)
+		}
 	}
 	return out, nil
 }
