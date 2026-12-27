@@ -159,6 +159,39 @@ describe("visibility", () => {
     expect(chipKinds()).not.toContain("environment");
   });
 
+  test.each<[string, InstanceEntry, boolean]>([
+    [
+      "an environment-backed instance is badged 'from environment'",
+      instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }),
+      true,
+    ],
+    [
+      "an implicit instance credentialed through the UI carries no badge",
+      instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "store", hasStoredFile: true }),
+      false,
+    ],
+    [
+      "a signed-in Codex account carries no badge",
+      instance({
+        name: "openai-codex",
+        providerId: "openai-codex",
+        auth: "oauth-openai-codex",
+        implicit: true,
+        activeSource: "oauth",
+        hasStoredOAuth: true,
+      }),
+      false,
+    ],
+    [
+      "a non-implicit instance carries no such badge",
+      instance({ name: "work", providerId: "groq", base: "groq", implicit: false }),
+      false,
+    ],
+  ])("%s", (_name, entry, badged) => {
+    renderSheet(entry);
+    expect(chipKinds().includes("environment")).toBe(badged);
+  });
+
   test("the close button calls onClose", async () => {
     const user = userEvent.setup();
     const { onClose } = renderSheet(instance({ name: "a", providerId: "x" }));
@@ -391,6 +424,99 @@ describe("actions are conditionally rendered", () => {
   test("make default hidden when already default", () => {
     renderSheet(instance({ name: "a", providerId: "x", isDefault: true }));
     expect(screen.queryByRole("button", { name: /make default/i })).toBeNull();
+  });
+
+  test.each<[string, InstanceEntry, string | RegExp, boolean]>([
+    [
+      "Set key only when authModes includes apiKey",
+      instance({ name: "a", providerId: "x", authModes: ["oauth"] }),
+      /set key|replace key/i,
+      false,
+    ],
+    [
+      "Sign in… only when authModes includes oauth",
+      instance({ name: "a", providerId: "x", authModes: ["apiKey"] }),
+      /sign in|refresh oauth/i,
+      false,
+    ],
+    [
+      "Clear only when activeSource is store or oauth",
+      instance({ name: "a", providerId: "x", activeSource: "env:X_API_KEY", envVar: "X_API_KEY" }),
+      "Clear",
+      false,
+    ],
+    [
+      "Clear once a stored key is what resolves",
+      instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }),
+      "Clear",
+      true,
+    ],
+    // #713: a stray stored key can sit shadowed behind an active oauth/adc
+    // login - Clear stored key is the sheet's narrow affordance for exactly
+    // that state, distinct from Clear (which for a signed-in Codex row would
+    // drop the login instead of the stray key).
+    [
+      "Clear stored key when a stored key is shadowed behind an active OAuth login",
+      instance({
+        name: "a",
+        providerId: "openai-codex",
+        activeSource: "oauth",
+        hasStoredFile: true,
+        hasStoredOAuth: true,
+      }),
+      "Clear stored key",
+      true,
+    ],
+    [
+      "Clear stored key when a stored key is shadowed behind ADC",
+      instance({ name: "a", providerId: "x", activeSource: "adc", hasStoredFile: true }),
+      "Clear stored key",
+      true,
+    ],
+    [
+      "no Clear stored key when the stored key IS the active source",
+      instance({ name: "a", providerId: "x", activeSource: "store", hasStoredFile: true }),
+      "Clear stored key",
+      false,
+    ],
+    [
+      "no Clear stored key when nothing is stored",
+      instance({ name: "a", providerId: "x", activeSource: "oauth", hasStoredFile: false }),
+      "Clear stored key",
+      false,
+    ],
+    ["Remove is offered for a non-implicit instance", instance({ name: "a", providerId: "x" }), "Remove", true],
+    // The account a user adds through the UI is theirs to remove: the credential
+    // is a file under the instance name (auth/<name>.json, credentials.toml), so
+    // removing the instance is exactly how the account goes away.
+    [
+      "an implicit instance credentialed through the UI offers Remove",
+      instance({
+        name: "openai-codex",
+        providerId: "openai-codex",
+        auth: "oauth-openai-codex",
+        implicit: true,
+        activeSource: "oauth",
+        hasStoredOAuth: true,
+      }),
+      "Remove",
+      true,
+    ],
+    [
+      "make default only when not already default",
+      instance({ name: "a", providerId: "x", isDefault: false }),
+      /make default/i,
+      true,
+    ],
+    [
+      "make default hidden when already default",
+      instance({ name: "a", providerId: "x", isDefault: true }),
+      /make default/i,
+      false,
+    ],
+  ])("%s", (_name, entry, buttonName, present) => {
+    renderSheet(entry);
+    expect(screen.queryByRole("button", { name: buttonName }) !== null).toBe(present);
   });
 });
 
