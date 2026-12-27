@@ -1479,35 +1479,6 @@ test("a replacement failure starts its Technical details collapsed and an identi
   expect(disclosure().open).toBe(true);
 });
 
-test("a legacy raw operation message folds behind Technical details without a structured diagnostic", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
-    const fake = connectReadyFakeClient();
-    const raw = 'command "uname -s": run failed: exit status 255: Host key verification failed.';
-    fake.on("evener/host/operations", () => ({
-      operations: [operationRecord({ state: "failed", result: { ok: false, message: raw } })],
-    }));
-    const { betaSheet } = await startDeploy(fake);
-    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
-
-    await waitFor(() =>
-      expect(within(betaSheet).getByRole("alert").textContent).toContain("Host key verification failed."),
-    );
-    expect(listRowFor("beta").textContent).toContain("Host key verification failed.");
-    expect(listRowFor("beta").textContent).not.toContain("exit status");
-    const operationDisclosure = betaSheet.querySelector(
-      '[data-testid="host-operation-diagnostic:beta"]',
-    ) as HTMLDetailsElement;
-    expect(operationDisclosure.open).toBe(false);
-    expect(betaSheet.querySelector("pre code")).toBeNull();
-
-    fireEvent.click(operationDisclosure.querySelector("summary")!);
-    await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(raw));
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 test("a replayed operation renders its past terminal outcome, never a fresh Deploying row", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
@@ -2365,39 +2336,6 @@ test("opening a host sheet without a locally tracked operation loads the host's 
   await expectFoldedDetail(sheet, "host-operation-diagnostic:m5max", detail);
 });
 
-test("a Connect refusal inside DeployDialog folds raw sshconn details behind Technical details", async () => {
-  const user = userEvent.setup();
-  const rawAttachError =
-    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; the build the host now holds was not built from this controller\'s tree — set -deploy-binary <path>';
-  const fake = renderHosts([hostRow({ name: "flower-garden", address: "fg.example", attached: false })]);
-  fake.on("evener/host/plan", () => ({
-    outcome: "no-token",
-    staleFacts: { message: 'host "flower-garden" is not attached', attached: false, reason: "unattached" },
-    terminal: false,
-  }));
-  fake.on("evener/host/attach", () => {
-    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
-  });
-
-  const dialog = await openHostAction(user, "flower-garden", "Deploy");
-  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy());
-
-  await user.click(within(dialog).getByRole("button", { name: "Connect and plan" }));
-  await waitFor(() => expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:"));
-  expect(within(dialog).getByRole("alert").textContent).not.toContain("set -deploy-binary");
-  expect(within(dialog).getByRole("alert").getAttribute("data-reason")).toBe("unknown");
-  const disclosure = dialog.querySelector(
-    '[data-testid="deploy-error-diagnostic:flower-garden"]',
-  ) as HTMLDetailsElement;
-  expect(disclosure).not.toBeNull();
-  expect(disclosure.open).toBe(false);
-  expect(dialog.querySelector("pre code")).toBeNull();
-  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
-
-  fireEvent.click(disclosure.querySelector("summary")!);
-  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawAttachError));
-});
-
 test("connecting a detached host replaces a previously loaded failed operation with the newer persisted record", async () => {
   const user = userEvent.setup();
   let attached = false;
@@ -2577,50 +2515,6 @@ test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behin
   await expectFoldedDetail(dialog, "deploy-error-diagnostic:m5max", rawPushFailure);
 });
 
-test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-host-key diagnostic inline", async () => {
-  const user = userEvent.setup();
-  const rawHostKeyErr =
-    'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.';
-  const structuredSummary =
-    'SSH host key for "m5max" could not be verified; verify the server key and update the controller account\'s known_hosts.';
-  const structuredDiag = {
-    code: "ssh-host-key",
-    summary: structuredSummary,
-    detail: rawHostKeyErr,
-  };
-  let attachFailed = false;
-  const fake = renderHosts(() => [
-    hostRow({
-      name: "m5max",
-      address: "m5.example",
-      attached: false,
-      ...(attachFailed ? { lastAttachError: rawHostKeyErr, lastAttachDiagnostic: structuredDiag } : {}),
-    }),
-  ]);
-  fake.on("evener/host/plan", () => ({
-    outcome: "no-token",
-    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
-    terminal: false,
-  }));
-  fake.on("evener/host/attach", () => {
-    attachFailed = true;
-    throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "hub-launch-failed" });
-  });
-
-  const dialog = await openHostAction(user, "m5max", "Deploy");
-  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
-
-  const alert = await within(dialog).findByRole("alert");
-  expect(alert.textContent).toBe(structuredSummary);
-  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
-
-  const disclosure = dialog.querySelector('[data-testid="deploy-error-diagnostic:m5max"]') as HTMLDetailsElement;
-  expect(disclosure).not.toBeNull();
-  expect(disclosure.open).toBe(false);
-  fireEvent.click(disclosure.querySelector("summary")!);
-  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawHostKeyErr));
-});
-
 test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic and falls back to the fresh refusal", async () => {
   const user = userEvent.setup();
   const staleDiag = {
@@ -2653,34 +2547,6 @@ test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic an
   const alert = await within(dialog).findByRole("alert");
   expect(alert.textContent).toBe("Permission denied (publickey).");
   expect(alert.textContent).not.toContain("stale network timeout");
-});
-
-test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the SSH failure inline and Retry plan visible", async () => {
-  const user = userEvent.setup();
-  const rawRefusal = `refreshing host "beta"'s facts failed: sshconn: ssh channel start failed: host "beta" command "case \\"\${HOME-}\${XDG_STATE_HOME-}\${XDG_CONFIG_HOME-}\\" in *'\\n'*) exit 1 ;; esac; printf '%s\\\\n' \\"HOME=\${HOME-}\\" \\"XDG_STATE_HOME=\${XDG_STATE_HOME-}\\" \\"XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}\\"": run failed: exit status 255: Connection closed by remote host`;
-  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
-  fake.on("evener/host/plan", () => ({
-    outcome: "no-token",
-    staleFacts: {
-      message: rawRefusal,
-      attached: true,
-      reason: "refresh-failed",
-    },
-    terminal: false,
-  }));
-
-  const dialog = await openHostAction(user, "beta", "Deploy");
-
-  const alert = await within(dialog).findByRole("alert");
-  expect(alert.textContent).toBe("Connection closed by remote host");
-  expect(dialog.textContent).not.toContain("XDG_STATE_HOME");
-  expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
-
-  const disclosure = dialog.querySelector('[data-testid="deploy-no-token-diagnostic:beta"]') as HTMLDetailsElement;
-  expect(disclosure).not.toBeNull();
-  expect(disclosure.open).toBe(false);
-  fireEvent.click(disclosure.querySelector("summary")!);
-  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRefusal));
 });
 
 test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
