@@ -1030,24 +1030,6 @@ test("clicking an option commits it without ever blurring the textarea", async (
   expect(screen.queryByTestId("composer-slash-menu")).toBeNull();
 });
 
-test("the open menu wires listbox/option roles and aria-activedescendant on the textarea", async () => {
-  useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
-  const user = userEvent.setup();
-  await mountComposer("ref_slash13", {
-    evener: { ...testThread("ref_slash13").evener, diagnostics: { commands: REVIEW_RELEASE_CATALOG } },
-  });
-  const editor = textarea();
-  await user.type(editor, "hi /re");
-
-  expect(slashMenu().getAttribute("role")).toBe("listbox");
-  const activeId = editor.getAttribute("aria-activedescendant");
-  expect(activeId).toBeTruthy();
-  expect(document.getElementById(activeId ?? "")).toBe(slashOptions()[0]);
-
-  await user.keyboard("{Escape}");
-  expect(editor.getAttribute("aria-activedescendant")).toBeNull();
-});
-
 test("closing the slash menu removes both of the editor's optional ARIA references", async () => {
   useCommandCatalog.setState({ commands: REVIEW_RELEASE_CATALOG });
   const user = userEvent.setup();

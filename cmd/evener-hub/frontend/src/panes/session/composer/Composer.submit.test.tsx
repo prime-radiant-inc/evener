@@ -357,24 +357,9 @@ async function mountColdResumedThread(statusType = "notLoaded"): Promise<FakeCli
   return fake;
 }
 
-test("a cold auto-resumed session queues the second message rather than bouncing it too", async () => {
-  const user = userEvent.setup();
-  const fake = await mountColdResumedThread();
-
-  const editor = textarea();
-  await user.click(editor);
-  await user.type(editor, "m1");
-  await user.click(submitButton());
-  await flushPendingTurnsProjectionForTests();
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(true);
-
-  await user.type(editor, "m2");
-  await user.click(submitButton());
-
-  await waitFor(() => expect(routedCalls(fake)).toHaveLength(2));
-  expect(routedCalls(fake)).toEqual(["turn/start", "turn/queue"]);
-});
-
+// A session that closed in front of us resumes on the same first turn/start,
+// through the same seconds-wide window - the status is the only difference, and
+// the daemon it wakes refuses a second turn/start exactly as readily.
 test.each([
   {
     name: "an auto-resumed notLoaded session queues the second message instead of bouncing it",
@@ -384,27 +369,6 @@ test.each([
 ] as const)("$name", async ({ statusType }) => {
   const user = userEvent.setup();
   const fake = await mountColdResumedThread(statusType);
-
-  const editor = textarea();
-  await user.click(editor);
-  await user.type(editor, "m1");
-  await user.click(submitButton());
-  await flushPendingTurnsProjectionForTests();
-  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(true);
-
-  await user.type(editor, "m2");
-  await user.click(submitButton());
-
-  await waitFor(() => expect(routedCalls(fake)).toHaveLength(2));
-  expect(routedCalls(fake)).toEqual(["turn/start", "turn/queue"]);
-});
-
-// A session that closed in front of us resumes on the same first turn/start,
-// through the same seconds-wide window - the status is the only difference, and
-// the daemon it wakes refuses a second turn/start exactly as readily.
-test("a closed session that a first message resumed queues the second message too", async () => {
-  const user = userEvent.setup();
-  const fake = await mountColdResumedThread("closed");
 
   const editor = textarea();
   await user.click(editor);
@@ -968,23 +932,6 @@ test("a draft steers from the row's wheel and interrupts from the session menu",
   await user.click(screen.getByRole("menuitem", { name: "Stop" }));
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((c) => c.method === "turn/interrupt")).toBe(true);
-});
-
-test("a wide composer keeps draft Send and Steer inline and Stop in the menu", async () => {
-  const user = userEvent.setup();
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
-  });
-
-  await user.type(textarea(), "hi");
-  expect(screen.queryByTestId("composer-stop")).toBeNull();
-  expect(submitButton().disabled).toBe(false);
-  expect(screen.getByTestId("composer-steer")).toBeTruthy();
-
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  expect(screen.getByRole("menuitem", { name: "Stop" }).getAttribute("aria-disabled")).not.toBe("true");
-  expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
 });
 
 test("an idle composer's session menu carries no turn verbs", async () => {
