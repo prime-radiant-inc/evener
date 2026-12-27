@@ -252,6 +252,29 @@ Reread it and run the focused test before making another edit.
 
 A saved conversation doesn't mean its processes still run, so check **Jobs**. **Force shutdown…** interrupts work; keep it for a session that won't respond. See [troubleshooting](troubleshooting.md) if a session won't resume.
 
+### Check a shell command
+
+In the browser, expand the shell call to see the command above
+its output. A small cross beside a command can mean it returned a
+nonzero exit code. For example, `grep` returns 1 when it finds
+no matches. Check the command's purpose and output before deciding
+whether the agent needs to try again.
+
+- Use the copy icon at the top right of the command block
+  (**Copy command**) for the recorded command. The browser can
+  add line breaks and hide an initial `cd` to the session directory.
+  The copy keeps the original spacing and directory change. Check
+  the path and arguments before running it elsewhere.
+- For a foreground command, **Show … earlier lines** reveals
+  folded output. The copy icon at the top right of the output
+  block (**Copy output**) includes folded lines within the
+  retained excerpt and can include invisible terminal controls.
+  It leaves out any exit line or truncation note the browser added.
+  Review the copy as text before sharing it. Keep it out of a shell prompt.
+- For a background command, choose the arrow leaving a square
+  below the preview. Its tooltip says **Open**. A screen reader
+  calls it **Open job log**.
+
 ### Recover a long log
 
 If a background job produces a long test log, ask the agent to search the saved output
@@ -262,8 +285,10 @@ background shell result or completion notice.
 > each side. Tell me if the beginning of the log is missing. Leave the
 > job alone.
 
-Evener keeps up to 8 MiB per shell job. A short preview can hide lines
-that are still available. Once Evener drops older bytes, it cannot
+Evener keeps up to 8 MiB per shell job. A foreground call can
+show just the last 8,000 characters of the output it received. An
+earlier part may still be available through a `job:` reference.
+Once Evener drops older bytes, it cannot
 recover them from the job. Treat job IDs and logs as private. An agent
 that knows the ID can read retained output across projects that share
 the same local state home.

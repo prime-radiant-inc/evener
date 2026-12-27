@@ -221,6 +221,21 @@ run accepted work from a crashed session.
 
 The result is readable history only. It does not recover jobs, delegates, task lists, queues, processes, pending notices, media or provider replay data, and it is not safe to assume the session can resume. A missing tool output says nothing about whether the tool succeeded. Do not install the staged files over live state.
 
+## Check a browser shell call
+
+Use the copy icon at the top right of the command or output block.
+**Copy command** can include a directory change the display omits.
+For foreground output, **Show … earlier lines** reveals folded text.
+**Copy output** includes those lines within the retained excerpt
+and any raw controls there. It omits browser-added exit lines and
+truncation notes. For background work, use the arrow leaving a
+square below the preview (**Open job log**, tooltip **Open**).
+
+For a foreground command, check the exit footer when present.
+A background launch only confirms that the job started. Check
+the settled status in the preview or log and any reported exit
+code. A nonzero exit can be expected, as with `grep` and no matches.
+
 ## Recover local shell output
 
 If you have `read_transcript`, copy the full `job:job_…` reference
