@@ -90,6 +90,104 @@ func TestIgnoreSet_Matches_IsDir(t *testing.T) {
 	}
 }
 
+func TestIgnoreSet_Matches(t *testing.T) {
+	t.Parallel()
+	pathEqualsDirFS := fstest.MapFS{
+		"sub":            {Mode: os.ModeDir | 0o755},
+		"sub/.gitignore": {Data: []byte("*.log\n")},
+	}
+	pathEqualsDirSet, err := loadIgnoreSet(t.Context(), pathEqualsDirFS, nil, newGlobBudget("glob"), wholeBaseIgnoreScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name  string
+		set   *ignoreSet
+		path  string
+		isDir bool
+		want  bool
+	}{
+		// TestIgnoreSet_Matches_NilSet covers the nil-set path (line 99-100).
+		{
+			name: "nil set ignores file",
+			set:  nil,
+			path: "foo.txt",
+			want: false,
+		},
+		{
+			name:  "nil set ignores directory",
+			set:   nil,
+			path:  "foo/",
+			isDir: true,
+			want:  false,
+		},
+		// TestIgnoreSet_Matches_DotDir covers matching with rel == "." (line 106-107).
+		{
+			name: "root pattern ignores matching file",
+			set:  loadIgnoreSetFromLines(t, ".", "*.tmp"),
+			path: "file.tmp",
+			want: true,
+		},
+		{
+			name: "root pattern keeps non-matching file",
+			set:  loadIgnoreSetFromLines(t, ".", "*.tmp"),
+			path: "file.go",
+			want: false,
+		},
+		// TestIgnoreSet_Matches_PathEqualsDir covers relPath == id.rel (line 108-109).
+		{
+			name: "directory's own path is not ignored",
+			set:  pathEqualsDirSet,
+			path: "sub",
+			want: false,
+		},
+		{
+			name: "file under directory matches its rules",
+			set:  pathEqualsDirSet,
+			path: "sub/file.log",
+			want: true,
+		},
+		// TestIgnoreSet_Matches_PrefixMatch covers the prefix match path (line 110-111).
+		{
+			name:  "path under directory matches directory-only rule",
+			set:   loadIgnoreSetFromLines(t, "sub", "build/"),
+			path:  "sub/build/",
+			isDir: true,
+			want:  true,
+		},
+		{
+			name: "path under directory matches its rule",
+			set:  loadIgnoreSetFromLines(t, "sub", "build/"),
+			path: "sub/build/out.txt",
+			want: true,
+		},
+		// TestIgnoreSet_Matches_DefaultContinue covers the default-continue path
+		// (line 112-113) where relPath doesn't match any dir prefix.
+		{
+			name: "unrelated path is kept",
+			set:  loadIgnoreSetFromLines(t, "sub", "*.log"),
+			path: "other/file.txt",
+			want: false,
+		},
+		// TestIgnoreSet_Matches_IsDir covers the isDir trailing-slash append (line 115-116).
+		{
+			name:  "directory matches trailing-slash pattern",
+			set:   loadIgnoreSetFromLines(t, ".", "node_modules/"),
+			path:  "node_modules",
+			isDir: true,
+			want:  true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.set.matches(tc.path, tc.isDir); got != tc.want {
+				t.Fatalf("matches(%q, isDir=%t) = %v, want %v", tc.path, tc.isDir, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestIsDotPath covers the IsDotPath function (lines 139-146).
 func TestIsDotPath(t *testing.T) {
 	t.Parallel()
