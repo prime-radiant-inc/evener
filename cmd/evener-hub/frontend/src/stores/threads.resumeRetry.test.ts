@@ -9,8 +9,10 @@ import {
   refreshPendingTurnsProjection,
   resetPendingTurnsStoreForTests,
 } from "../panes/session/composer/queue/pendingTurnsStore";
+import { readResponse as sessionReadResponse } from "../panes/session/sessionTestUtils";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
+import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
@@ -1241,11 +1243,10 @@ test("a failed send-resumes resume is re-driven with capped backoff until one la
   let resumeAttempts = 0;
   const failureTokens: string[] = [];
   fake.on("thread/read", () => {
-    const response = readResponse(ref, {
+    const response = sessionReadResponse(ref, {
       status: { type: resumeFails ? "notLoaded" : "idle" },
     });
     response.thread.evener.resumeRequired = resumeFails;
-    response.thread.evener.mutationStateAuthoritative = false;
     return response;
   });
   fake.on("thread/resume", () => {
@@ -1257,9 +1258,7 @@ test("a failed send-resumes resume is re-driven with capped backoff until one la
       failureTokens.push(token);
       throw new Error(token);
     }
-    const landed = readResponse(ref, { status: { type: "idle" } });
-    landed.thread.evener.mutationStateAuthoritative = false;
-    return landed;
+    return sessionReadResponse(ref, { status: { type: "idle" } });
   });
   fake.on("turn/start", (params) => ({
     receipt: mutationReceipt(params.clientMutationId),
@@ -1335,9 +1334,8 @@ test("a Stop that cancels the resume drive arms no automatic retry", async ({ on
   });
   fake.on("thread/read", (params) => {
     if (!params.ref) throw new Error("thread/read test request requires ref");
-    const response = readResponse(params.ref, { status: { type: "notLoaded" } });
+    const response = sessionReadResponse(params.ref, { status: { type: "notLoaded" } });
     response.thread.evener.resumeRequired = params.ref === ref;
-    response.thread.evener.mutationStateAuthoritative = false;
     return response;
   });
   fake.on("thread/resume", () => resumeHeld);
@@ -1358,9 +1356,7 @@ test("a Stop that cancels the resume drive arms no automatic retry", async ({ on
   // only fail the identity fence.
   await act(async () => {
     await threadsStore.getState().shutdown(ref);
-    const landed = readResponse(ref, { status: { type: "idle" } });
-    landed.thread.evener.mutationStateAuthoritative = false;
-    resolveResume(landed);
+    resolveResume(sessionReadResponse(ref, { status: { type: "idle" } }));
   });
   await waitFor(() => expect(threadsStore.getState().resumeFailures.get(ref)?.stopCanceled).toBe(true));
   expect(scheduledResumeRetries).toHaveLength(0);
@@ -1378,7 +1374,11 @@ test("a Stop during the armed backoff retires the pending resume retry", async (
   setMutationStorageForTests(storage);
   const fake = connectMutationClient();
   const ref = "local:resume-retry-stopped-mid-backoff";
-  fake.on("thread/read", () => resumeRequiredResponse(ref));
+  fake.on("thread/read", () => {
+    const response = sessionReadResponse(ref, { status: { type: "notLoaded" } });
+    response.thread.evener.resumeRequired = true;
+    return response;
+  });
   fake.on("thread/resume", () => {
     throw new Error("rendezvous timed out");
   });
@@ -1405,21 +1405,8 @@ test("a Stop followed by a rejected resume RPC arms no automatic retry", async (
   const scheduledResumeRetries = trackScheduledResumeRetries(onTestFinished);
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const fake = connectMutationClient();
+  const fake = connectReadyFakeClient();
   const ref = "local:resume-retry-rejected-after-stop";
-  let rejectResume!: (error: Error) => void;
-  const resumeHeld = new Promise<ThreadReadResponse>((_, reject) => {
-    rejectResume = reject;
-  });
-  fake.on("thread/read", (params) => {
-    if (!params.ref) throw new Error("thread/read test request requires ref");
-    const response = readResponse(params.ref, { status: { type: "notLoaded" } });
-    response.thread.evener.resumeRequired = params.ref === ref;
-    response.thread.evener.mutationStateAuthoritative = false;
-    return response;
-  });
-  fake.on("thread/resume", () => resumeHeld);
-  fake.on("thread/shutdown", () => ({}));
   const standingRow = await storage.enqueueIntent({
     targetRef: ref,
     threadId: `thr_${ref}`,
@@ -1430,6 +1417,18 @@ test("a Stop followed by a rejected resume RPC arms no automatic retry", async (
   });
   await storage.markAttempted(standingRow.clientMutationId);
   await storage.markUnknown(standingRow.clientMutationId, "blockedUnknown");
+  let rejectResume!: (error: Error) => void;
+  const resumeHeld = new Promise<ThreadReadResponse>((_, reject) => {
+    rejectResume = reject;
+  });
+  fake.on("thread/read", (params) => {
+    if (!params.ref) throw new Error("thread/read test request requires ref");
+    const response = sessionReadResponse(params.ref, { status: { type: "notLoaded" } });
+    response.thread.evener.resumeRequired = params.ref === ref;
+    return response;
+  });
+  fake.on("thread/resume", () => resumeHeld);
+  fake.on("thread/shutdown", () => ({}));
   await threadsStore.getState().ensureThread(ref);
   await flushIndexedDBUntil(() => false);
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
@@ -1466,7 +1465,11 @@ test("a Send press that joins an in-flight automatic drive still hears that driv
   const heldResume = new Promise<ThreadReadResponse>((_, reject) => {
     rejectHeldResume = reject;
   });
-  fake.on("thread/read", () => resumeRequiredResponse(ref));
+  fake.on("thread/read", () => {
+    const response = sessionReadResponse(ref, { status: { type: "notLoaded" } });
+    response.thread.evener.resumeRequired = true;
+    return response;
+  });
   fake.on("thread/resume", () => {
     resumeAttempts += 1;
     if (resumeAttempts === 1) throw new Error("rendezvous timed out (attempt 1)");
@@ -1538,17 +1541,14 @@ test("a Stop on the resumed identity mid-drive arms no automatic retry", async (
         resumeReadIssued();
         return heldRead;
       }
-      const response = readResponse(resumedRef, { status: { type: "idle" } });
-      response.thread.evener.mutationStateAuthoritative = false;
-      return response;
+      return sessionReadResponse(resumedRef, { status: { type: "idle" } });
     }
-    return resumeRequiredResponse(ref);
-  });
-  fake.on("thread/resume", () => {
-    const response = readResponse(resumedRef, { status: { type: "idle" } });
+    const response = sessionReadResponse(ref, { status: { type: "notLoaded" } });
+    response.thread.evener.resumeRequired = true;
     response.thread.evener.mutationStateAuthoritative = false;
     return response;
   });
+  fake.on("thread/resume", () => sessionReadResponse(resumedRef, { status: { type: "idle" } }));
   fake.on("thread/shutdown", () => ({}));
   await threadsStore.getState().ensureThread(ref);
   await flushIndexedDBUntil(() => false);
