@@ -37,17 +37,19 @@ tools-gitleaks:
 	echo "tools-gitleaks: gitleaks install failed after 4 attempts" >&2; exit 1
 
 ## Install the CI-pinned shellcheck version from .tool-versions.
-# Shellcheck's release tarballs are named by GOOS and uname architecture
-# (x86_64/aarch64). Download to a TMPDIR scratch file, extract the binary
+# Shellcheck's release tarballs are named by OS and architecture
+# (x86_64/aarch64). The tool runs on the host, so the asset follows Go's
+# host OS and architecture rather than a cross-build GOOS/GOARCH. Download to a TMPDIR scratch file, extract the binary
 # into GOPATH/bin, confirm it runs, and retry transient download failures
 # like tools-golangci.
 tools-shellcheck:
 	@set -eu; \
 	shellcheck=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); \
 	if [ -z "$$shellcheck" ]; then echo "tools-shellcheck: .tool-versions has no shellcheck line" >&2; exit 1; fi; \
-	goos=$$(go env GOOS); \
+	goos=$$(go env GOHOSTOS); \
 	case "$$goos" in linux|darwin) ;; *) echo "tools-shellcheck: unsupported OS $$goos" >&2; exit 1 ;; esac; \
-	case "$$(go env GOARCH)" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "tools-shellcheck: unsupported architecture $$(go env GOARCH)" >&2; exit 1 ;; esac; \
+	hostarch=$$(go env GOHOSTARCH); \
+	case "$$hostarch" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "tools-shellcheck: unsupported architecture $$hostarch" >&2; exit 1 ;; esac; \
 	gopath=$$(go env GOPATH); \
 	mkdir -p "$$gopath/bin"; \
 	attempt=0; for delay in 3 10 30 0; do attempt=$$((attempt+1)); \
