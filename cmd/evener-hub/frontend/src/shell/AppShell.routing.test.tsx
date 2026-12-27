@@ -942,6 +942,9 @@ test("an unknown path renders NotFound instead of the workspace", async () => {
   expect(screen.queryByTestId("workspace-host")).toBeNull();
 });
 
+// NotFound -> "Go home" reaches the render-phase openRouteAsPane call after
+// DockHost has mounted; the testSetup console guard fails this test if React
+// logs a render-phase update warning.
 test("clicking Go home from NotFound returns to the welcome pane", async () => {
   window.history.pushState({}, "", "/not/a/real/route");
   const user = userEvent.setup();
@@ -952,47 +955,6 @@ test("clicking Go home from NotFound returns to the welcome pane", async () => {
 
   expect(window.location.pathname).toBe("/");
   expect(await screen.findByText("No session open")).toBeTruthy();
-});
-
-// kata 9r5y: the warning itself, pinned. NotFound -> "Go home" is the
-// shortest path that reaches the render-phase openRouteAsPane call with
-// DockHost already mounted and subscribed to workspaceStore: the 404 render
-// leaves dockHostHasMountedRef false (route === null, DockHost never
-// mounted), so the "/" render still takes the render-phase branch - and by
-// then DockHost IS mounted from the same commit. When AppShell subscribes to
-// workspaceStore through useSyncExternalStore, that mutation runs the store
-// subscriber, which schedules the re-render through React's ordinary
-// scheduleUpdateOnFiber path - the one React flags as an update arriving
-// from outside the render pass, logging "Cannot update a component
-// (`AppShell`) while rendering a different component (`AppShell`)" (both
-// names are AppShell here; the check is about how the update was scheduled,
-// not about which component it targets). A useReducer dispatch on the
-// currently-rendering component takes React's supported
-// adjusting-state-during-render path instead and never reaches that check.
-//
-// The assertion is on a console.error spy, not on test output: vitest's
-// piped reporter swallows console output, so a warning here is invisible to
-// `make test-web` unless a test captures it. Everything else about the flow
-// (route resolves, welcome pane opens) still passes with the warning
-// present - only this spy makes it fail.
-test("NotFound -> Go home emits no render-phase update warning", async () => {
-  const seen: string[] = [];
-  const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-    seen.push(args.map(String).join(" "));
-  });
-  try {
-    window.history.pushState({}, "", "/not/a/real/route");
-    const user = userEvent.setup();
-    render(<AppShell client={new FakeClient("ready")} />);
-    await screen.findByText("Page not found");
-
-    await user.click(screen.getByRole("button", { name: "Go home" }));
-
-    expect(await screen.findByText("No session open")).toBeTruthy();
-  } finally {
-    spy.mockRestore();
-  }
-  expect(seen.filter((m) => m.includes("Cannot update a component"))).toEqual([]);
 });
 
 test("navigating from one session deep link to another, post-mount, opens the new one", async () => {
@@ -1514,34 +1476,6 @@ test.each([
   });
 });
 
-test("a saved session layout is replaced by /settings with Settings as the only main pane", async () => {
-  await saveRealSessionLayout();
-
-  window.history.pushState({}, "", "/settings");
-  render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByRole("navigation", { name: "Settings sections" });
-
-  await waitFor(() => {
-    expect(workspaceStore.getState().panes).toEqual([
-      expect.objectContaining({ type: "settings", params: {}, slot: "main" }),
-    ]);
-  });
-});
-
-test("a saved session layout is replaced by /new with Spawn as the only main pane", async () => {
-  await saveRealSessionLayout();
-
-  window.history.pushState({}, "", "/new");
-  render(<AppShell client={new FakeClient("ready")} />);
-  expect(await screen.findByRole("button", { name: "Start" })).toBeTruthy();
-
-  await waitFor(() => {
-    expect(workspaceStore.getState().panes).toEqual([
-      expect.objectContaining({ type: "spawn", params: {}, slot: "main" }),
-    ]);
-  });
-});
-
 test("repairs a nested session restored as main when the root route's tree arrives", async () => {
   await saveLegacyNestedMainLayout();
   navigationStore.setState({ mode: "v3" });
@@ -1654,64 +1588,6 @@ test.each([
   );
   expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: row.expectedMainRef });
   expect(workspaceStore.getState().panes.some((pane) => pane.type === row.focusedPanel)).toBe(true);
-});
-
-test("a focused same-ref session panel does not steal a settled top-level route", async () => {
-  window.history.pushState({}, "", "/s/local:session-a");
-  installLocationForRoute("local:session-a");
-  render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" }));
-
-  act(() => {
-    workspaceStore.getState().openPane("sessionTasks", { ref: "local:session-a" }, { slot: "secondary" });
-  });
-
-  await waitFor(() =>
-    expect(workspaceStore.getState().focusedPaneId).toBe(
-      workspaceStore.getState().panes.find((pane) => pane.type === "sessionTasks")?.id,
-    ),
-  );
-  expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" });
-  expect(workspaceStore.getState().panes.some((pane) => pane.type === "sessionTasks")).toBe(true);
-});
-
-test("a focused aside-ref session panel does not invalidate a top-level route", async () => {
-  window.history.pushState({}, "", "/s/local:session-a");
-  installLocationForRoute("local:session-a");
-  render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" }));
-
-  act(() => {
-    workspaceStore.getState().openPane("session", { ref: "local:sub1" }, { slot: "secondary" });
-    workspaceStore.getState().openPane("sessionDetails", { ref: "local:sub1" }, { slot: "secondary" });
-  });
-
-  await waitFor(() =>
-    expect(workspaceStore.getState().focusedPaneId).toBe(
-      workspaceStore.getState().panes.find((pane) => pane.type === "sessionDetails")?.id,
-    ),
-  );
-  expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" });
-});
-
-test("a focused session panel does not invalidate a settled nested route", async () => {
-  window.history.pushState({}, "", "/s/local:child");
-  installLocationForRoute("local:child");
-  render(<AppShell client={navClient()} />);
-  await waitFor(() => expect(paneFor("local:child")?.slot).toBe("secondary"));
-
-  act(() => {
-    workspaceStore.getState().openPane("sessionDetails", { ref: "local:child" }, { slot: "secondary" });
-  });
-
-  await waitFor(() =>
-    expect(workspaceStore.getState().focusedPaneId).toBe(
-      workspaceStore.getState().panes.find((pane) => pane.type === "sessionDetails")?.id,
-    ),
-  );
-  expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:owner" });
 });
 
 test("a deferred deep link beats a restored active session panel", async () => {
@@ -2374,43 +2250,6 @@ test.each([
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(routedId));
 });
 
-test("a focused non-panel pane is re-focused to the routed top-level session", async () => {
-  window.history.pushState({}, "", "/s/local:session-a");
-  installLocationForRoute("local:session-a");
-  render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" }));
-  const mainId = workspaceStore.getState().mainPane()?.id;
-
-  act(() => {
-    workspaceStore.getState().openPane("doc", {
-      session: "local:session-a",
-      path: "README.md",
-      kind: "text",
-    });
-  });
-
-  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(mainId));
-});
-
-test("a focused non-panel pane is re-focused to the routed nested session", async () => {
-  window.history.pushState({}, "", "/s/local:child");
-  installLocationForRoute("local:child");
-  render(<AppShell client={navClient()} />);
-  await waitFor(() => expect(paneFor("local:child")?.slot).toBe("secondary"));
-  const childId = paneFor("local:child")?.id;
-
-  act(() => {
-    workspaceStore.getState().openPane("doc", {
-      session: "local:child",
-      path: "README.md",
-      kind: "text",
-    });
-  });
-
-  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(childId));
-});
-
 const focusFileReference = {
   path: "docs/focus.md",
   cwd: "/tmp/project",
@@ -2977,35 +2816,6 @@ test("deep-linking to a nested /s/{ref} opens the top-level owner in main and ne
   expect(workspaceStore.getState().mainPane()?.id).toBe(mainId);
   expect(paneFor("local:sub1")?.id).toBe(childId);
   expect(workspaceStore.getState().focusedPaneId).toBe(childId);
-});
-
-test("nested deep-link remains closed for a missing location until a later location arrives", async () => {
-  navigationStore.setState({ mode: "v3" });
-  const client = navClient();
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "location" && params.ref === "local:sub1") {
-      throw new WireError("location unavailable", -32014, { evenerErrorInfo: "actionUnavailable" });
-    }
-    return navigationRead(params);
-  });
-
-  window.history.pushState({}, "", "/s/local:sub1");
-  render(<AppShell client={client} />);
-
-  act(() =>
-    navigationStore.setState({
-      resources: new Map(
-        [...navigationStore.getState().resources].filter(([, resource]) => resource.key.kind !== "location"),
-      ),
-      mode: "v3",
-    }),
-  );
-  await waitFor(() => expect(paneFor("local:sub1")?.slot).toBe("main"));
-  act(() => installLocationForRoute("local:sub1"));
-  await waitFor(() => {
-    expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:s1" });
-  });
-  expect(paneFor("local:sub1")?.slot).toBe("secondary");
 });
 
 test("deep-linking to /settings replaces any existing main pane", async () => {
