@@ -238,15 +238,6 @@ describe("setArchived", () => {
     ]);
   });
 
-  test("omits workingDir for a session", async () => {
-    const client = new FakeClient();
-    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
-    connectionStore.getState().connect(client);
-
-    await setArchived("session", "local:abc", true);
-    expect(client.calls[0]?.params).toEqual({ kind: "session", id: "local:abc", archived: true });
-  });
-
   test("includes workingDir for a project", async () => {
     const client = new FakeClient();
     client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));

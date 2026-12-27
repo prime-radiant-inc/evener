@@ -20,7 +20,8 @@ import {
 } from "./client";
 import type { AppwireClientLike } from "./clientLike";
 import { ConnectionClosedError, errorText, RequestTimeoutError, WireError } from "./errors";
-import { FAKE_INITIALIZE_RESULT, FakeSocket } from "./testing/fakeSocket";
+import { connectReady, dialer, FAKE_INITIALIZE_RESULT, FakeSocket, sentFrames, socketAt } from "./testing/fakeSocket";
+import { flushUntil } from "./testing/macrotask";
 import { wireThread } from "./testing/notifications";
 import { rpcURLFromLocation } from "./transport";
 import type {
@@ -35,34 +36,11 @@ import type {
 const DEFAULT_CLIENT_INFO = { name: "evener-web", version: "0.1.0" };
 const DEFAULT_CAPABILITIES = { experimentalApi: false };
 
-function sentFrames(fake: FakeSocket): Array<Record<string, unknown>> {
-  return fake.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
-}
-
 function lastSentFrame(fake: FakeSocket): Record<string, unknown> {
   const frames = sentFrames(fake);
   const last = frames[frames.length - 1];
   if (!last) throw new Error("expected at least one sent frame");
   return last;
-}
-
-// connectReady drives a FakeSocket through open() and returns the pending
-// connect() promise so callers can await the full initialize handshake.
-function connectReady(fake: FakeSocket, client: AppwireClient) {
-  const connecting = client.connect();
-  fake.open();
-  return connecting;
-}
-
-// flushUntil drains microtask turns until `done()` reports true (or a
-// bounded number of turns elapse, so a genuine hang fails fast instead of
-// silently). Promise continuations inside AppwireClient (e.g. resuming after
-// waitForOpen) need at least one turn to run before a test can inspect their
-// side effects, like fake.sent; polling a real condition instead of a magic
-// flush count keeps this correct if a future change (performHandshake is
-// exactly what the next change touches) adds or removes an await in that path.
-async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
-  for (let i = 0; i < maxTurns && !done(); i += 1) await Promise.resolve();
 }
 
 beforeEach(() => {
@@ -471,23 +449,15 @@ describe("AppwireClient", () => {
   // reconnects into that refusal must close terminally rather than back off
   // against a hub that cannot accept it until someone upgrades it.
   test("a reconnect into an older hub closes without retrying", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket({ autoInitialize: sockets.length === 0 });
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer({ autoInitialize: (index) => index === 0 });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
 
     const connecting = client.connect();
-    sockets[0]?.open();
+    socketAt(sockets, 0).open();
     await connecting;
-    sockets[0]?.closeFromServer(1006);
+    socketAt(sockets, 0).closeFromServer(1006);
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-    const reconnectSocket = sockets[1];
-    if (!reconnectSocket) throw new Error("expected reconnect socket");
+    const reconnectSocket = socketAt(sockets, 1);
     reconnectSocket.open();
     await flushUntil(() => reconnectSocket.sent.length > 0);
     const reconnect = lastSentFrame(reconnectSocket);
@@ -519,28 +489,19 @@ describe("AppwireClient", () => {
   });
 
   test("a malformed reconnect handshake closes without retrying or publishing ready", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket({ autoInitialize: sockets.length === 0 });
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer({ autoInitialize: (index) => index === 0 });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
     const ready = vi.fn();
     const handshakes = vi.fn();
     client.onReady(ready);
     client.onHandshakeResult(handshakes);
     const connecting = client.connect();
-    const initial = sockets[0];
-    if (!initial) throw new Error("expected initial socket");
+    const initial = socketAt(sockets, 0);
     initial.open();
     await connecting;
     initial.closeFromServer(1006);
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-    const reconnect = sockets[1];
-    if (!reconnect) throw new Error("expected reconnect socket");
+    const reconnect = socketAt(sockets, 1);
     reconnect.open();
     await flushUntil(() => reconnect.sent.length > 0);
     reconnect.receive({
@@ -579,19 +540,11 @@ describe("AppwireClient", () => {
   });
 
   test("connect after a successful connection is closed rejects as closed without creating a socket", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket({ autoInitialize: true });
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer();
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
 
     const connecting = client.connect();
-    const socket = sockets[0];
-    if (!socket) throw new Error("expected the initial socket");
+    const socket = socketAt(sockets, 0);
     socket.open();
     await connecting;
     await expect(client.connect()).resolves.toEqual(FAKE_INITIALIZE_RESULT);
@@ -605,15 +558,8 @@ describe("AppwireClient", () => {
   });
 
   test("connect after close rejects as closed without creating a socket", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket();
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer({ autoInitialize: false });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
 
     client.close();
     const firstConnect = client.connect();
@@ -679,21 +625,13 @@ describe("AppwireClient", () => {
   });
 
   test("publishes each strictly decoded initial and reconnect handshake exactly once", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket();
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer({ autoInitialize: false });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
     const versions: string[] = [];
     client.onHandshakeResult((result) => versions.push(result.serverInfo.version));
 
     const connecting = client.connect();
-    const initialSocket = sockets[0];
-    if (!initialSocket) throw new Error("expected initial socket");
+    const initialSocket = socketAt(sockets, 0);
     initialSocket.open();
     await flushUntil(() => initialSocket.sent.length > 0);
     const initial = lastSentFrame(initialSocket);
@@ -703,8 +641,7 @@ describe("AppwireClient", () => {
 
     initialSocket.closeFromServer(1006);
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-    const reconnectSocket = sockets[1];
-    if (!reconnectSocket) throw new Error("expected reconnect socket");
+    const reconnectSocket = socketAt(sockets, 1);
     reconnectSocket.open();
     await flushUntil(() => reconnectSocket.sent.length > 0);
     const reconnect = lastSentFrame(reconnectSocket);
@@ -718,25 +655,17 @@ describe("AppwireClient", () => {
   });
 
   test("does not publish a malformed reconnect handshake", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket({ autoInitialize: sockets.length === 0 });
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer({ autoInitialize: (index) => index === 0 });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
     const versions: string[] = [];
     client.onHandshakeResult((result) => versions.push(result.serverInfo.version));
 
     const connecting = client.connect();
-    sockets[0]?.open();
+    socketAt(sockets, 0).open();
     await connecting;
-    sockets[0]?.closeFromServer(1006);
+    socketAt(sockets, 0).closeFromServer(1006);
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-    const reconnectSocket = sockets[1];
-    if (!reconnectSocket) throw new Error("expected reconnect socket");
+    const reconnectSocket = socketAt(sockets, 1);
     reconnectSocket.open();
     await flushUntil(() => reconnectSocket.sent.length > 0);
     const reconnect = lastSentFrame(reconnectSocket);
@@ -1053,18 +982,8 @@ describe("AppwireClient", () => {
   // next backoff attempt re-dials, re-handshakes, and reaches "ready" again
   // with onReady refiring.
   test("server-initiated close while ready enters reconnecting, rejects pending requests, and re-handshakes to ready", async () => {
-    const sockets: FakeSocket[] = [];
-    const dial = () => {
-      const fake = new FakeSocket({ autoInitialize: true });
-      sockets.push(fake);
-      return fake;
-    };
-    function socketAt(index: number): FakeSocket {
-      const s = sockets[index];
-      if (!s) throw new Error(`expected a dialed socket at index ${index}`);
-      return s;
-    }
-    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: dial });
+    const { factory, sockets } = dialer();
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
 
     const states: ConnectionState[] = [];
     client.onStateChange((s) => states.push(s));
@@ -1074,13 +993,13 @@ describe("AppwireClient", () => {
     });
 
     const connecting = client.connect();
-    socketAt(0).open();
+    socketAt(sockets, 0).open();
     await connecting;
     expect(readyCount).toBe(1);
 
     const reqPromise = client.request("thread/list", { limit: 1 });
 
-    socketAt(0).closeFromServer(1006);
+    socketAt(sockets, 0).closeFromServer(1006);
 
     expect(client.state).toBe("reconnecting");
     expect(states[states.length - 1]).toBe("reconnecting");
@@ -1090,7 +1009,7 @@ describe("AppwireClient", () => {
     // The first backoff attempt re-dials a fresh socket.
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
     expect(sockets).toHaveLength(2);
-    socketAt(1).open();
+    socketAt(sockets, 1).open();
     await flushUntil(() => client.state === "ready");
 
     expect(client.state).toBe("ready");
@@ -1099,25 +1018,18 @@ describe("AppwireClient", () => {
   });
 
   test("a protocol mismatch during reconnect closes terminally without another dial", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket({ autoInitialize: sockets.length === 0 });
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer({ autoInitialize: (index) => index === 0 });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
 
     const connecting = client.connect();
-    sockets[0]?.open();
+    socketAt(sockets, 0).open();
     await connecting;
-    sockets[0]?.closeFromServer(1006);
+    socketAt(sockets, 0).closeFromServer(1006);
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-    sockets[1]?.open();
-    await flushUntil(() => Boolean(sockets[1]?.sent.length));
-    const initialize = lastSentFrame(sockets[1]!);
-    sockets[1]?.receive({
+    socketAt(sockets, 1).open();
+    await flushUntil(() => Boolean(socketAt(sockets, 1).sent.length));
+    const initialize = lastSentFrame(socketAt(sockets, 1));
+    socketAt(sockets, 1).receive({
       id: initialize.id,
       result: { ...FAKE_INITIALIZE_RESULT, protocolVersion: "evener-appwire-v1" },
     });
@@ -1135,25 +1047,18 @@ describe("AppwireClient", () => {
   // under an open browser is the ordinary way to reach it -- without this the
   // browser shows "Reconnecting" forever instead of something actionable.
   test("a rejected handshake during reconnect closes terminally without another dial", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "ws://x/rpc",
-      socketFactory: () => {
-        const socket = new FakeSocket({ autoInitialize: sockets.length === 0 });
-        sockets.push(socket);
-        return socket;
-      },
-    });
+    const { factory, sockets } = dialer({ autoInitialize: (index) => index === 0 });
+    const client = new AppwireClient({ url: "ws://x/rpc", socketFactory: factory });
 
     const connecting = client.connect();
-    sockets[0]?.open();
+    socketAt(sockets, 0).open();
     await connecting;
-    sockets[0]?.closeFromServer(1006);
+    socketAt(sockets, 0).closeFromServer(1006);
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-    sockets[1]?.open();
-    await flushUntil(() => Boolean(sockets[1]?.sent.length));
-    const initialize = lastSentFrame(sockets[1]!);
-    sockets[1]?.receive({
+    socketAt(sockets, 1).open();
+    await flushUntil(() => Boolean(socketAt(sockets, 1).sent.length));
+    const initialize = lastSentFrame(socketAt(sockets, 1));
+    socketAt(sockets, 1).receive({
       id: initialize.id,
       error: {
         code: -32600,
@@ -1360,25 +1265,17 @@ describe("independent force-stop connection", () => {
   });
 
   test("bypasses primary backlog, bounds overlap and closes after confirmed recovery", async () => {
-    const sockets: FakeSocket[] = [];
-    const client = new AppwireClient({
-      url: "wss://hub/rpc?auth=fixture",
-      socketFactory: (url) => {
-        expect(url).toBe("wss://hub/rpc?auth=fixture");
-        const socket = new FakeSocket({ autoInitialize: true });
-        sockets.push(socket);
-        return socket;
-      },
+    const { factory, sockets } = dialer({
+      onDial: (url) => expect(url).toBe("wss://hub/rpc?auth=fixture"),
     });
+    const client = new AppwireClient({ url: "wss://hub/rpc?auth=fixture", socketFactory: factory });
     const connected = client.connect();
-    const primary = sockets[0];
-    if (!primary) throw new Error("missing primary");
+    const primary = socketAt(sockets, 0);
     primary.open();
     await connected;
     const backlog = Array.from({ length: 66 }, () => client.request("thread/list", {}).catch(() => undefined));
     const stopped = client.forceStop("local:owner");
-    const recovery = sockets[1];
-    if (!recovery) throw new Error("missing independent recovery connection");
+    const recovery = socketAt(sockets, 1);
     await expect(client.forceStop("local:other")).rejects.toThrow();
     recovery.open();
     await flushUntil(() => sentFrames(recovery).some((frame) => frame.method === "evener/thread/forceStop"));
@@ -1399,19 +1296,11 @@ describe("independent force-stop connection", () => {
   test.each(["disconnect", "rejected", "handshake timeout", "owner close"])(
     "cleans up on %s without a recovery retry",
     async (failure) => {
-      const sockets: FakeSocket[] = [];
-      const client = new AppwireClient({
-        url: "ws://hub/rpc",
-        socketFactory: () => {
-          const socket = new FakeSocket({ autoInitialize: true });
-          sockets.push(socket);
-          return socket;
-        },
-      });
+      const { factory, sockets } = dialer();
+      const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: factory });
       const stopped = client.forceStop("local:owner");
       const rejected = expect(stopped).rejects.toThrow();
-      const recovery = sockets[0];
-      if (!recovery) throw new Error("missing recovery connection");
+      const recovery = socketAt(sockets, 0);
       if (failure === "disconnect" || failure === "rejected") {
         recovery.open();
         await flushUntil(() => sentFrames(recovery).some((frame) => frame.method === "evener/thread/forceStop"));
@@ -1432,25 +1321,16 @@ describe("independent force-stop connection", () => {
 });
 
 test("explicit Resume replaces the primary transport and never replays old requests", async () => {
-  const sockets: FakeSocket[] = [];
-  const client = new AppwireClient({
-    url: "ws://hub/rpc",
-    socketFactory: () => {
-      const socket = new FakeSocket({ autoInitialize: true });
-      sockets.push(socket);
-      return socket;
-    },
-  });
+  const { factory, sockets } = dialer();
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: factory });
   const connected = client.connect();
-  const primary = sockets[0];
-  if (!primary) throw new Error("missing primary");
+  const primary = socketAt(sockets, 0);
   primary.open();
   await connected;
   const oldMutation = client.request("thread/reasoning-effort/set", { ref: "local:owner", reasoningEffort: "high" });
   const oldRejected = expect(oldMutation).rejects.toThrow();
   const resumed = client.resumeThread("local:owner");
-  const replacement = sockets[1];
-  if (!replacement) throw new Error("missing fresh primary");
+  const replacement = socketAt(sockets, 1);
   await oldRejected;
   expect(primary.closeRequests).toHaveLength(1);
   await expect(client.resumeThread("local:owner")).rejects.toThrow();
@@ -1467,24 +1347,15 @@ test("explicit Resume replaces the primary transport and never replays old reque
 });
 
 test.each(["closed", "rejected"])("explicit Resume releases its waiters when %s", async (outcome) => {
-  const sockets: FakeSocket[] = [];
-  const client = new AppwireClient({
-    url: "ws://hub/rpc",
-    socketFactory: () => {
-      const socket = new FakeSocket({ autoInitialize: true });
-      sockets.push(socket);
-      return socket;
-    },
-  });
+  const { factory, sockets } = dialer();
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: factory });
   const connected = client.connect();
-  const primary = sockets[0];
-  if (!primary) throw new Error("missing primary");
+  const primary = socketAt(sockets, 0);
   primary.open();
   await connected;
   const resumed = client.resumeThread("local:owner");
   const rejected = expect(resumed).rejects.toThrow();
-  const replacement = sockets[1];
-  if (!replacement) throw new Error("missing replacement");
+  const replacement = socketAt(sockets, 1);
   if (outcome === "closed") client.close();
   else {
     replacement.open();
@@ -1497,18 +1368,10 @@ test.each(["closed", "rejected"])("explicit Resume releases its waiters when %s"
 });
 
 test("a throwing beforeRequest sends no resume RPC, releases the resume, and keeps the primary ready", async () => {
-  const sockets: FakeSocket[] = [];
-  const client = new AppwireClient({
-    url: "ws://hub/rpc",
-    socketFactory: () => {
-      const socket = new FakeSocket({ autoInitialize: true });
-      sockets.push(socket);
-      return socket;
-    },
-  });
+  const { factory, sockets } = dialer();
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: factory });
   const connected = client.connect();
-  const primary = sockets[0];
-  if (!primary) throw new Error("missing primary");
+  const primary = socketAt(sockets, 0);
   primary.open();
   await connected;
   // The fence a Stop armed while the resume's reconnect was in flight.
@@ -1519,8 +1382,7 @@ test("a throwing beforeRequest sends no resume RPC, releases the resume, and kee
     },
   });
   const rejected = expect(resumed).rejects.toBe(fence);
-  const replacement = sockets[1];
-  if (!replacement) throw new Error("missing replacement");
+  const replacement = socketAt(sockets, 1);
   replacement.open();
   await rejected;
   // The throw ran after the reconnect settled and before the RPC: no resume
@@ -1532,8 +1394,7 @@ test("a throwing beforeRequest sends no resume RPC, releases the resume, and kee
   // resumePending cleared: a subsequent resume starts instead of failing with
   // "A session resume is already pending".
   const retried = client.resumeThread("local:owner");
-  const secondReplacement = sockets[2];
-  if (!secondReplacement) throw new Error("missing second replacement");
+  const secondReplacement = socketAt(sockets, 2);
   secondReplacement.open();
   await flushUntil(() => sentFrames(secondReplacement).some((frame) => frame.method === "thread/resume"));
   secondReplacement.receive({ id: lastSentFrame(secondReplacement).id, result: {} });
@@ -1548,18 +1409,10 @@ test("a throwing beforeRequest sends no resume RPC, releases the resume, and kee
 // An unawaited hook would send the resume while its revalidation is still in
 // flight, and its rejection would surface nowhere.
 test("an async beforeRequest is awaited: its rejection sends no resume RPC, releases the resume, and keeps the primary ready", async () => {
-  const sockets: FakeSocket[] = [];
-  const client = new AppwireClient({
-    url: "ws://hub/rpc",
-    socketFactory: () => {
-      const socket = new FakeSocket({ autoInitialize: true });
-      sockets.push(socket);
-      return socket;
-    },
-  });
+  const { factory, sockets } = dialer();
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: factory });
   const connected = client.connect();
-  const primary = sockets[0];
-  if (!primary) throw new Error("missing primary");
+  const primary = socketAt(sockets, 0);
   primary.open();
   await connected;
   const fence = new Error("Stop canceled this pending action");
@@ -1570,12 +1423,11 @@ test("an async beforeRequest is awaited: its rejection sends no resume RPC, rele
     },
   });
   const rejected = expect(resumed).rejects.toBe(fence);
-  const replacement = sockets[1];
-  if (!replacement) throw new Error("missing replacement");
+  const replacement = socketAt(sockets, 1);
   replacement.open();
   // No resume frame reaches either transport while the hook settles: the
   // awaited hook is the gate, not a suggestion.
-  await flushUntil(() => sentFrames(replacement).some((frame) => frame.method === "thread/resume"));
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
   expect(sentFrames(replacement).some((frame) => frame.method === "thread/resume")).toBe(false);
   expect(sentFrames(primary).some((frame) => frame.method === "thread/resume")).toBe(false);
   await rejected;
@@ -1583,8 +1435,7 @@ test("an async beforeRequest is awaited: its rejection sends no resume RPC, rele
   // resumePending cleared: a subsequent resume starts instead of failing with
   // "A session resume is already pending".
   const retried = client.resumeThread("local:owner");
-  const secondReplacement = sockets[2];
-  if (!secondReplacement) throw new Error("missing second replacement");
+  const secondReplacement = socketAt(sockets, 2);
   secondReplacement.open();
   await flushUntil(() => sentFrames(secondReplacement).some((frame) => frame.method === "thread/resume"));
   secondReplacement.receive({ id: lastSentFrame(secondReplacement).id, result: {} });
@@ -1623,8 +1474,7 @@ test.each(["success", "failure"])("long-running Resume preserves its late %s and
   let settled = false;
   try {
     const connecting = client.connect();
-    const primary = sockets[0];
-    if (!primary) throw new Error("missing primary");
+    const primary = socketAt(sockets, 0);
     primary.open();
     await connecting;
     const resumed = client.resumeThread("local:owner");
@@ -1638,8 +1488,7 @@ test.each(["success", "failure"])("long-running Resume preserves its late %s and
         return error;
       },
     );
-    const replacement = sockets[1];
-    if (!replacement) throw new Error("missing replacement");
+    const replacement = socketAt(sockets, 1);
     replacement.open();
     const request = await requestSent;
     // The transport heartbeat plus the finishable Resume cap own one timer each.
@@ -1680,14 +1529,12 @@ test("a Resume the hub never answers is bounded by a large finite cap and can be
   const { requestSent, sockets, client } = createResumeClient();
   try {
     const connecting = client.connect();
-    const primary = sockets[0];
-    if (!primary) throw new Error("missing primary");
+    const primary = socketAt(sockets, 0);
     primary.open();
     await connecting;
     const resumed = client.resumeThread("local:owner");
     const rejected = expect(resumed).rejects.toBeInstanceOf(RequestTimeoutError);
-    const replacement = sockets[1];
-    if (!replacement) throw new Error("missing replacement");
+    const replacement = socketAt(sockets, 1);
     replacement.open();
     await requestSent;
     // The ordinary 30s transport budget must not fail a legitimate restore.
@@ -1701,8 +1548,7 @@ test("a Resume the hub never answers is bounded by a large finite cap and can be
     // The client rebuilds its transport, so the user can retry without a
     // reload; resumePending was already cleared by the settle.
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-    const rebuilt = sockets[2];
-    if (!rebuilt) throw new Error("missing rebuilt transport");
+    const rebuilt = socketAt(sockets, 2);
     rebuilt.open();
     await vi.advanceTimersByTimeAsync(1);
     const retried = client.resumeThread("local:owner");
@@ -2108,8 +1954,7 @@ test.each(["close", "disconnect", "heartbeat loss"])(
     const { requestSent, sockets, client } = createResumeClient();
     try {
       const connecting = client.connect();
-      const primary = sockets[0];
-      if (!primary) throw new Error("missing primary");
+      const primary = socketAt(sockets, 0);
       primary.open();
       await connecting;
       const resumed = client.resumeThread("local:owner");
@@ -2124,8 +1969,7 @@ test.each(["close", "disconnect", "heartbeat loss"])(
           return error;
         },
       );
-      const replacement = sockets[1];
-      if (!replacement) throw new Error("missing replacement");
+      const replacement = socketAt(sockets, 1);
       replacement.open();
       const request = await requestSent;
       await vi.advanceTimersByTimeAsync(30_000);
@@ -2147,8 +1991,7 @@ test.each(["close", "disconnect", "heartbeat loss"])(
           });
         });
         await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS);
-        const reconnected = sockets[2];
-        if (!reconnected) throw new Error("missing reconnect transport");
+        const reconnected = socketAt(sockets, 2);
         reconnected.open();
         await ready;
         expect(sentFrames(reconnected).some((frame) => frame.method === "thread/resume")).toBe(false);
@@ -2229,19 +2072,14 @@ describe("history method migration", () => {
   });
 
   test("typed method-not-found degrades both history methods once per connection and retries after reconnect", async () => {
-    const sockets = [new HistorySocket(-32601), new HistorySocket()];
+    const sockets: HistorySocket[] = [new HistorySocket(-32601), new HistorySocket()];
     let index = 0;
     const client = new AppwireClient({
       url: "ws://fixture/rpc",
-      socketFactory: () => {
-        const socket = sockets[index++];
-        if (!socket) throw new Error("missing transport");
-        return socket;
-      },
+      socketFactory: () => socketAt(sockets, index++),
     });
-    const first = sockets[0];
-    const second = sockets[1];
-    if (!first || !second) throw new Error("missing fixture transport");
+    const first = socketAt(sockets, 0);
+    const second = socketAt(sockets, 1);
     await connectReady(first, client);
     try {
       await Promise.all([
@@ -2490,15 +2328,11 @@ describe("history method migration", () => {
   test("a retired connection's queued method-not-found cannot downgrade its replacement", async () => {
     const firstSocket = new HeldHistorySocket({ autoInitialize: true });
     const secondSocket = new HistorySocket();
-    const sockets = [firstSocket, secondSocket];
+    const sockets: FakeSocket[] = [firstSocket, secondSocket];
     let index = 0;
     const client = new AppwireClient({
       url: "ws://fixture/rpc",
-      socketFactory: () => {
-        const socket = sockets[index++];
-        if (!socket) throw new Error("missing replacement transport");
-        return socket;
-      },
+      socketFactory: () => socketAt(sockets, index++),
     });
     await connectReady(firstSocket, client);
     const pending = client.request("thread/read", { ref: "local:old", includeTurns: true });
