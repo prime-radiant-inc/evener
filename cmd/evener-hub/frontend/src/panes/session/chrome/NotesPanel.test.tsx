@@ -21,7 +21,6 @@ import {
   setMutationStorageForTests,
   threadsStore,
 } from "../../../stores/threads";
-import { flushIndexedDBUntil } from "../../../stores/threadsSessionActionsTestUtils";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
@@ -125,6 +124,29 @@ async function advance(ms: number) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+}
+
+// Drive real IndexedDB turns until a condition arrives: fake timers own this
+// suite's setTimeout, so a waitFor poll budget is not an honest clock for a
+// chain whose every step is a real storage round trip (a parked-save replay
+// through enqueue and dispatch, §4's click-time stop-epoch capture included).
+// Each probe read is a real round trip that lets pending work complete; the
+// turn bound is a tripwire that fails loudly, never the mechanism awaited —
+// threads.test.ts's flushIndexedDBUntil rule. Each turn runs in its own act()
+// so the panel re-renders the completed work settles into land inside it, and
+// the render is committed before `done` looks at the DOM.
+async function flushIndexedDBUntil(done: () => boolean, maxTurns = 60): Promise<void> {
+  const probe = new MutationOutboxIndexedDB();
+  try {
+    for (let turn = 0; turn < maxTurns && !done(); turn += 1) {
+      await act(async () => {
+        await probe.listTargetRefs();
+      });
+    }
+  } finally {
+    probe.close();
+  }
+  if (!done()) throw new Error(`never arrived after ${maxTurns} IndexedDB turns`);
 }
 
 // Focus the editor, replace its words and blur it, arming the debounce. The
@@ -318,9 +340,7 @@ test("a note due while the session takes none shows no error and is saved when i
   expect(seen).toHaveLength(0);
 
   act(() => threadsStore.setState({ threads: new Map([[model.ref, model]]) }));
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
   expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
   await advance(60_000);
   expect(seen).toHaveLength(1);
@@ -377,9 +397,7 @@ test("a panel closed and reopened while its note waits for the connection keeps 
   expect(seen).toHaveLength(0);
 
   act(() => fake.emitStateChange("ready"));
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
   await advance(60_000);
   expect(seen).toHaveLength(1);
   expect(seen[0]).toMatchObject({ ref: model.ref, note: "kept sentinel" });
@@ -442,9 +460,7 @@ test("a definite refusal stays visible and keeps its draft across close and reop
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null);
   expect(await screen.findByTestId("shared-notes-error")).toBeTruthy();
   panel.unmount();
   render(<LivePanel sessionRef={model.ref} />);
@@ -866,9 +882,7 @@ test("older B success followed by C rejection keeps C visible and recoverable", 
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null);
   await screen.findByTestId("shared-notes-error");
   expect(editor().value).toBe("C");
   expect(screen.queryByTestId("shared-notes-saved")).toBeNull();
@@ -917,9 +931,7 @@ test("a second blur while a save is in flight replays the latest draft instead o
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
   gate.resolve();
-  await act(async () => {
-    await flushIndexedDBUntil(() => seen.length === 2, 60);
-  });
+  await flushIndexedDBUntil(() => seen.length === 2);
   await waitFor(() => expect(seen).toHaveLength(2));
   expect(seen[1]).toMatchObject({ ref: model.ref, note: "second draft" });
   expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("second draft");
@@ -959,15 +971,12 @@ test("a B-save parking behind an in-flight A-save persists instead of overwritin
   gate.resolve();
   // The replay chain spans more real storage rounds than a waitFor poll
   // budget honestly covers; drive its actual completions instead.
-  await act(async () => {
-    await flushIndexedDBUntil(
-      () =>
-        seen.length === 2 &&
-        threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2" &&
-        threadsStore.getState().threads.get(modelB.ref)?.humanNote === "draft B2",
-      60,
-    );
-  });
+  await flushIndexedDBUntil(
+    () =>
+      seen.length === 2 &&
+      threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2" &&
+      threadsStore.getState().threads.get(modelB.ref)?.humanNote === "draft B2",
+  );
   expect(seen[0]).toMatchObject({ ref: modelA.ref, note: "draft A2" });
   expect(seen[1]).toMatchObject({ ref: modelB.ref, note: "draft B2" });
   expect(threadsStore.getState().threads.get(modelA.ref)?.humanNote).toBe("draft A2");
@@ -999,18 +1008,14 @@ test("a failed save retries on the next blur with the latest draft", async () =>
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryAllByText(/first save boom/i).length > 0, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryAllByText(/first save boom/i).length > 0);
   await screen.findAllByText(/first save boom/i);
   // A newer draft typed after the failure retries on the next explicit save
   // (the failure itself never requeues into the same drain): the next blur
   // lands the newest text.
   await saveDraft(user, "second draft");
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => seen.length === 2, 60);
-  });
+  await flushIndexedDBUntil(() => seen.length === 2);
   await waitFor(() => expect(seen).toHaveLength(2));
   expect(seen[1]).toMatchObject({ ref: model.ref, note: "second draft" });
   expect(threadsStore.getState().threads.get(model.ref)?.humanNote).toBe("second draft");
@@ -1041,12 +1046,9 @@ test("a persistently failing save does not hot-loop the same drain", async () =>
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(
-      () => screen.queryAllByText(/always boom/i).length > 0 && screen.queryByTestId("shared-notes-saving") === null,
-      60,
-    );
-  });
+  await flushIndexedDBUntil(
+    () => screen.queryAllByText(/always boom/i).length > 0 && screen.queryByTestId("shared-notes-saving") === null,
+  );
   await screen.findAllByText(/always boom/i);
   // The failed drain settles after exactly one attempt: no requeue means no
   // request/toast/saving storm, and the loop is free for the next explicit
@@ -1093,9 +1095,7 @@ test("a B-save queued behind a failing A-save still persists and reports", async
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryAllByText(/A save boom/i).length > 0, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryAllByText(/A save boom/i).length > 0);
   await screen.findAllByText(/A save boom/i);
   // ...then the panel switches to B, whose blur starts a fresh loop. B
   // persists and reports Saved; A's draft stays in A's textarea for an
@@ -1108,9 +1108,7 @@ test("a B-save queued behind a failing A-save still persists and reports", async
   );
   await saveDraft(user, "draft B2");
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
   await screen.findByTestId("shared-notes-saved");
   // A attempted once (no hot-loop retry); B attempted once and landed.
   expect(seen.map((p) => p.ref)).toEqual(["local:aaaa", "local:bbbb"]);
@@ -1198,15 +1196,12 @@ test("an earlier success still reports Saved when a sibling fails later in the d
   await advance(10_000);
   gate.resolve();
   // B's failure surfaces while the panel shows B, and A still landed...
-  await act(async () => {
-    await flushIndexedDBUntil(
-      () =>
-        seen.length === 2 &&
-        screen.queryAllByText(/B save boom/i).length > 0 &&
-        threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2",
-      60,
-    );
-  });
+  await flushIndexedDBUntil(
+    () =>
+      seen.length === 2 &&
+      screen.queryAllByText(/B save boom/i).length > 0 &&
+      threadsStore.getState().threads.get(modelA.ref)?.humanNote === "draft A2",
+  );
   expect(threadsStore.getState().threads.get(modelA.ref)?.humanNote).toBe("draft A2");
   // ...then switching back to A paints Saved: the outcome recorded for A is
   // success, and B's failure belongs to B's session, not A's status line.
@@ -1241,9 +1236,7 @@ test("a failed blur-save surfaces an error and keeps the draft", async () => {
   // clientMutationId uniqueness check (#1957), one real storage round more than
   // a waitFor poll budget honestly covers; drive the chain's own completions.
   await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null, 60);
-  });
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-error") !== null);
   await screen.findAllByText(/save note boom/i);
   expect(editor().value).toBe("draft note");
   expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
