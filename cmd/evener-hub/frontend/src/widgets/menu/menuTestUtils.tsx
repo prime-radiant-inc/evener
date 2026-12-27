@@ -19,6 +19,23 @@ export function items(overrides?: Partial<Record<string, Partial<MenuItem>>>): M
   return base.map((item) => (overrides[item.id] ? { ...item, ...overrides[item.id] } : item));
 }
 
+// SessionMenu's own shape and order (shell/sessionMenu/SessionMenu.tsx), with
+// the one entry SessionChrome drops on a short viewport: "Find in session…"
+// sits BEFORE Pin and Archive in the inspection group. Dropping it moves both
+// of them down one index.
+export function sessionActionsItems(showFind: boolean): MenuItem[] {
+  const inspection: MenuItem[] = [
+    { id: "overview", label: "Overview", onSelect: vi.fn() },
+    ...(showFind ? [{ id: "find", label: "Find in session…", onSelect: vi.fn() }] : []),
+  ];
+  return [
+    ...inspection,
+    { id: "rename", label: "Rename", onSelect: vi.fn() },
+    { id: "pin", label: "Pin this session…", onSelect: vi.fn() },
+    { id: "archive", label: "Archive", onSelect: vi.fn() },
+  ];
+}
+
 // The composer's own shape, reduced to what the keyboard case needs: a text
 // field the person is typing into (so the software keyboard is up) beside a
 // Menu trigger in the same control row.
