@@ -448,6 +448,43 @@ test("the body header shows the count when the aggregate is known, with no progr
   expect(screen.queryByRole("meter")).toBeNull();
 });
 
+test.each([
+  {
+    sessionRef: "ref_a",
+    name: "total 7, done 1, cancelled 5, remaining 1",
+    tasks: { total: 7, done: 1, cancelled: 5, remaining: 1 },
+    label: "1 of 7 tasks left",
+  },
+  {
+    sessionRef: "ref_cancelled",
+    name: "total 7, done 1, cancelled 5 with remaining omitted",
+    tasks: { total: 7, done: 1, cancelled: 5 },
+    label: "1 of 7 tasks left",
+  },
+  {
+    sessionRef: "ref_remaining",
+    name: "total 7, done 1, remaining 5 with cancelled omitted",
+    tasks: { total: 7, done: 1, remaining: 5 },
+    label: "5 of 7 tasks left",
+  },
+  {
+    sessionRef: "ref_a",
+    name: "total 20, done 16 with remaining omitted",
+    tasks: { total: 20, done: 16 },
+    label: "4 of 20 tasks left",
+  },
+])('task body head shows "$label" for $name with no progress bar', async ({ sessionRef, tasks, label }) => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/tasks/list", () => ({ data: [] }));
+  const model = testModel({ tasks });
+
+  render(<TasksPanelBody sessionRef={sessionRef} model={model} />);
+
+  await waitFor(() => expect(screen.getByTestId("tasks-body-head")).toBeTruthy());
+  expect(screen.getByTestId("tasks-body-head").textContent).toContain(label);
+  expect(screen.queryByRole("meter")).toBeNull();
+});
+
 test("the body header is absent while no aggregate has arrived", async () => {
   const fake = connectReadyFakeClient();
   fake.on("evener/tasks/list", () => ({ data: [TASKS_DATA[0]] }));
