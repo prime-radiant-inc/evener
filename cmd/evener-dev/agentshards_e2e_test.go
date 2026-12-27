@@ -391,8 +391,10 @@ func TestAgentShardsReportsPerShardWallTime(t *testing.T) {
 	if slow < 0.4 {
 		t.Fatalf("no shard reports the slow test's wall time: %v", seconds)
 	}
-	if fast >= 0.4 {
-		t.Fatalf("the fast shard reports the slow shard's clock (%v): per-shard wall time is not per-shard", seconds)
+	// Compare the two shards with each other: the fast shard's own clock is
+	// short next to the slow shard's, whatever load adds to both.
+	if slow-fast < 0.25 {
+		t.Fatalf("slow shard reports %.2fs and fast shard %.2fs: per-shard wall time is not per-shard", slow, fast)
 	}
 }
 
