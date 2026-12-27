@@ -56,99 +56,53 @@ test("web_fetch: body is a ContextCard - source line, snippet, and the page's re
   expect(screen.getByText("The page says hello.")).toBeTruthy();
 });
 
-// kata tcp9: the fetched URL must be openable in the user's own browser —
-// a real anchor, new tab, opener severed. The URL comes from argumentsJSON
-// (the call's own input, present even when the output isn't JSON or the
-// fetch failed), not from the output envelope.
-//
-// kata xw3t: the collapsed row's own "Fetched <url> · N bytes" summary was
-// the surface tcp9 deliberately left inert. The descriptor's summaryLink
-// must return the SAME URL, under the SAME http(s)-only rule, as the
-// expanded body's own link above - never a second, independently-drifting
-// source of truth for "what does this call's own link point to".
-test.each<{
-  name: string;
-  argumentsJSON: string;
-  output: string | undefined;
-  hrefs: string[];
-  linkNames: (string | RegExp)[];
-  texts: string[];
-  summaryLink: string | undefined;
-}>([
-  {
-    name: "a non-http(s) url still shows as source text, never as a link",
-    argumentsJSON: JSON.stringify({ url: "ftp://example.com/file", question: "q" }),
-    output: "unsupported scheme",
-    hrefs: [],
-    linkNames: [],
-    texts: ["ftp://example.com/file"],
-    summaryLink: undefined,
-  },
-  {
-    name: "an https fetch renders the URL as an external link in a new tab",
-    argumentsJSON: JSON.stringify({ url: "https://example.com/page", question: "q" }),
-    output: JSON.stringify({ answer: "Hello.", url: "https://example.com/page", size_bytes: 6 }),
-    hrefs: ["https://example.com/page"],
-    linkNames: [/https:\/\/example\.com\/page/],
-    texts: [],
-    summaryLink: "https://example.com/page",
-  },
-  {
-    name: "a failed fetch's plain-text body still links the URL the call was for",
-    argumentsJSON: JSON.stringify({ url: "https://example.com/down", question: "q" }),
-    output: "fetch failed: timeout",
-    hrefs: ["https://example.com/down"],
-    linkNames: [],
-    texts: ["fetch failed: timeout"],
-    summaryLink: "https://example.com/down",
-  },
-  {
-    name: "no url argument means no link, never a dead anchor",
-    argumentsJSON: "not json",
-    output: "text",
-    hrefs: [],
-    linkNames: [],
-    texts: [],
-    summaryLink: undefined,
-  },
-  {
-    name: "descriptor exposes the fetched url as summaryLink",
-    argumentsJSON: JSON.stringify({ url: "https://example.com/page", question: "q" }),
-    output: undefined,
-    hrefs: [],
-    linkNames: [],
-    texts: [],
-    summaryLink: "https://example.com/page",
-  },
-  {
-    name: "summaryLink is undefined for a missing url",
-    argumentsJSON: "not json",
-    output: undefined,
-    hrefs: [],
-    linkNames: [],
-    texts: [],
-    summaryLink: undefined,
-  },
-  {
-    name: "summaryLink is undefined for a javascript url",
-    argumentsJSON: JSON.stringify({ url: "javascript:alert(1)" }),
-    output: undefined,
-    hrefs: [],
-    linkNames: [],
-    texts: [],
-    summaryLink: undefined,
-  },
-])("web_fetch links: $name", ({ argumentsJSON, output, hrefs, linkNames, texts, summaryLink }) => {
+// kata tcp9: the fetched URL is a real anchor with a new tab and severed
+// opener, read from argumentsJSON even when the output isn't JSON or the
+// fetch failed. kata xw3t: summaryLink returns that same URL under the same
+// http(s)-only rule, so the collapsed and expanded surfaces never disagree.
+test.each([
+  [
+    "a non-http(s) url still shows as source text, never as a link",
+    '{"url":"ftp://example.com/file","question":"q"}',
+    "unsupported scheme",
+    [[], [], ["ftp://example.com/file"], undefined],
+  ],
+  [
+    "an https fetch renders the URL as an external link in a new tab",
+    '{"url":"https://example.com/page","question":"q"}',
+    '{"answer":"Hello.","url":"https://example.com/page","size_bytes":6}',
+    [["https://example.com/page"], [/https:\/\/example\.com\/page/], [], "https://example.com/page"],
+  ],
+  [
+    "a failed fetch's plain-text body still links the URL the call was for",
+    '{"url":"https://example.com/down","question":"q"}',
+    "fetch failed: timeout",
+    [["https://example.com/down"], [], ["fetch failed: timeout"], "https://example.com/down"],
+  ],
+  ["no url argument means no link, never a dead anchor", "not json", "text", [[], [], [], undefined]],
+  [
+    "descriptor exposes the fetched url as summaryLink",
+    '{"url":"https://example.com/page","question":"q"}',
+    undefined,
+    [[], [], [], "https://example.com/page"],
+  ],
+  ["summaryLink is undefined for a missing url", "not json", undefined, [[], [], [], undefined]],
+  [
+    "summaryLink is undefined for a javascript url",
+    '{"url":"javascript:alert(1)"}',
+    undefined,
+    [[], [], [], undefined],
+  ],
+])("web_fetch links: %s", (_name, argumentsJSON, output, [hrefs, linkNames, texts, summaryLink]) => {
   const d = toolRendererFor("web_fetch");
   const Body = d.body!;
   render(<Body item={item({ toolName: "web_fetch", argumentsJSON, output })} live={false} />);
   const links = screen.queryAllByRole("link") as HTMLAnchorElement[];
   expect(links.map((link) => link.getAttribute("href"))).toEqual(hrefs);
   for (const name of linkNames) expect(screen.getByRole("link", { name })).toBeTruthy();
-  for (const link of links) {
-    expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
-  }
+  expect(links.map((link) => [link.getAttribute("target"), link.getAttribute("rel")])).toEqual(
+    links.map(() => ["_blank", "noopener noreferrer"]),
+  );
   for (const text of texts) expect(screen.getByText(text)).toBeTruthy();
   expect(d.summaryLink?.(item({ toolName: "web_fetch", argumentsJSON }))).toBe(summaryLink);
 });
