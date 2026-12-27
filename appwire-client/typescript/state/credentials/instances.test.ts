@@ -13,6 +13,7 @@ import type {
 } from "../../types.gen";
 import {
   type CredentialInstancesState,
+  type CredentialInstancesStore,
   createCredentialInstancesStore,
   isStaleListingRefusal,
   staleListingHeld,
@@ -1571,5 +1572,934 @@ describe("getModel and editModel", () => {
     const removeResult = await removePromise;
     expect(removeResult).toEqual({ applied: true, detail: null });
     expect(store.getState().instances[0]?.models?.map((m) => m.id)).toEqual(["m1", "live-new"]);
+  });
+});
+
+describe("credential merge races", () => {
+  test.each<[string, (old: FakeClient, store: CredentialInstancesStore, next: () => FakeClient) => FakeClient]>([
+    ["replacement", (_old, _store, next) => next()],
+    [
+      "reconnect",
+      (old, store) => {
+        store.connectionChanged(old, "reconnecting");
+        store.connectionChanged(old, "ready");
+        return old;
+      },
+    ],
+    ["same connection", (old) => old],
+  ])("a delayed mutation cannot overwrite a %s refresh", async (_name, change) => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const connectNext = (): FakeClient => {
+      const next = readyClient();
+      store.connectionChanged(next, "ready");
+      return next;
+    };
+    const old = connectNext();
+    let finishMutation!: (value: InstanceListResponse) => void;
+    old.on(
+      "evener/instance/remove",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishMutation = resolve;
+        }),
+    );
+    const mutation = store.getState().remove("work");
+    await Promise.resolve();
+    const current = change(old, store, connectNext);
+    let finishRead!: (value: InstanceListResponse) => void;
+    current.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    const refresh = store.getState().fetch();
+    await Promise.resolve();
+    finishMutation({ instances: [], availableProviders: [] });
+    await mutation;
+    expect(store.getState().loading).toBe(true);
+    finishRead(LISTING);
+    await refresh;
+    expect(store.getState().instances).toEqual([WORK]);
+  });
+
+  test("concurrent refreshes for different instances each land their own row", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const OTHER: InstanceEntry = { ...WORK, name: "personal" };
+    const workModels = [{ id: "work-live-model" }];
+    const personalModels = [{ id: "personal-live-model" }];
+    const gates = new Map<string, (v: InstanceListResponse) => void>();
+    fake.on("evener/instance/refreshModels", (params: { name: string }) => {
+      return new Promise<InstanceListResponse>((resolve) => {
+        gates.set(params.name, resolve);
+      });
+    });
+    fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
+    await store.getState().fetch();
+    const workRefresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+    const personalRefresh = store.getState().refreshModels("personal");
+    await Promise.resolve();
+    // Each answer carries ONLY its own instance's row — the way the
+    // per-instance merge must treat it. If the store replaced the whole
+    // snapshot (or dropped the earlier answer), one row's models would be
+    // missing below.
+    gates.get("personal")?.({ instances: [{ ...OTHER, models: personalModels }], availableProviders: [] });
+    await personalRefresh;
+    gates.get("work")?.({ instances: [{ ...WORK, models: workModels }], availableProviders: [] });
+    await workRefresh;
+    const byName = new Map(store.getState().instances.map((i) => [i.name, i]));
+    expect([...byName.keys()].sort()).toEqual(["personal", "work"]);
+    expect(byName.get("work")?.models).toEqual(workModels);
+    expect(byName.get("personal")?.models).toEqual(personalModels);
+  });
+
+  test("a refresh neither sets nor clears the global fetch spinner", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    let finishFetch!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishFetch = resolve;
+        }),
+    );
+    const fetchPromise = store.getState().fetch();
+    await Promise.resolve();
+    expect(store.getState().loading).toBe(true);
+    // A refresh racing the fetch must leave the spinner alone: it never
+    // sets loading, and finishing must not clear the fetch's spinner.
+    fake.on("evener/instance/refreshModels", () => ({ instances: [WORK], availableProviders: [] }));
+    await store.getState().refreshModels("work");
+    expect(store.getState().loading).toBe(true);
+    finishFetch(LISTING);
+    await fetchPromise;
+    expect(store.getState().loading).toBe(false);
+  });
+
+  test("a refresh whose answer omits a concurrently removed instance does not resurrect it", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    fake.on("evener/instance/list", () => LISTING);
+    await store.getState().fetch();
+    // Order: refresh starts, remove completes (its applyMutation bumps
+    // the global version past the refresh's basis), then the stale
+    // refresh answer omits the removed row. The merge must leave the
+    // store empty, not resurrect a phantom stub.
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+    fake.on("evener/instance/remove", () => ({ instances: [], availableProviders: [] }));
+    await store.getState().remove("work");
+    // Stale answer omits the removed row: the store must stay empty,
+    // not resurrect a phantom stub.
+    finishRefresh({ instances: [], availableProviders: [] });
+    await refresh;
+    expect(store.getState().instances).toEqual([]);
+  });
+
+  test("a stale full-list fetch keeps newer metadata and refreshed models", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    fake.on("evener/instance/list", () => ({
+      instances: [{ ...WORK, activeSource: "none" }],
+      availableProviders: [],
+    }));
+    await store.getState().fetch();
+
+    // A slow read starts, then a refresh lands with a live-only row.
+    let finishRead!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    const read = store.getState().fetch();
+    await Promise.resolve();
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...WORK, activeSource: "none", models: [{ id: "live-new" }] }],
+      availableProviders: [],
+    }));
+    await store.getState().refreshModels("work");
+
+    // The read's answer is the newer authority for everything except the
+    // models the refresh fetched.
+    finishRead({
+      instances: [{ ...WORK, activeSource: "store" }],
+      availableProviders: [],
+      diagnostics: ["new diagnostics"],
+    });
+    await read;
+    const state = store.getState();
+    expect(state.instances[0]?.activeSource).toBe("store");
+    expect(state.instances[0]?.models?.map((model) => model.id)).toEqual(["live-new"]);
+    expect(state.diagnostics).toEqual(["new diagnostics"]);
+  });
+
+  test("a stale full-list fetch does not resurrect an instance its answer omits", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const OTHER: InstanceEntry = { ...WORK, name: "personal" };
+    fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
+    await store.getState().fetch();
+
+    // A read is out when a refresh for "personal" lands...
+    let finishRead!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    const read = store.getState().fetch();
+    await Promise.resolve();
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...OTHER, models: [{ id: "personal-live" }] }],
+      availableProviders: [],
+    }));
+    await store.getState().refreshModels("personal");
+    expect(store.getState().instances.map((entry) => entry.name)).toEqual(["work", "personal"]);
+
+    // ...and the read's answer no longer carries it: the server removed it,
+    // so the stale answer must not put the row back.
+    finishRead({ instances: [WORK], availableProviders: [] });
+    await read;
+    expect(store.getState().instances.map((entry) => entry.name)).toEqual(["work"]);
+  });
+
+  test("a stale full-list fetch merges around landed refresh rows instead of wiping them", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const workModels = [{ id: "work-live-model" }];
+    let finishFetch!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishFetch = resolve;
+        }),
+    );
+    const fetchPromise = store.getState().fetch();
+    await Promise.resolve();
+    // Refresh lands first with the live row; the older fetch answers
+    // after with the pre-refresh snapshot. The live row must survive.
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...WORK, models: workModels }],
+      availableProviders: [],
+    }));
+    await store.getState().refreshModels("work");
+    finishFetch(LISTING);
+    await fetchPromise;
+    expect(store.getState().instances).toEqual([{ ...WORK, models: workModels }]);
+  });
+
+  test("a refresh that landed before the read began is not newer than the read's answer", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const OTHER: InstanceEntry = { ...WORK, name: "personal" };
+    fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
+    await store.getState().fetch();
+
+    // A refresh for "work" lands BEFORE this read starts: the answer the read
+    // is about to receive postdates it, so none of this row is newer than the
+    // answer.
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...WORK, models: [{ id: "refresh-before-read" }] }],
+      availableProviders: [],
+    }));
+    await store.getState().refreshModels("work");
+    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["refresh-before-read"]);
+
+    let finishRead!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    const read = store.getState().fetch();
+    await Promise.resolve();
+    // A refresh for a DIFFERENT instance lands while the read is out: that is
+    // what makes this answer stale for its own rows, and it is why the earlier
+    // "work" refresh must not be read as one of them.
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...OTHER, models: [{ id: "personal-live" }] }],
+      availableProviders: [],
+    }));
+    await store.getState().refreshModels("personal");
+
+    // The answer carries the newer inventory for "work".
+    finishRead({
+      instances: [
+        { ...WORK, models: [{ id: "answer-newer" }] },
+        { ...OTHER, models: [{ id: "personal-old" }] },
+      ],
+      availableProviders: [],
+    });
+    await read;
+    const rows = store.getState().instances;
+    expect(rows.find((entry) => entry.name === "work")?.models?.map((model) => model.id)).toEqual(["answer-newer"]);
+    // The row a refresh landed for during the read keeps that refresh's
+    // inventory, which is the merge this read still owes.
+    expect(rows.find((entry) => entry.name === "personal")?.models?.map((model) => model.id)).toEqual([
+      "personal-live",
+    ]);
+  });
+
+  test("a background fetch in flight does not discard a landing refresh", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const workModels = [{ id: "work-live-model" }];
+    fake.on("evener/instance/list", () => LISTING);
+    await store.getState().fetch();
+    // Refresh starts; a notification-driven background refetch starts
+    // while it is out. The refresh must still land when it answers.
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+    await store.getState().fetch();
+    finishRefresh({ instances: [{ ...WORK, models: workModels }], availableProviders: [] });
+    await refresh;
+    expect(store.getState().instances).toEqual([{ ...WORK, models: workModels }]);
+  });
+
+  test("a newer mutation wins when mutation responses arrive out of order", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    let finishOld!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/remove",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishOld = resolve;
+        }),
+    );
+    const older = store.getState().remove("work");
+    await Promise.resolve();
+    fake.on("evener/instance/create", () => LISTING);
+    await store.getState().create({ name: "work", base: "openai-codex", baseUrl: "" });
+    finishOld({ instances: [], availableProviders: [] });
+    await older;
+    expect(store.getState().instances).toEqual([WORK]);
+  });
+
+  test("concurrent toggles for different models both land when the later answer omits the earlier write", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
+      instances: [{ ...WORK, models }],
+      availableProviders: [],
+    });
+    fake.on("evener/instance/list", () => withModels([{ id: "m1" }, { id: "m2" }]));
+    await store.getState().fetch();
+
+    const gates = new Map<string, (value: InstanceListResponse) => void>();
+    fake.on(
+      "evener/instance/setModelDisabled",
+      (params: { model: string }) =>
+        new Promise<InstanceListResponse>((resolve) => {
+          gates.set(params.model, resolve);
+        }),
+    );
+    const first = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+    await Promise.resolve();
+    const second = store.getState().setModelDisabled({ name: "work", model: "m2", disabled: true });
+    await Promise.resolve();
+
+    // The later toggle answers first, and its answer was computed before the
+    // earlier write reached the server: it still shows m1 enabled.
+    gates.get("m2")?.(withModels([{ id: "m1" }, { id: "m2", disabled: true }]));
+    await second;
+    // The earlier toggle answers second, carrying both writes — but a newer
+    // request already replaced the listing, so its answer is superseded.
+    gates.get("m1")?.(
+      withModels([
+        { id: "m1", disabled: true },
+        { id: "m2", disabled: true },
+      ]),
+    );
+    await first;
+
+    // Both switches must read disabled: dropping the superseded answer
+    // loses the first toggle until something else refetches.
+    expect(store.getState().instances[0]?.models).toEqual([
+      { id: "m1", disabled: true },
+      { id: "m2", disabled: true },
+    ]);
+  });
+
+  test("a refresh cannot overwrite a toggle that landed while it was in flight", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
+      instances: [{ ...WORK, models }],
+      availableProviders: [],
+    });
+    fake.on("evener/instance/list", () => withModels([{ id: "m1" }, { id: "m2" }]));
+    await store.getState().fetch();
+
+    // The toggle starts first and is still out when the refresh starts, so
+    // the refresh's guard has to catch a write that LANDS during its flight —
+    // not one that starts after it.
+    let finishToggle!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/setModelDisabled",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishToggle = resolve;
+        }),
+    );
+    const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+    await Promise.resolve();
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+
+    finishToggle(withModels([{ id: "m1", disabled: true }, { id: "m2" }]));
+    await toggle;
+    // The refresh's snapshot predates the toggle: applying it would flip the
+    // switch back.
+    finishRefresh(withModels([{ id: "m1" }, { id: "m2" }]));
+    await refresh;
+
+    expect(store.getState().instances[0]?.models).toEqual([{ id: "m1", disabled: true }, { id: "m2" }]);
+  });
+
+  test("a read cannot revert a toggle that landed while it was in flight", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
+      instances: [{ ...WORK, models }],
+      availableProviders: [],
+    });
+    fake.on("evener/instance/list", () => withModels([{ id: "m1" }]));
+    await store.getState().fetch();
+
+    // The toggle starts first...
+    let finishToggle!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/setModelDisabled",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishToggle = resolve;
+        }),
+    );
+    const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+    await Promise.resolve();
+
+    // ...and a full-list refetch starts after it, before the write has been
+    // applied server-side.
+    let finishRead!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    const read = store.getState().fetch();
+    await Promise.resolve();
+
+    // The toggle lands; the newer read supersedes its answer, so only the
+    // row it wrote is reconciled.
+    finishToggle(withModels([{ id: "m1", disabled: true }]));
+    await toggle;
+    expect(store.getState().instances[0]?.models).toEqual([{ id: "m1", disabled: true }]);
+
+    // The read answers with the pre-write listing: it must not flip the
+    // switch back.
+    finishRead(withModels([{ id: "m1" }]));
+    await read;
+    expect(store.getState().instances[0]?.models).toEqual([{ id: "m1", disabled: true }]);
+  });
+
+  test("a write on another instance does not discard this instance's refresh", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const OTHER: InstanceEntry = { ...WORK, name: "personal" };
+    fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
+    await store.getState().fetch();
+
+    // A refresh for "work" is out when the user signs a DIFFERENT instance
+    // in: that write says nothing about work's live models.
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+    fake.on("evener/auth/apiKey/set", () => ({
+      provider: "personal",
+      supported: true,
+      signedIn: true,
+      activeSource: "store",
+      hasStoredOAuth: false,
+    }));
+    await store.getState().setApiKey("personal", "sk-personal");
+
+    finishRefresh({ instances: [{ ...WORK, models: [{ id: "work-live" }] }], availableProviders: [] });
+    await refresh;
+    const work = store.getState().instances.find((entry) => entry.name === "work");
+    expect(work?.models?.map((model) => model.id)).toEqual(["work-live"]);
+  });
+
+  test("refresh bookkeeping does not survive a client change", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const first = readyClient();
+    store.connectionChanged(first, "ready");
+    const OTHER: InstanceEntry = { ...WORK, name: "personal" };
+    first.on("evener/instance/list", () => ({
+      instances: [{ ...WORK, activeSource: "store" }, OTHER],
+      availableProviders: [],
+    }));
+    await store.getState().fetch();
+    // The first client's refresh marks "work" with its own row.
+    first.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...WORK, activeSource: "store", models: [{ id: "old-live" }] }],
+      availableProviders: [],
+    }));
+    await store.getState().refreshModels("work");
+    expect(store.getState().instances[0]?.activeSource).toBe("store");
+
+    // A new client takes over — a server that says "work" has no stored
+    // credentials. Its read is in flight when a refresh for another
+    // instance lands, which moves the generation and forces that read
+    // through the merge path.
+    const second = new FakeClient("ready");
+    let finishRead!: (value: InstanceListResponse) => void;
+    second.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    second.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...OTHER, models: [{ id: "personal-live" }] }],
+      availableProviders: [],
+    }));
+    store.connectionChanged(second, "ready");
+    await Promise.resolve();
+    await store.getState().refreshModels("personal");
+
+    // The old client's marked row must not be preserved into the new
+    // client's listing: this answer is the only authority for its fields.
+    finishRead({
+      instances: [
+        { ...WORK, activeSource: "none" },
+        { ...OTHER, activeSource: "none" },
+      ],
+      availableProviders: [],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getState().instances[0]?.activeSource).toBe("none");
+    // The old client's marked inventory is gone with it: this answer's row
+    // for "work" carries no live models, and nothing may stage them back.
+    expect(store.getState().instances[0]?.models).toBeUndefined();
+  });
+
+  test("a write landing from a replaced client does not discard the new client's refresh", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const first = readyClient();
+    store.connectionChanged(first, "ready");
+    first.on("evener/instance/list", () => LISTING);
+    await store.getState().fetch();
+
+    let finishToggle!: (value: InstanceListResponse) => void;
+    first.on(
+      "evener/instance/setModelDisabled",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishToggle = resolve;
+        }),
+    );
+    const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+    await Promise.resolve();
+
+    // The session reconnects on a new client while that write is still out,
+    // and the new client's refresh starts.
+    const second = new FakeClient("ready");
+    second.on("evener/instance/list", () => LISTING);
+    store.connectionChanged(second, "ready");
+    await Promise.resolve();
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    second.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+
+    // The old client's write lands afterwards. It belongs to a client that is
+    // gone: it must not count against the new client's refresh.
+    finishToggle({ instances: [{ ...WORK, models: [{ id: "m1", disabled: true }] }], availableProviders: [] });
+    await toggle;
+    finishRefresh({
+      instances: [{ ...WORK, models: [{ id: "m1" }, { id: "live-new" }] }],
+      availableProviders: [],
+    });
+    await refresh;
+    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["m1", "live-new"]);
+  });
+
+  test("a refresh landing after a newer read does not revert its metadata", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    fake.on("evener/instance/list", () => ({
+      instances: [{ ...WORK, activeSource: "none", models: [{ id: "m1" }] }],
+      availableProviders: [],
+      diagnostics: ["old diagnostics"],
+    }));
+    await store.getState().fetch();
+
+    // The refresh is out when a newer read lands: the credential source and
+    // the diagnostics it reports are newer than the refresh's snapshot.
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+    fake.on("evener/instance/list", () => ({
+      instances: [{ ...WORK, activeSource: "store", models: [{ id: "m1" }] }],
+      availableProviders: [],
+      diagnostics: ["new diagnostics"],
+    }));
+    await store.getState().fetch();
+
+    // The refresh only ever knows about live models: its older row and
+    // globals must not overwrite what the newer read established.
+    finishRefresh({
+      instances: [{ ...WORK, activeSource: "none", models: [{ id: "m1" }, { id: "live-new" }] }],
+      availableProviders: [],
+      diagnostics: ["old diagnostics"],
+    });
+    await refresh;
+
+    const state = store.getState();
+    expect(state.instances[0]?.activeSource).toBe("store");
+    expect(state.instances[0]?.models?.map((model) => model.id)).toEqual(["m1", "live-new"]);
+    expect(state.diagnostics).toEqual(["new diagnostics"]);
+  });
+
+  test("a second refresh landing during a write keeps its newer inventory", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
+      instances: [{ ...WORK, models }],
+      availableProviders: [],
+    });
+    fake.on("evener/instance/list", () => withModels([{ id: "m1" }]));
+    await store.getState().fetch();
+
+    // One refresh lands before the write starts, marking the row...
+    fake.on("evener/instance/refreshModels", () => withModels([{ id: "m1" }, { id: "first-live" }]));
+    await store.getState().refreshModels("work");
+
+    // ...the write starts...
+    let finishToggle!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/setModelDisabled",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishToggle = resolve;
+        }),
+    );
+    const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+    await Promise.resolve();
+
+    // ...and a SECOND refresh for the same instance lands while it is out,
+    // with inventory newer than the write's answer.
+    fake.on("evener/instance/refreshModels", () => withModels([{ id: "m1", disabled: true }, { id: "second-live" }]));
+    await store.getState().refreshModels("work");
+    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["m1", "second-live"]);
+
+    finishToggle(withModels([{ id: "m1", disabled: true }, { id: "first-live" }]));
+    await toggle;
+    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["m1", "second-live"]);
+  });
+
+  test("reconnecting lets a refresh stage a row the previous client never had", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const first = readyClient();
+    store.connectionChanged(first, "ready");
+    first.on("evener/instance/list", () => LISTING);
+    await store.getState().fetch();
+
+    // The session reconnects — its own first read is still out — and the new
+    // client's refresh starts for an instance this store has never held.
+    const second = new FakeClient("ready");
+    second.on("evener/instance/list", () => new Promise<InstanceListResponse>(() => {}));
+    store.connectionChanged(second, "ready");
+    await Promise.resolve();
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    second.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("personal");
+    await Promise.resolve();
+    finishRefresh({
+      instances: [{ ...WORK, name: "personal", models: [{ id: "personal-live" }] }],
+      availableProviders: [],
+    });
+    await refresh;
+    const personal = store.getState().instances.find((entry) => entry.name === "personal");
+    expect(personal?.models?.map((model) => model.id)).toEqual(["personal-live"]);
+  });
+
+  test("a superseded toggle from a replaced client does not touch the new client's listing", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const first = readyClient();
+    store.connectionChanged(first, "ready");
+    const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
+      instances: [{ ...WORK, models }],
+      availableProviders: [],
+    });
+    first.on("evener/instance/list", () => withModels([{ id: "m1" }]));
+    await store.getState().fetch();
+
+    // The toggle is out when the session reconnects on a new client, whose
+    // own listing says the model is enabled.
+    let finishToggle!: (value: InstanceListResponse) => void;
+    first.on(
+      "evener/instance/setModelDisabled",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishToggle = resolve;
+        }),
+    );
+    const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+    await Promise.resolve();
+    const second = new FakeClient("ready");
+    second.on("evener/instance/list", () => withModels([{ id: "m1" }]));
+    store.connectionChanged(second, "ready");
+    await Promise.resolve();
+    await store.getState().fetch();
+
+    // The old client's answer lands afterwards: it must not write its row
+    // into the new client's listing.
+    finishToggle(withModels([{ id: "m1", disabled: true }]));
+    await toggle;
+    expect(store.getState().instances[0]?.models).toEqual([{ id: "m1" }]);
+  });
+
+  test("a replaced client's refresh cannot delete the new client's refresh token", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const first = readyClient();
+    store.connectionChanged(first, "ready");
+    first.on("evener/instance/list", () => LISTING);
+    await store.getState().fetch();
+
+    // A refresh is out on the first client...
+    let finishOldRefresh!: (value: InstanceListResponse) => void;
+    first.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishOldRefresh = resolve;
+        }),
+    );
+    const oldRefresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+
+    // ...when the session reconnects and the new client starts its own
+    // refresh for the same instance (its version restarts at 1).
+    const second = new FakeClient("ready");
+    second.on("evener/instance/list", () => LISTING);
+    store.connectionChanged(second, "ready");
+    await Promise.resolve();
+    let finishNewRefresh!: (value: InstanceListResponse) => void;
+    second.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishNewRefresh = resolve;
+        }),
+    );
+    const newRefresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+
+    // The old request's cleanup must not take the new request's token with
+    // it: that would discard the live inventory the new client asked for.
+    finishOldRefresh({ instances: [{ ...WORK, models: [{ id: "old-live" }] }], availableProviders: [] });
+    await oldRefresh;
+    finishNewRefresh({ instances: [{ ...WORK, models: [{ id: "new-live" }] }], availableProviders: [] });
+    await newRefresh;
+    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["new-live"]);
+  });
+
+  test("a refresh cannot revert an edit that landed while it was in flight", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    fake.on("evener/instance/list", () => LISTING);
+    await store.getState().fetch();
+
+    // The other side of the same guard: a write that STARTS after the
+    // refresh does keep superseding it, so the refresh's older snapshot
+    // never carries an edited field back to its previous value.
+    let finishRefresh!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/refreshModels",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRefresh = resolve;
+        }),
+    );
+    const refresh = store.getState().refreshModels("work");
+    await Promise.resolve();
+    fake.on("evener/instance/edit", () => ({
+      instances: [{ ...WORK, baseUrl: "https://edited" }],
+      availableProviders: [],
+    }));
+    await store.getState().edit({ name: "work", baseUrl: "https://edited" });
+    finishRefresh({ instances: [{ ...WORK, models: [{ id: "live" }] }], availableProviders: [] });
+    await refresh;
+
+    expect(store.getState().instances).toEqual([{ ...WORK, baseUrl: "https://edited" }]);
+  });
+
+  test("a toggle cannot discard live rows a refresh landed while it was in flight", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
+      instances: [{ ...WORK, models }],
+      availableProviders: [],
+    });
+    fake.on("evener/instance/list", () => withModels([{ id: "m1" }]));
+    await store.getState().fetch();
+
+    // The toggle starts first...
+    let finishToggle!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/setModelDisabled",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishToggle = resolve;
+        }),
+    );
+    const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+    await Promise.resolve();
+
+    // ...and a refresh lands while it is out, carrying a live-only row the
+    // toggle's answer (computed before that fetch) cannot know about.
+    fake.on("evener/instance/refreshModels", () => withModels([{ id: "m1" }, { id: "live-new" }]));
+    await store.getState().refreshModels("work");
+    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["m1", "live-new"]);
+
+    // The toggle's answer arrives with the pre-refresh inventory: it is
+    // authoritative for the row it wrote, not for a newer live listing.
+    finishToggle(withModels([{ id: "m1", disabled: true }]));
+    await toggle;
+
+    const models = store.getState().instances[0]?.models ?? [];
+    expect(models.map((model) => model.id)).toEqual(["m1", "live-new"]);
+    expect(models.find((model) => model.id === "m1")?.disabled).toBe(true);
+  });
+
+  test("a failed mutation releases loading from a superseded read", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    let finishRead!: (value: InstanceListResponse) => void;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    const read = store.getState().fetch();
+    await Promise.resolve();
+    fake.on("evener/instance/remove", () => {
+      throw new Error("write refused");
+    });
+    await expect(store.getState().remove("work")).rejects.toThrow("write refused");
+    finishRead(LISTING);
+    await read;
+    expect(store.getState().loading).toBe(false);
+  });
+
+  test("an authoritative mutation completes loading and supersedes an older read", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    store.connectionChanged(fake, "ready");
+    let resolveRead: ((response: InstanceListResponse) => void) | undefined;
+    fake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    fake.on("evener/instance/create", () => LISTING);
+    const read = store.getState().fetch();
+    expect(store.getState().loading).toBe(true);
+    await store.getState().create({ name: "work", base: "openai-codex", baseUrl: "" });
+    expect(store.getState().loading).toBe(false);
+    expect(store.getState().error).toBeNull();
+    resolveRead?.({ instances: [], availableProviders: [] });
+    await read;
+    expect(store.getState().instances).toEqual([WORK]);
   });
 });
