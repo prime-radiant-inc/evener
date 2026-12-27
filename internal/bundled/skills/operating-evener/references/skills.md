@@ -54,8 +54,11 @@ A new or renamed skill appears in a new session. Edits to a body apply the next 
 
 ## Invoking
 
-- A leading `/name args` in typed input, or choosing the skill from the web app's `/` menu, always loads it.
-- The model loads it with `use_skill` when the description fits the task.
+- A leading `/name args` in a plain user message can activate an
+  available skill. Commands take precedence. Choose the skill row
+  explicitly to request a skill with the same name.
+- Use `use_skill` when the skill's description fits the task and
+  the session allows model invocation.
 - A `/name` mentioned in the middle of a sentence is ordinary text. The model may act on it, but nothing guarantees it.
 
 ## Companion files and size
@@ -93,12 +96,13 @@ Compaction can drop a loaded skill's instructions. `compact_context` takes an op
 
 ## Slash commands
 
-A command is a Markdown file, frontmatter optional:
-
-- `.evener/commands/<name>.md` in any directory from the repository root to the working directory (project commands)
-- `$XDG_CONFIG_HOME/evener/commands/<name>.md`, default `~/.config/evener/commands/<name>.md` (user commands)
-
-The filename is the command name. It cannot contain spaces or colons. Frontmatter may set `description` and `argument-hint`; `model` and `allowed-tools` are read but not enforced.
+Put `<name>.md` directly under `.evener/commands/` in the project
+or `$XDG_CONFIG_HOME/evener/commands/` for the user. The latter
+defaults to `~/.config/evener/commands/`. Use a nonempty name
+without whitespace or a colon. The filename sets the name.
+Optional YAML can supply `description` and `argument-hint`.
+`model` and `allowed-tools` do not change the session's model or
+permissions.
 
 ```markdown
 ---
@@ -109,21 +113,51 @@ Summarize this change: $ARGUMENTS
 State the evidence and anything not verified. Do not edit files.
 ```
 
-`$ARGUMENTS` and `$1` through `$9` are inserted as plain text. Arguments apply only when `/name args` is typed at the start of the prompt. A command chosen from the web app's `/` menu runs with empty arguments, and the surrounding text is not an argument. `--verbose` on a one-shot run shows the expanded text.
+### Run a command
 
-| Source | Arguments | `` !`cmd` `` | `@file` |
-| --- | --- | --- | --- |
-| Skill, including plugin skills | No | Never runs | Never read |
-| Project or user command | Yes | Stays as text | Stays as text |
-| Plugin command | Yes | Runs (10 second timeout, bounded output) | Inlines a file inside the working directory |
+1. Check the source before invoking it. In a Git checkout the nearest
+   valid project definition between the root and working directory
+   wins. Outside Git, check the working directory. Next comes the user
+   file. `EVENER_NO_USER_SKILLS=1` skips user commands but leaves
+   project commands in place.
+2. To pass arguments, send a new plain user message beginning with
+   `/name args`. Omit structured skill and command selections. In the
+   web composer, dismiss completion with Escape. A selected command
+   gets empty arguments even if prose follows its chip.
+3. Verify the exact `plugin:name` key before typing `/plugin:name`.
+   If a typed name has no exact match, even a name with a colon can
+   match a plugin command by suffix. Multiple matches produce an
+   ambiguity error. A command chip requires an exact match.
+   A typed command also takes
+   priority over a skill. An unknown slash name can reach the model
+   as ordinary text. A reply alone proves nothing about expansion.
+4. Check the expanded input. In a one-shot run, `--verbose` writes
+   event JSON to stderr. Inspect the `USER_INPUT` event locally.
+   Protect the log like the prompt.
 
-Argument text never becomes a shell command or a file include. Evener warns when a project or user command contains `` !` ``. A command that needs shell output has to ship in a plugin, which makes the trust decision explicit; see `use_skill(skill_name="operating-evener", doc="references/plugins.md")`.
+Start delegate assignments with prose. A leading slash in a new or
+restarted delegate's brief can invoke a command in the child session.
 
-**Precedence:** project over user over plugin, and among project commands the one closest to the working directory. A shadowed plugin command stays available as `/plugin:name`. If two plugins share a bare name, Evener lists both and runs neither.
+`$ARGUMENTS` inserts the trimmed argument string, including quotes.
+`$1` through `$9` use words split with simple shell quoting. Missing
+positions become empty. For `/review "parser test" docs`, `$1` is
+`parser test`. Position substitution happens after `$ARGUMENTS`, so
+an argument containing `$1` can change when inserted there.
 
-The web app handles its own commands, including `/status`, `/model`, `/help`, `/steer`, and `/queue`, so give new commands different names.
+| Template source | `` !`cmd` `` | `@file` |
+| --- | --- | --- |
+| Project or user | Stays as text | Stays as text |
+| Plugin | Runs in the session environment | Can include a file beneath the working directory |
 
-Command and skill bodies are sent to the model verbatim, so keep secrets out of them.
+Evener warns about complete shell spans in a project or user command.
+Argument substitution cannot introduce an executable directive.
+The model can still act on the resulting text. Check plugin commands
+with `use_skill(skill_name="operating-evener", doc="references/plugins.md")`
+before relying on their output. Keep secrets out of all inputs.
+
+Use distinct names for built-ins, commands, and skills. The session
+composer handles built-ins such as `/status` and `/model`. The launcher
+reserves `/goal`, `/model`, and `/reasoning-effort`.
 
 ## Clients
 

@@ -43,11 +43,13 @@ If a skill is missing, start a new session and read the startup warnings, or ask
 
 ## Create a command with arguments
 
-Ask for a command when you want to decide when it runs and pass it details:
+Use a command when you want to choose the task and supply details
+each time. For example, ask Evener to write a project command.
 
 > Add a project command /summarize-change that summarizes whatever I name and says what's unverified.
 
-It's saved as `.evener/commands/summarize-change.md`:
+Check the new file at `.evener/commands/summarize-change.md`.
+The filename gives the command its name.
 
 ```markdown
 ---
@@ -58,15 +60,49 @@ Summarize this change: $ARGUMENTS
 State the evidence and anything not verified. Do not edit files.
 ```
 
-In a new session, type `/summarize-change the current diff`. The arguments only work when typed at the start of the message. A command picked from the `/` menu runs with none. Don't reuse built-in names such as `/status`, `/model` or `/help`.
+Start a new session. To pass arguments, type the whole message as
+plain text. If the slash menu opens, press Escape to dismiss it.
 
-For commands in every project, use `~/.config/evener/commands/`.
+```text
+/summarize-change the current diff
+```
+
+Evener replaces `$ARGUMENTS` with `the current diff`. For individual
+arguments use `$1` through `$9`. In `/summarize-change "login form" tests`,
+`$1` gives `login form` and `$2` gives `tests`.
+
+**Choosing a command in the slash menu leaves its arguments empty.**
+The command appears as a chip. You can write more in the message,
+but Evener keeps that text separate. Send a plain message without
+skill or command chips when you want to fill the placeholders.
+
+### Find the right command
+
+- For a personal command, put the file in `~/.config/evener/commands/`
+  or `$XDG_CONFIG_HOME/evener/commands/` if you set an absolute XDG
+  config path. Start a new session after editing it.
+- A project command takes priority over a personal one. Within a Git
+  repository the closest definition on the path from the repository
+  root to the working directory wins.
+- Give commands names distinct from skills and built-in controls such
+  as `/status` and `/model`.
+
+The menu may show just `/hello` for several plugins. Select the row
+and check the full name on the chip before sending. To pass arguments,
+remove the chip and type that name with the arguments as plain text,
+such as `/hello-plugin:hello Ada`. Check the spelling. A missing name
+can match part of another plugin command's name.
 
 ## Before you run someone else's
 
-- A repository's skills and commands put its text in the model's context. Read them first.
-- A [plugin](plugins.md) command can also run shell commands and read project files.
-- Don't put secrets in a skill or command. The text goes to the model.
+Read the template first. Project and personal commands substitute
+text. They leave shell and file directives as text, but the model
+can still act on the instructions.
+
+A [plugin](plugins.md) command can run shell commands and read files
+during expansion, before the model responds. Check every `@file` in
+the template. Expansion can include files that the model's file tool
+cannot read. Keep secrets out of arguments, files, and command output.
 
 <a id="bundled-skills"></a>
 
