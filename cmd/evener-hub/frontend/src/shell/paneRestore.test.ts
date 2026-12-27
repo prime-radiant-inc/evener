@@ -16,7 +16,7 @@
 //
 // Importing AppShell here runs exactly those boot-time side-effect
 // registrations - the same module evaluation production performs - and the
-// FakeDockviewApi (the workspace.test.ts unit double) drives restoreLayout
+// FakeDockviewApi (the shared workspace test double) drives restoreLayout
 // against a layout that contains a doc pane AND a transcript pane.
 //
 // Mutation net: deleting either `import "../panes/doc"` or
@@ -27,7 +27,6 @@
 // removePanel, is graceful on this double, which is exactly why the
 // pane-presence assertions are the ones that must carry the net).
 import { bindFilePath } from "@evener/appwire-client/docContent";
-import type { DockviewApi } from "dockview-core";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { openDocBeside } from "../panes/doc/openDoc";
 import { writePaneComposerSeat } from "../panes/session/composer/draft";
@@ -51,41 +50,8 @@ import {
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "./workspace";
+import { asDockviewApi, FakeDockviewApi, restorePanels } from "./workspaceTestUtils";
 import "./AppShell"; // side effect: the boot-time pane-type registrations under test
-
-// A minimal DockviewApi double covering only what workspace.ts touches
-// (fromJSON/panels/activePanel/removePanel/clear) - the same unit-test seam
-// as workspace.test.ts, duplicated here.
-class FakeDockviewApi {
-  panels: Array<{ id: string; params: unknown }> = [];
-  activePanel: { id: string } | undefined = undefined;
-  cleared = false;
-  serialized: unknown = { fake: "layout" };
-  fromJSONBehavior: (data: unknown) => void = () => {};
-
-  toJSON(): unknown {
-    return this.serialized;
-  }
-
-  fromJSON(data: unknown): void {
-    this.fromJSONBehavior(data);
-  }
-
-  clear(): void {
-    this.cleared = true;
-    this.panels = [];
-    this.activePanel = undefined;
-  }
-
-  removePanel(panel: { id: string }): void {
-    this.panels = this.panels.filter((p) => p.id !== panel.id);
-    if (this.activePanel?.id === panel.id) this.activePanel = undefined;
-  }
-}
-
-function asDockviewApi(fake: FakeDockviewApi): DockviewApi {
-  return fake as unknown as DockviewApi;
-}
 
 beforeEach(() => {
   resetWorkspaceStoreForTests();
@@ -357,18 +323,6 @@ test("a removed legacy duplicate keeps the saved conversation focused", () => {
   // panel the removal left selected.
   expect(workspaceStore.getState().focusedPaneId).toBe("p2");
 });
-
-function restorePanels(panels: Record<string, unknown>): void {
-  const fake = new FakeDockviewApi();
-  fake.fromJSONBehavior = (data) => {
-    const layout = data as { panels?: Record<string, { params?: unknown }> };
-    fake.panels = Object.entries(layout.panels ?? {}).map(([id, panel]) => ({ id, params: panel.params }));
-    const first = Object.keys(layout.panels ?? {})[0];
-    fake.activePanel = first === undefined ? undefined : { id: first };
-  };
-  registerDockviewApi(asDockviewApi(fake));
-  expect(workspaceStore.getState().restoreLayout({ panels })).toBe(true);
-}
 
 // A sessionZoom has no own routed ref on the shared layout seat path. Restoring
 // it must use this tab's persisted cascade seat, not one another tab saved.
