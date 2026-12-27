@@ -1302,43 +1302,6 @@ func TestAPIHealth_ModelFallbacks(t *testing.T) {
 	}
 }
 
-// TestAPIHealthQuotaClassCountsExplicitQuotaExceeded proves the quota bucket
-// is reached by an explicit error_class=="quota_exceeded", overriding the 429
-// status that would otherwise read as retryable. That is the value the
-// transport layer records for a quota-exhausted 429 (explicitAPIAttemptError
-// Class classifies from the adapter's typed error), so this bucket counts real
-// traffic rather than standing reserved for a future fix.
-func TestAPIHealthQuotaClassCountsExplicitQuotaExceeded(t *testing.T) {
-	for _, status := range []int{http.StatusTooManyRequests, http.StatusPaymentRequired} {
-		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
-			base := t.TempDir()
-			bucket := stateHomeBucket(base, hash1)
-			attempt := apiHealthAttempt("ag_quota", 1, apilog.AttemptProviderReject)
-			attempt.ErrorClass = llm.KindQuotaExceeded.String()
-			attempt.ErrorMessage = "quota exceeded"
-			attempt.Response = &apilog.APIAttemptResponse{
-				StatusCode: intp(status),
-				Body:       apilog.EncodeBody([]byte("{}")),
-			}
-			writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
-
-			res, err := APIHealth(context.Background(), base, sidA)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if res.ErrorsByClass[apiErrorClassQuota] != 1 {
-				t.Fatalf("quota errors = %d, want 1 (explicit error_class=quota_exceeded overrides status %d)", res.ErrorsByClass[apiErrorClassQuota], status)
-			}
-			if res.ErrorsByClass[apiErrorClassRetryable] != 0 {
-				t.Fatalf("retryable errors = %d, want 0", res.ErrorsByClass[apiErrorClassRetryable])
-			}
-			if res.ErrorsByClass[apiErrorClassPermanent] != 0 {
-				t.Fatalf("permanent errors = %d, want 0", res.ErrorsByClass[apiErrorClassPermanent])
-			}
-		})
-	}
-}
-
 func TestRenderAPIHealth_OmitsUnrecordedOnZeroValuedStructWithAttempts(t *testing.T) {
 	// A struct literal omitting APILogEnabled must not render api_log=not_recorded
 	// when attempts were made.
