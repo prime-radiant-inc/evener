@@ -1,7 +1,14 @@
 import type { ProjectedEntry } from "@evener/appwire-client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createStreamSettlementMap } from "../stableEntryKey";
-import { positionForAnchor, readingEntryPoint, unseenReplyLandingOffset, type ViewAnchorPosition } from "./viewAnchor";
+import {
+  captureTopAnchor,
+  positionForAnchor,
+  readingEntryPoint,
+  restoreTopAnchor,
+  unseenReplyLandingOffset,
+  type ViewAnchorPosition,
+} from "./viewAnchor";
 
 function position(id: string, index: number, sourceIndex = index): ViewAnchorPosition {
   return { id, sourceIndex, index, offset: 0, isMessage: false };
@@ -84,6 +91,152 @@ describe("positionForAnchor", () => {
     expect(positionForAnchor({ id: "key-read-b", sourceIndex: 4 }, positions)).toBe(positions[1]);
     // A view change with no identity or member match keeps the index fallback.
     expect(positionForAnchor({ id: "intent:tool_a", sourceIndex: 4 }, positions)).toBe(positions[0]);
+  });
+});
+
+describe("restoring a captured top anchor", () => {
+  type PureRestoreRow = [
+    name: string,
+    positions: ViewAnchorPosition[],
+    captures: Array<{ captured: ViewAnchorPosition; restored: ReturnType<typeof restoreTopAnchor> }>,
+    after?: (positions: ViewAnchorPosition[]) => void,
+  ];
+
+  test.each([
+    [
+      "exact and nearest restoration stay within transformed row indexes",
+      [
+        { id: "tool-1", sourceIndex: 1, index: 0, offset: 0, isMessage: false },
+        { id: "agent-2", sourceIndex: 2, index: 0, offset: 0, isMessage: true },
+        { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
+      ],
+      [
+        {
+          captured: { id: "tool-1", sourceIndex: 1, index: 0, offset: 0, isMessage: false },
+          restored: { id: "tool-1", index: 0, offset: 0 },
+        },
+        {
+          captured: { id: "hidden", sourceIndex: 3, index: 0, offset: 18, isMessage: false },
+          restored: { id: "agent-2", index: 0, offset: 18 },
+        },
+      ],
+      (positions: ViewAnchorPosition[]) => {
+        expect(positions.every((anchor) => anchor.index >= 0 && anchor.index < 2)).toBe(true);
+      },
+    ],
+    [
+      "an anchor captured on a call that has since folded restores to its run row",
+      // Only the first folded entry's id used to map to the run; the second
+      // and third had no anchor to restore to.
+      [
+        { id: "run:a", sourceIndex: 0, index: 0, offset: 0, isMessage: false, members: ["a", "b", "c"] },
+        { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
+      ],
+      [
+        {
+          captured: { id: "b", sourceIndex: 1, index: 0, offset: 12, isMessage: false },
+          restored: { id: "run:a", index: 0, offset: 12 },
+        },
+      ],
+    ],
+    // One source item wears a different id per view - intent:<id> in Intent,
+    // <id> in Tools/Full, run:<id> once it folds - so a restore across a view
+    // change has to match by source identity (with the source index agreeing),
+    // not by the literal id.
+    [
+      "a position captured on an intent proxy restores to the same source item in a tool-call view",
+      [
+        { id: "a", sourceIndex: 0, index: 0, offset: 0, isMessage: false },
+        { id: "b", sourceIndex: 1, index: 1, offset: 0, isMessage: false },
+        { id: "agent-4", sourceIndex: 4, index: 2, offset: 0, isMessage: true },
+      ],
+      [
+        {
+          captured: { id: "intent:b", sourceIndex: 1, index: 0, offset: 7, isMessage: false },
+          restored: { id: "b", index: 1, offset: 7 },
+        },
+      ],
+    ],
+    [
+      "a position captured on an intent proxy restores to the folded run that now holds its source item",
+      [
+        { id: "run:a", sourceIndex: 0, index: 0, offset: 0, isMessage: false, members: ["a", "b", "c"] },
+        { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
+      ],
+      [
+        {
+          captured: { id: "intent:b", sourceIndex: 1, index: 0, offset: 7, isMessage: false },
+          restored: { id: "run:a", index: 0, offset: 7 },
+        },
+      ],
+    ],
+    [
+      "a tool-call view position restores to its intent proxy in Intent view",
+      [
+        { id: "intent:b", sourceIndex: 1, index: 3, offset: 0, isMessage: false },
+        { id: "agent-4", sourceIndex: 4, index: 4, offset: 0, isMessage: true },
+      ],
+      [
+        {
+          captured: { id: "b", sourceIndex: 1, index: 0, offset: 7, isMessage: false },
+          restored: { id: "intent:b", index: 3, offset: 7 },
+        },
+      ],
+    ],
+    [
+      "the same identity at a different source index is another item: the nearest message wins instead",
+      [
+        { id: "agent-0", sourceIndex: 0, index: 0, offset: 0, isMessage: true },
+        { id: "intent:b", sourceIndex: 5, index: 1, offset: 0, isMessage: false },
+      ],
+      [
+        {
+          captured: { id: "b", sourceIndex: 1, index: 0, offset: 7, isMessage: false },
+          restored: { id: "agent-0", index: 0, offset: 7 },
+        },
+      ],
+    ],
+    [
+      "captures and restores the same stable entry and viewport offset",
+      [{ id: "turn-4", sourceIndex: 4, index: 2, offset: 18, isMessage: true }],
+      [
+        {
+          captured: { id: "turn-4", sourceIndex: 4, index: 4, offset: 18, isMessage: true },
+          restored: { id: "turn-4", index: 2, offset: 18 },
+        },
+      ],
+    ],
+    [
+      "falls forward when the following user or agent entry is the nearest surviving message",
+      [
+        { id: "user-2", sourceIndex: 2, index: 1, offset: 70, isMessage: true },
+        { id: "agent-5", sourceIndex: 5, index: 2, offset: -30, isMessage: true },
+      ],
+      [
+        {
+          captured: { id: "tool-4", sourceIndex: 4, index: 4, offset: 18, isMessage: false },
+          restored: { id: "agent-5", index: 2, offset: 18 },
+        },
+      ],
+    ],
+    [
+      "a hidden anchor falls back to the preceding message when it is closer than the following message",
+      [
+        { id: "user-8", sourceIndex: 8, index: 3, offset: 70, height: 40, isMessage: true },
+        { id: "agent-12", sourceIndex: 12, index: 4, offset: -30, height: 40, isMessage: true },
+      ],
+      [
+        {
+          captured: { id: "tool-9", sourceIndex: 9, index: 9, offset: 18, height: 40, isMessage: false },
+          restored: { id: "user-8", index: 3, offset: 18 },
+        },
+      ],
+    ],
+  ] as PureRestoreRow[])("%s", (_name, positions, captures, after) => {
+    for (const { captured, restored } of captures) {
+      expect(restoreTopAnchor(captureTopAnchor(captured), positions)).toEqual(restored);
+    }
+    after?.(positions);
   });
 });
 
