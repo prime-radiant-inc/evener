@@ -87,9 +87,6 @@ type armScenario struct {
 	name  string
 	build func(t *testing.T) (env *LocalExecutionEnvironment, target string)
 	want  map[string]armOutcome
-	// check runs the scenario's further state assertion after the outcome,
-	// when the base test made one.
-	check func(t *testing.T, env *LocalExecutionEnvironment)
 }
 
 func writeArmFixture(t *testing.T, path string) {
@@ -153,25 +150,6 @@ func TestFileOpArmParity(t *testing.T) {
 			want: allArmOps(outcomeAllowed),
 		},
 		{
-			// T3: every mutation entry refuses a relative path under a dead working
-			// directory and leaves the deleted directory deleted.
-			// Mutations name the dead working directory; reads and the raw read
-			// do not check for it and just fail on the missing file.
-			name: "off, working directory deleted",
-			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				root := realTempDir(t)
-				env := NewLocalExecutionEnvironment(root)
-				if err := os.RemoveAll(root); err != nil {
-					t.Fatal(err)
-				}
-				return env, "target.txt"
-			},
-			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
-				"read": outcomeFailed, "rawRead": outcomeFailed,
-			}),
-			check: func(t *testing.T, env *LocalExecutionEnvironment) { checkRootAbsent(t, env.RootDir) },
-		},
-		{
 			name:  "sandboxed read-only",
 			build: sandboxedArm(sandbox.ModeReadOnly),
 			want: armWith(allArmOps(outcomeDenied), map[string]armOutcome{
@@ -198,6 +176,48 @@ func TestFileOpArmParity(t *testing.T) {
 			}),
 		},
 		{
+			name:  "granted scratch",
+			build: scratchArm,
+			want:  allArmOps(outcomeAllowed),
+		},
+	}
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, op := range armOps {
+				t.Run(op.name, func(t *testing.T) {
+					env, target := sc.build(t)
+					if got, want := classifyArm(op.run(env, target)), sc.want[op.name]; got != want {
+						t.Fatalf("%s on %s arm: outcome %d, want %d", op.name, sc.name, got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestFileOpArmParity_DeletedRootRefuses(t *testing.T) {
+	t.Parallel()
+	scenarios := []armScenario{
+		{
+			// T3: every mutation entry refuses a relative path under a dead working
+			// directory and leaves the deleted directory deleted.
+			// Mutations name the dead working directory; reads and the raw read
+			// do not check for it and just fail on the missing file.
+			name: "off, working directory deleted",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				root := realTempDir(t)
+				env := NewLocalExecutionEnvironment(root)
+				if err := os.RemoveAll(root); err != nil {
+					t.Fatal(err)
+				}
+				return env, "target.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+		},
+		{
 			// T1b: a root never opened (its descriptor was never captured) must refuse the
 			// same way. Left unfixed, a cold relative RemovePath returns nil — the
 			// best-effort remove treats the missing root as "already gone" and reports
@@ -207,6 +227,7 @@ func TestFileOpArmParity(t *testing.T) {
 			name: "sandboxed writable, root deleted",
 			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
 				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+				// No seed write: the sandbox root descriptor is never captured.
 				if err := os.RemoveAll(worktree); err != nil {
 					t.Fatal(err)
 				}
@@ -215,7 +236,6 @@ func TestFileOpArmParity(t *testing.T) {
 			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
 				"read": outcomeFailed, "rawRead": outcomeFailed,
 			}),
-			check: func(t *testing.T, env *LocalExecutionEnvironment) { checkRootAbsent(t, env.RootDir) },
 		},
 		{
 			// T1: every relative mutation entry refuses under a dead sandbox root, naming
@@ -236,12 +256,6 @@ func TestFileOpArmParity(t *testing.T) {
 			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
 				"read": outcomeFailed, "rawRead": outcomeFailed,
 			}),
-			check: func(t *testing.T, env *LocalExecutionEnvironment) { checkRootAbsent(t, env.RootDir) },
-		},
-		{
-			name:  "granted scratch",
-			build: scratchArm,
-			want:  allArmOps(outcomeAllowed),
 		},
 	}
 	for _, sc := range scenarios {
@@ -253,9 +267,7 @@ func TestFileOpArmParity(t *testing.T) {
 					if got, want := classifyArm(op.run(env, target)), sc.want[op.name]; got != want {
 						t.Fatalf("%s on %s arm: outcome %d, want %d", op.name, sc.name, got, want)
 					}
-					if sc.check != nil {
-						sc.check(t, env)
-					}
+					checkRootAbsent(t, env.RootDir)
 				})
 			}
 		})
