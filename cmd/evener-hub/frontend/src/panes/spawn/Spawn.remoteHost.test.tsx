@@ -143,6 +143,64 @@ test("a fallback installed for one draft does not retire another draft's identic
   expect(params.model).toBe(MODEL_A_FALLBACK);
 });
 
+// A pane remount re-derives the fallback from the complete scoped catalog. The
+// remote switch must still retire that derived controller-side model. The same
+// defect from the other direction: a fallback installed while the target was
+// local must be retired when the person switches to a remote host. Only a
+// still-fallback-derived value is cleared - a person's own pick is not.
+test.each([
+  ["without a pane remount", "/new?dir=/tmp/remote-fallback-flip", 0],
+  ["after a pane remount", "/new?dir=/tmp/fallback-remount", 1],
+] as const)(
+  "a controller-catalog fallback model is retired when the target becomes remote (%s)",
+  async (remountCase, dir, remounts) => {
+    const user = setupUser();
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+    ]);
+    const fake = readyClient((f) => {
+      f.on("model/list", () => ({
+        data: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" }],
+      }));
+      f.on("evener/launch/resolve", () => ({
+        effective: { model: "openai/gpt-5.5" }, // openai is not launchable on THIS controller
+        layers: {},
+        provenance: {},
+      }));
+    });
+    window.history.pushState({}, "", dir);
+    const mounted = renderSpawn(fake);
+    await settled();
+
+    // Local target: the fallback installs the controller's first launchable model.
+    await waitFor(() => expect(modelTrigger().textContent).toContain("anthropic/claude-sonnet-4-5"));
+    for (let index = 0; index < remounts; index += 1) {
+      // A remount with no navigation keeps the same draft and re-derives its model.
+      mounted.unmount();
+      renderSpawn(fake);
+      await settled();
+      await waitFor(() => expect(modelTrigger().textContent).toContain("anthropic/claude-sonnet-4-5"));
+    }
+
+    // Switching to a remote host retires it: it is the controller's model, not
+    // the selected host's.
+    await chooseHost("buildbox");
+    await settled();
+    await waitFor(expectModelReadsDefault);
+    expect(modelTrigger().textContent).not.toContain("claude-sonnet-4-5");
+
+    await fillPrompt(user, "run remotely");
+    await user.click(screen.getByTestId("spawn-submit"));
+    await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+
+    const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+    expect(params.source).toBe("buildbox");
+    expect(params.model).toBeUndefined();
+    expect(params.modelProvider).toBeUndefined();
+  },
+);
+
 // A pane remount re-derives the fallback from the complete scoped catalog.
 // The remote switch must still retire that derived controller-side model.
 test("a controller-catalog fallback model is still retired after a pane remount", async () => {
