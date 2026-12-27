@@ -1102,6 +1102,15 @@ describe("bottom sheet swipe release, cancel, scrolling, and popout", () => {
     const { panel, scrim, header, onClose } = renderBottomSheet({ height: 400 });
     swipe(target === "header" ? header : screen.getByText("Body"), { via, id, moves, cancel: true });
     expectSnappedBack(panel, onClose, scrim);
+    if (via === "pointer") {
+      swipe(header, {
+        via: "pointer",
+        id: id + 1,
+        moves: [{ y: 280 }],
+        afterMoves: () => expect(panel.style.transform).toBe("translateY(180px)"),
+      });
+      expect(onClose).toHaveBeenCalledOnce();
+    }
   });
 
   test("a declined close clears drag state one frame later", () => {
@@ -1228,7 +1237,8 @@ describe("bottom sheet swipe release, cancel, scrolling, and popout", () => {
     "a sideways pointer swipe with slight downward angle on the $name never dismisses",
     ({ name, pointerId }: (typeof sidewaysTargets)[number]) => {
       const { panel, header, pill, onClose } = renderScrollingBottomSheet();
-      swipe(name === "header" ? header : pill, {
+      const target = name === "header" ? header : pill;
+      swipe(target, {
         via: "pointer",
         id: pointerId,
         start: { x: 50, y: 100 },
@@ -1236,6 +1246,13 @@ describe("bottom sheet swipe release, cancel, scrolling, and popout", () => {
       });
       expect(panel.style.transform).toBe("");
       expect(onClose).not.toHaveBeenCalled();
+      swipe(target, {
+        via: "pointer",
+        id: pointerId + 1,
+        moves: [{ y: 260 }],
+        afterMoves: () => expect(panel.style.transform).toBe("translateY(160px)"),
+      });
+      expect(onClose).toHaveBeenCalledOnce();
     },
   );
 
