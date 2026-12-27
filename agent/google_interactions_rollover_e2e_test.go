@@ -20,7 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -361,14 +361,6 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 	)
 
 	transcriptPath := schema.SessionTranscriptPath(dir, sessionID)
-	writer, err := transcript.NewWriter(transcriptPath, transcript.Header{
-		SessionID: sessionID,
-		ProfileID: "google",
-		Model:     model,
-	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
 
 	now := time.Now().UTC()
 	legacyTurns := []schema.Turn{
@@ -428,14 +420,7 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 			ResponseModel:    model,
 		},
 	}
-	for _, turn := range legacyTurns {
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable, Place: transcript.PlaceVerbatim}); err != nil {
-			t.Fatalf("record legacy turn: %v", err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, ProfileID: "google", Model: model}, legacyTurns...)
 
 	meta := schema.SessionMeta{
 		ID:        sessionID,
