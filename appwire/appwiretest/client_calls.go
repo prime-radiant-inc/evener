@@ -1,3 +1,7 @@
+// Package appwiretest exposes test helpers for driving appwire.Client
+// from external packages. The private memoryTransport in
+// appwire's own _test.go is not importable from other packages,
+// so this package provides an equivalent with an exported API.
 package appwiretest
 
 import (
