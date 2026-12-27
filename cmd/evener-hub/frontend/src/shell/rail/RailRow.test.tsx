@@ -3563,7 +3563,7 @@ describe("band row counts", () => {
     expect(within(host).getByText("(offline)")).toBeTruthy();
   });
 
-  test("a compact non-Live row keeps its quota wait below the title and its age in the right slot", () => {
+  test("a compact non-Live row opens the session from its title and from its quota wait line", () => {
     const rowInfo = info();
     const resumesAt = new Date(Date.now() + 90 * 60_000).toISOString();
     const node = sessionRailNode(
@@ -3577,5 +3577,8 @@ describe("band row counts", () => {
     const row = container.querySelector<HTMLElement>("[data-session-ref]");
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("rail-row-quota-wait"));
+    expect(rowInfo.activate).toHaveBeenCalledTimes(2);
   });
 });
