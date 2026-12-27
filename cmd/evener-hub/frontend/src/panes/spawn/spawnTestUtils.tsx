@@ -1,12 +1,15 @@
 import type {
   HostForwardedResult,
   HostRequestParams,
+  LaunchConfigLayer,
+  LaunchConfigResolved,
   ModelDescriptor,
   ModelListParams,
   NavigationManifest,
   PluginPreviewResponse,
   Thread,
   ThreadCapabilities,
+  ThreadStartParams,
   ThreadStartResponse,
 } from "@evener/appwire-client";
 import type { ResourceState } from "@evener/appwire-client/state/navigation";
@@ -76,6 +79,12 @@ export function seedSources(
   };
   navigationStore.setState({ manifest: resource });
 }
+
+/** The standard local-plus-buildbox source manifest the host-switching tests select between. */
+export const REMOTE_SOURCES: NavigationManifest["sources"] = [
+  { id: "local", label: "Local", kind: "local", online: true },
+  { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+];
 
 // The working directory is changed through an explicit-confirmation picker.
 export const LAST_WORKING_DIR_KEY = "evener-hub.spawn-defaults.global.last-working-dir";
@@ -223,6 +232,26 @@ export function setupUser() {
 export async function settled(): Promise<void> {
   await act(async () => {});
   screen.getByText("Advanced");
+}
+
+/** The Spawn form's Start button. */
+export function startButton(): HTMLButtonElement {
+  return screen.getByTestId("spawn-submit") as HTMLButtonElement;
+}
+
+/** Waits until the Start button is enabled. */
+export async function waitForStartReady(): Promise<void> {
+  await waitFor(() => expect(startButton().disabled).toBe(false));
+}
+
+/** Clicks Start, waits for the single thread/start request, and returns its params. */
+export async function submitAndReadStart(
+  user: ReturnType<typeof userEvent.setup>,
+  fake: FakeClient,
+): Promise<ThreadStartParams> {
+  await user.click(startButton());
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  return fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
 }
 
 export async function visitSpawnURL(url: string): Promise<void> {
@@ -466,6 +495,12 @@ export function routedDiscoveryDefault(method: string): HostForwardedResult {
   }
 }
 
+/** A launch-resolve handler whose effective layer is the given layer, over no
+ * other layers or provenance. */
+export function resolvesTo(effective: LaunchConfigLayer): () => LaunchConfigResolved {
+  return () => ({ effective, layers: {}, provenance: {} });
+}
+
 export function readyClient(configure?: (fake: FakeClient) => void): FakeClient {
   const fake = new FakeClient("ready");
   // The default target takes files: a staged file must not hold Start in the
@@ -501,6 +536,58 @@ export function readyClient(configure?: (fake: FakeClient) => void): FakeClient 
   fake.on("evener/host/request", (params) => routedDiscoveryDefault((params as HostRequestParams).method));
   configure?.(fake);
   return fake;
+}
+
+// The "buildbox" host's answers for every discovery call the spawn form can
+// issue. `fail` names methods the remote host refuses (an offline host, a proxy
+// rejection); every other answer is a well-formed empty/minimal response.
+export function answerRemoteHost(
+  fake: FakeClient,
+  options: { overrides?: Record<string, unknown>; fail?: readonly string[] } = {},
+): void {
+  const answers: Record<string, unknown> = {
+    "model/list": { data: [{ provider: "openai", model: "gpt-4o", displayName: "openai/gpt-4o" }] },
+    "evener/harnesses/list": { data: [{ id: "evener", label: "evener", kind: "evener" }] },
+    "evener/instance/list": { instances: [], availableProviders: [] },
+    ...options.overrides,
+  };
+  fake.on("evener/host/request", (params) => {
+    const forwarded = params as HostRequestParams;
+    if (forwarded.host !== "buildbox") throw new Error(`unexpected host "${forwarded.host}"`);
+    if (options.fail?.includes(forwarded.method)) throw new Error(`remote ${forwarded.method} unavailable`);
+    const answer = answers[forwarded.method];
+    // A function answers per call: a host whose answer depends on what is asked
+    // (whether it has a directory, vs the verdict on a field's value).
+    if (typeof answer === "function") return (answer as (params: unknown) => HostForwardedResult)(forwarded.params);
+    if (answer !== undefined) return answer as HostForwardedResult;
+    return routedDiscoveryDefault(forwarded.method);
+  });
+}
+
+// buildbox's own credentialed provider instance, the same shape readyClient
+// gives the controller. answerRemoteHost's default is an EMPTY registry (what the
+// provider-setup tests want: "configure one on that host to use a model"), so a
+// host that is launch-ready has to say so itself - otherwise providerRequired
+// holds Start disabled and nothing can be submitted.
+export const REMOTE_CREDENTIALED_INSTANCE = {
+  name: "anthropic",
+  providerId: "anthropic",
+  protocol: "anthropic",
+  auth: "bearer",
+  implicit: false,
+  isDefault: true,
+  activeSource: "store",
+  hasStoredOAuth: false,
+  credentialRequired: true,
+};
+
+export function readyRemoteHost(fake: FakeClient, overrides: Record<string, unknown> = {}): void {
+  answerRemoteHost(fake, {
+    overrides: {
+      "evener/instance/list": { instances: [REMOTE_CREDENTIALED_INSTANCE], availableProviders: [] },
+      ...overrides,
+    },
+  });
 }
 
 export function scriptModelList(models: ModelDescriptor[]): void {
