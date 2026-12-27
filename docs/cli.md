@@ -245,6 +245,35 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--cpu-profile` | unset | write a CPU profile to this file |
 | `--trace` | unset | write an execution trace to this file |
 
-`--ask-responder` runs through `sh -c`, gets the questions as JSON on stdin and replies on stdout, up to three times per input. It sees your questions and can leak them: validate its input, protect secrets and make it fail when it can't answer. Don't use a script that approves everything.
-
 The agent is reminded to compact its own context at 75%, or 5 points below a lower `--compact-at-percent`. A model-written summary is the fallback at 95%, or at a higher trigger.
+
+### Answer questions in a script
+
+For a new one-shot run, `--ask-responder` gives the agent a way to ask
+multiple-choice questions. It doesn't enable free-form waits. You can't
+combine it with `--resume`, `--resume-last`, or `--resume-with`.
+
+After the initial input, Evener runs your command through `sh -c`
+when questions are pending. The command runs on the host outside
+the agent's sandbox. Use a trusted command. Treat questions as
+untrusted data and keep secrets out of the reply and diagnostics.
+If the script can't answer, have it exit nonzero.
+
+The command reads one JSON object on stdin. Its `questions` array
+contains the pending questions, including option labels. Evener omits
+empty option descriptions from this JSON. Print one plain-text
+answer covering the set. Evener trims stdout and submits it as
+the next user input. It allows up to three calls, each with a
+two-minute timeout subject to the run's own deadline.
+
+Evener runs this loop before it waits for outstanding jobs to finish.
+A completion can prompt the agent to ask another question during that
+wait. The responder won't see it, and you can miss it even if you
+check stderr.
+
+**Check the result even after exit 0.** If the command fails, prints
+only whitespace, or times out on its own, Evener can leave the question
+unanswered and still exit successfully. The same applies if another
+question remains after three calls. Look for `[ask-responder]` on
+stderr and verify the final output before continuing. Expiry of the
+run's own timeout fails the run.

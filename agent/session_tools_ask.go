@@ -82,8 +82,8 @@ func (s *Session) isInteractiveRoot() bool {
 	return interactiveRootSession(&s.cfg, s.isSubagentSession())
 }
 
-// hasHumanPartnerToAsk reports whether someone can answer this session: an
-// interactive root. It gates ask_user.
+// hasHumanPartnerToAsk enables ask_user for an interactive root or a
+// root with an attached responder.
 func (s *Session) hasHumanPartnerToAsk() bool {
 	return !s.cfg.noOneToAsk() && !s.isSubagentSession()
 }
@@ -365,14 +365,11 @@ func (s *Session) clearAskPendingResolutionLocked(resolution *schema.AskResoluti
 	s.askPendingCallIDs, s.askPendingCallArgs = ids, args
 }
 
-// PendingAskArguments returns each pending ask_user call's own arguments —
-// already normalized, one entry per call, in call order — for an external
-// ask-responder that needs the full question detail (options and their
-// description text) a live call carried. Session.Events() drops on a full buffer
-// (session_events.go); this reads durable session state instead, so a
-// caller for whom missing a call would leave state permanently wrong (a
-// real pending question it never answers) cannot miss one. Each entry
-// parses with ParseAskUserCallArguments. Empty while nothing is pending.
+// PendingAskArguments copies the normalized arguments of live pending
+// ask_user calls in call order. Parse each with ParseAskUserCallArguments.
+// The responder can poll here even if the event stream drops a call.
+// Rebuilding the pending set from history clears these arguments, so
+// an empty slice alone doesn't mean the session has no questions.
 func (s *Session) PendingAskArguments() [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -631,11 +628,9 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
 			if err != nil {
 				return nil, err
 			}
-			// Recorded here, in the tool itself, rather than read back off the
-			// event stream: this is the one place this call's own arguments are
-			// in hand, and it is durable session state an external
-			// ask-responder can poll (PendingAskArguments) with no risk of the
-			// best-effort event channel dropping the call it needs.
+			// Cache the arguments the call actually used. A responder can
+			// miss an event, and history preserves only the public questions
+			// as canonical state.
 			argsJSON, err := json.Marshal(args)
 			if err != nil {
 				return nil, fmt.Errorf("ask_user: marshal arguments: %w", err)
