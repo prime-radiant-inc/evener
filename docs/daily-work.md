@@ -135,7 +135,7 @@ Scroll up to read older messages. The conversation can keep
 receiving replies while you read. If a pane opens beside it,
 look for the same entry. The words can wrap onto different lines.
 
-Use the arrow above the message box to return to the latest reply.
+Look for the arrow at the bottom of the conversation.
 It can say **latest**, show a count of **new** items, or say
 **needs you**. If it says **Failed turn**, follow the arrow to
 the failure first. Read the error before retrying. Once the

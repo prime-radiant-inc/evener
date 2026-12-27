@@ -519,9 +519,11 @@ changes reach the list through ResizeObserver. Unmounting or
 disabling dynamic measurement invalidates queued work.
 
 A layout callback checks the rendered rows, sizer, and viewport.
-A notification alone cannot confirm a scroll. Check that the
-entry is visible and that DOM and virtual offsets agree within
-1.5px. The separate 4px threshold measures distance from the end.
+For a retained entry, [restoration](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptViewRegistration.ts)
+bounds the target to the available scroll range. Check that the
+entry is visible and that the measured scroll position is within
+1.5px of both the target and the virtualizer's offset. The
+separate 4px threshold measures distance from the end.
 Avoid adding the prepend distance a second time during restoration.
 
 While a recorded opening loads, hold both short-page filling and
