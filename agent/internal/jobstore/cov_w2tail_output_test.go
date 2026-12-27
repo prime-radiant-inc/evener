@@ -101,6 +101,8 @@ func TestW2Tail_readValidOutputMetaFs(t *testing.T) {
 	})
 }
 
+// readValidPendingOutputMeta reconciles a crash mid-prune between a newer
+// pending meta and the older final meta.
 func TestW2Tail_readValidPendingOutputMeta_DeepReconcile(t *testing.T) {
 	const content = "0123456789" // R = 10
 	fs := afero.NewMemMapFs()
@@ -130,6 +132,7 @@ func TestW2Tail_readValidPendingOutputMeta_DeepReconcile(t *testing.T) {
 	}
 }
 
+// readValidPendingOutputMeta shares the exact/mismatch arms with the final path.
 func TestW2Tail_readValidPendingOutputMeta_ExactAndErrors(t *testing.T) {
 	const content = "hello"
 	fs := afero.NewMemMapFs()

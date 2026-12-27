@@ -41,6 +41,8 @@ func w3subSeedPendingScenario(t *testing.T, fs afero.Fs) (outPath, pendingPath, 
 	return outPath, pendingPath, finalPath
 }
 
+// The consistency-rejection arms: each mutates one sidecar of the otherwise
+// valid prefix-recovery triple and asserts the read is rejected with an error.
 func TestReadValidPendingOutputMetaRejectsInconsistentMetadata(t *testing.T) {
 	tests := []struct {
 		name     string
