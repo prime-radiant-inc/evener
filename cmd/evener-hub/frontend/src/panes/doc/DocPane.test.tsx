@@ -1020,70 +1020,66 @@ function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: str
   expect(anchor.getAttribute("download")).toBe(name);
 }
 
-test.each<[string, string, () => Promise<void>, string, string, boolean]>([
+test.each<
+  [string, string | Uint8Array, number, Record<string, string>, string, string, string, string, string, boolean]
+>([
   [
     "a local binary file offers one whole-file download above its content",
+    new Uint8Array(2048),
+    200,
+    { "Content-Type": "application/octet-stream" },
     "local:document",
-    async () => {
-      respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
-      renderDoc("out/blob.bin");
-      expect(await screen.findByTestId("empty-state")).toBeTruthy();
-    },
+    "out/blob.bin",
+    "empty-state",
     "/work/a/out/blob.bin",
     "blob.bin",
     false,
   ],
   [
     "a local truncated file keeps one whole-file download above its preview",
-    "local:document",
-    async () => {
-      respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
-        "X-Doc-Truncated": "true",
-        "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
-      });
-      renderDoc("logs/huge.log");
-      expect(await screen.findByTestId("doc-truncated-notice")).toBeTruthy();
+    `partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`,
+    200,
+    {
+      "X-Doc-Truncated": "true",
+      "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
     },
+    "local:document",
+    "logs/huge.log",
+    "doc-truncated-notice",
     "/work/a/logs/huge.log",
     "huge.log",
     false,
   ],
   [
     "a host-qualified binary preview downloads through its owning host",
+    new Uint8Array(2048),
+    200,
+    { "Content-Type": "application/octet-stream" },
     remoteRef,
-    async () => {
-      respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
-      renderDoc("out/blob.bin");
-      expect(await screen.findByTestId("empty-state")).toBeTruthy();
-    },
+    "out/blob.bin",
+    "empty-state",
     "/work/a/out/blob.bin",
     "blob.bin",
     true,
   ],
-  [
-    "a local image's action area downloads its original whole-file bytes",
-    "local:document",
-    async () => {
-      renderDoc("out/pic.png", "image");
-      await loadImage();
-    },
-    "/work/a/out/pic.png",
-    "pic.png",
-    false,
-  ],
-])("%s", async (_name, sessionRef, arrange, expectedPath, expectedName, describedBy) => {
-  ref = sessionRef;
-  await arrange();
-  const buttons = screen.getAllByRole("button", { name: "Download" });
-  expect(buttons).toHaveLength(1);
-  expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(describedBy);
-  const anchors = captureDownloadAnchors();
+])(
+  "%s",
+  async (_name, body, status, headers, sessionRef, file, expectedTestId, expectedPath, expectedName, describedBy) => {
+    ref = sessionRef;
+    respond(body, status, headers);
+    renderDoc(file);
+    expect(await screen.findByTestId(expectedTestId)).toBeTruthy();
+    const buttons = screen.getAllByRole("button", { name: "Download" });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(describedBy);
+    const anchors = captureDownloadAnchors();
 
-  fireEvent.click(buttons[0] as HTMLElement);
+    fireEvent.click(buttons[0] as HTMLElement);
 
-  expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, expectedPath, expectedName);
-});
+    expect(anchors).toHaveLength(1);
+    expectDownloadAnchor(anchors[0] as HTMLAnchorElement, expectedPath, expectedName);
+  },
+);
 
 // A remote session's Download depends on the owning host serving whole files.
 // The visible caption is the button's own description, so a touch user reads
@@ -1125,6 +1121,19 @@ test("markdown keeps one whole-file download above the content in both modes", a
 
   expect(anchors).toHaveLength(2);
   for (const anchor of anchors) expectDownloadAnchor(anchor, "/work/a/docs/README.md", "README.md");
+});
+
+test("a local image's action area downloads its original whole-file bytes", async () => {
+  ref = "local:document";
+  renderDoc("out/pic.png", "image");
+  await loadImage();
+  expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(1);
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/pic.png", "pic.png");
 });
 
 // A composer upload's staged target is outside every served root, so a failed
