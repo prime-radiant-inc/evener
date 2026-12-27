@@ -412,21 +412,59 @@ describe("MutationOutboxIndexedDB cancellation", () => {
   // (docs/design/stop-cancellation-outbox.md §8).
   test.each([
     {
+      // The deployed pre-cancellation code opens the database at version 2. The
+      // version-3 database this build writes must refuse that open with a
+      // VersionError instead of sharing rows the old nextDispatchable cannot
+      // read honestly: it returns undefined unless the FIRST record is
+      // "submitting", so a canceled row at the head of the FIFO would stall the
+      // ref's whole queue in the old tab, silently
+      // (docs/design/stop-cancellation-outbox.md §8). Failing the open is the
+      // safe direction: every outbox read and write in the old tab then reports
+      // a storage error, and projections degrade to "storage unavailable".
       oldVersion: 2,
       rowText: "a row the old code cannot classify",
       reason: "the old nextDispatchable stalls on a canceled head",
     },
     {
+      // The deployed pre-counter code opens the database at version 3. The
+      // version-4 database this build writes must refuse that open with a
+      // VersionError instead of sharing rows whose attempt evidence the old
+      // code cannot count: a new tab's refusal rollback would decrement a
+      // counter that never counted the old tab's concurrent dispatch, erasing
+      // the row's only attempt evidence so Stop could misclassify a possibly
+      // delivered row as never sent (docs/design/stop-cancellation-outbox.md
+      // §8). Failing the open is the safe direction: every outbox read and
+      // write in the old tab then reports a storage error, and projections
+      // degrade to "storage unavailable" - the safe mixed-version state is a
+      // reload, never a silent share.
       oldVersion: 3,
       rowText: "a row the old code cannot count",
       reason: "the old attempt counter cannot count a new tab's dispatch",
     },
     {
+      // The pre-fence code opens the database at version 4. The version-5
+      // database this build writes must refuse that open with a VersionError
+      // instead of sharing rows the old code cannot fence honestly: an old
+      // tab's markAttempted commits attempt evidence with no crossed-fence
+      // check, so a mixed-version share would let the old tab redispatch a
+      // row a newer Stop crossed, and its cancel scan misses displayed-ref
+      // rows entirely - the original #5182 High again, mixed-version
+      // (docs/design/stop-cancellation-outbox.md §8). Failing the open is the
+      // safe direction: every outbox read and write in the old tab then
+      // reports a storage error, and projections degrade to "storage
+      // unavailable" - the safe mixed-version state is a reload, never a
+      // silent share.
       oldVersion: 4,
       rowText: "a row the old code cannot fence",
       reason: "the old tab cannot fence crossed Stop attempts or cancel displayed-ref rows",
     },
     {
+      // The version-5 code has no `originalWireAttachments`. A delivery-uncertain
+      // row's wire identity would therefore follow the edited attachments in the
+      // old tab, so a resend could name bytes no delivery ever carried - the
+      // mismatch version 6 fences off. Failing the open is the safe direction:
+      // every outbox read and write in the old tab reports a storage error and
+      // projections degrade to "storage unavailable", never a silent share.
       oldVersion: 5,
       rowText: "a row whose original attachments the old code cannot freeze",
       reason: "the old code cannot freeze originalWireAttachments",
