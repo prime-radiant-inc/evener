@@ -26,6 +26,19 @@ func appendOutput(t *testing.T, o *OutputStore, s string) {
 	}
 }
 
+func newOutput(t *testing.T, capBytes int64, chunks ...string) *OutputStore {
+	t.Helper()
+	o, err := OpenOutput(filepath.Join(t.TempDir(), "job_A.log"), capBytes)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = o.Close() })
+	for _, chunk := range chunks {
+		appendOutput(t, o, chunk)
+	}
+	return o
+}
+
 func appendFile(path string, s string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
