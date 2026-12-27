@@ -254,16 +254,20 @@ nonzero exit code. For example, `grep` returns 1 when it finds
 no matches. Check the command's purpose and output before deciding
 whether the agent needs to try again.
 
-- Use **Copy command** for the recorded command. The browser can
+- Use the copy icon at the top right of the command block
+  (**Copy command**) for the recorded command. The browser can
   add line breaks and hide an initial `cd` to the session directory.
   The copy keeps the original spacing and directory change. Check
   the path and arguments before running it elsewhere.
 - For a foreground command, **Show … earlier lines** reveals
-  folded output. **Copy output** includes folded lines within the
+  folded output. The copy icon at the top right of the output
+  block (**Copy output**) includes folded lines within the
   retained excerpt and can include invisible terminal controls.
   It leaves out any exit line or truncation note the browser added.
   Review the copy as text before sharing it. Keep it out of a shell prompt.
-- For a background command, use **Open job log** below the preview.
+- For a background command, choose the arrow leaving a square
+  below the preview. Its tooltip says **Open**. A screen reader
+  calls it **Open job log**.
 
 ### Recover a long log
 

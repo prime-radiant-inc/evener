@@ -223,11 +223,13 @@ The result is readable history only. It does not recover jobs, delegates, task l
 
 ## Check a browser shell call
 
+Use the copy icon at the top right of the command or output block.
 **Copy command** can include a directory change the display omits.
 For foreground output, **Show … earlier lines** reveals folded text.
 **Copy output** includes those lines within the retained excerpt
 and any raw controls there. It omits browser-added exit lines and
-truncation notes. For background work use **Open job log**.
+truncation notes. For background work, use the arrow leaving a
+square below the preview (**Open job log**, tooltip **Open**).
 
 Verify the exit code in the recorded call. A nonzero exit can be
 expected, as with `grep` and no matches.
