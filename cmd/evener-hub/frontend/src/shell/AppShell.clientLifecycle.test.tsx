@@ -538,22 +538,6 @@ function trackBackgroundOwners() {
   };
 }
 
-test("starts one background transcript owner for the injected client and retires it on unmount", async () => {
-  const client = backgroundReadyClient();
-  const { rerender, unmount } = render(<AppShell client={client} />);
-  await screen.findByText("No session open");
-  // The Live session (local:s1) is discovered and read before any pane opens.
-  await waitFor(() => expect(membershipReads(client)).toBe(1));
-
-  // A rerender with the same client must not start a second owner.
-  rerender(<AppShell client={client} />);
-  await act(async () => {});
-  expect(membershipReads(client)).toBe(1);
-
-  unmount();
-  await waitFor(() => expect(unsubscribedRefs(client)).toEqual(["local:s1"]));
-});
-
 test("exactly one active logical background owner across rerenders and unmount", async () => {
   const client = backgroundReadyClient();
   const owners = trackBackgroundOwners();
