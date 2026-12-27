@@ -147,11 +147,7 @@ func TestMoveLegacyMemoryIndexSkipsATakenBackupName(t *testing.T) {
 	index, earlier := "- [a](a.md) — this index\n", "- [b](b.md) — an earlier index\n"
 	legacy := filepath.Join(scope, indexFile)
 	chosen := filepath.Join(scope, LegacyIndexBackup)
-	for path, body := range map[string]string{legacy: index, chosen: earlier} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeScope(t, scope, map[string]string{indexFile: index, LegacyIndexBackup: earlier})
 	if err := moveLegacyMemoryIndex(env, scope, legacy, []byte(index), chosen); err != nil {
 		t.Fatal(err)
 	}
@@ -221,11 +217,7 @@ func TestMigrateMemoryScopeRecoversAStagedIndex(t *testing.T) {
 	t.Parallel()
 	env, scope := newMemoryMigrateScope(t)
 	index := "- [Fact](fact.md) — the staged fact\n"
-	for name, body := range map[string]string{memoryIndexStagingPrefix + "crashed": index, memoryBackupCopyPrefix + "crashed": index, "fact.md": "# Fact\n"} {
-		if err := os.WriteFile(filepath.Join(scope, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeScope(t, scope, map[string]string{memoryIndexStagingPrefix + "crashed": index, memoryBackupCopyPrefix + "crashed": index, "fact.md": "# Fact\n"})
 	if err := migrateMemoryScope(env); err != nil {
 		t.Fatal(err)
 	}
@@ -261,11 +253,7 @@ func TestMigrateMemoryScopeKeepsTheIndexWhenTheLinkFails(t *testing.T) {
 	}
 	env, scope := newMemoryMigrateScope(t)
 	index := "- [Fact](fact.md) — the fact\n"
-	for name, body := range map[string]string{indexFile: index, "fact.md": "---\ndescription: already described\n---\n"} {
-		if err := os.WriteFile(filepath.Join(scope, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeScope(t, scope, map[string]string{indexFile: index, "fact.md": "---\ndescription: already described\n---\n"})
 	if err := os.Chmod(scope, 0o555); err != nil {
 		t.Fatal(err)
 	}

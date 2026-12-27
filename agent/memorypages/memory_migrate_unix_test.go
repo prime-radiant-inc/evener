@@ -25,12 +25,10 @@ func TestMigrateMemoryScopeKeepsIndexWhenAPageWriteFails(t *testing.T) {
 	dir := filepath.Join(scope, "locked")
 	page := filepath.Join(dir, "p.md")
 	later := filepath.Join(scope, "z.md")
-	if err := os.WriteFile(index, []byte("- [locked](locked/p.md) — described by the index\n- [later](z.md) — a later page\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(later, []byte("body\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeScope(t, scope, map[string]string{
+		"MEMORY.md": "- [locked](locked/p.md) — described by the index\n- [later](z.md) — a later page\n",
+		"z.md":      "body\n",
+	})
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
