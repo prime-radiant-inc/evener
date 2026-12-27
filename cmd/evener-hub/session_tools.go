@@ -987,17 +987,17 @@ const liveReadRetryBudget = 2 * time.Second
 // silently (see savedFallbackAnswers). Each attempt acquires the relay again,
 // so a dropped daemon connection reconnects; the caller's ownership recovery
 // still runs once the attempts or the budget are spent.
-func liveThreadRead(
+func liveThreadRead[T any](
 	ctx context.Context,
 	relays *hubRelay,
 	source appsource.Source,
 	params appwire.ThreadReadParams,
-	liveOnly bool,
-	read func(context.Context) (*hubThreadReadResult, error),
-) (*hubThreadReadResult, error) {
+	read func(context.Context) (T, error),
+) (T, error) {
 	if !savedFallbackAnswers(source, params) {
 		return read(ctx)
 	}
+	var zero T
 	started := time.Now()
 	var err error
 	for attempt := range liveReadAttempts {
@@ -1008,7 +1008,7 @@ func liveThreadRead(
 				break
 			}
 			if waitErr := relays.retryClock.Wait(ctx, min(liveReadRetryDelay, remaining)); waitErr != nil {
-				return nil, waitErr
+				return zero, waitErr
 			}
 		}
 		if attempt > 0 {
@@ -1024,23 +1024,23 @@ func liveThreadRead(
 			return read, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return zero, ctx.Err()
 		}
-		if liveOnly && err != nil && errors.Is(readErr, context.DeadlineExceeded) {
+		if params.LiveOnly && err != nil && errors.Is(readErr, context.DeadlineExceeded) {
 			// The retry attempt died on the budget while the previous attempt's
 			// failure was retryable. Keep that failure: the caller's context is
 			// still live, and replacing it with DeadlineExceeded would turn a
 			// transient outage into a terminal one. A terminal verdict that
 			// happened to land as the deadline fired is not a budget death and
 			// is returned below.
-			return nil, err
+			return zero, err
 		}
 		err = readErr
 		if !retryableLiveReadFailure(err) {
-			return nil, readErr
+			return zero, readErr
 		}
 	}
-	return nil, err
+	return zero, err
 }
 
 // liveReadDaemonless reports a successful read answered from persisted history
@@ -1545,7 +1545,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
 	}
 	readStart := relays.beginRead(ctx, source, sourceParams)
-	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
+	read, err := liveThreadRead(ctx, relays, source, params, func(readCtx context.Context) (*hubThreadReadResult, error) {
 		return readSource(readCtx, source, sourceParams)
 	})
 	remoteNeedsCompatibility := remoteWindowRequest &&

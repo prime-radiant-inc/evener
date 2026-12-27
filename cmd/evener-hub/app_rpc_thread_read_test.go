@@ -2676,49 +2676,79 @@ func TestSessionOperationsFetchReadServesRetainedRemoteBytes(t *testing.T) {
 }
 
 func TestHubRPCRemoteMessageWindowsOnlyRequestTurns(t *testing.T) {
-	item := appwire.ThreadItem{Type: "agentMessage", ID: "reply", Text: "Done"}
-	page := appwire.ThreadTurnsListResponse{
-		Data:           []appwire.Turn{{ID: "turn", Items: []appwire.ThreadItem{item}}},
-		Window:         &appwire.ThreadWindowResult{ServedTurns: 1},
-		BootGeneration: "boot", Epoch: 3, Authoritative: true,
-		Snapshot: &appwire.SnapshotIdentity{Incarnation: "history", Length: 8},
-	}
-	remote, calls := newScriptedRemoteHub(t, scriptedRemoteHubReplying(appwire.MethodThreadTurnsList, page))
-	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	rpc := dialHubRPCInitialized(t, newWebSourceTestServer(t, source))
-	for _, window := range []*appwire.ThreadTurnWindow{
-		{Latest: 2},
-		{Before: &appwire.ThreadTurnBoundary{TurnID: "next", Limit: 2}},
+	latest := &appwire.ThreadTurnWindow{Latest: 2}
+	before := &appwire.ThreadTurnWindow{Before: &appwire.ThreadTurnBoundary{TurnID: "next", Limit: 2}}
+	for _, tc := range []struct {
+		name            string
+		window          *appwire.ThreadTurnWindow
+		unavailableOnce bool
+		missingPosition bool
+	}{
+		{name: "latest", window: latest},
+		{name: "before", window: before},
+		{name: "transient failure", window: latest, unavailableOnce: true},
+		{name: "malformed item", window: before, missingPosition: true},
 	} {
-		params := appwire.ThreadTurnsListParams{
-			Ref: "host-b:remote", TurnWindow: window, ItemTypes: []string{"messages"},
-			MessageBytes: 32768, WindowBudgetBytes: 65536,
-		}
-		start := len(calls())
-		got, err := rpc.ThreadTurnsList(t.Context(), params)
-		sent := calls()[start:]
-		var methods []string
-		for _, call := range sent {
-			methods = append(methods, call.method)
-		}
-		if !slices.Equal(methods, []string{appwire.MethodThreadTurnsList}) {
-			t.Fatalf("remote calls = %v, want a single turns request (error %v)", methods, err)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		params.Ref = "local:remote"
-		forwarded := scriptedRemoteHubParams[appwire.ThreadTurnsListParams](t, sent, appwire.MethodThreadTurnsList)
-		if !reflect.DeepEqual(forwarded[0], params) {
-			t.Fatalf("forwarded %+v, want %+v", forwarded[0], params)
-		}
-		want := page
-		want.Snapshot = &appwire.SnapshotIdentity{
-			Incarnation: params.ViewIncarnation("history", appwire.ThreadWindowItemLimitDefault), Length: 8,
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("message page %+v with snapshot %+v, want %+v with snapshot %+v", got, got.Snapshot, want, want.Snapshot)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			item := appwire.ThreadItem{
+				Type: "agentMessage", ID: "reply", Text: "Done", TranscriptKey: "reply",
+				Position: &appwire.ThreadItemPosition{Entry: 8},
+			}
+			if tc.missingPosition {
+				item.Position = nil
+			}
+			page := appwire.ThreadTurnsListResponse{
+				Data:           []appwire.Turn{{ID: "turn", ItemsView: appwire.TurnItemsViewFragment, Items: []appwire.ThreadItem{item}}},
+				Window:         &appwire.ThreadWindowResult{ServedTurns: 1},
+				BootGeneration: "boot", Epoch: 3, Authoritative: true,
+				Snapshot: &appwire.SnapshotIdentity{Incarnation: "history", Length: 8},
+			}
+			reply := scriptedRemoteHubReplying(appwire.MethodThreadTurnsList, page)
+			var failed atomic.Bool
+			remote, calls := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+				if method == appwire.MethodThreadTurnsList && tc.unavailableOnce && !failed.Swap(true) {
+					return appwire.RetryableSessionUnavailable("route changing")
+				}
+				return reply(method, raw)
+			})
+			source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
+			rpc := dialHubRPCInitialized(t, newWebSourceTestServer(t, source))
+			params := appwire.ThreadTurnsListParams{
+				Ref: "host-b:remote", TurnWindow: tc.window, ItemTypes: []string{"messages"},
+				MessageBytes: 32768, WindowBudgetBytes: 65536,
+			}
+			start := len(calls())
+			got, err := rpc.ThreadTurnsList(t.Context(), params)
+			sent := calls()[start:]
+			forwarded := scriptedRemoteHubParams[appwire.ThreadTurnsListParams](t, sent, appwire.MethodThreadTurnsList)
+			wantCalls := 1
+			if tc.unavailableOnce {
+				wantCalls++
+			}
+			if len(sent) != wantCalls || len(forwarded) != wantCalls {
+				t.Fatalf("remote calls = %d (%d turns), want only %d turns calls (error %v)", len(sent), len(forwarded), wantCalls, err)
+			}
+			params.Ref = "local:remote"
+			for _, request := range forwarded {
+				if !reflect.DeepEqual(request, params) {
+					t.Fatalf("forwarded %+v, want %+v", request, params)
+				}
+			}
+			if tc.missingPosition {
+				requireWireError(t, err, appwire.CodeInvalidParams)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := page
+			want.Snapshot = &appwire.SnapshotIdentity{
+				Incarnation: params.ViewIncarnation("history", appwire.ThreadWindowItemLimitDefault), Length: 8,
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("message page %+v with snapshot %+v, want %+v with snapshot %+v", got, got.Snapshot, want, want.Snapshot)
+			}
+		})
 	}
 }
 
@@ -2822,8 +2852,7 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 	retired.Store(true)
 	_, err = operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &params})
 	wire := requireWireError(t, err, appwire.CodeInvalidParams)
-	data, ok := appwire.DecodedErrorData(wire.Data)
-	if !ok || data.EvenerErrorInfo != appwire.ErrorTranscriptItemCursorStale {
+	if !wireErrorInfoIs(wire.Data, appwire.ErrorTranscriptItemCursorStale) {
 		t.Fatalf("retired remote window = %+v, want stale cursor", wire)
 	}
 }
@@ -2840,6 +2869,9 @@ func TestSessionOperationsServesStoppedCurrentRemoteSavedWindowsWithoutDaemonCap
 			return appwire.ThreadListResponse{Data: []appwire.Thread{{
 				ID: "stopped-remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:stopped-remote"},
 			}}}
+		case appwire.MethodThreadTurnsList:
+			// The unversioned list has no execution frontier.
+			return appwire.ThreadTurnsListResponse{Window: &appwire.ThreadWindowResult{AppliedBy: transcriptWindowAppliedBySavedIndex}}
 		case appwire.MethodThreadRead:
 			var params appwire.ThreadReadParams
 			if err := json.Unmarshal(raw, &params); err != nil {
@@ -2856,8 +2888,9 @@ func TestSessionOperationsServesStoppedCurrentRemoteSavedWindowsWithoutDaemonCap
 						ID: "message", TranscriptKey: "message", TurnID: "selected", Type: "agentMessage", Position: &position, Version: 1,
 					}},
 				}}},
-				Snapshot: &appwire.SnapshotIdentity{Incarnation: "saved-remote", Length: 3},
-				Window:   &appwire.ThreadWindowResult{AppliedBy: transcriptWindowAppliedBySavedIndex, ServedTurns: 1},
+				LatestExecutionTurnID: "execution-after-selection",
+				Snapshot:              &appwire.SnapshotIdentity{Incarnation: "saved-remote", Length: 3},
+				Window:                &appwire.ThreadWindowResult{AppliedBy: transcriptWindowAppliedBySavedIndex, ServedTurns: 1},
 			}
 		default:
 			return appwire.EmptyResponse{}
@@ -2888,6 +2921,17 @@ func TestSessionOperationsServesStoppedCurrentRemoteSavedWindowsWithoutDaemonCap
 	}
 	if !reflect.DeepEqual(requested, windows) {
 		t.Fatalf("forwarded windows = %+v, want %+v", requested, windows)
+	}
+	// A Manager still needs the recorded execution frontier even when an
+	// older peer can only publish it through the thread read.
+	result, err := operations.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{
+		Ref: "host-b:stopped-remote", TurnWindow: &windows[3], ItemTypes: []string{"messages"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Turns == nil || result.Turns.LatestExecutionTurnID != "execution-after-selection" {
+		t.Fatalf("missing execution frontier on remote message page: %+v", result.Turns)
 	}
 }
 

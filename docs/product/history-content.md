@@ -263,8 +263,10 @@ For a remote `thread/turns/list` window with `itemTypes: ["messages"]`,
 the controller asks the owning hub for that page directly. It forwards the
 selector and byte limits for the latest messages and for earlier pages.
 The owner can answer from live or saved history. A successful window needs
-neither a roster query nor a separate thread read. Truncated items with
-fetch cursors still use the retained item store.
+neither a roster query nor a separate thread read. A versioned request for
+serving facts still opens with a windowed thread read so that older hubs
+can supply the latest execution turn ID. Truncated items with fetch cursors
+still use the retained item store.
 
 Window and item cursors are hub-owned and bind the requested ref, source
 incarnation and projection. The client sends the requested ref with a cursor,

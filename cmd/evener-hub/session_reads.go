@@ -237,20 +237,22 @@ func (o *sessionOperations) turnsFromRead(ctx context.Context, p appwire.ThreadT
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
-	page := appsource.ReadHistoryIdentity(read).StampPage(appwire.ThreadTurnsListResponse{Data: read.Thread.Turns, NextCursor: read.OlderCursor})
-	// The identity stamp owns the history fields only; the windowed read's
-	// own page arrangement survives.
-	page.Window = read.Window
-	return page, nil
+	return appsource.ReadHistoryIdentity(read).StampPage(appwire.ThreadTurnsListResponse{
+		Data: read.Thread.Turns, NextCursor: read.OlderCursor, Window: read.Window,
+	}), nil
 }
 
 func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 	p.Ref = canonicalTurnsListRef(p.Ref, p.ThreadID)
 	if p.Cursor == "" {
-		// The owning hub selects messages from both live and saved history.
-		// Asking it for the thread would also build unrelated metadata.
+		// A messages-only client needs no thread metadata. A caller asking
+		// for serving facts also needs the execution frontier, which only
+		// thread/read can supply when the peer lacks versioned history.
+		if p.TurnWindow == nil || !slices.Equal(p.ItemTypes, []string{"messages"}) || appwire.HistoryServingFactsRequested(ctx) {
+			return o.turnsFromRead(ctx, p)
+		}
 		ref, err := appwire.ParseRef(p.Ref)
-		if err != nil || ref.SourceID == appwire.LocalSourceID || p.TurnWindow == nil || !slices.Equal(p.ItemTypes, []string{"messages"}) {
+		if err != nil || ref.SourceID == appwire.LocalSourceID {
 			return o.turnsFromRead(ctx, p)
 		}
 	}
@@ -341,10 +343,23 @@ func liveTranscriptWindowOwned(
 	// the roster only if the peer cannot serve the requested window.
 	var refusal error
 	if remote, ok := source.(*appsource.RemoteHubSource); ok {
-		page, listErr := remote.ListTurns(ctx, params)
 		continuation := params.Cursor != ""
+		var page appwire.ThreadTurnsListResponse
+		var listErr error
+		if !continuation && owner != nil {
+			// Initial message windows are non-subscribing reads. A cursor
+			// instead names one specific page and cannot recover by retrying.
+			page, listErr = liveThreadRead(ctx, owner.relays, remote, appwire.ThreadReadParams{}, func(readCtx context.Context) (appwire.ThreadTurnsListResponse, error) {
+				return remote.ListTurns(readCtx, params)
+			})
+		} else {
+			page, listErr = remote.ListTurns(ctx, params)
+		}
 		latestWindow := params.TurnWindow != nil && params.TurnWindow.Latest > 0
 		if listErr == nil && page.Window != nil {
+			if err := appwire.ValidateThreadTurnsListItemResponse(page); err != nil {
+				return appwire.ThreadTurnsListResponse{}, err
+			}
 			thread := enrichSourcedThreadImages(source, appwire.Thread{Turns: page.Data})
 			page.Data = thread.Turns
 			if owner != nil {
