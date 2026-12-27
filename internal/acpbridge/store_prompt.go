@@ -115,7 +115,17 @@ func (s *Store) RecordPromptTurn(turn schema.Turn) error {
 	default:
 		return errors.New("not an ACP prompt input row")
 	}
-	return s.record(turn, transcript.PlaceSession)
+	if err := s.record(turn, transcript.PlaceSession); err != nil {
+		return err
+	}
+	if turn.Kind != schema.TurnSteering {
+		return nil
+	}
+	// A steering row licenses dropping the steer's pending journal copy when
+	// the claim incorporates it; it must be durable, not merely recorded, or a
+	// crash that loses the row would drop the steer from both the transcript
+	// and the journal.
+	return s.settleRecordDurabilityLocked()
 }
 
 // FinishPromptTurn writes the completion row for an engine-owned prompt turn
@@ -132,6 +142,12 @@ func (s *Store) FinishPromptTurn(turnID string, status ReceiptStatus, reason str
 		return errors.New("no matching active ACP prompt turn")
 	}
 	if err := s.writeCompletionRowLocked(turnID, status, reason); err != nil {
+		return err
+	}
+	// The completion row licenses retiring the input execution; it must be
+	// durable, not merely recorded, or a crash that loses the row would
+	// strand the turn with no journal payload left to repair from.
+	if err := s.settleRecordDurabilityLocked(); err != nil {
 		return err
 	}
 	s.promptTurnID = ""
@@ -153,6 +169,12 @@ func (s *Store) FinishRecoveredPromptTurn(turnID string, status ReceiptStatus, r
 		return errors.New("prompt turn id is required")
 	}
 	if err := s.writeCompletionRowLocked(turnID, status, reason); err != nil {
+		return err
+	}
+	// The recovered completion row licenses acknowledging the recovery
+	// outcome; it must be durable, not merely recorded, or a crash that loses
+	// the row would drop it from both the transcript and the journal.
+	if err := s.settleRecordDurabilityLocked(); err != nil {
 		return err
 	}
 	s.countCompletedTurnLocked()

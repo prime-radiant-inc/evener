@@ -148,3 +148,115 @@ func TestRecordPromptTurnAdoptsRetainedUnsyncedRow(t *testing.T) {
 		t.Fatal("reopened transcript is missing the completion row")
 	}
 }
+
+// A completion row licenses retiring the input execution, and a recovered
+// completion row licenses acknowledging the recovery outcome: the caller
+// drops the journal's recovery copy only once the row is durable. A retained
+// completion row is recorded but not durable, so finishing must report the
+// unsettled durability rather than success, latch nothing, and leave the
+// recorded row in place for reopen reconciliation.
+func TestFinishPromptTurnReportsUndurableCompletion(t *testing.T) {
+	for name, finish := range map[string]struct {
+		begin  bool
+		finish func(s *Store) error
+	}{
+		"active turn": {begin: true, finish: func(s *Store) error {
+			return s.FinishPromptTurn("turn_undurable", StatusCompleted, "end_turn")
+		}},
+		"recovered turn": {finish: func(s *Store) error {
+			return s.FinishRecoveredPromptTurn("turn_undurable", StatusCompleted, "end_turn")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openStore(t, dir)
+			attachStoreRetainedBarrierWrite(t, s, schema.TurnCompletion, 2)
+			if finish.begin {
+				if err := s.BeginPromptTurn("turn_undurable"); err != nil {
+					t.Fatalf("BeginPromptTurn: %v", err)
+				}
+			}
+			if err := finish.finish(s); err == nil {
+				t.Fatal("finishing reported a retained completion row as durable")
+			}
+			// The undurable completion latches nothing: the store still records
+			// outside the fault path.
+			if err := s.RecordSystemObservation("still recording"); err != nil {
+				t.Fatalf("store latched the undurable completion: %v", err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened := openStore(t, dir)
+			if _, ok := reopened.TranscriptMutationIndex().Completions["turn_undurable"]; !ok {
+				t.Fatal("reopen is missing the recorded-but-undurable completion row")
+			}
+		})
+	}
+}
+
+// A steering row licenses dropping the steer's pending journal copy when the
+// claim incorporates it. A retained steering row is recorded but not durable,
+// so recording it must report the unsettled durability rather than success,
+// latch nothing, and leave the row in place for reopen reconciliation.
+func TestRecordPromptTurnReportsUndurableSteeringRow(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	attachStoreRetainedBarrierWrite(t, s, schema.TurnSteering, 2)
+	if err := s.BeginPromptTurn("turn_steer"); err != nil {
+		t.Fatalf("BeginPromptTurn: %v", err)
+	}
+	steer := schema.NewTurn(schema.TurnSteering, llm.User("redirect"))
+	steer.ClientMutationID = "steer-undurable"
+	steer.StableTurnID = "turn_steer"
+	if err := s.RecordPromptTurn(steer); err == nil {
+		t.Fatal("RecordPromptTurn reported a retained steering row as ready to finalize")
+	}
+	// The undurable steering row latches nothing: the open turn still records.
+	if err := s.Append("turn_steer", schema.NewTurn(schema.TurnAssistant, llm.Assistant("ok"))); err != nil {
+		t.Fatalf("store latched the undurable steering row: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openStore(t, dir)
+	if mark, ok := reopened.TranscriptMutationIndex().Turns["steer-undurable"]; !ok || !mark.Steering {
+		t.Fatalf("reopened steering row mark = %+v ok=%t", mark, ok)
+	}
+}
+
+// Begin drops the admission's PendingText repair copy once the user row is
+// recorded, and reopen's recover() refuses a dispatched receipt whose user
+// row is missing. A retained user row is recorded but not durable, so Begin
+// must report the unsettled durability instead of dispatching, keep the
+// repair copy in the journal, and latch nothing; reopen then repairs or
+// settles the admission from what survived.
+func TestBeginReportsUndurableUserRowKeepingItsRepairCopy(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	attachStoreRetainedBarrierWrite(t, s, schema.TurnUserInput, 2)
+	if _, send, err := s.Begin("m-undurable", "repair me", nil); err == nil || send {
+		t.Fatalf("Begin dispatched on a user row the barrier could not make durable: send=%t err=%v", send, err)
+	}
+	if s.disk.PendingText != "repair me" {
+		t.Fatalf("admission repair copy = %q, want it kept", s.disk.PendingText)
+	}
+	// The undurable user row latches nothing: the store still records.
+	if err := s.RecordSystemObservation("still recording"); err != nil {
+		t.Fatalf("store latched the undurable admission: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openStore(t, dir)
+	index := reopened.TranscriptMutationIndex()
+	if mark, ok := index.Turns["m-undurable"]; !ok || !mark.User {
+		t.Fatalf("reopened admission user row mark = %+v ok=%t", mark, ok)
+	}
+	// A successful reopen whose receipt settled interrupted proves recover
+	// re-wrote and completed the admission; a failed completion row would
+	// have failed the open itself.
+	if a := reopened.disk.Receipts["m-undurable"]; a == nil || a.Status != StatusInterrupted {
+		t.Fatalf("reopened admission = %+v, want it settled interrupted", a)
+	}
+}

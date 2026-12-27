@@ -567,6 +567,12 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 	if err := s.recordUser(a); err != nil {
 		return Receipt{}, false, err
 	}
+	// The recorded user row licenses dropping the admission's PendingText
+	// repair copy; it must be durable, not merely recorded, or a crash that
+	// loses the row would leave reopen no copy to re-write it from.
+	if err := s.settleRecordDurabilityLocked(); err != nil {
+		return Receipt{}, false, err
+	}
 	a.Status = statusDispatching
 	s.disk.PendingText = ""
 	if err := s.save(); err != nil {
@@ -692,6 +698,15 @@ func (s *Store) record(turn schema.Turn, p transcript.Placement) error {
 		s.published(rec.Offset+rec.Length, nil)
 	}
 	return nil
+}
+
+// settleRecordDurabilityLocked fsyncs the recorded prefix so a row that
+// reached the file stops being page cache only. It latches nothing: its
+// callers are the points where a recorded row licenses discarding the
+// journal's recovery copy, and a row the barrier cannot settle must keep
+// that copy for reopen reconciliation instead of wedging the store.
+func (s *Store) settleRecordDurabilityLocked() error {
+	return s.writer.EstablishDurability()
 }
 
 // indexRecordedTurn keeps the open transcript's client-mutation index current
