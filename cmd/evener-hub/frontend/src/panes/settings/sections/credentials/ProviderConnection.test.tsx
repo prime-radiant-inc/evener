@@ -3942,6 +3942,7 @@ test("the hub's endpoint refusal re-anchors the flow instead of saving to the mo
   });
   // What the recovery re-read finds: the moved endpoint, nothing stored.
   client.on("evener/instance/list", () => structuredClone(fingerprintList("fp-2025")));
+  const before = credentialsStore.getState().selfRefresh;
 
   await user.click(screen.getByRole("button", { name: "Save and test" }));
 
