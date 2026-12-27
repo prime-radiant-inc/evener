@@ -55,7 +55,7 @@ func KeptTempDir() string {
 }
 
 // HostTemp is a test binary's private temp root. While it is in place, TMPDIR
-// names a directory inside it and so does EVENER_HOST_TEMP_BASES, the world-
+// names it and EVENER_HOST_TEMP_BASES names a directory inside it, the world-
 // usable host temp base that session temp directories are minted in and the
 // crashed-scratch sweep walks.
 type HostTemp struct {
@@ -92,8 +92,10 @@ func RedirectHostTemp(prefix string) (*HostTemp, error) {
 	// fallback) on Windows: the tool artifact store falls back to it, and on Windows
 	// it holds the bundled-skills cache. macOS derives it from HOME, which is
 	// not moved here: a process-wide HOME moves every config home with it.
-	temp := filepath.Join(h.root, "tmp")
-	cache := filepath.Join(temp, "cache")
+	//
+	// The root itself is the temp dir: resolving a sandbox policy checks every
+	// level of every path, so each level above the tests' directories costs CPU.
+	cache := filepath.Join(h.root, "cache")
 	// Go's build cache defaults to a directory under the user cache dir. Pin it
 	// where it is now, or every go build a test runs would start cold.
 	if _, set := os.LookupEnv("GOCACHE"); !set {
@@ -104,7 +106,7 @@ func RedirectHostTemp(prefix string) (*HostTemp, error) {
 		}
 	}
 	for name, value := range map[string]string{
-		"TMPDIR": temp, "TMP": temp, "TEMP": temp,
+		"TMPDIR": h.root, "TMP": h.root, "TEMP": h.root,
 		"XDG_CACHE_HOME": cache, "LocalAppData": cache, "AppData": cache,
 		RootVar:                          h.root,
 		envvars.EVENERHostTempBases.Name: hostTempBase(h.root),
@@ -116,25 +118,24 @@ func RedirectHostTemp(prefix string) (*HostTemp, error) {
 	return h, nil
 }
 
-// newHostTempRoot creates a root holding the TMPDIR, the user cache dir and the
-// host temp base.
+// newHostTempRoot creates the TMPDIR root, holding the user cache dir and the host
+// temp base.
 func newHostTempRoot(prefix string) (string, error) {
 	root, err := os.MkdirTemp("", prefix+"*")
 	if err != nil {
 		return "", fmt.Errorf("sandboxtest: create host temp root: %w", err)
 	}
-	// The root is traversable but not listable, so tmp below stays this user's
-	// own while host-temp keeps /tmp's mode, which a session temp directory
+	// The root is traversable but not listable, so what tests leave in it stays
+	// this user's own while host-temp keeps /tmp's mode, which a session temp directory
 	// requires of its base; the tests run every command as this user, and a
 	// private TMPDIR above the root would still keep other users out, so the
 	// redirect makes no promise of reach to another user.
 	if err := os.Chmod(root, 0o711); err != nil {
 		return "", errors.Join(fmt.Errorf("sandboxtest: open %s: %w", root, err), os.RemoveAll(root))
 	}
-	temp := filepath.Join(root, "tmp")
 	hostTemp := hostTempBase(root)
-	// cache inside tmp is the user cache dir RedirectHostTemp names.
-	for _, dir := range []string{temp, filepath.Join(temp, "cache"), hostTemp} {
+	// cache is the user cache dir RedirectHostTemp names.
+	for _, dir := range []string{filepath.Join(root, "cache"), hostTemp} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return "", errors.Join(fmt.Errorf("sandboxtest: create %s: %w", dir, err), os.RemoveAll(root))
 		}
