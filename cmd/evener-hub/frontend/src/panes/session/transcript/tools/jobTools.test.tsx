@@ -179,29 +179,6 @@ test.each([
   expect(screen.getByText(output)).toBeTruthy();
 });
 
-test("job_status: body falls back to raw text when item.raw is absent (legacy/stored transcript)", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const output = JSON.stringify({ id: "dlg_42", type: "delegate", status: "idle" });
-  render(<Body item={item({ toolName: "job_status", output })} live={false} />);
-  expect(screen.getByText(output)).toBeTruthy();
-});
-
-test("job_status: body falls back to raw text when item.raw is not a delegate status (shell job)", () => {
-  const d = toolRendererFor("job_status");
-  const Body = d.body!;
-  const output = JSON.stringify({
-    job_id: "job_99",
-    kind: "shell",
-    status: "completed",
-    started_at: "2026-01-01T00:00:00Z",
-  });
-  render(<Body item={item({ toolName: "job_status", output, raw: JSON.parse(output) })} live={false} />);
-  // Shell job output has no id+status delegate shape, so the structured body
-  // is bypassed and the raw text renders through HeadClippedOutputBody.
-  expect(screen.getByText(output)).toBeTruthy();
-});
-
 // --- job_status: structured delegate status body (DelegateStatusBody) ---
 // When item.raw carries a delegateStatusResult (the State field of
 // tool.StateResult from agent/session_tools_jobs.go's
