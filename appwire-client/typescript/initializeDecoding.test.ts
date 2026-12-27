@@ -69,7 +69,8 @@ describe("decodeInitializeResponse", () => {
 
   // A newer hub may add fields to serverInfo or navigation: additive, so the
   // handshake goes on, and the fields the client knows stay strictly checked
-  // (#3226). The top level stays exact (see "rejects extra top-level key").
+  // (#3226). The top level stays exact (see the "extra top-level key" row of
+  // the malformed initialize reply table).
   test("ignores a serverInfo or navigation field this client doesn't know", () => {
     const response = {
       ...FAKE_INITIALIZE_RESULT,
