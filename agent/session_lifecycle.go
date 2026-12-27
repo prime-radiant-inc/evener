@@ -2846,8 +2846,8 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		StableTurnID:     queuedIdentity.StableTurnID,
 		Turn:             s.recordedUserInputTurn(userInputTurn),
 	})
-	// UserPromptSubmit hooks
-	if s.hookRunner != nil {
+	// An agent's opening task is not a user submission.
+	if s.hookRunner != nil && taskActor == nil {
 		hi := s.hookInput(plugin.HookUserPromptSubmit)
 		// Send the official "prompt" field and the legacy "user_prompt" alias with
 		// the same value: Claude-style hooks read "prompt".

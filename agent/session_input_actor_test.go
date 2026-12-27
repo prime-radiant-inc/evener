@@ -54,7 +54,9 @@ func TestManagerInputActorRetryAndPendingQuestion(t *testing.T) {
 }
 
 func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
+	adapter := newMessagingAdapter()
+	root := newMessagingRoot(t, adapter, nil)
+	root.hookRunner = stoppingHook(plugin.HookUserPromptSubmit)
 	root.pluginCommands = map[string]plugin.Command{
 		"review": {Name: "review", Body: "expanded $ARGUMENTS", Source: "project"},
 	}
@@ -72,8 +74,14 @@ func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
 	if _, ran, err := root.ProcessClientMutationStart(t.Context(), nil); err != nil || !ran {
 		t.Fatalf("opening: ran=%v err=%v", ran, err)
 	}
+	if got := len(adapter.requestsFor("root")); got != 1 {
+		t.Fatalf("agent assignment made %d model requests, want 1", got)
+	}
 	if _, err := root.ProcessInput(t.Context(), task, nil); err != nil {
 		t.Fatal(err)
+	}
+	if got := len(adapter.requestsFor("root")); got != 1 {
+		t.Fatalf("got %d model requests after user hook stopped human input, want 1", got)
 	}
 	root.mu.Lock()
 	defer root.mu.Unlock()
