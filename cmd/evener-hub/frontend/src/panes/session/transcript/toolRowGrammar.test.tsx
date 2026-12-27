@@ -1293,7 +1293,7 @@ test.each([
     expect(summaryEl !== null).toBe(summaryShown);
     // The summary line wrapper div carries the region id while it is rendered.
     const summaryRegionId = summaryEl?.closest("div")?.getAttribute("id") ?? null;
-    expect(summaryRegionId !== null).toBe(summaryShown);
+    expect(Boolean(summaryRegionId)).toBe(summaryShown);
     expect(trigger.getAttribute("aria-controls")).toBe(summaryRegionId);
     expect(summaryEl?.parentElement?.getAttribute("id") ?? null).toBe(summaryRegionId);
     const bodyTrigger = screen.queryByTestId("tool-row-body-trigger");
