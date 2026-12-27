@@ -179,6 +179,59 @@ func newSession(t *testing.T, opts ...sessionOpt) *Session {
 	return sess
 }
 
+type restoreOpts struct {
+	client  *llm.Client
+	profile *provider.Profile
+	env     execenv.ExecutionEnvironment
+	cfg     RestoreSessionConfig
+}
+
+type restoreOpt func(*restoreOpts)
+
+func withRestoreClient(c *llm.Client) restoreOpt { return func(o *restoreOpts) { o.client = c } }
+func withRestoreProfile(p *provider.Profile) restoreOpt {
+	return func(o *restoreOpts) { o.profile = p }
+}
+func withRestoreEnv(env execenv.ExecutionEnvironment) restoreOpt {
+	return func(o *restoreOpts) { o.env = env }
+}
+func withRestoreConfig(cfg RestoreSessionConfig) restoreOpt {
+	return func(o *restoreOpts) { o.cfg = cfg }
+}
+
+// restoreSession restores the session meta describes from stateDir, failing
+// the test on error and registering Close with t.Cleanup. Without options it
+// restores with meta's model on a scripted "openai" client in a fresh temp
+// workspace.
+func restoreSession(t *testing.T, stateDir string, meta schema.SessionMeta, opts ...restoreOpt) *Session {
+	t.Helper()
+	var o restoreOpts
+	for _, fn := range opts {
+		fn(&o)
+	}
+	client := o.client
+	if client == nil {
+		client = llm.NewClient()
+		client.Register(newFakeAdapter("openai"))
+	}
+	profile := o.profile
+	if profile == nil {
+		profile = NewOpenAIProfile(meta.Model)
+	}
+	env := o.env
+	if env == nil {
+		env = execenv.NewLocalExecutionEnvironment(t.TempDir())
+	}
+	cfg := o.cfg
+	cfg.StateDir = stateDir
+	sess, err := RestoreSessionFromMetaWithConfig(client, profile, env, meta, cfg)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess
+}
+
 // restoreBareResumeSubagent restores the session that meta names with an empty
 // spawn carrier: spawn is never persisted (json:"-"), so only the persisted
 // meta.IsSubagent flag reports the session kind. It is the unit-level shape a
