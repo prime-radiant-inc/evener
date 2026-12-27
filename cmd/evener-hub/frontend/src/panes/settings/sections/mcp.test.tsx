@@ -165,6 +165,8 @@ test("renders the mcpConfigs entries from the launch layer", async () => {
   expect(await screen.findByText("/etc/mcp.json")).toBeTruthy();
 });
 
+// A successful MCP edit changes the set a spawned session discovers, so the
+// section must re-probe its host's overview after the save.
 test("adding a config file validates as kind:file and saves mcpConfigs", async () => {
   const user = userEvent.setup();
   const fake = connectMcpClient();
@@ -180,6 +182,7 @@ test("adding a config file validates as kind:file and saves mcpConfigs", async (
   fake.on("evener/paths/complete", () => ({ data: [] }));
   render(<McpSection />);
   await launchLayerLoaded();
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
   await user.click(screen.getByRole("button", { name: /^New config file:/ }));
   await screen.findByRole("combobox", { name: "Path" });
   await user.keyboard("/etc/mcp.json");
@@ -187,6 +190,7 @@ test("adding a config file validates as kind:file and saves mcpConfigs", async (
   const addButtons = screen.getAllByRole("button", { name: "Add" });
   await user.click(addButtons[0]!);
   expect(await screen.findByText("/etc/mcp.json")).toBeTruthy();
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
 });
 
 // Config files name FILES, so their picker lists them - clicking one fills the
@@ -218,10 +222,12 @@ test("removing a config file confirms first, then saves with it filtered out", a
   });
   render(<McpSection />);
   await screen.findByText("/etc/mcp.json");
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
   await user.click(screen.getByRole("button", { name: "Remove /etc/mcp.json" }));
   expect(screen.getByRole("dialog", { name: "Remove config file" })).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(screen.queryByText("/etc/mcp.json")).toBeNull());
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
 });
 
 // The inline-server add field takes "name command [args...]" and submits
@@ -275,8 +281,10 @@ test("adding an inline server validates the command as kind:command and saves mc
   });
   render(<McpSection />);
   await launchLayerLoaded();
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
   await addInlineServer(user, "search /usr/bin/search-mcp --port 9000");
   expect(await screen.findByText("search → /usr/bin/search-mcp --port 9000")).toBeTruthy();
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
 });
 
 test("an invalid command shows the inline error and does not save", async () => {
@@ -306,10 +314,12 @@ test("removing an inline server confirms first, then saves with it filtered out"
   });
   render(<McpSection />);
   await screen.findByText("search → /usr/bin/search-mcp");
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
   await user.click(screen.getByRole("button", { name: "Remove search" }));
   expect(screen.getByRole("dialog", { name: "Remove MCP server" })).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(screen.queryByText("search → /usr/bin/search-mcp")).toBeNull());
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
 });
 
 test("the remove-server confirm's buttons disable while the save is in flight", async () => {
@@ -412,9 +422,16 @@ test("removing an inline server when setLayer fails shows error toast", async ()
   });
   render(<McpSection />);
   await screen.findByText("srv → /usr/bin/srv");
+  await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
   await user.click(screen.getByRole("button", { name: "Remove srv" }));
   await user.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(getToasts().map((toast) => toast.text)).toContain("Remove failed: remove denied"));
+  // Only a successful save re-probes: a refused save changed nothing a session
+  // would discover, and re-probing would report an unrelated failure as if the
+  // edit caused it. The dialog closing after the toast is the ordering witness:
+  // a buggy implementation would refresh before the dialog unmounts.
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mcpOverviewCalls(fake)).toBe(1);
 });
 
 test("cancelling the remove server dialog does not call setLayer", async () => {
