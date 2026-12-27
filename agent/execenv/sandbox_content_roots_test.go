@@ -639,3 +639,58 @@ func TestFileExistsReportsAMissingGrantedRootMissing(t *testing.T) {
 		t.Errorf("a granted root must be reported present once created")
 	}
 }
+
+// contentRootEnv is one sandboxed content-root fixture: the home, its project
+// worktree, Evener's config directory and the resolved environment.
+type contentRootEnv struct {
+	home     string
+	worktree string
+	config   string
+	env      *LocalExecutionEnvironment
+}
+
+// contentRootEnvOptions are the differences between the content-root tests:
+// the home, the project worktree (home/project when empty), the Evener content
+// roots handed to the host, the policy, an optional relocated Evener config
+// root, and a replacement host that gets Home, EvenerConfigRoot (when
+// relocated) and EvenerContentRoots set.
+type contentRootEnvOptions struct {
+	home       string
+	worktree   string
+	roots      []string
+	policy     sandbox.SandboxPolicy
+	configRoot string
+	host       *sandbox.HostFacts
+}
+
+// resolveContentRootEnv builds one content-root tree, creates its worktree and
+// config directory, and resolves the sandbox environment with the host facts a
+// probe would report for the home.
+func resolveContentRootEnv(t *testing.T, opts contentRootEnvOptions) contentRootEnv {
+	t.Helper()
+	worktree := opts.worktree
+	if worktree == "" {
+		worktree = filepath.Join(opts.home, "project")
+	}
+	config := filepath.Join(opts.home, ".config", "evener")
+	for _, dir := range []string{worktree, config} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := sbTestHost(opts.home)
+	if opts.host != nil {
+		host = *opts.host
+	}
+	host.Home = opts.home
+	if opts.configRoot != "" {
+		host.EvenerConfigRoot = opts.configRoot
+	}
+	host.EvenerContentRoots = opts.roots
+	return contentRootEnv{
+		home:     opts.home,
+		worktree: worktree,
+		config:   config,
+		env:      sbTestEnv(t, opts.policy, host, worktree),
+	}
+}
