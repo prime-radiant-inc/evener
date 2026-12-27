@@ -554,8 +554,6 @@ func TestEditFileBatch_ApplyOrRefuse(t *testing.T) {
 
 func TestEditFileBatch_MultiErrorCollectionAndNearestCap(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
 	content := strings.Join([]string{
 		"line 1 filler",
 		"alpha target here",
@@ -566,9 +564,7 @@ func TestEditFileBatch_MultiErrorCollectionAndNearestCap(t *testing.T) {
 		"line 7 filler",
 		"delta target here",
 	}, "\n") + "\n"
-	if _, err := env.WriteFile("multi.txt", content); err != nil {
-		t.Fatal(err)
-	}
+	env, path := newEditFileEnv(t, "multi.txt", content)
 
 	_, err := env.EditFileBatchCtx(context.Background(), "multi.txt", []FileEdit{
 		{OldString: "alpha target extra", NewString: "A"},
@@ -600,8 +596,7 @@ func TestEditFileBatch_MultiErrorCollectionAndNearestCap(t *testing.T) {
 	if strings.Contains(errMsg, "L8:") {
 		t.Fatalf("4th missed edit should not include nearest-region L8:, got:\n%s", errMsg)
 	}
-	got, _ := os.ReadFile(filepath.Join(dir, "multi.txt"))
-	if string(got) != content {
+	if got := readEditFile(t, path); got != content {
 		t.Fatalf("file mutated on multi-miss: got %q", got)
 	}
 }
@@ -764,11 +759,7 @@ func TestEditMissShowsOriginalDrift(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			env := NewLocalExecutionEnvironment(dir)
-			if _, err := env.WriteFile("drift.txt", tc.content); err != nil {
-				t.Fatal(err)
-			}
+			env, path := newEditFileEnv(t, "drift.txt", tc.content)
 			_, err := env.EditFile("drift.txt", tc.old, "FIXED", false)
 			if err == nil {
 				t.Fatal("expected edit miss")
@@ -784,21 +775,13 @@ func TestEditMissShowsOriginalDrift(t *testing.T) {
 			if strings.Contains(msg, "copy it exactly") {
 				t.Fatalf("error still tells caller to copy exactly:\n%s", msg)
 			}
-			got, err := os.ReadFile(filepath.Join(dir, "drift.txt"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != tc.content {
+			if got := readEditFile(t, path); got != tc.content {
 				t.Fatalf("file changed on miss: got %q, want %q", got, tc.content)
 			}
 			if _, err := env.EditFile("drift.txt", tc.actual, "FIXED", false); err != nil {
 				t.Fatalf("retry with actual text: %v", err)
 			}
-			got, err = os.ReadFile(filepath.Join(dir, "drift.txt"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(got), "FIXED") {
+			if got := readEditFile(t, path); !strings.Contains(got, "FIXED") {
 				t.Fatalf("retry did not apply: file = %q", got)
 			}
 		})
@@ -810,32 +793,23 @@ func TestEditFileBatch_FuzzySubstringGuardAndAmbiguityLines(t *testing.T) {
 
 	t.Run("fuzzy substring guard", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
 		orig := "prefix  alpha   beta\n  alpha   beta\n"
-		if _, err := env.WriteFile("sub.txt", orig); err != nil {
-			t.Fatal(err)
-		}
+		env, path := newEditFileEnv(t, "sub.txt", orig)
 		_, err := env.EditFileBatchCtx(context.Background(), "sub.txt", []FileEdit{
 			{OldString: "alpha beta", NewString: "REPLACED", ReplaceAll: false},
 		})
 		if err == nil {
 			t.Fatal("expected ambiguity error when fuzzy match appears as substring on line 1")
 		}
-		got, _ := os.ReadFile(filepath.Join(dir, "sub.txt"))
-		if string(got) != orig {
+		if got := readEditFile(t, path); got != orig {
 			t.Fatalf("file mutated: got %q, want %q", got, orig)
 		}
 	})
 
 	t.Run("two whitespace-variant lines report both line numbers", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
 		orig := "header\n  foo   bar\nmiddle\n\tfoo\tbar\nfooter\n"
-		if _, err := env.WriteFile("ambig.txt", orig); err != nil {
-			t.Fatal(err)
-		}
+		env, path := newEditFileEnv(t, "ambig.txt", orig)
 		_, err := env.EditFileBatchCtx(context.Background(), "ambig.txt", []FileEdit{
 			{OldString: "foo bar", NewString: "X", ReplaceAll: false},
 		})
@@ -846,47 +820,36 @@ func TestEditFileBatch_FuzzySubstringGuardAndAmbiguityLines(t *testing.T) {
 		if !strings.Contains(msg, "2") || !strings.Contains(msg, "4") {
 			t.Fatalf("expected 1-based line numbers 2 and 4 in error, got:\n%s", msg)
 		}
-		got, _ := os.ReadFile(filepath.Join(dir, "ambig.txt"))
-		if string(got) != orig {
+		if got := readEditFile(t, path); got != orig {
 			t.Fatalf("file mutated: got %q", got)
 		}
 	})
 
 	t.Run("whitespace-only fuzzy miss leaves file unchanged", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
 		orig := "one\n\nthree\n"
-		if _, err := env.WriteFile("ws.txt", orig); err != nil {
-			t.Fatal(err)
-		}
+		env, path := newEditFileEnv(t, "ws.txt", orig)
 		if _, err := env.EditFileBatchCtx(context.Background(), "ws.txt", []FileEdit{
 			{OldString: "\t  ", NewString: "X", ReplaceAll: false},
 		}); err == nil {
 			t.Fatal("expected miss for whitespace-only OldString")
 		}
-		got, _ := os.ReadFile(filepath.Join(dir, "ws.txt"))
-		if string(got) != orig {
+		if got := readEditFile(t, path); got != orig {
 			t.Fatalf("file mutated: got %q", got)
 		}
 	})
 
 	t.Run("fuzzy ReplaceAll updates all whitespace-variant lines by offset", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		env := NewLocalExecutionEnvironment(dir)
 		orig := "prefix  foo   bar\n  foo   bar\n\tfoo\tbar\n"
-		if _, err := env.WriteFile("allfuzzy.txt", orig); err != nil {
-			t.Fatal(err)
-		}
+		env, path := newEditFileEnv(t, "allfuzzy.txt", orig)
 		if _, err := env.EditFileBatchCtx(context.Background(), "allfuzzy.txt", []FileEdit{
 			{OldString: "foo bar", NewString: "REPLACED", ReplaceAll: true},
 		}); err != nil {
 			t.Fatalf("fuzzy ReplaceAll failed: %v", err)
 		}
-		got, _ := os.ReadFile(filepath.Join(dir, "allfuzzy.txt"))
 		want := "prefix  foo   bar\nREPLACED\nREPLACED\n"
-		if string(got) != want {
+		if got := readEditFile(t, path); got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	})
@@ -894,12 +857,8 @@ func TestEditFileBatch_FuzzySubstringGuardAndAmbiguityLines(t *testing.T) {
 
 func TestEditFileBatch_ReadFileBOMRoundTrip(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
 	orig := "\xEF\xBB\xBFfirst\r\nsecond\r\n"
-	if err := os.WriteFile(filepath.Join(dir, "bom_read.txt"), []byte(orig), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	env, path := newEditFileEnv(t, "bom_read.txt", orig)
 	readOut, err := env.ReadFile("bom_read.txt", nil, nil)
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
@@ -915,12 +874,8 @@ func TestEditFileBatch_ReadFileBOMRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EditFileBatchCtx with BOM copied from ReadFile failed: %v", err)
 	}
-	got, err := os.ReadFile(filepath.Join(dir, "bom_read.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := "\xEF\xBB\xBFFIRST\r\nsecond\r\n"
-	if string(got) != want {
+	if got := readEditFile(t, path); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// Bare BOM alone must never be stripped into an empty match.
@@ -1326,19 +1281,12 @@ func TestEditFile_BlankLineTolerantOversizedInterior(t *testing.T) {
 	oldStr := "Start 1\n" + strings.Join(midOld, "\n") + "\nEnd 1"
 	newStr := "Start 2\n" + strings.Join(midOld, "\n") + "\nEnd 2"
 
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
-	if _, err := env.WriteFile("single.txt", orig); err != nil {
-		t.Fatal(err)
-	}
+	env, singlePath := newEditFileEnv(t, "single.txt", orig)
+	batchPath := filepath.Join(filepath.Dir(singlePath), "batch.txt")
 	if _, err := env.EditFile("single.txt", oldStr, newStr, false); err == nil {
 		t.Fatal("expected blank-tolerant fallback refusal when unaligned interior exceeds alignment cap")
 	}
-	got, err := os.ReadFile(filepath.Join(dir, "single.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != orig {
+	if got := readEditFile(t, singlePath); got != orig {
 		t.Fatal("single EditFile mutated file after refusing oversized blank-tolerant edit")
 	}
 
@@ -1351,11 +1299,7 @@ func TestEditFile_BlankLineTolerantOversizedInterior(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected atomic batch refusal when blank-tolerant edit exceeds alignment cap")
 	}
-	got, err = os.ReadFile(filepath.Join(dir, "batch.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != orig {
+	if got := readEditFile(t, batchPath); got != orig {
 		t.Fatal("batch mutated file after refusing oversized blank-tolerant edit")
 	}
 
@@ -1370,11 +1314,7 @@ func TestEditFile_BlankLineTolerantOversizedInterior(t *testing.T) {
 	if _, err := env.EditFile("single.txt", oldStr, localNewStr, false); err != nil {
 		t.Fatalf("localized edit in 130-line block failed: %v", err)
 	}
-	got, err = os.ReadFile(filepath.Join(dir, "single.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != want {
+	if got := readEditFile(t, singlePath); got != want {
 		t.Fatal("localized large-block edit did not preserve interior blank line")
 	}
 }
