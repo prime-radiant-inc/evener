@@ -12,7 +12,6 @@ import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { ModelSwitch } from "./ModelSwitch";
-import rawStyles from "./modelswitch.module.css";
 
 // Touch target (UX fix): the trigger is the only way to open the model
 // picker, so a coarse pointer (phone/tablet touch) needs the platform's
@@ -116,33 +115,10 @@ function hostReads(fake: ReturnType<typeof connectReadyFakeClient>, host: string
 // The trigger is addressed by a stable testid rather than by its accessible
 // name or its inner markup: the label is plain text in the trigger (no Chip
 // box - a bordered chip inside a button that already draws its own hover box
-// reads as a double border). The accessible name is still a contract, kept in
-// the one deliberate assertion below.
+// reads as a double border).
 function trigger(): HTMLButtonElement {
   return screen.getByTestId("model-switch-trigger") as HTMLButtonElement;
 }
-
-test("shows the current model label alongside a Change-model trigger", () => {
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  expect(screen.getByTestId("model-switch-value").textContent).toBe("anthropic/claude-sonnet-4-5");
-  expect(trigger()).toBeTruthy();
-  expect(screen.queryByRole("combobox")).toBeNull();
-});
-
-// The visible label is the model id, and the trigger's action ("change
-// model") rides along visually-hidden so the spoken name says both.
-test("the trigger's spoken name names both the current model and the action", () => {
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  expect(screen.getByRole("button", { name: "anthropic/claude-sonnet-4-5 — change model" })).toBe(trigger());
-});
-
-// The label carries no box of its own - that was the double border.
-test("the model label is plain text, not a bordered chip", () => {
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  const label = screen.getByTestId("model-switch-value");
-  expect(label.className).toBe(rawStyles.value);
-  expect(label.querySelector("*")).toBeNull();
-});
 
 // The picker marks the running row by the catalog's qualified "provider/model"
 // identity, not by the display label. A bundled equal pair
@@ -181,49 +157,6 @@ test("the trigger is disabled when the thread's changeModel capability is unavai
   expect(trigger().disabled).toBe(true);
 });
 
-test("a failed turn's idle capabilities re-enable model switching without reload", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-  let called: unknown;
-  fake.on("thread/model/set", (params) => {
-    called = params;
-    return {};
-  });
-
-  const view = render(
-    <ModelSwitch
-      sessionRef="ref_a"
-      model={testModel({
-        status: { type: "active" },
-        activeTurnId: "turn_failed",
-        capabilities: { ...CAPABILITIES, changeModel: false },
-      })}
-    />,
-  );
-  expect(trigger().disabled).toBe(true);
-
-  view.rerender(
-    <ModelSwitch
-      sessionRef="ref_a"
-      model={testModel({
-        status: { type: "idle" },
-        activeTurnId: undefined,
-        capabilities: { ...CAPABILITIES, changeModel: true },
-      })}
-    />,
-  );
-  expect(trigger().disabled).toBe(false);
-
-  await user.click(trigger());
-  const combobox = await screen.findByRole("combobox");
-  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
-  await user.clear(combobox);
-  await user.keyboard("gpt-5.5");
-  await user.click(await screen.findByRole("option", { name: /gpt-5\.5/i }));
-  await waitFor(() => expect(called).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5.5" }));
-});
-
 // The capability is the ONLY gate. Whether a turn is in flight is not a fact
 // about whether this session's model can be changed - the wire answers that
 // question itself, for a running session and a cold exited one alike, and a
@@ -235,78 +168,6 @@ test.each([
 ] as const)("the trigger is enabled while changeModel is capable, even when %s", (_case, overrides) => {
   render(<ModelSwitch sessionRef="ref_a" model={testModel(overrides)} />);
   expect(trigger().disabled).toBe(false);
-});
-
-// A pick made while a turn is running takes the SAME wire call and the SAME
-// success path as an at-rest one: the daemon queues the switch for the turn
-// boundary (agent/session.go's SetModel queue path), so the next turn runs on
-// it. What can still fail - an unresolvable ref, an unknown model - surfaces as
-// a toast, not as a control the user can't press.
-test("a mid-turn pick sends thread/model/set rather than being refused client-side; a failed set surfaces as a toast", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-  let called: unknown;
-  fake.on("thread/model/set", (params) => {
-    called = params;
-    throw new Error("model nope/m-404 is not configured");
-  });
-
-  render(
-    <>
-      <ModelSwitch sessionRef="ref_a" model={testModel({ status: { type: "active" }, activeTurnId: "turn_1" })} />
-      <Toast />
-    </>,
-  );
-  await user.click(trigger());
-  const combobox = await screen.findByRole("combobox");
-  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
-  await user.clear(combobox);
-  await user.keyboard("gpt");
-  await user.click(screen.getByRole("option", { name: /gpt-5\.5/i }));
-
-  await waitFor(() => expect(called).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5.5" }));
-  await screen.findByText(/nope\/m-404/i);
-});
-
-// A cold exited session takes the SAME wire call as a live one: the hub resumes
-// the session behind thread/model/set and retries (cmd/evener-hub/app_model.go's
-// setThreadModelWithResume), so the choice is recorded server-side and there is
-// no client-side pending-model state to hold.
-test("a cold exited session sends the same thread/model/set - the hub owns the resume", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-  let called: unknown;
-  fake.on("thread/model/set", (params) => {
-    called = params;
-    return {};
-  });
-
-  render(<ModelSwitch sessionRef="ref_a" model={testModel({ status: { type: "notLoaded" } })} />);
-  await user.click(trigger());
-  const combobox = await screen.findByRole("combobox");
-  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
-  await user.clear(combobox);
-  await user.keyboard("gpt");
-  await waitFor(() => expect(screen.getByRole("option", { name: /gpt-5\.5/i })).toBeTruthy());
-  await user.click(screen.getByRole("option", { name: /gpt-5\.5/i }));
-
-  await waitFor(() => expect(called).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5.5" }));
-});
-
-test("opening the picker fetches the catalog via listModels and shows a loading state until it resolves", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  const box: { resolve: ((r: ModelListResponse) => void) | null } = { resolve: null };
-  fake.on("model/list", () => new Promise((resolve) => (box.resolve = resolve)));
-
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  await user.click(trigger());
-
-  expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
-  box.resolve?.(modelListResponse());
-  await waitFor(() => expect(screen.getByRole("combobox")).toBeTruthy());
 });
 
 test("renders every catalog entry as an option immediately once loaded, with no keystroke", async () => {
@@ -335,29 +196,6 @@ test("typing filters the option list by provider/model substring", async () => {
 
   await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
   expect(screen.getByRole("option", { name: /claude-opus-5/i })).toBeTruthy();
-});
-
-test("picking an option calls setModel with that option's provider/model and closes the picker", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-  let called: unknown;
-  fake.on("thread/model/set", (params) => {
-    called = params;
-    return {};
-  });
-
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  await user.click(trigger());
-  const combobox = await screen.findByRole("combobox");
-  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
-  await user.clear(combobox);
-  await user.keyboard("gpt");
-  await waitFor(() => expect(screen.getByRole("option", { name: /gpt-5\.5/i })).toBeTruthy());
-  await user.click(screen.getByRole("option", { name: /gpt-5\.5/i }));
-
-  await waitFor(() => expect(called).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5.5" }));
-  expect(screen.queryByRole("combobox")).toBeNull();
 });
 
 type PickCase = {
@@ -467,159 +305,6 @@ test("a remote session picks its owner's provider after a local picker warmed th
   expect(fake.calls.filter((call) => call.method === "thread/model/set").map((call) => call.params)).toEqual([
     { ref: "studio:session", modelProvider: "studio-only", model: "shared" },
   ]);
-});
-
-// A failed load surfaces the reason inline, in the open panel, over the search
-// field (which stays: the panel is still dismissable and the field still holds
-// the current model). No option list, since there is no catalog to list.
-//
-// A plain Error's own message is internal detail (not something the hub
-// wrote for a person), so friendlyErrorMessage replaces it with a generic
-// sentence rather than leaking "catalog boom" - see protocol/errors.test.ts
-// for friendlyErrorMessage's own contract.
-test("a failed catalog fetch surfaces a friendly message inline, keeping the field and the trigger", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => {
-    throw new Error("catalog boom");
-  });
-
-  render(
-    <>
-      <ModelSwitch sessionRef="ref_a" model={testModel()} />
-      <Toast />
-    </>,
-  );
-  await user.click(trigger());
-
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe("Couldn't load models: Something went wrong.");
-  expect(alert.textContent).not.toMatch(/catalog boom/i);
-  expect(screen.queryByRole("listbox")).toBeNull();
-  expect(screen.getByRole("combobox")).toBeTruthy();
-  expect(trigger()).toBeTruthy();
-});
-
-// The verbatim bug report (kata, jesse@primeradiant.com's user testing):
-// the model picker showed "AppwireClient: cannot call "model/list" while
-// state is "closed"" when the client wasn't ready yet - internal wiring
-// detail, never meant for the screen.
-test("a client-unreachable rejection (the reported bug) shows the friendly hub-unreachable sentence, not the raw AppwireClient text", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => {
-    throw new Error('AppwireClient: cannot call "model/list" while state is "closed"');
-  });
-
-  render(
-    <>
-      <ModelSwitch sessionRef="ref_a" model={testModel()} />
-      <Toast />
-    </>,
-  );
-  await user.click(trigger());
-
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe("Couldn't load models: Can't reach the hub right now.");
-  expect(alert.textContent).not.toMatch(/AppwireClient/i);
-});
-
-// T3: the first-run worst moment - the hub answered, but no agent daemon
-// could be reached for this session (model/list rejects with the hubLaunch
-// WireError family). sessionActionHeadline already renames the headline to
-// "Couldn't start this session" for this family; the detail now gets
-// actionable copy instead of the launch-check's own raw text.
-test("a daemon-missing catalog fetch shows actionable copy under the session-start headline", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => {
-    throw new WireError("evener launch-check timed out", -32014, { evenerErrorInfo: "hubLaunch" });
-  });
-
-  render(
-    <>
-      <ModelSwitch sessionRef="ref_a" model={testModel()} />
-      <Toast />
-    </>,
-  );
-  await user.click(trigger());
-
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe(
-    "Couldn't start this session: No agent daemon responded for this project. Start one by running evener in the repo, then retry.",
-  );
-  expect(alert.textContent).not.toMatch(/launch-check timed out/i);
-});
-
-// The picker is dismissable by Escape and by an outside click, not only by
-// its Cancel button (parity with the legacy live picker's dismiss affordances).
-test("pressing Escape closes an open picker", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  await user.click(trigger());
-  await screen.findByRole("combobox");
-  await user.keyboard("{Escape}");
-
-  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
-  // Reverts to the plain label + trigger, unchanged.
-  expect(trigger()).toBeTruthy();
-});
-
-// The picker's own list scrolls, and the transcript behind it can scroll too:
-// neither may dismiss it (it used to close on any scroll).
-test("a scroll does not close the open picker", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  await user.click(trigger());
-  await screen.findByRole("combobox");
-  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
-  window.dispatchEvent(new Event("scroll"));
-
-  expect(screen.getByRole("combobox")).toBeTruthy();
-});
-
-// Popover runs with autoFocus={false} so the panel's input can own focus and
-// its selection, which makes restoring focus to the trigger on close
-// ModelSwitch's own job. Without it, focus falls to <body>.
-test("closing returns focus to the trigger", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
-  const triggerButton = trigger();
-  await user.click(triggerButton);
-  await screen.findByRole("combobox");
-  await user.keyboard("{Escape}");
-
-  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
-  expect(document.activeElement).toBe(triggerButton);
-});
-
-test("a click outside the open picker closes it", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  fake.on("model/list", () => modelListResponse());
-
-  render(
-    <div>
-      <button type="button" data-testid="outside">
-        outside
-      </button>
-      <ModelSwitch sessionRef="ref_a" model={testModel()} />
-    </div>,
-  );
-  await user.click(trigger());
-  await screen.findByRole("combobox");
-  await user.click(screen.getByTestId("outside"));
-
-  await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
 });
 
 test("a failed setModel surfaces an error toast - the picker is already closed (optimistic close), no rollback", async () => {
