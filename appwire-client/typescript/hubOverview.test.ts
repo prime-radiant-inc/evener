@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import { friendlyErrorMessage, WireError } from "./errors";
 import { createHubOverviewStore, type HubOverviewClient } from "./hubOverview";
+import { deferred } from "./testing/deferred";
 import { FakeClient, failing } from "./testing/fakeClient";
 import type { SettingsOverviewResponse } from "./types.gen";
 
@@ -18,14 +19,6 @@ const SAMPLE: SettingsOverviewResponse = {
 };
 
 const OVERVIEW = "evener/settings/overview";
-
-function pending() {
-  let resolve!: (value: SettingsOverviewResponse) => void;
-  const promise = new Promise<SettingsOverviewResponse>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 function storeWithFake() {
   const fake = new FakeClient("ready");
@@ -99,8 +92,8 @@ describe("fetch and refresh", () => {
   // request and then issues a genuinely new one, coalescing concurrent
   // refreshes into a single follow-up.
   test("refresh during an in-flight request queues a fresh read after it lands", async () => {
-    const first = pending();
-    const second = pending();
+    const first = deferred<SettingsOverviewResponse>();
+    const second = deferred<SettingsOverviewResponse>();
     const { fake, store } = storeWithFake();
     fake.on(OVERVIEW, () => (fake.calls.length === 1 ? first.promise : second.promise));
 
@@ -117,7 +110,7 @@ describe("fetch and refresh", () => {
   });
 
   test("loading is true while the request is in flight", async () => {
-    const slow = pending();
+    const slow = deferred<SettingsOverviewResponse>();
     const { fake, store } = storeWithFake();
     fake.on(OVERVIEW, () => slow.promise);
 
@@ -236,7 +229,7 @@ describe("wire decoding", () => {
 
 describe("reset and dispose", () => {
   test("reset returns to the initial state, drops the in-flight result and lets the next fetch request again", async () => {
-    const slow = pending();
+    const slow = deferred<SettingsOverviewResponse>();
     const { fake, store } = storeWithFake();
     fake.on(OVERVIEW, () => slow.promise);
 
@@ -255,7 +248,7 @@ describe("reset and dispose", () => {
   });
 
   test("dispose ignores the pending response, silences subscribers and refuses further reads", async () => {
-    const slow = pending();
+    const slow = deferred<SettingsOverviewResponse>();
     const { fake, store } = storeWithFake();
     fake.on(OVERVIEW, () => slow.promise);
     let updates = 0;

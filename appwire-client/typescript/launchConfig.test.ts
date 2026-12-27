@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "vitest";
 import { createLaunchConfigStore, type LaunchConfigClient } from "./launchConfig";
+import { deferred } from "./testing/deferred";
 import type {
   LaunchConfigLayer,
   LaunchConfigResolved,
@@ -76,23 +77,20 @@ describe("createLaunchConfigStore", () => {
   });
 
   test("a schema fetch invalidated while in flight does not repopulate the cache", async () => {
-    let release: ((value: LaunchOptionSchemaResponse) => void) | undefined;
-    const { client, calls } = fakeClient(
-      () =>
-        new Promise<LaunchOptionSchemaResponse>((resolve) => {
-          release = resolve;
-        }),
-    );
+    const staleReply = deferred<LaunchOptionSchemaResponse>();
+    const freshReply = deferred<LaunchOptionSchemaResponse>();
+    const replies = [staleReply, freshReply];
+    const { client, calls } = fakeClient(() => replies.shift()!.promise);
     const store = createLaunchConfigStore(client);
     const stale = store.getState().schema();
     await Promise.resolve();
     store.getState().invalidateSchema();
-    release?.(SCHEMA);
+    staleReply.resolve(SCHEMA);
     await expect(stale).resolves.toEqual(SCHEMA);
 
     const fresh = store.getState().schema();
     await Promise.resolve();
-    release?.(SCHEMA);
+    freshReply.resolve(SCHEMA);
     await expect(fresh).resolves.toEqual(SCHEMA);
     expect(calls).toHaveLength(2);
   });
