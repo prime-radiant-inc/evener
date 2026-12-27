@@ -2996,6 +2996,28 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillCount).toBe(1);
   });
 
+  test("the anchor clears when the failed row scrolls into the visible range on its own, without clearing the rest of the pill", () => {
+    // SCROLLED_AWAY's scrollTop (0) is also near-top, so the dispatched
+    // scroll below fires the existing loadOlder call too - mockResolvedValue
+    // (matching the "near-top triggers loadOlder" describe block's own
+    // idiom) so its .catch(() => {}) has a real promise to attach to.
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    expect(result.current.pillError).toBe(true);
+
+    act(() => {
+      setVisibleRange({ startIndex: 1, endIndex: 1 }); // t2 (index 1) now on screen
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillError).toBe(false);
+    expect(result.current.pillCount).toBe(1); // still unseen - only the ANCHOR cleared, not the whole pill
+  });
+
   test("a scroll that does not cover the anchor's index leaves it set", () => {
     // SCROLLED_AWAY's scrollTop (0) is also near-top, so the dispatched
     // scroll below fires the existing loadOlder call too - mockResolvedValue
@@ -3047,6 +3069,44 @@ describe("the error anchor (failed turn)", () => {
     });
     expect(result.current.pillError).toBe(false);
     expect(result.current.pillArrowDirection).toBe("down");
+  });
+
+  test("the pill's arrow points down when the error anchor is within or below the visible range", () => {
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
+
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    expect(result.current.pillError).toBe(true);
+
+    // Scroll so the visible range includes the anchor (index 1)
+    act(() => {
+      setVisibleRange({ startIndex: 1, endIndex: 1 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillArrowDirection).toBe("down"); // Anchor is in visible range
+  });
+
+  test("the pill's arrow points down when the error anchor is below the visible range", () => {
+    const { result, rerender, el, setVisibleRange } = mountScroll({
+      metrics: SCROLLED_AWAY,
+      model: model([turn("t1", ["i1"])]),
+      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+    });
+
+    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    expect(result.current.pillError).toBe(true);
+
+    // Scroll so the visible range is above the anchor (index 1)
+    act(() => {
+      setVisibleRange({ startIndex: 0, endIndex: 0 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillArrowDirection).toBe("down"); // Anchor is below visible range
   });
 
   // Wire-true siblings (review finding): the failed-turn rows below construct t2
