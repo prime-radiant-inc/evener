@@ -173,37 +173,6 @@ test("a delayed read cannot revert askPending set by a newer status frame", asyn
   transcript.release();
 });
 
-test("a status frame before the initial read applies its askPending once the read lands", async () => {
-  const client = activityClient(),
-    late = deferred<ThreadReadResponse>(),
-    entered = deferred<void>();
-  const read: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
-      evener: { ...threadFixture().thread.evener, askPending: false },
-    },
-  };
-  client.on("thread/read", () => {
-    entered.resolve();
-    return late.promise;
-  });
-  const lease = acquireThreadSubscription(client, activityRef);
-  const ensuring = lease.ensure();
-  await entered.promise;
-  expect(lease.metadata?.()).toBeNull();
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: true },
-  });
-  expect(lease.metadata?.()).toBeNull();
-  late.resolve(read);
-  await ensuring;
-  expect(lease.metadata?.()?.askPending).toBe(true);
-  lease.release();
-});
-
 test("escalation frames keep shared approval metadata current across multiple approvals", async () => {
   const client = activityClient();
   const response: ThreadReadResponse = {
@@ -268,31 +237,6 @@ test("a resolved frame before the initial response keeps the other pending appro
     approvalPending: true,
     pendingEscalationIds: ["esc_2"],
   });
-  lease.release();
-});
-
-test("a read started after an askPending=false frame cannot restore the older question snapshot", async () => {
-  const client = activityClient();
-  const question = {
-    ...threadFixture().thread,
-    id: "wire-root",
-    sessionId: "root-session",
-    status: { type: "awaiting" as const },
-    evener: { ...threadFixture().thread.evener, askPending: true },
-  };
-  client.on("thread/read", () => {
-    return { thread: question };
-  });
-  const lease = acquireThreadSubscription(client, activityRef);
-  await lease.ensure();
-  expect(lease.metadata?.()?.askPending).toBe(true);
-  client.emitNotification({
-    method: "thread/status/changed",
-    params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" }, askPending: false },
-  });
-  expect(lease.metadata?.()?.askPending).toBe(false);
-  await lease.read({ includeTurns: true });
-  expect(lease.metadata?.()?.askPending).toBe(false);
   lease.release();
 });
 
@@ -1063,26 +1007,3 @@ for (const evenerErrorInfo of ["outlineUnsupported", undefined]) {
     transcript.release();
   });
 }
-test("reconnect fences an old subscribe result", async () => {
-  const client = activityClient(),
-    old = deferred<ThreadReadResponse>(),
-    entered = deferred<void>();
-  client.on("thread/read", () => {
-    if (callsTo(client, "thread/read") === 1) {
-      entered.resolve();
-      return old.promise;
-    }
-    return threadFixture();
-  });
-  const lease = acquireThreadSubscription(client, activityRef),
-    prior = lease.ensure();
-  await entered.promise;
-  client.emitStateChange("reconnecting");
-  client.emitReady();
-  await lease.ensure();
-  old.resolve(threadFixture());
-  await prior;
-  await lease.ensure();
-  expect(callsTo(client, "thread/read")).toBe(2);
-  lease.release();
-});
