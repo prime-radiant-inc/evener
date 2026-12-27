@@ -152,11 +152,19 @@ checks, not an automatic retry or changed success threshold.
 
 ## Setup checklist
 
-Use a fresh shell at the repository root. Run one fixture per scenario
-unless the scenarios explicitly share a hub. Keep the run directory and
-all startup output private. The scripts print credentials that allow
-command execution. Disable shell tracing and keep this output out of
-CI logs, chat, and screenshots.
+Use a fresh Bash shell with `jq` and `curl` at the repository root.
+Use a separate fixture for each scenario unless they share a hub.
+Keep the run directory and all startup output private. The scripts
+print credentials that allow command execution. Disable shell tracing
+and keep this output out of CI logs, chat, and screenshots.
+
+`e2e_isolate_home` points `HOME` at the fixture and clears XDG roots,
+state and run directory overrides, hub connection variables, and
+provider and credential file overrides. It leaves provider API keys
+in the environment. Use a clean environment without personal credentials.
+For a scenario that needs a live account, obtain authorization and
+configure only that account in an isolated fixture. Never switch to a
+personal hub to get around missing credentials.
 
 ### Start a disposable hub
 
@@ -179,38 +187,75 @@ below. The script's printed command assumes you chose `$run/workspace`.
 Both processes stay up after the script returns. Set a deadline for the
 scenario and follow the [cleanup recipe](#cleanup-recipe) even on failure.
 
+### Use another provider
+
+The scripted fixture offers one model. For a model switch, use a
+provider that lists two different model IDs, for example a local
+[Ollama server](../ollama.md) with two tool-capable models. Check
+`/v1/models` on that server first.
+
+Run `make build` before changing homes. In a fresh Bash shell at the
+repository root, follow the [disposable hub isolation rules](testing.md#a-disposable-hub-needs-its-own-home).
+This version copies the executable into the run directory so cleanup
+can check process ownership.
+
+```bash
+set -euo pipefail
+SCRIPT_NAME=manual-hub
+repo_root=$PWD
+. scripts/lib/e2e-lib.sh
+e2e_make_run_dir evener-manual .manual-hub
+readonly run
+trap '(e2e_stop_run "$run" .manual-hub "$run/hub.pid")' EXIT
+cp ./evener "$run/evener"
+e2e_isolate_home "$run"
+```
+
+Configure the test provider in the new `$HOME` if needed. Keep this
+shell open for the whole run. Start the hub, then go straight to
+[Verify the running hub](#verify-the-running-hub).
+
+```bash
+"$run/evener" hub -addr 127.0.0.1:0 -evener "$run/evener" >"$run/hub.log" 2>&1 &
+hub_pid=$!
+printf '%s\n' "$hub_pid" >"$run/hub.pid"
+e2e_wait_for_port "$run/hub.log" "$hub_pid" hub
+TOKEN=$(cat "$HOME/.local/state/evener/auth-token")
+```
+
 ### Handing this hub to a sibling card
 
 The owner sets `EVENER_E2E_RUN` to the absolute run directory printed by
 the fixture. Share that path only with trusted sibling scenarios. Each
-shell, including the owner's, runs the following in Bash with `jq` and
-`curl` installed. Exit on any failed check.
+sibling runs the following in Bash with `jq` and `curl` installed. The
+owner of a scripted fixture does the same. Exit on any failed check.
 
 ```bash
 set -euo pipefail
 run=${EVENER_E2E_RUN:?set the fixture run directory}
 . scripts/lib/e2e-lib.sh
 e2e_isolate_home "$run"
+kill -0 "$(cat "$run/hub.pid")"
+TOKEN=$(cat "$HOME/.local/state/evener/auth-token")
+```
+
+### Verify the running hub
+
+A PID alone cannot identify the server. Before sending credentials,
+use the fixture's executable in the same shell to verify the endpoint
+and match its boot ID to the health report.
+
+```bash
 endpoint=$("$run/evener" hub endpoint --json)
 HUB=$(jq -er --argjson pid "$(cat "$run/hub.pid")" \
   'select(.state=="running" and .running.pid==$pid) | .running.local_url' <<<"$endpoint")
 PORT=${HUB##*:}
 curl -q --noproxy '*' -fsS --max-time 10 "$HUB/api/health" |
   jq -e --arg id "$(jq -er .running.boot_id <<<"$endpoint")" '.boot_id==$id'
-TOKEN=$(cat "$HOME/.local/state/evener/auth-token")
 ```
 
-`e2e_isolate_home` points `HOME` at the fixture and clears XDG roots,
-state and run directory overrides, hub connection variables, and
-provider and credential file overrides. It leaves provider API keys
-in the environment. Use a clean environment without personal credentials.
-For a scenario that needs a live account, obtain authorization and
-configure only that account in an isolated fixture. Never switch to a
-personal hub to get around missing credentials.
-
-The PID and boot ID checks identify the hub. A response on an old port
-proves only that something answered. For browser scenarios also check
-`web_app_built` on `/api/health`. Repeat discovery after any restart.
+For browser scenarios also check `web_app_built` on `/api/health`.
+Repeat discovery after any restart.
 The owner stops the hub once every sibling has finished.
 
 ## Testing against a rate-limited provider
@@ -577,10 +622,15 @@ separately from the scenario's pass condition.
 
 Shut down each session you created with `thread/shutdown` over the
 authenticated AppWire connection. Wait for the reply. Close the test
-tab, preserve any required evidence privately, and have the owner run
-the **one** cleanup command for the fixture they started. Each script
-checks its marker, stops processes belonging to that run, and removes
-its directory. Use the original build shell at the repository root.
+tab and preserve any required evidence privately.
+
+For a **manual hub**, exit the owner's Bash shell. Its exit trap
+checks the `.manual-hub` marker, stops the run's daemons and the hub
+at the captured PID, and removes the directory. The scripted fixtures
+use different markers.
+
+For the **turn controls fixture**, run this in the original build shell
+at the repository root.
 
 ```bash
 scripts/e2e/e2e-webui-turn-controls.sh --stop "$run"
