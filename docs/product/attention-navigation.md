@@ -200,51 +200,32 @@ requires no new AppWire field, Cadence state, widget, or alert.
 
 ## The floating control
 
-The Next-needs-you control floats above the composer at every web width —
-phone, tablet and desktop — in the measured overlay stack
-([`FlowOverlay`](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/FlowOverlay.tsx)),
-so it never consumes transcript space or disturbs the composer's own controls.
-A dormant transcript docks it in the pane's attention dock instead. The
-control renders per focused conversation: the focused session pane, or a
-cascade's active leaf.
+The web app offers the **Needs you** button above the composer at every
+width. Press it to advance, or use the ellipsis to choose another session.
+For focus, gestures, and layout see
+[the floating control](../web-ui/README.md#floating-next-needs-you-control).
 
-The control stays visible while the composer has focus. Only three things
-suppress it: an in-progress IME composition in the focused conversation, a
-pending question or approval there, and an open blocking modal or the command
-palette. Editor focus never hides it — a session open autofocuses its
-composer, so a focus-based rule would take the control away before the reader
-could ever use it — and a saved draft never hides it either.
-[`ConversationBody`](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
-owns that gate: its `hidden` input is the composer's IME-composition signal
-(`onEditingChange`, reported by
-[`Composer`](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.tsx)),
-and the shared `blocked` snapshot from the controller
-([`nextNeedsYouVisible`](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx))
-covers the palette and blocking modals. There is one shared blocked snapshot,
-not one observer per consumer; the palette reads the same controller through
-its own subscription and defers its needs-you actions until the snapshot
-unblocks.
+[ConversationBody](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
+gives the control to the focused reader, including the active leaf of
+a cascade. The mounted control shares a measured
+[overlay](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/FlowOverlay.tsx)
+with New Content. New Content moves inside the conversation. Needs you
+switches sessions. A dormant conversation has a separate dock.
 
-"Needs you" is a claim that a session is waiting on the reader, so the same
-predicate also decides whether there is one to offer. The control appears for
-a resolved next session, or while rows it already holds have another page of
-the queue still to read — the last loaded row has no known successor until
-that page arrives. It does not appear while the queue is merely unread, while
-a read is in flight, or after a read failed: nothing there says a session
-needs the reader, and the manifest's attention count is not evidence on its
-own, because it refreshes on its own schedule and can lag a queue that
-drained. A cold shell and a failed navigation surface therefore show no
-control, and the queue stays reachable through the chord and the palette,
-which demand page zero from the same controller. The sidebar header's count
-comes from the hub's attention summary, not from this predicate, so neither
-surface invents presence on its own.
+Check these conditions when the button disappears.
 
-A long press on the Next button opens the list of other needs-you sessions;
-the button beside it — a More affordance (an ellipsis icon labelled "More
-needs-you sessions"), not a down arrow — opens the same list with a click.
-Rows that cannot act yet (a page still refreshing or failed) render disabled
-with their state as the row's meta, and the list offers a Load more control
-bounded by the queue's remaining pages.
+1. The focused reader must be free of IME composition, a pending question,
+   an approval, and an external harness permission request. Focus in the
+   composer and draft text alone keep the control available.
+2. The controller blocks during an open palette or a modal in the main
+   document or the focused reader's document. A dialog in an unfocused
+   popout falls outside that check.
+3. [`nextNeedsYouVisible`](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
+   needs a selectable successor or a reason to page. In the second case
+   `canLoadMore` must be true and either `remaining` must be positive
+   or the controller must hold a row for another session. A cold read
+   or a failed read without those signals leaves the button hidden.
+   Check the keyboard shortcut or the palette even if the button is absent.
 
 ## Controller ownership
 
