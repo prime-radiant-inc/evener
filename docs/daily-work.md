@@ -170,10 +170,12 @@ Select the job to open its log. Scroll up to read earlier output.
 **Jump to latest** returns to the end. **Refresh** asks for the
 latest bytes, and **Copy job ID** gives you the full identifier.
 For a quick look, expand the background shell call in the
-conversation. **Open job log** takes you to the longer read.
+conversation. The arrow leaving a square below the preview
+(**Open job log**) opens the log.
 
-Expand the completion notice for the reason and any recorded exit
-code. **Job cancelled** can show `-1` after an intentional stop.
+If you use **Chat**, switch to **Intent** or a more detailed
+preset to see completion notices. Expand the notice for the
+reason and any recorded exit code. **Job cancelled** can show `-1` after an intentional stop.
 For **Job stopped**, check whether the command reached a runtime
 limit or the session lost its runtime.
 

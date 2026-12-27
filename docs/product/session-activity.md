@@ -1286,10 +1286,13 @@ job still on screen, it retries a failed tail read with backoff.
 
 The [job log](../../ios/Packages/EvenerUI/Sources/EvenerUI/Evidence/JobLogView.swift)
 loads earlier output as its upper boundary comes into view. It distinguishes
-an unloaded gap from bytes Evener no longer keeps. The reader can scroll
-back without losing position to each append. Jump to the end resumes
-following. Copy output takes the loaded text without its colors. A copy
-can omit bytes between windows.
+an unloaded gap from bytes Evener no longer keeps. Scrolling back
+pauses automatic following. Tail reads continue. If more than 4 KiB
+arrives between reads, the new page can replace the live window,
+including lines on screen. A separate older window survives if its
+bytes still agree with the log. Jump to the end resumes following.
+Copy output takes the loaded text without its colors. A copy can
+omit bytes between windows.
 
 See the [store tests](../../appwire-client/typescript/sessionActivityStore.test.ts),
 [lease tests](../../appwire-client/typescript/threadSubscription.test.ts) and
@@ -1298,7 +1301,9 @@ for these shared ownership contracts.
 
 ### Shell completion cards
 
-The browser shows a completion where the agent received it. Its
+The browser's [Chat preset](../../appwire-client/typescript/transcriptDisplayConfig.ts)
+hides daemon steering, including shell completion notices. Intent and
+more detailed presets show the notice where the agent received it. The
 [steering renderer](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/SteeringItem.tsx)
 keeps user and parent messages separate. Quoting a notification there
 cannot create a card. For eligible steering, keep complete blocks,
