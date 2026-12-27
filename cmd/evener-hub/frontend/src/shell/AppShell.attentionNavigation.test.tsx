@@ -1940,6 +1940,9 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     expect(owners.records).toHaveLength(1);
     expectOwnerRegistrations(record);
     expect(record.consumerSubscriptions - record.consumerUnsubscribes).toBe(1);
+
+    view.unmount();
+    view = undefined;
   } finally {
     view?.unmount();
     owners.restore();
@@ -2173,6 +2176,14 @@ test("StrictMode retires its first owner and unmount releases every owner resour
     );
     await waitFor(() => expect(owners.observing()).toHaveLength(1));
     await waitFor(() => expect(owners.records.length).toBeGreaterThanOrEqual(2));
+    act(() => paletteStore.setState({ open: true }));
+    await waitFor(() =>
+      expect(owners.records.filter((record) => record.controller.getSnapshot().blocked)).toHaveLength(1),
+    );
+    const blockedOwner = owners.records.find((record) => record.controller.getSnapshot().blocked);
+    if (!blockedOwner) throw new Error("StrictMode left no observing needs-you owner");
+    act(() => paletteStore.setState({ open: false }));
+    await waitFor(() => expect(blockedOwner.controller.getSnapshot().blocked).toBe(false));
     // Anything React built and discarded registered nothing, so the only owner
     // holding resources is the one that observes.
     for (const record of owners.records) if (record.observeCalls === 0) expectOwnerUnobserved(record);
