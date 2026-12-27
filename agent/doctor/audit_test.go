@@ -1501,7 +1501,7 @@ func doctorCommandSessionRefs(t *testing.T, dc string) []string {
 
 // TestRunAudit_EvidenceRefBudget checks how the shared evidenceSessionRefCap
 // budget is split between reproducible refs, the reproduction command, and
-// non-reproducible session locations across the four budget shapes.
+// non-reproducible session locations across the budget shapes.
 func TestRunAudit_EvidenceRefBudget(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1509,34 +1509,37 @@ func TestRunAudit_EvidenceRefBudget(t *testing.T) {
 		unsafeB = "has space-b"
 	)
 	cases := []struct {
-		name             string
-		seed             func(t *testing.T, base string) int
-		wantRefs         int
-		wantLocations    int
-		wantCommand      int
-		wantDescContains []string
-		wantDescAbsent   []string
-		assertSharedDesc bool
+		name              string
+		seed              func(t *testing.T, base string)
+		wantSessions      int
+		wantRefs          int
+		wantLocations     int
+		wantCommand       int
+		wantDescSelectors int
+		wantDescLocations int
+		wantDescExact     string
+		wantDescContains  []string
+		wantDescAbsent    []string
 	}{
 		{
 			name: "reproducible refs over cap",
-			seed: func(t *testing.T, base string) int {
-				total := evidenceSessionRefCap + 1
-				seedRunTimeoutSessions(t, stateHomeBucket(base, hash1), total)
-				return total
+			seed: func(t *testing.T, base string) {
+				seedRunTimeoutSessions(t, stateHomeBucket(base, hash1), evidenceSessionRefCap+1)
 			},
-			wantRefs:      evidenceSessionRefCap,
-			wantLocations: 0,
-			wantCommand:   evidenceSessionRefCap,
+			wantSessions:      201,
+			wantRefs:          200,
+			wantLocations:     0,
+			wantCommand:       200,
+			wantDescSelectors: 200,
+			wantDescLocations: 0,
 			wantDescContains: []string{
-				fmt.Sprintf("…and %d more", 1),
-				"more",
+				"…and 1 more",
 			},
-			wantDescAbsent: []string{"omitted from command"},
+			wantDescAbsent: []string{"omitted from command", "not reproducible:"},
 		},
 		{
 			name: "shared ids across non-canonical buckets",
-			seed: func(t *testing.T, base string) int {
+			seed: func(t *testing.T, base string) {
 				const pairs = 101
 				bucketA := stateHomeBucket(base, "safe_a")
 				bucketB := stateHomeBucket(base, "safe_b")
@@ -1545,40 +1548,44 @@ func TestRunAudit_EvidenceRefBudget(t *testing.T) {
 					writeAuditSession(t, bucketA, s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
 					writeAuditSession(t, bucketB, s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
 				}
-				return pairs * 2
 			},
-			wantRefs:      101,
-			wantLocations: 0,
-			wantCommand:   evidenceSessionRefCap,
+			wantSessions:      202,
+			wantRefs:          101,
+			wantLocations:     0,
+			wantCommand:       200,
+			wantDescSelectors: 200,
+			wantDescLocations: 0,
 			wantDescContains: []string{
-				fmt.Sprintf("…and %d more", 202-evidenceSessionRefCap),
+				"…and 2 more",
 			},
-			wantDescAbsent: []string{"omitted from command"},
+			wantDescAbsent: []string{"omitted from command", "not reproducible:"},
 		},
 		{
 			name: "zero budget for non-reproducible sessions",
-			seed: func(t *testing.T, base string) int {
+			seed: func(t *testing.T, base string) {
 				seedRunTimeoutSessions(t, stateHomeBucket(base, hash1), evidenceSessionRefCap)
 				s := newSessionsTestSID(t)
 				writeAuditSession(t, stateHomeBucket(base, unsafeA), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
 				writeAuditSession(t, stateHomeBucket(base, unsafeB), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
-				return evidenceSessionRefCap + 2
 			},
-			wantRefs:      evidenceSessionRefCap,
-			wantLocations: 0,
-			wantCommand:   evidenceSessionRefCap,
+			wantSessions:      202,
+			wantRefs:          200,
+			wantLocations:     0,
+			wantCommand:       200,
+			wantDescSelectors: 200,
+			wantDescLocations: 0,
 			wantDescContains: []string{
-				fmt.Sprintf("; %d non-reproducible sessions omitted (cap %d)", 2, evidenceSessionRefCap),
-				"non-reproducible sessions omitted",
+				"; 2 non-reproducible sessions omitted (cap 200)",
 			},
 			wantDescAbsent: []string{
 				"more non-reproducible sessions omitted",
 				"not reproducible:",
+				"…and",
 			},
 		},
 		{
 			name: "shared budget across reproducible and non-reproducible sessions",
-			seed: func(t *testing.T, base string) int {
+			seed: func(t *testing.T, base string) {
 				const (
 					reproCount    = 150
 					nonReproPairs = 50
@@ -1589,41 +1596,72 @@ func TestRunAudit_EvidenceRefBudget(t *testing.T) {
 					writeAuditSession(t, stateHomeBucket(base, unsafeA), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
 					writeAuditSession(t, stateHomeBucket(base, unsafeB), s, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(s))
 				}
-				return reproCount + nonReproPairs*2
 			},
-			wantRefs:      150,
-			wantLocations: evidenceSessionRefCap - 150,
-			wantCommand:   150,
+			wantSessions:      250,
+			wantRefs:          150,
+			wantLocations:     50,
+			wantCommand:       150,
+			wantDescSelectors: 150,
+			wantDescLocations: 50,
 			wantDescContains: []string{
-				fmt.Sprintf("; %d more non-reproducible sessions omitted (cap %d)", 100-(evidenceSessionRefCap-150), evidenceSessionRefCap),
+				"; 50 more non-reproducible sessions omitted (cap 200)",
 				"not reproducible: ",
+				"(bucket name shell-unsafe, bare id ambiguous across buckets)",
 			},
-			assertSharedDesc: true,
+			wantDescAbsent: []string{"…and", "omitted from command"},
+		},
+		{
+			name: "all sessions non-reproducible under budget",
+			seed: func(t *testing.T, base string) {
+				writeDuplicateSIDAuditSessions(t, base, unsafeA, unsafeB, sidA)
+			},
+			wantSessions:      2,
+			wantRefs:          0,
+			wantLocations:     2,
+			wantCommand:       0,
+			wantDescSelectors: 0,
+			wantDescLocations: 2,
+			wantDescExact:     `Runbook "fixture-runbook" check "Run-timeout jobs wasting budget" tripped (jobs.run_timeout >= 5) in 2 session(s): not reproducible: 02wMz5TxvEMoJEDTDGOTil in bucket "has space-a", 02wMz5TxvEMoJEDTDGOTil in bucket "has space-b" (bucket name shell-unsafe, bare id ambiguous across buckets)`,
+			wantDescAbsent:    []string{"…and", "omitted from command", "proj:", "local:"},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
-			total := tc.seed(t, base)
+			tc.seed(t, base)
 			res := runFixtureAudit(t, base, AuditOpts{Since: 24 * time.Hour})
-			if res.SessionsChecked != total {
-				t.Fatalf("SessionsChecked = %d, want %d", res.SessionsChecked, total)
+			if res.SessionsChecked != tc.wantSessions {
+				t.Fatalf("SessionsChecked = %d, want %d", res.SessionsChecked, tc.wantSessions)
 			}
 			runTimeout := runTimeoutFinding(t, res)
 			if got := len(runTimeout.Evidence.SessionRefs); got != tc.wantRefs {
 				t.Errorf("len(SessionRefs) = %d, want %d", got, tc.wantRefs)
 			}
-			if got := runTimeout.Evidence.TotalSessionRefs; got != total {
-				t.Errorf("TotalSessionRefs = %d, want %d", got, total)
+			if got := runTimeout.Evidence.TotalSessionRefs; got != tc.wantSessions {
+				t.Errorf("TotalSessionRefs = %d, want %d", got, tc.wantSessions)
 			}
 			if got := len(runTimeout.Evidence.SessionLocations); got != tc.wantLocations {
 				t.Errorf("len(SessionLocations) = %d, want %d", got, tc.wantLocations)
 			}
-			refs := doctorCommandSessionRefs(t, runTimeout.Evidence.DoctorCommand)
-			if len(refs) != tc.wantCommand {
-				t.Errorf("DoctorCommand has %d session refs, want %d", len(refs), tc.wantCommand)
+			commandRefs := 0
+			if dc := runTimeout.Evidence.DoctorCommand; dc != "" {
+				commandRefs = len(doctorCommandSessionRefs(t, dc))
+			}
+			if commandRefs != tc.wantCommand {
+				t.Errorf("DoctorCommand has %d session refs, want %d", commandRefs, tc.wantCommand)
 			}
 			desc := runTimeout.Description
+			if tc.wantDescExact != "" && desc != tc.wantDescExact {
+				t.Errorf("Description = %q, want %q", desc, tc.wantDescExact)
+			}
+			descSelectors := strings.Count(desc, "proj:") + strings.Count(desc, "local:")
+			if descSelectors != tc.wantDescSelectors {
+				t.Errorf("Description names %d command selectors, want %d: %q", descSelectors, tc.wantDescSelectors, desc)
+			}
+			descLocations := strings.Count(desc, ` in bucket "`)
+			if descLocations != tc.wantDescLocations {
+				t.Errorf("Description names %d non-reproducible locations, want %d: %q", descLocations, tc.wantDescLocations, desc)
+			}
 			for _, want := range tc.wantDescContains {
 				if !strings.Contains(desc, want) {
 					t.Errorf("Description %q missing %q", desc, want)
@@ -1634,105 +1672,26 @@ func TestRunAudit_EvidenceRefBudget(t *testing.T) {
 					t.Errorf("Description %q must not contain %q", desc, absent)
 				}
 			}
-			if tc.assertSharedDesc {
-				reproPart := desc
-				nonReproEntries := 0
-				if idx := strings.Index(desc, "not reproducible"); idx >= 0 {
-					reproPart = desc[:idx]
-					nonReproEntries = strings.Count(desc[idx:], " in bucket \"")
+			if tc.wantDescLocations > 0 {
+				idx := strings.Index(desc, "not reproducible: ")
+				if idx < 0 {
+					t.Fatalf("Description %q missing non-reproducible section", desc)
 				}
-				reproEntries := strings.Count(reproPart, ", ") + 1
-				if reproPart == "" {
-					reproEntries = 0
+				nonReproPart := desc[idx+len("not reproducible: "):]
+				if cut := strings.Index(nonReproPart, "; "); cut >= 0 {
+					nonReproPart = nonReproPart[:cut]
 				}
-				if totalEntries := reproEntries + nonReproEntries; totalEntries > evidenceSessionRefCap {
-					t.Errorf("Description has %d total session entries (%d repro + %d non-repro), want <= %d", totalEntries, reproEntries, nonReproEntries, evidenceSessionRefCap)
+				nonReproPart = strings.TrimSuffix(nonReproPart, " (bucket name shell-unsafe, bare id ambiguous across buckets)")
+				entries := strings.Split(nonReproPart, ", ")
+				locs := runTimeout.Evidence.SessionLocations
+				if len(entries) != len(locs) {
+					t.Fatalf("Description names %d non-reproducible locations, SessionLocations has %d: %q", len(entries), len(locs), desc)
 				}
-				if nonReproEntries != len(runTimeout.Evidence.SessionLocations) {
-					t.Errorf("SessionLocations has %d entries but Description names %d non-reproducible sessions", len(runTimeout.Evidence.SessionLocations), nonReproEntries)
-				}
-			}
-		})
-	}
-}
-
-func TestJoinSessionRefs(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name   string
-		refs   []string
-		budget int
-		want   string
-	}{
-		{name: "empty", budget: 5, want: ""},
-		{name: "within budget", refs: []string{"r1", "r2"}, budget: 2, want: "r1, r2"},
-		{name: "over budget", refs: []string{"r1", "r2", "r3", "r4"}, budget: 2, want: "r1, r2 …and 2 more"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := joinSessionRefs(tc.refs, tc.budget); got != tc.want {
-				t.Errorf("joinSessionRefs(%v, %d) = %q, want %q", tc.refs, tc.budget, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestFormatNonReproSessions(t *testing.T) {
-	t.Parallel()
-	sessions := map[string]nonReproSession{
-		"bucket-a\x00sid1": {bucket: "bucket-a", sid: "sid1"},
-		"bucket-b\x00sid2": {bucket: "bucket-b", sid: "sid2"},
-		"bucket-b\x00sid3": {bucket: "bucket-b", sid: "sid3"},
-	}
-	cases := []struct {
-		name        string
-		budget      int
-		wantDesc    string
-		wantListed  []nonReproSession
-		wantOmitted int
-	}{
-		{
-			name:        "zero budget lists nothing",
-			budget:      0,
-			wantDesc:    "",
-			wantOmitted: 3,
-		},
-		{
-			name:     "partial budget lists first sessions in order",
-			budget:   2,
-			wantDesc: `sid1 in bucket "bucket-a", sid2 in bucket "bucket-b" (bucket name shell-unsafe, bare id ambiguous across buckets)`,
-			wantListed: []nonReproSession{
-				{bucket: "bucket-a", sid: "sid1"},
-				{bucket: "bucket-b", sid: "sid2"},
-			},
-			wantOmitted: 1,
-		},
-		{
-			name:     "full budget lists all sessions",
-			budget:   3,
-			wantDesc: `sid1 in bucket "bucket-a", sid2 in bucket "bucket-b", sid3 in bucket "bucket-b" (bucket name shell-unsafe, bare id ambiguous across buckets)`,
-			wantListed: []nonReproSession{
-				{bucket: "bucket-a", sid: "sid1"},
-				{bucket: "bucket-b", sid: "sid2"},
-				{bucket: "bucket-b", sid: "sid3"},
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			desc, listed, omitted := formatNonReproSessions(sessions, tc.budget)
-			if desc != tc.wantDesc {
-				t.Errorf("desc = %q, want %q", desc, tc.wantDesc)
-			}
-			if omitted != tc.wantOmitted {
-				t.Errorf("omitted = %d, want %d", omitted, tc.wantOmitted)
-			}
-			if len(listed) != len(tc.wantListed) {
-				t.Fatalf("listed = %+v, want %+v", listed, tc.wantListed)
-			}
-			for i := range listed {
-				if listed[i] != tc.wantListed[i] {
-					t.Errorf("listed[%d] = %+v, want %+v", i, listed[i], tc.wantListed[i])
+				for i, loc := range locs {
+					want := loc.SessionID + ` in bucket "` + loc.Bucket + `"`
+					if entries[i] != want {
+						t.Errorf("Description non-reproducible location %d = %q, want %q", i, entries[i], want)
+					}
 				}
 			}
 		})
