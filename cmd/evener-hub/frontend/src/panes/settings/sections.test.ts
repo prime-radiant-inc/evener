@@ -15,6 +15,28 @@ test("every section id is unique", () => {
   expect(new Set(ids).size).toBe(ids.length);
 });
 
+test("every section belongs to its cluster, in navigation order", () => {
+  expect(SETTINGS_SECTIONS.map((section) => [section.id, section.cluster])).toEqual([
+    ["theme", "preferences"],
+    ["transcript", "preferences"],
+    ["keybindings", "preferences"],
+    ["notifications", "preferences"],
+    ["credentials", "agents-models"],
+    ["agents", "agents-models"],
+    ["external-harnesses", "agents-models"],
+    ["agents-md", "agents-models"],
+    ["launch-evener", "agents-models"],
+    ["plugins-manager", "extensions"],
+    ["skills", "extensions"],
+    ["mcp", "extensions"],
+    ["hub", "system"],
+    ["hosts", "system"],
+    ["clients", "system"],
+    ["storage", "system"],
+    ["about", "system"],
+  ]);
+});
+
 test.each([
   ["", true],
   ["   ", true],
