@@ -264,6 +264,24 @@ function locationResource(
     },
   );
 }
+function revealLocationResource(
+  ref: string,
+  location: Partial<NavigationSessionLocation> = {},
+  sessionOverrides: Partial<NavigationSessionSummary> = {},
+): ResourceState<NavigationSessionLocation> {
+  return resource(
+    { kind: "location", ref },
+    {
+      generation_id: "g1",
+      revision: 1,
+      ref,
+      top_level_ref: ref,
+      top_level: true,
+      ...location,
+      session: summary({ ref, ...sessionOverrides }),
+    },
+  );
+}
 function catalogResource(
   projects: Array<{
     key: string;
@@ -1199,6 +1217,124 @@ describe("resource-backed Rail", () => {
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("true");
     expect(loadCatalog).toHaveBeenCalledWith("archived_projects");
     expect(loadProject).toHaveBeenCalledWith("old");
+  });
+
+  const revealVisibleCases = [
+    {
+      name: "a reveal opens the Projects section it lands in",
+      expansion: { "section:projects": false, "projectnode:p": true },
+      resources: [
+        catalogResource([{ key: "p", name: "Proj", session_count: 1 }]),
+        projectResource("p", [summary({ ref: "local:target", title: "Target row" })]),
+        revealLocationResource("local:target", { project_key: "p", tier: "current" }, { title: "Target row" }),
+      ],
+      revealTarget: "local:target",
+      expectedSection: "Projects",
+      expectedRow: "Target row",
+    },
+    {
+      name: "a reveal opens a pinned section it lands in",
+      expansion: { "pinsection:pins": false },
+      resources: [
+        resource(
+          { kind: "pin_catalog", offset: 0, limit: 100 },
+          { generation_id: "g1", revision: 1, pin_sections: [{ id: "pins", name: "Pins", count: 1 }], remaining: 0 },
+        ),
+        resource(
+          { kind: "pin_section", sectionId: "pins", offset: 0, limit: 50 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            sessions: [summary({ ref: "pin-ref", title: "Pinned row" })],
+            remaining: 0,
+          },
+        ),
+        revealLocationResource("pin-ref", { pin_section_id: "pins" }),
+      ],
+      revealTarget: "pin-ref",
+      expectedSection: "Pins",
+      expectedRow: "Pinned row",
+    },
+  ];
+  test.each(revealVisibleCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { expansion, resources, revealTarget, expectedSection, expectedRow }) => {
+      const restoreScroll = stubScrollIntoView();
+      localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify(expansion));
+      installState(resources);
+      const consumed = vi.fn();
+      try {
+        render(<Rail revealTarget={revealTarget} onRevealConsumed={consumed} />);
+        await act(async () => undefined);
+        expect(sectionDisclosure(expectedSection).getAttribute("aria-expanded")).toBe("true");
+        expect(within(sectionRoot(expectedSection)).getByText(expectedRow)).toBeTruthy();
+        expect(consumed).toHaveBeenCalledTimes(1);
+      } finally {
+        restoreScroll();
+      }
+    },
+  );
+
+  // The fold a project is revealed in and the catalog that carries it must
+  // come from one decision: a legacy test_runs summary renders in Projects,
+  // while its page still comes from the test_runs catalog. The catalog and
+  // the project root are left unloaded so the reveal reaches the request path
+  // instead of finding the row already rendered.
+  const revealCatalogCases = [
+    {
+      name: "a reveal of a legacy test-run project opens Projects and loads its source catalog",
+      expansion: { [PROJECTS_SECTION_KEY]: false },
+      resources: [
+        resource(
+          { kind: "catalog", catalog: "test_runs", offset: 0, limit: 100 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            projects: [{ key: "tr", name: "Test run", session_count: 1 }],
+            remaining: 0,
+          },
+        ),
+        revealLocationResource("local:target", { project_key: "tr", tier: "current" }, { title: "Target row" }),
+      ],
+      expectedExpandedKey: PROJECTS_SECTION_KEY,
+      expectedDisclosure: "Projects",
+      expectedCatalog: "test_runs",
+      expectedProject: "tr",
+    },
+    {
+      name: "a reveal of an archived project opens Archived sessions and loads its catalog",
+      expansion: {},
+      resources: [
+        resource(
+          { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            projects: [{ key: "old", name: "Old project", session_count: 1 }],
+            remaining: 0,
+          },
+        ),
+        revealLocationResource("local:target", { project_key: "old" }),
+      ],
+      expectedExpandedKey: ARCHIVED_SECTION_KEY,
+      expectedDisclosure: /Archived sessions/,
+      expectedCatalog: "archived_projects",
+      expectedProject: "old",
+    },
+  ];
+  test.each(revealCatalogCases.map(({ name, ...fields }) => [name, fields] as const))("%s", async (_name, row) => {
+    const { expansion, resources, expectedExpandedKey, expectedDisclosure, expectedCatalog, expectedProject } = row;
+    const loadCatalog = vi.fn().mockResolvedValue(undefined);
+    const loadProject = vi.fn().mockResolvedValue(undefined);
+    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify(expansion));
+    installState(resources);
+    navigationStore.setState({ loadCatalog, loadProject });
+    render(<Rail revealTarget="local:target" />);
+    await act(async () => undefined);
+    expect(navigationStore.getState().expanded.get(expectedExpandedKey)).toBe(true);
+    expect(sectionDisclosure(expectedDisclosure).getAttribute("aria-expanded")).toBe("true");
+    expect(loadCatalog).toHaveBeenCalledWith(expectedCatalog);
+    expect(loadProject).toHaveBeenCalledWith(expectedProject);
   });
 
   test("archived project rows fold by local date and each fold toggles its own rows", () => {
