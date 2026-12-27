@@ -1620,14 +1620,15 @@ describe("jumpToBottom landing reliability", () => {
   const PORT_AT_BOTTOM: ScrollMetrics = { scrollTop: 16519, scrollHeight: 17221, clientHeight: 702 };
   const PORT_AFTER_GROWTH: ScrollMetrics = { scrollTop: 16577, scrollHeight: 17366, clientHeight: 702 };
   const TRUE_BOTTOM_AFTER_GROWTH = PORT_AFTER_GROWTH.scrollHeight - PORT_AFTER_GROWTH.clientHeight;
+  const FITS_AT_BOTH_LIMITS: ScrollMetrics = { scrollTop: 0, scrollHeight: 702, clientHeight: 702 };
 
   function mountAtBottom(start: ScrollMetrics = PORT_AT_BOTTOM) {
-    const { result, el, set } = mountScroll({
+    const { result, el, set, rerender } = mountScroll({
       metrics: start,
       model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
     });
     definePort(el, start);
-    return { el, set, result };
+    return { el, set, result, rerender };
   }
 
   /** The late measurement correction the gesture markers must not veto. */
@@ -1635,6 +1636,22 @@ describe("jumpToBottom landing reliability", () => {
     definePort(el, PORT_AFTER_GROWTH);
     set(PORT_AFTER_GROWTH);
     el.dispatchEvent(new Event("scroll"));
+  }
+
+  /** Hides the document as a background tab does, returning the restore. */
+  function hideDocument(): () => void {
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    return () => {
+      Reflect.deleteProperty(document, "visibilityState");
+      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
+    };
+  }
+
+  /** Stalls animation frames as a hidden tab does, returning the restore. */
+  function stallFrames(): () => void {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    return () => raf.mockRestore();
   }
 
   test("a wheel into the bottom the port is already at marks nothing", () => {
@@ -2296,6 +2313,660 @@ describe("jumpToBottom landing reliability", () => {
     act(() => result.current.jumpToBottom());
 
     expect(el.scrollTop).toBe(0);
+  });
+
+  type MountedScroll = ReturnType<typeof mountAtBottom>;
+  type GestureInput = MountedScroll & { target: HTMLElement };
+  type GestureRow = [
+    name: string,
+    start: ScrollMetrics,
+    prepare: ((mounted: MountedScroll, cleanup: (restore: () => void) => void) => HTMLElement | undefined) | undefined,
+    input: (context: GestureInput) => void,
+    expectedScrollTop: number,
+    expectedPillVisible: boolean,
+  ];
+
+  // Every reader gesture lands, then the late measurement correction arrives.
+  // A gesture that marks leaves the port at the event's own offset (16577)
+  // with the pill; one that does not marks nothing and the correction re-pins
+  // to the true bottom (17366 - 702 = 16664). Each row pins its own branch in
+  // useReaderGestures.ts.
+  test.each([
+    // The window round 1's geometry-only classifier left open (roborev, medium,
+    // on 448e8a4): a native scroll event can coalesce the reader's own upward
+    // delta with a virtualizer correction that EXCEEDS it, so the event's net
+    // geometry - more content, offset advanced - is byte-identical to a pure
+    // correction. Geometry cannot tell those apart at all; only the input that
+    // produced the event can, which is why the classifier now takes a reader
+    // gesture in the same frame as a veto.
+    [
+      "an upward gesture coalesced with a larger forward correction leaves the reader where they scrolled",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
+      16577,
+      true,
+    ],
+    [
+      "a touch drag in the same frame vetoes the correction re-pin too",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(touchEvent("touchmove", 460));
+      },
+      16577,
+      true,
+    ],
+    [
+      "a pointer drag in the same frame vetoes the correction re-pin too",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+      },
+      16577,
+      true,
+    ],
+    // The app's own Alt+Arrow scroll chords are dispatched from `window` by
+    // useTranscriptScrollKeys, which then writes scrollTop directly - a port
+    // listener never sees them (roborev medium 1 on f998582). So the marker is
+    // exposed and called at the source instead of inferred from key names.
+    [
+      "a transcript scroll action routed through markGesture vetoes the correction re-pin",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ result }) => result.current.markGesture(),
+      16577,
+      true,
+    ],
+    // roborev medium 2 on f998582. Space activates a focused button and types a
+    // space in the ask dock's input (the port's own trailing row); neither
+    // scrolls the transcript. A veto here is a FALSE veto, and a false veto is
+    // not neutral - the fall-through marks the reader away from the bottom, so
+    // every later correction fails the at-bottom clause and the strand this PR
+    // fixes comes back for good.
+    [
+      "Space on a focused control inside the transcript is not a scroll - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        const input = document.createElement("input");
+        mounted.el.appendChild(input);
+        return input;
+      },
+      ({ target }) => target.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })),
+      16664,
+      false,
+    ],
+    // The veto must stay narrow: a pointerdown with no movement - a click, or
+    // the start of a text selection - leaves the mount fix working. A veto that
+    // fired on it would put the strand back. (Keystrokes are no longer part of
+    // this: the port has no keydown listener at all since the marker moved to
+    // useTranscriptScrollKeys, which the Space test above pins.)
+    [
+      "a bare click is not a gesture - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)),
+      16664,
+      false,
+    ],
+    // pointerdown lands on the port, but a mouse pointer gets no implicit
+    // capture, so a selection drag released over the composer or another pane
+    // never delivers pointerup here. Tracking "a drag is in progress" from those
+    // two events alone therefore latches on forever, and every later pointermove
+    // over the transcript marks a gesture - which, because a veto marks the
+    // reader away from the bottom, disarms the correction for good.
+    [
+      "a drag released outside the transcript stops marking gestures",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        // The release happens elsewhere: the port sees no pointerup at all.
+        // A plain move with no button held - the pointer is just passing over.
+        el.dispatchEvent(pointerEvent("pointermove", { ...MOUSE_DRAG, buttons: 0 }));
+      },
+      16664,
+      false,
+    ],
+    // requestAnimationFrame does not run in a hidden tab, so the frame-boundary
+    // clear can be arbitrarily late. The gesture is therefore also consumed by
+    // the scroll event it explains: here the gesture's own event is still at the
+    // bottom (nothing to correct), and the correction that follows must re-pin.
+    [
+      "a stalled animation frame cannot leave a gesture vetoing later corrections",
+      PORT_AT_BOTTOM,
+      (_mounted, cleanup) => {
+        cleanup(stallFrames());
+        return undefined;
+      },
+      ({ el }) => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+        el.dispatchEvent(new Event("scroll"));
+      },
+      16664,
+      false,
+    ],
+    // Every marker that can fire without the port actually moving is a false-veto
+    // path, and a false veto disarms the correction until the reader returns to
+    // the bottom. These pin the ones that can be made exact from the event alone.
+    [
+      "a horizontal wheel does not scroll the transcript - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaX: -120, deltaY: 0 })),
+      16664,
+      false,
+    ],
+    [
+      "a sideways touch drag does not scroll the transcript - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(touchEvent("touchmove", 400));
+      },
+      16664,
+      false,
+    ],
+    // The drag began on the transcript and left it; a later move with a
+    // button still held is someone else's drag passing over, not this
+    // transcript being scrolled.
+    [
+      "a drag that left the transcript does not scroll the transcript - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        el.dispatchEvent(pointerEvent("pointerleave", MOUSE_DRAG));
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a wheel into the bottom the port is already at marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true })),
+      16664,
+      false,
+    ],
+    // A transcript that exactly fits its port is at BOTH limits at once, which
+    // is the only way to be at the top with the correction still armed: a
+    // scrollable port sitting at the top is not at the bottom, so wasAtBottom is
+    // already false and nothing could be vetoed there anyway.
+    [
+      "a wheel into the top the port is already at marks nothing",
+      FITS_AT_BOTH_LIMITS,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
+      16664,
+      false,
+    ],
+    [
+      "a wheel a nested scroller can still answer marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => nestedScroller(mounted.el, { scrollTop: 500, scrollHeight: 2000, clientHeight: 400 }),
+      ({ target }) => target.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
+      16664,
+      false,
+    ],
+    [
+      "a wheel a nested scroller can still answer by 3px marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        growBelow(mounted.el, mounted.set);
+        return nestedScroller(mounted.el, NESTED_3PX_FROM_ITS_BOTTOM);
+      },
+      ({ target }) => target.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true })),
+      16664,
+      false,
+    ],
+    [
+      "a finger a nested scroller can still answer by 3px marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        growBelow(mounted.el, mounted.set);
+        return nestedScroller(mounted.el, NESTED_3PX_FROM_ITS_BOTTOM);
+      },
+      ({ target }) => {
+        // Finger moving UP pushes content down: the same direction as the wheel above.
+        target.dispatchEvent(touchEvent("touchstart", 460));
+        target.dispatchEvent(touchEvent("touchmove", 400));
+      },
+      16664,
+      false,
+    ],
+    // The suppression must stay narrow: a nested scroller that cannot move in
+    // this direction passes the input on, and that really is a reader scroll.
+    [
+      "a wheel over a nested scroller at its OWN limit reaches the port and marks",
+      PORT_AT_BOTTOM,
+      (mounted) => nestedScroller(mounted.el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 400 }),
+      ({ target }) => target.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })),
+      16577,
+      true,
+    ],
+    [
+      "a finger swiping into the bottom the port is already at marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        // Finger moving UP pushes content down: scrollTop would increase.
+        el.dispatchEvent(touchEvent("touchstart", 460));
+        el.dispatchEvent(touchEvent("touchmove", 400));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a finger a nested scroller can still answer marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted) => nestedScroller(mounted.el, { scrollTop: 500, scrollHeight: 2000, clientHeight: 400 }),
+      ({ target }) => {
+        target.dispatchEvent(touchEvent("touchstart", 400));
+        target.dispatchEvent(touchEvent("touchmove", 460));
+      },
+      16664,
+      false,
+    ],
+    // A finger produces both streams. The touch path ignores sideways movement;
+    // the pointer path must not adopt the same finger as a drag and mark it.
+    [
+      "a horizontal swipe delivered as BOTH touch and pointer events marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const finger: PointerEventInit = { pointerType: "touch", button: 0, buttons: 1, isPrimary: true };
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(pointerEvent("pointerdown", finger));
+        el.dispatchEvent(touchEvent("touchmove", 400));
+        el.dispatchEvent(pointerEvent("pointermove", { ...finger, button: -1 }));
+      },
+      16664,
+      false,
+    ],
+    // Middle-button autoscroll produces a STREAM of scroll events, so leaving it
+    // unmarked is not a one-frame cost: every correction that lands while the
+    // reader is autoscrolling re-pins over them.
+    [
+      "a middle-button autoscroll marks, so a correction does not snap the reader back",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MIDDLE_DOWN));
+        el.dispatchEvent(pointerEvent("pointermove", MIDDLE_DRAG));
+      },
+      16577,
+      true,
+    ],
+    [
+      "a held middle button keeps vetoing while the pointer sits still",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      () => {},
+      16577,
+      true,
+    ],
+    // A selection drag holds the primary button for as long as the reader is
+    // choosing text, and it scrolls nothing while they pause.
+    [
+      "a held PRIMARY button is not a standing veto - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MOUSE_DOWN, MOUSE_DRAG);
+        return undefined;
+      },
+      () => {},
+      16664,
+      false,
+    ],
+    [
+      "releasing the middle button ends the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      ({ el }) => el.dispatchEvent(pointerEvent("pointerup", { ...MIDDLE_DRAG, button: 1, buttons: 0 })),
+      16664,
+      false,
+    ],
+    // The release lands wherever focus went, so the port never sees pointerup.
+    // Nothing else bounds this state, and every correction vetoed meanwhile
+    // disarms the re-pin until the reader returns to the bottom.
+    [
+      "the window losing focus ends the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      () => window.dispatchEvent(new Event("blur")),
+      16664,
+      false,
+    ],
+    [
+      "the document becoming hidden ends the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(hideDocument());
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      () => document.dispatchEvent(new Event("visibilitychange")),
+      16664,
+      false,
+    ],
+    // A pointer drag marks without producing any scroll event of its own - the
+    // least exact marker, deliberately kept - and the clearing frame does not run
+    // while the document is hidden. So a marker set just before the tab goes away
+    // survives until the first scroll event after return, which after content grew
+    // meanwhile is the measurement correction it then vetoes.
+    //
+    // requestAnimationFrame is stubbed to never fire, which is what a hidden
+    // document does to it.
+    [
+      "a marker pending when the document goes hidden does not veto the correction after return",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(stallFrames());
+        cleanup(hideDocument());
+        dragMarksWhileFramesAreStalled(mounted.el);
+        return undefined;
+      },
+      () => document.dispatchEvent(new Event("visibilitychange")),
+      16664,
+      false,
+    ],
+    // The counterpart of the standing-veto control below: the marker's clear is
+    // for the hidden edge too, not for any visibilitychange.
+    [
+      "a visibilitychange back to visible leaves a pending marker alone",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(stallFrames());
+        dragMarksWhileFramesAreStalled(mounted.el);
+        return undefined;
+      },
+      () => document.dispatchEvent(new Event("visibilitychange")),
+      16577,
+      true,
+    ],
+    // The clear is for the hidden edge only: a tab coming back to the front
+    // while the reader still holds the button is still an autoscroll.
+    [
+      "a visibilitychange back to visible does NOT end the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      () => document.dispatchEvent(new Event("visibilitychange")),
+      16577,
+      true,
+    ],
+    // The release can arrive as a plain move whose buttons have dropped the
+    // middle bit, with no pointerup on the port at all.
+    [
+      "a move that no longer carries the middle button ends the standing veto",
+      PORT_AT_BOTTOM,
+      (mounted) => {
+        holdButtonThenLetTheMarkExpire(mounted.el, MIDDLE_DOWN, MIDDLE_DRAG);
+        return undefined;
+      },
+      ({ el }) => el.dispatchEvent(pointerEvent("pointermove", { ...MIDDLE_DRAG, buttons: 0 })),
+      16664,
+      false,
+    ],
+    // Browser zoom, and what a macOS trackpad pinch arrives as. It never moves
+    // the port, so marking it is pure over-marking.
+    [
+      "a ctrl-wheel is zoom, not a scroll - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true })),
+      16664,
+      false,
+    ],
+    // Shift+wheel scrolls horizontally, and engines differ on how they say so:
+    // some zero deltaY and fill deltaX, others keep a non-zero deltaY with
+    // shiftKey set. The port is overflow-x:clip (virtuallist.module.css), so
+    // horizontal input moves it in neither case.
+    [
+      "a shift-wheel is horizontal - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, shiftKey: true, bubbles: true })),
+      16664,
+      false,
+    ],
+    // A plain child, deliberately not a scroller: the nested walk must not be
+    // what saves this, or the test would pass for the wrong reason.
+    [
+      "a wheel a descendant already claimed does not reach the port - the correction still re-pins",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const child = document.createElement("div");
+        el.appendChild(child);
+        child.addEventListener("wheel", (event) => event.preventDefault());
+        child.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+      },
+      16664,
+      false,
+    ],
+    // The sibling of the case above, and what makes its point self-verifying:
+    // the child is not a scroller, so the nested walk is not what suppressed
+    // that one - preventDefault was.
+    [
+      "the same wheel from the same child, unclaimed, DOES mark",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const child = document.createElement("div");
+        el.appendChild(child);
+        child.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+      },
+      16577,
+      true,
+    ],
+    // The drag flag is set for the primary button and read on any move with a
+    // button held, so a secondary drag can pick up a primary drag that was never
+    // ended here. Getting there needs the port to miss the release: press
+    // primary inside it, lose focus with the cursor still and inside (no
+    // pointerup, no pointerleave, no button-free move), release elsewhere, come
+    // back and drag with the right button.
+    [
+      "a secondary-button drag cannot inherit a primary drag the port never saw end",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+        window.dispatchEvent(new Event("blur"));
+        const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
+        el.dispatchEvent(pointerEvent("pointerdown", right));
+        el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a right-button drag marks nothing",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const right: PointerEventInit = { pointerType: "mouse", button: 2, buttons: 2, isPrimary: true };
+        el.dispatchEvent(pointerEvent("pointerdown", right));
+        el.dispatchEvent(pointerEvent("pointermove", { ...right, button: -1 }));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a new outside touch does not inherit the previous touch after an attached row's touchend",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const row = el.appendChild(document.createElement("div"));
+        row.dispatchEvent(touchEvent("touchstart", 400));
+        row.dispatchEvent(touchEvent("touchmove", 460));
+        // A scroll event that is not a correction consumes that legitimate mark.
+        el.dispatchEvent(new Event("scroll"));
+        row.dispatchEvent(touchEvent("touchend", 460));
+        el.dispatchEvent(touchEvent("touchmove", 500));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a new outside touch does not inherit the previous touch after a detached row's touchend",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const row = el.appendChild(document.createElement("div"));
+        row.dispatchEvent(touchEvent("touchstart", 400));
+        row.dispatchEvent(touchEvent("touchmove", 460));
+        // A scroll event that is not a correction consumes that legitimate mark.
+        el.dispatchEvent(new Event("scroll"));
+        row.remove();
+        row.dispatchEvent(touchEvent("touchend", 460));
+        el.dispatchEvent(touchEvent("touchmove", 500));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a new outside touch does not inherit the previous touch after a detached row's touchcancel",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        const row = el.appendChild(document.createElement("div"));
+        row.dispatchEvent(touchEvent("touchstart", 400));
+        row.dispatchEvent(touchEvent("touchmove", 460));
+        // A scroll event that is not a correction consumes that legitimate mark.
+        el.dispatchEvent(new Event("scroll"));
+        row.remove();
+        row.dispatchEvent(touchEvent("touchcancel", 460));
+        el.dispatchEvent(touchEvent("touchmove", 500));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a touch that ends with only a pointer-up delivered does not mark a later start-less move",
+      PORT_AT_BOTTOM,
+      undefined,
+      ({ el }) => {
+        el.dispatchEvent(touchEvent("touchstart", 400));
+        el.dispatchEvent(touchEvent("touchmove", 460));
+        // A touch's start target can leave the tree mid-gesture (VirtualList
+        // unmounts rows under the finger), so its touchend never reaches this
+        // port while the pointer end still can. Without that clear the recorded
+        // Y survives and the next move that reaches this port is fabricated into
+        // a mark.
+        el.dispatchEvent(new Event("scroll"));
+        el.dispatchEvent(pointerEvent("pointerup", { pointerType: "touch", button: 0, buttons: 0, isPrimary: true }));
+        el.dispatchEvent(touchEvent("touchmove", 500));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a wheel left pending by a session switch does not veto the new session's correction",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(stallFrames());
+        act(() => mounted.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })));
+        act(() => mounted.rerender({ ref: "ref_b" }));
+        return undefined;
+      },
+      () => {},
+      16664,
+      false,
+    ],
+    [
+      "a finger left pending by a session switch does not veto the new session's correction",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(stallFrames());
+        act(() => {
+          mounted.el.dispatchEvent(touchEvent("touchstart", 400));
+          mounted.el.dispatchEvent(touchEvent("touchmove", 460));
+        });
+        act(() => mounted.rerender({ ref: "ref_b" }));
+        return undefined;
+      },
+      () => {},
+      16664,
+      false,
+    ],
+    [
+      "a mouse drag left pending by a session switch does not veto the new session's correction",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(stallFrames());
+        act(() => {
+          mounted.el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN));
+          mounted.el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+        });
+        act(() => mounted.rerender({ ref: "ref_b" }));
+        return undefined;
+      },
+      () => {},
+      16664,
+      false,
+    ],
+    [
+      "a session switch ends a drag in progress, so a later move marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(stallFrames());
+        act(() => mounted.el.dispatchEvent(pointerEvent("pointerdown", MOUSE_DOWN)));
+        act(() => mounted.rerender({ ref: "ref_b" }));
+        return undefined;
+      },
+      ({ el }) => {
+        // The button is still down, but this drag belongs to the session that
+        // is no longer on screen.
+        el.dispatchEvent(pointerEvent("pointermove", MOUSE_DRAG));
+      },
+      16664,
+      false,
+    ],
+    [
+      "a session switch forgets the touch position, so a move with no start marks nothing",
+      PORT_AT_BOTTOM,
+      (mounted, cleanup) => {
+        cleanup(stallFrames());
+        act(() => mounted.el.dispatchEvent(touchEvent("touchstart", 400)));
+        act(() => mounted.rerender({ ref: "ref_b" }));
+        return undefined;
+      },
+      ({ el }) => el.dispatchEvent(touchEvent("touchmove", 460)),
+      16664,
+      false,
+    ],
+  ] as GestureRow[])("%s", (_name, start, prepare, input, expectedScrollTop, expectedPillVisible) => {
+    const mounted = mountAtBottom(start);
+    const restores: (() => void)[] = [];
+    try {
+      const target = prepare?.(mounted, (restore) => restores.push(restore)) ?? mounted.el;
+      act(() => {
+        input({ ...mounted, target });
+        landCorrection(mounted.el, mounted.set);
+      });
+      expect(mounted.el.scrollTop).toBe(expectedScrollTop);
+      expect(mounted.result.current.pillVisible).toBe(expectedPillVisible);
+    } finally {
+      for (const restore of restores.reverse()) restore();
+    }
   });
 });
 
