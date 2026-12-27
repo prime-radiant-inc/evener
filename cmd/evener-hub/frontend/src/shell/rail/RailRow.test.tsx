@@ -2254,25 +2254,6 @@ describe("session row", () => {
     expect(screen.getByRole("menuitem", { name: "Unarchive" })).toBeTruthy();
   });
 
-  // Archive is a decision about a TOP-LEVEL row, and only a top-level row can
-  // act on it: the server stores one archive decision per session id, and a
-  // nested row has no independent existence in the tree its parent isn't
-  // already deciding for. hubcore's nodeKind (internal/hubcore/tree.go) names
-  // the two kinds that are never top-level - "subagent" (nested under its
-  // parent) and "fork" (a snapshotted original nested under the branch that
-  // superseded it) - so `kind` is the whole test, at any depth.
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits Archive on a ${kind} row - only top-level sessions are archivable`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind, tier: "current" }))} info={info()} actions={actions()} />);
-      // The unified menu is on every session row (the pane items are always
-      // meaningful), so the trigger is always there - what the row loses is
-      // the organization group.
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
-      expect(screen.queryByRole("menuitem", { name: "Unarchive" })).toBeNull();
-    });
-  }
-
   // Delete (kata n15j) is a decision about a TOP-LEVEL LOCAL session: it
   // targets a stable local session ref (identifier.ValidateSessionID via
   // cmd/evener-hub/app_session_delete.go), so it is offered unconditionally
@@ -2298,28 +2279,6 @@ describe("session row", () => {
     await openMenu(/actions for/i);
     expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
   });
-
-  // Delete is scoped like Archive: only a top-level row names a real,
-  // independently deletable session (see the Archive loop's own comment
-  // above for why these two kinds are never top-level).
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits Delete on a ${kind} row - only top-level sessions are deletable`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind, host_id: "local" }))} info={info()} actions={actions()} />);
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
-    });
-  }
-
-  // Favorite is scoped for the same reason as Archive: session rows use the
-  // separate session-pin action.
-  for (const kind of ["subagent", "fork"]) {
-    test(`menu omits pin and unpin on a ${kind} row`, async () => {
-      render(<RailRow node={sessionRailNode(apiNode({ kind }))} info={info()} actions={actions()} />);
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: "Pin this session…" })).toBeNull();
-      expect(screen.queryByRole("menuitem", { name: "Unpin" })).toBeNull();
-    });
-  }
 
   // Archive is a decision about a TOP-LEVEL row, and only a top-level row can
   // act on it: the server stores one archive decision per session id, and a
