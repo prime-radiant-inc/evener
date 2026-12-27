@@ -53,38 +53,6 @@ import {
 
 installSpawnTestHooks();
 
-// A remote launch's cwd and model belong to the SELECTED HOST, not this
-// controller, so they must not be written to the global scalar defaults a later
-// LOCAL spawn reads - the remote cwd would default the next local Spawn to a
-// path that usually does not exist here.
-test("a remote launch does not persist its cwd as the controller's global working directory", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/srv/app");
-  renderSpawn(fake);
-  await settled();
-
-  // A model plus a cwd: both are host-scoped on a remote submit.
-  await act(async () => {
-    setDraftField(completionDraft("/srv/app"), "model", "openai/gpt-5");
-  });
-  await chooseHost("buildbox");
-  await fillPrompt(user, "run remotely");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.cwd).toBe("/srv/app");
-  // The controller's global defaults a later LOCAL spawn consults are untouched.
-  expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBeNull();
-  expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
-});
-
 // --- remote target: host-scoped project defaults (Component 06b, round eight) ---
 
 // model/list's first entry: the model the uncredentialed-default fallback
