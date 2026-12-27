@@ -147,6 +147,7 @@ func TestPendingAskPageMeasurementDaemon(t *testing.T) {
 		}
 		t.Cleanup(session.Close)
 		s, _ := newPendingAskMeasurement(t, item.SessionID, item.TurnID)
+		s.SetSessionTools(func() *agent.Session { return session })
 		source := s.appEnvelopeSource.(*pendingAskMeasurementSource)
 		s.SetThreadEnvelopeSource(&pendingAskManagerMeasurementSource{pendingAskMeasurementSource: source, session: session})
 		s.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{Start: session.AcceptClientMutationStart, Steer: session.AcceptClientMutationSteer})

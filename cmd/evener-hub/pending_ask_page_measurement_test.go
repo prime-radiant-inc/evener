@@ -206,6 +206,13 @@ func TestE2E_PendingAskPageWholeResponseMeasurement(t *testing.T) {
 			if len(encoded) >= 262144 || managerReadWithinCap(responseAt(low)) != nil || managerReadWithinCap(responseAt(low+1)) == nil {
 				t.Fatal("final whole-response acceptance/refusal boundary changed")
 			}
+			var decoded appwire.SessionOperationResponse
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.Read == nil || decoded.Read.TargetSessionToolsSupported == nil || !*decoded.Read.TargetSessionToolsSupported {
+				t.Fatal("final Manager response lost target session-tools support on the wire")
+			}
 			var refusal appwire.WireError
 			if !errors.As(managerReadWithinCap(responseAt(low+1)), &refusal) || refusal.Code != appwire.CodeInvalidRequest {
 				t.Fatal("oversize response lost its typed whole-read refusal")
