@@ -52,10 +52,15 @@ is `sessions/ID/jobs.jsonl`. Stable delegates use the root session's
 working directory.
 
 A [session sweep](../../agent/doctor/sessions.go) starts with metadata.
-For a known transcript without metadata, select it explicitly. In an
+For a known transcript without metadata, select it explicitly.
+[Lookup](../../agent/doctor/locate.go) follows transcripts, so even
+a single listed row can point to a different project from a bare ID
+lookup. Prefer a project-qualified selector and verify the resolved
+path with `locate`. In an
 ambiguous search, `bucket` identifies the project on a readable row.
-An `unreadable` row lacks that field. Inspect `error` and list one
-candidate project at a time with `sessions --bucket PROJECT_ID --json`.
+An `unreadable` row lacks that field. Inspect `error`. For each
+candidate, set `project_id` to the exact project directory name and
+run `evener doctor sessions --bucket "$project_id" --json`.
 [RefFor](../../agent/internal/bucketref/bucketref.go) leaves `transcript_ref`
 empty for legacy names outside the agent's project ID alphabet. Doctor's
 [selector parser](../../agent/doctor/selector.go) accepts a broader set

@@ -158,20 +158,27 @@ A selector takes one of these forms:
 | `proj:PROJECT_ID:SESSION_ID` | One project, for an ID saved in several. |
 
 In `sessions --json`, check both `sessions` and `unreadable`.
-Copy the whole `transcript_ref` when available. A legacy project name
-can leave that field empty. Use `session_id` if unique. If several
-projects have the same ID, use `proj:PROJECT_ID:SESSION_ID`. A readable
+Prefer `proj:PROJECT_ID:SESSION_ID` when you know the project.
+Copy a qualified `transcript_ref` when available. A legacy project
+name can leave that field empty. A readable
 row supplies the project ID in `bucket`. Unreadable rows omit it.
-Check `error` and confirm the project with
-`evener doctor sessions --bucket PROJECT_ID --json` for each candidate.
-Quote the selector in the shell. An empty selector and `current` are rejected.
+Inspect `error`. For each candidate, set `project_id` to its exact
+directory name and run `evener doctor sessions --bucket "$project_id" --json`.
+If neither array lists the session but you know the ID and the transcript
+exists, use that ID or a qualified selector directly.
+
+Set `session` to the selector and run `evener doctor locate "$session"`.
+Check the project directory in the transcript path before reading.
+The listing follows metadata. A bare ID finds the surviving transcript,
+which can belong to a different project even when only one row lists
+that ID. Quote the selector in the shell. An empty selector and `current` are rejected.
 If the project directory name contains a backslash, even a quoted `proj:`
 selector fails. Use a private copy of that project directory outside
 `evener/projects/` with `--state-dir` and the bare session ID.
 
 For session inspection, `--state-dir PATH` selects another state root. A project
 folder under `evener/projects/` still includes its siblings in the search.
-Use `sessions --bucket PROJECT_ID` to list one project. A scratch directory
+Use `sessions --bucket "$project_id"` to list one project. A scratch directory
 outside that layout with its own `sessions/` works as a single project.
 
 Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`. `sessions`, `turnids`, `audit`, `plugins`, `schedules`, `lifecycle` and `harnesses` take no session selector. Run `evener doctor SUBCOMMAND -h` for flags. Transcripts and API logs can contain secrets; review them before you share.

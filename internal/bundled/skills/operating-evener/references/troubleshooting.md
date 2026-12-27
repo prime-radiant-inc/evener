@@ -63,10 +63,16 @@ to every check on the copy. Never test a repair by resuming the session.
 
 These commands inspect saved state without changing it. Substitute the
 `transcript_ref` from `sessions --json` for `SESSION`. If the reference is
-empty, use `session_id` if unique. For a duplicate, take the project ID
+empty, use the known ID. Prefer `proj:PROJECT_ID:SESSION_ID` whenever
+you know the project. Take the project ID
 from the readable entry's `bucket`. An `unreadable` entry omits `bucket`.
-Inspect `error` and check each candidate with
-`evener doctor sessions --bucket PROJECT_ID --json`. Quote the selector.
+Inspect `error`. For each candidate, set `project_id` to the exact
+directory name and run `evener doctor sessions --bucket "$project_id" --json`.
+If metadata is missing, neither array lists the session. For a surviving
+transcript, use the known ID or qualified selector directly. Quote it
+in the shell. Before reading, verify the transcript path from `locate`.
+A bare ID can find the transcript in a different project from the
+listed metadata.
 
 ```sh
 evener doctor sessions --json
@@ -82,7 +88,7 @@ allows it. Doctor rejects backslashes even on Unix. For such a project,
 use a private copy of its directory outside `evener/projects/`, point
 `--state-dir` to that copy, and pass the bare ID.
 
-`current` is not accepted. Use `sessions --bucket PROJECT_ID` to narrow the listing. Passing a project directory under `evener/projects/` to `--state-dir` still lets doctor search sibling projects. A live process may not have finished writing. The output can contain private content.
+`current` is not accepted. Use `sessions --bucket "$project_id"` to narrow the listing. Passing a project directory under `evener/projects/` to `--state-dir` still lets doctor search sibling projects. A live process may not have finished writing. The output can contain private content.
 
 | Command | Use |
 | --- | --- |
