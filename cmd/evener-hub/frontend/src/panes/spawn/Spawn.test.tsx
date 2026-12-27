@@ -236,6 +236,8 @@ test("the primary verb is Start, in the card's own corner, and the page is title
   // The verb is visible text, not an icon-only button named by aria-label.
   expect(start.textContent).toBe(start.getAttribute("aria-label"));
   expect(chromeStore.getState().paneTitle).toBe("New session");
+  // Inside the card, not in a detached actions strip below it.
+  expect(screen.getByTestId("spawn-prompt-card").contains(start)).toBe(true);
   expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
 });
 
@@ -382,6 +384,8 @@ test("Access mode is its own quiet row, not a field inside Advanced options (9ct
   await settled();
 
   expect(screen.queryByLabelText("Access mode")).toBeNull();
+  await user.click(screen.getByText("Advanced"));
+  expect(within(screen.getByTestId("spawn-advanced-options")).queryByLabelText("Access mode")).toBeNull();
   await user.click(accessRowTrigger());
   expect(screen.getByLabelText("Access mode")).toBeTruthy();
 });

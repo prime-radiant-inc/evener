@@ -22,7 +22,7 @@ function timestamp(view: RenderResult): HTMLTimeElement {
 }
 
 /** The rendered dot, by the state and shape the widget writes: construction,
- * not copy. */
+ * not copy - a dot that broke its hue or spinner must fail, not pass. */
 const dot = (view: RenderResult) => {
   const node = view.container.querySelector<HTMLElement>("[data-state]");
   if (!node) throw new Error("row renders no dot");
@@ -460,6 +460,9 @@ test.each(freshRows)("$name", ({ delegate, advances }) => {
   const fresh = dot(view);
   expect(fresh.getAttribute("data-state")).toBe("fresh");
   expect(fresh.getAttribute("data-shape")).toBe("dot");
+  expect(fresh.className).toContain("alive");
+  // The working spinner, so an active row reads as active.
+  expect(fresh.className).toContain("working");
   // The dot stays the one labeled image; its wording is not this suite's
   // oracle, but its name must not be empty.
   expect(screen.getByRole("img").getAttribute("aria-label")).toMatch(/\S/);
@@ -470,6 +473,8 @@ test.each(freshRows)("$name", ({ delegate, advances }) => {
     const alive = dot(view);
     expect(alive.getAttribute("data-state")).toBe("fresh");
     expect(alive.getAttribute("data-shape")).toBe("dot");
+    expect(alive.className).toContain("alive");
+    expect(alive.className).toContain("working");
   }
 });
 
