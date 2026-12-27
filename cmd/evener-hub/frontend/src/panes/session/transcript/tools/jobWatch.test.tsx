@@ -1,11 +1,6 @@
 // @vitest-environment jsdom
 
 // job_watch tool descriptor tests (mockups 23-job-watch §A-D).
-// TDD RED: this file is written first, against the generic job_* fallback
-// still registered in jobTools.tsx. Every summary expectation below names
-// the approved per-operation rendering, so each test fails until jobWatch.tsx
-// registers its exact-match "job_watch" descriptor (exact matches win over
-// the family predicate per toolRenderers.ts).
 import type { ItemModel } from "@evener/appwire-client";
 import { buildEntityView } from "@evener/appwire-client";
 import { type ToolWireCall, toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
@@ -1298,15 +1293,15 @@ test("detail-bearing watch IDs are embedded triggers and the row remains the dis
   expect(screen.getByTestId("job-watch-row-detail").textContent).toContain("ready");
 });
 
-test("list rows are disclosures that expand the row's detail sentence (RoboRev PR #954)", async () => {
+test("list rows are disclosures only when they have a detail sentence", async () => {
   const user = userEvent.setup();
   const d = toolRendererFor("job_watch");
   const Body = d.body!;
   render(<Body item={watchItem({ operation: "list" }, LIST_RAW)} live={false} />);
   const rows = screen.getAllByTestId("job-watch-row");
   expect(rows).toHaveLength(3);
-  // Only rows that CAN expand are disclosures; the ended row is plain text
-  // (RoboRev PR #954 combined review: no focusable no-op controls).
+  // Only rows that can expand are disclosures: the ended row is plain text,
+  // not a focusable no-op control.
   expect(rows[0]!.querySelector("summary")).not.toBeNull();
   expect(rows[1]!.querySelector("summary")).not.toBeNull();
   expect(rows[2]!.querySelector("summary")).toBeNull();
@@ -1324,7 +1319,7 @@ test("list rows are disclosures that expand the row's detail sentence (RoboRev P
   expect(screen.queryByTestId("job-watch-row-detail")).toBeNull();
 });
 
-test("every list row form expands a detail sentence; no expandable row is a no-op (RoboRev PR #954, review 3)", async () => {
+test("every list row form expands a detail sentence and no expandable row is a no-op", async () => {
   const user = userEvent.setup();
   const d = toolRendererFor("job_watch");
   const Body = d.body!;
@@ -1365,7 +1360,6 @@ test("every list row form expands a detail sentence; no expandable row is a no-o
   expect(text).toContain("every 2m");
 });
 
-// --- combined RoboRev review (6bdc9ed): note-only watching rows ---------------
 // A watching row whose condition parses to no trigger bits must never echo
 // the raw Condition grammar ("note: just a note · this session"): it names
 // the note prose (structured field verbatim, else the parsed note: clause),
@@ -1441,8 +1435,7 @@ test("a watching row with no triggers and no note names only the source", () => 
   expect(row).not.toContain("bogus grammar here");
 });
 
-// --- RoboRev combined review (80abf55): row separators (L2) ---
-test("list rows are direct children of the list container (L2)", () => {
+test("list rows are direct children of the list container", () => {
   const d = toolRendererFor("job_watch");
   const Body = d.body!;
   render(
@@ -1468,12 +1461,11 @@ test("list rows are direct children of the list container (L2)", () => {
   expect(container.querySelectorAll(":scope > [data-testid='job-watch-row']")).toHaveLength(2);
 });
 
-// --- RoboRev combined review (8a56741): inspect punctuation (finding 1) ------
 // ConditionSentence owns the sentence's single terminal period: an inspect
 // body with deliveries/created metadata must read "matches — 3 deliveries,
 // created …." with exactly one period, never "matches. — 3 deliveries.".
 
-test("an inspect body with deliveries owns one terminal period (8a56741 finding 1)", () => {
+test("an inspect body with deliveries owns one terminal period", () => {
   const d = toolRendererFor("job_watch");
   const Body = d.body!;
   render(
@@ -1498,12 +1490,11 @@ test("an inspect body with deliveries owns one terminal period (8a56741 finding 
   expect(body.endsWith(".")).toBe(true);
 });
 
-// --- RoboRev combined review (8a56741): end-reason wording (finding 4) -------
 // List rows and inspect bodies share one formatter over the backend's real
 // end-reason ids (agent/session_tools_jobs.go recentWatchEntry comment,
 // agent/jobs.go); unknown ids fall back to the raw id.
 
-test("ended rows and inspect bodies name end reasons in words (8a56741 finding 4)", () => {
+test("ended rows and inspect bodies name end reasons in words", () => {
   const d = toolRendererFor("job_watch");
   const Body = d.body!;
   render(
@@ -1544,15 +1535,10 @@ test("ended rows and inspect bodies name end reasons in words (8a56741 finding 4
   expect(inspect).not.toContain("budget_exhausted");
 });
 
-// --- RoboRev combined review of 5c202de (LOW): ended inspect details --------
-// The ended inspect branch returned after rendering only the end reason,
-// hiding the structured condition/details + note the backend now carries
-// (inspectResultFromWatchHistory — condition, note,
-// deliveries beside end_reason). The ended body must mirror the
-// pending/active branches: end sentence first, then the trigger clauses and
-// the note section.
+// An ended inspect body renders the end sentence first, then the trigger
+// clauses and the note section, mirroring the pending and active branches.
 
-test("an ended inspect body renders the condition and note beside the end reason (LOW)", () => {
+test("an ended inspect body renders the condition and note beside the end reason", () => {
   const d = toolRendererFor("job_watch");
   const Body = d.body!;
   render(
@@ -1580,13 +1566,11 @@ test("an ended inspect body renders the condition and note beside the end reason
   expect(screen.getByTestId("job-watch-note").textContent).toContain("check the build");
 });
 
-// --- RoboRev combined review of 71a7981 (Finding 2) --------------------------
-// A valid watch with only a note and no trigger must still surface the note:
-// the summary heads it and the body renders it, mirroring the timer-note
-// create conventions. A truly conditionless watch without a note stays
-// summary-only.
+// A valid watch with only a note and no trigger surfaces the note in its
+// summary and body, mirroring the timer-note create conventions. A truly
+// conditionless watch without a note stays summary-only.
 
-test("a note-only create body renders the full note section (Finding 2)", () => {
+test("a note-only create body renders the full note section", () => {
   const d = toolRendererFor("job_watch");
   const raw = {
     watch_id: "watch_noteonly",
