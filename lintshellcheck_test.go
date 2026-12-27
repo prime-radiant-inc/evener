@@ -17,6 +17,7 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 		t.Skipf("shellcheck is not on PATH (%v), so the gate cannot be exercised", err)
 	}
 	fixture, target := lintFixture(t)
+	copyRepositoryFile(t, ".", fixture, ".tool-versions", 0o644)
 
 	writeTestFile(t, filepath.Join(fixture, "scripts", "clean.sh"), []byte("#!/usr/bin/env bash\nprintf '%s\\n' ok\n"), 0o644)
 	gittest.Run(t, fixture, "add", "--", "scripts/clean.sh")
@@ -56,5 +57,18 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 	gittest.Run(t, fixture, "add", "--", "scripts/bad script")
 	if out, err := target("lint-shellcheck").CombinedOutput(); err == nil {
 		t.Fatalf("lint-shellcheck accepted an extensionless sh script whose path has a space:\n%s", out)
+	}
+
+	// The gate judges by the pinned shellcheck only: another version on PATH
+	// reports a different set of warnings than CI's.
+	other := filepath.Join(fixture, "other-shellcheck")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(other, "shellcheck"), []byte("#!/bin/sh\nprintf 'version: 0.0.0\\n'\n"), 0o755)
+	cmd := target("lint-shellcheck")
+	cmd.Env = append(cmd.Env, "PATH="+other+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("lint-shellcheck ran a shellcheck other than the pinned version:\n%s", out)
 	}
 }
