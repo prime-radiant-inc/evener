@@ -232,7 +232,7 @@ func TestProjectDeleteReapsVendorGroupsBeforeUnlink(t *testing.T) {
 		t.Fatalf("project delete: %v", err)
 	}
 	if !firstRemovalSeen {
-		t.Fatal("project delete unlinked nothing")
+		t.Fatalf("project delete unlinked nothing; skipped %+v", response.Skipped)
 	}
 	if firstRemovalSawLiveVendor {
 		t.Fatal("project delete unlinked a target while an ACP vendor group was still running")

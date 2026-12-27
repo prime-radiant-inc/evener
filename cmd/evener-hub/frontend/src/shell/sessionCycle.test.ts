@@ -4,25 +4,13 @@
 // session.next/session.previous actions cycle the workspace's SESSION panes
 // in workspace (workspaceStore.panes) order, wrapping at both ends, skipping
 // every non-session pane, and no-op with fewer than two session panes open.
-// Pane-registration scaffolding mirrors workspace.test.ts's own (fixture
-// descriptors over the shared paneRegistry singleton).
-import { lazy } from "react";
+// Pane-registration scaffolding registers fixtureDescriptor stubs over the
+// shared paneRegistry singleton.
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
-import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
+import { registerPaneForTests } from "./paneRegistry";
 import { cycleSessionPane } from "./sessionCycle";
 import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
-
-function fixtureDescriptor<P>(
-  id: PaneDescriptor<P>["id"],
-  overrides: Partial<PaneDescriptor<P>> = {},
-): PaneDescriptor<P> {
-  return {
-    id,
-    title: () => `title for ${id}`,
-    component: lazy(() => new Promise<{ default: React.ComponentType<PaneProps<P>> }>(() => {})),
-    ...overrides,
-  };
-}
+import { fixtureDescriptor } from "./workspaceTestUtils";
 
 const restorePaneFixtures: Array<() => void> = [];
 

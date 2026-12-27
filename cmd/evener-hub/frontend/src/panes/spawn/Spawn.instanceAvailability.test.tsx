@@ -1,6 +1,13 @@
 import "../session/testing/editorGeometry";
-import type { HostRequestParams, InstanceEntry, LaunchOption, ThreadStartResponse } from "@evener/appwire-client";
+import type {
+  HostRequestParams,
+  InstanceEntry,
+  LaunchConfigLayer,
+  LaunchOption,
+  ThreadStartResponse,
+} from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
@@ -16,21 +23,22 @@ import {
   modelTrigger,
   modelValue,
   promptField,
+  REMOTE_SOURCES,
   readyClient,
   renderSpawn,
+  resolvesTo,
   routedDiscoveryDefault,
   seedSources,
   settled,
   setupUser,
   setWorkingDir,
+  startButton,
   startResponse,
+  submitAndReadStart,
+  waitForStartReady,
 } from "./spawnTestUtils";
 
 installSpawnTestHooks();
-
-async function waitForStartReady(): Promise<void> {
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
-}
 
 function availabilityClient() {
   return readyClient((fake) => {
@@ -84,11 +92,7 @@ test("the Advanced switch changes only the current draft", async () => {
 test("an availability toggle reuses the current launch resolution", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -124,11 +128,7 @@ test("a draft can include a hub-off instance in the real model picker", async ()
 test("automatic default fallback reads only session-enabled instances", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "openai/gpt-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -143,7 +143,7 @@ function singleHubOffClient() {
       availableProviders: [],
     }));
     fake.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5", instanceDisabled: true }] }));
-    fake.on("evener/launch/resolve", () => ({ effective: { model: "openai/gpt-5" }, layers: {}, provenance: {} }));
+    fake.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5" }));
   });
 }
 
@@ -163,9 +163,7 @@ test.each(["pending", "error"] as const)(
     await act(() => vi.advanceTimersByTimeAsync(300));
     await settled();
     await waitForStartReady();
-    await user.click(screen.getByTestId("spawn-submit"));
-    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-    const params = fake.calls.find((call) => call.method === "thread/start")?.params as { model?: string };
+    const params = await submitAndReadStart(user, fake);
     expect(params.model).toBeUndefined();
     expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
   },
@@ -187,9 +185,7 @@ test("a resolve error stays fail-open when toggle state has no actual exclusions
   await act(() => vi.advanceTimersByTimeAsync(300));
   await settled();
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as { model?: string };
+  const params = await submitAndReadStart(user, fake);
   expect(params.model).toBeUndefined();
 });
 
@@ -204,16 +200,12 @@ test("Start waits for the selected host's instance discovery", async () => {
         { provider: "anthropic", model: "claude-sonnet-4-5" },
       ],
     }));
-    client.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-5" },
-      layers: {},
-      provenance: {},
-    }));
+    client.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5" }));
   });
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
+  await waitFor(() => expect(startButton().disabled).toBe(true));
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
@@ -224,7 +216,7 @@ test("an excluded resolved default cannot start through the button or keyboard",
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
+  await waitFor(() => expect(startButton().disabled).toBe(true));
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   await settled();
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
@@ -249,26 +241,20 @@ function remoteHubOffClient() {
 }
 
 test("a remote launch cannot fall through to its excluded default", async () => {
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const fake = remoteHubOffClient();
   window.history.pushState({}, "", "/new?dir=/tmp/remote-availability");
   renderSpawn(fake);
   await settled();
   await chooseHost("buildbox");
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
+  await waitFor(() => expect(startButton().disabled).toBe(true));
   await fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
 test("a remote draft launches an explicitly enabled hub-off default", async () => {
   const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const fake = remoteHubOffClient();
   window.history.pushState({}, "", "/new?dir=/tmp/remote-availability");
   renderSpawn(fake);
@@ -278,9 +264,8 @@ test("a remote draft launches an explicitly enabled hub-off default", async () =
   await user.click(await screen.findByRole("switch", { name: "openai" }));
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     source: "buildbox",
     model: "openai/gpt-5",
   });
@@ -291,11 +276,7 @@ test.each([{ model: "openai/gpt-5" }, { fastCheapModel: "openai/gpt-5" }, { mode
   async (advancedOverrides) => {
     const user = setupUser();
     const fake = availabilityClient();
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "anthropic/claude-sonnet-4-5" },
-      layers: {},
-      provenance: {},
-    }));
+    fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
     const wireField = Object.keys(advancedOverrides)[0] as "model" | "fastCheapModel" | "modelFallbacks";
     const option: LaunchOption = {
       field: wireField,
@@ -311,7 +292,7 @@ test.each([{ model: "openai/gpt-5" }, { fastCheapModel: "openai/gpt-5" }, { mode
     await setWorkingDir(user, "/tmp/project");
     act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides }));
     await settled();
-    await user.click(screen.getByTestId("spawn-submit"));
+    await user.click(startButton());
     await settled();
     expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
   },
@@ -333,11 +314,7 @@ test("an Advanced model decision drives display and effort metadata", async () =
       { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, reasoningEffortLevels: ["high"] },
     ],
   }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -352,40 +329,8 @@ test("an Advanced model decision drives display and effort metadata", async () =
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   expect(effortOptionValues()).toEqual(["", "low", "none"]);
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "openai/gpt-5" });
-});
-
-test("a slash model decision drives display and effort metadata", async () => {
-  const user = setupUser();
-  const fake = availabilityClient();
-  fake.on("evener/instance/list", () => ({
-    instances: [
-      { ...hubInstance("openai"), disabled: false },
-      { ...hubInstance("anthropic"), disabled: false },
-    ],
-    availableProviders: [],
-  }));
-  fake.on("model/list", () => ({
-    data: [
-      { provider: "openai", model: "gpt-5", supportsReasoning: true, reasoningEffortLevels: ["low"] },
-      { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, reasoningEffortLevels: ["high"] },
-    ],
-  }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
-  renderSpawn(fake);
-  await settled();
-  await setWorkingDir(user, "/tmp/project");
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  await settled();
-  await fillPrompt(user, "/model openai/gpt-5");
-  await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
-  expect(effortOptionValues()).toEqual(["", "low", "none"]);
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ model: "openai/gpt-5" });
 });
 
 test("a slash model preserves the draft effort for the restored model", async () => {
@@ -404,11 +349,7 @@ test("a slash model preserves the draft effort for the restored model", async ()
       { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, reasoningEffortLevels: ["high"] },
     ],
   }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -417,15 +358,12 @@ test("a slash model preserves the draft effort for the restored model", async ()
   await user.selectOptions(effortSelect(), "high");
   await fillPrompt(user, "/model openai/gpt-5");
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
+  expect(effortOptionValues()).toEqual(["", "low", "none"]);
   expect(effortSelect().value).toBe("");
   expect(completionDraft("/tmp/project").fields.getState().reasoningEffort).toBe("high");
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).not.toHaveProperty(
-    "reasoningEffort",
-    "high",
-  );
+  const params = await submitAndReadStart(user, fake);
+  expect(params).not.toHaveProperty("reasoningEffort", "high");
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
   expect(effortSelect().value).toBe("high");
 });
@@ -452,11 +390,7 @@ test.each([false, true])(
         },
       ],
     }));
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-5" },
-      layers: {},
-      provenance: {},
-    }));
+    fake.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5" }));
     renderSpawn(fake);
     await settled();
     await setWorkingDir(user, "/tmp/project");
@@ -465,9 +399,8 @@ test.each([false, true])(
     await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
     await fillPrompt(user, "/reasoning-effort xhigh");
     await waitForStartReady();
-    await user.click(screen.getByTestId("spawn-submit"));
-    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    const params = await submitAndReadStart(user, fake);
+    expect(params).toMatchObject({
       model: "anthropic/claude-sonnet-4-5",
       reasoningEffort: "xhigh",
     });
@@ -489,20 +422,15 @@ test("a valid slash model overrides an excluded Advanced primary model", async (
       } satisfies LaunchOption,
     ],
   }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
   act(() => completionDraft("/tmp/project").fields.setState({ advancedOverrides: { model: "openai/gpt-5" } }));
   await fillPrompt(user, "/model anthropic/claude-sonnet-4-5");
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     modelProvider: "anthropic",
     model: "claude-sonnet-4-5",
   });
@@ -517,11 +445,7 @@ test("a slash display name uses its qualified model for the fast-cheap fallback"
       { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Claude Sonnet" },
     ],
   }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "openai/gpt-5", fastCheapModel: "openai/gpt-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5", fastCheapModel: "openai/gpt-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -529,9 +453,8 @@ test("a slash display name uses its qualified model for the fast-cheap fallback"
   await settled();
   await fillPrompt(user, "/model Claude Sonnet");
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     modelProvider: "anthropic",
     model: "claude-sonnet-4-5",
     launchOverrides: { fastCheapModel: "anthropic/claude-sonnet-4-5" },
@@ -541,16 +464,12 @@ test("a slash display name uses its qualified model for the fast-cheap fallback"
 test("a slash model from an excluded instance cannot start", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
   await fillPrompt(user, "/model openai/gpt-5");
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await settled();
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
@@ -592,7 +511,7 @@ test("a secondary default resolved during preflight uses the latest availability
   await waitForStartReady();
   const validation = deferred<{ path: string; valid: boolean }>();
   fake.on("evener/path/validate", () => validation.promise);
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
   act(() =>
     completionDraft("/tmp/project").fields.setState({
@@ -626,17 +545,13 @@ test("a secondary default resolved during preflight uses the latest availability
 test("final reconciliation catches an instance excluded during preflight", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
   const validation = deferred<{ path: string; valid: boolean }>();
   fake.on("evener/path/validate", () => validation.promise);
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
   act(() => {
     completionDraft("/tmp/project").fields.setState({
@@ -651,11 +566,7 @@ test("final reconciliation catches an instance excluded during preflight", async
 test("a credential change during preflight cannot validate a stale slash model", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -665,7 +576,7 @@ test("a credential change during preflight cannot validate a stale slash model",
   await waitForStartReady();
   const validation = deferred<{ path: string; valid: boolean }>();
   fake.on("evener/path/validate", () => validation.promise);
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
   act(() => fake.emitNotification({ method: "evener/auth/updated", params: { originClientId: "another-page" } }));
   await settled();
@@ -676,11 +587,7 @@ test("a credential change during preflight cannot validate a stale slash model",
 test("final reconciliation applies an Advanced primary chosen during preflight", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -692,7 +599,7 @@ test("final reconciliation applies an Advanced primary chosen during preflight",
   await waitForStartReady();
   const validation = deferred<{ path: string; valid: boolean }>();
   fake.on("evener/path/validate", () => validation.promise);
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
   const catalogRequests = modelListRequests(fake).length;
   act(() => {
@@ -744,8 +651,7 @@ test("an accepted launch clears only the availability selection it consumed", as
   const selection = { source: "local", enabled: { openai: true } };
   act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: selection, model: "openai/gpt-5" }));
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  await submitAndReadStart(user, fake);
   await waitFor(() => expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toBeNull());
 });
 
@@ -760,7 +666,7 @@ test("a launch preserves a newer availability change made while start is pending
   const original = { source: "local", enabled: { openai: true } };
   act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: original, model: "openai/gpt-5" }));
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
   const newer = { source: "local", enabled: { openai: false } };
   act(() => completionDraft("/tmp/project").fields.setState({ sessionInstances: newer }));
@@ -783,11 +689,7 @@ test("a valid Advanced primary overrides an excluded top-level model", async () 
       } satisfies LaunchOption,
     ],
   }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -798,32 +700,34 @@ test("a valid Advanced primary overrides an excluded top-level model", async () 
     }),
   );
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await submitAndReadStart(user, fake);
 });
 
 test("an excluded inherited fallback is filtered while the valid primary launches", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5", modelFallbacks: ["openai/gpt-5"] },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on(
+    "evener/launch/resolve",
+    resolvesTo({ model: "anthropic/claude-sonnet-4-5", modelFallbacks: ["openai/gpt-5"] }),
+  );
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     launchOverrides: { modelFallbacks: [] },
   });
 });
 
-test("an inherited full-ID fallback stays when the primary instance serves it", async () => {
-  const user = setupUser();
-  const fake = readyClient((client) => {
+// The openrouter primary serves the full-ID model (anthropic/claude-opus-5)
+// while the disabled anthropic instance stays in the list, so a full-ID
+// inherited model resolves through that primary.
+function openRouterClient(options: {
+  effective: LaunchConfigLayer;
+  configure?: (client: FakeClient) => void;
+}): FakeClient {
+  return readyClient((client) => {
     client.on("evener/instance/list", () => ({
       instances: [
         { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
@@ -837,95 +741,63 @@ test("an inherited full-ID fallback stays when the primary instance serves it", 
         { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Anthropic Claude", instanceDisabled: true },
       ],
     }));
-    client.on("evener/launch/resolve", () => ({
-      effective: {
-        model: "openrouter/anthropic/claude-opus-5",
-        modelFallbacks: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-4-5"],
-      },
-      layers: {},
-      provenance: {},
-    }));
+    client.on("evener/launch/resolve", resolvesTo(options.effective));
+    options.configure?.(client);
   });
-  renderSpawn(fake);
-  await settled();
-  await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expect(modelValue().textContent).toContain("openrouter/anthropic/claude-opus-5"));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
-    launchOverrides: { modelFallbacks: ["anthropic/claude-opus-5"] },
-  });
-});
+}
 
-test("an inherited full-ID fast-cheap model is qualified to the primary instance", async () => {
+const openRouterRows: Array<{
+  outcome: string;
+  effective: LaunchConfigLayer;
+  expected: Record<string, unknown>;
+}> = [
+  {
+    outcome: "an inherited full-ID fallback stays when the primary instance serves it",
+    effective: {
+      model: "openrouter/anthropic/claude-opus-5",
+      modelFallbacks: ["anthropic/claude-opus-5", "anthropic/claude-sonnet-4-5"],
+    },
+    expected: { modelFallbacks: ["anthropic/claude-opus-5"] },
+  },
+  {
+    outcome: "an inherited full-ID fast-cheap model is qualified to the primary instance",
+    effective: {
+      model: "openrouter/anthropic/claude-opus-5",
+      fastCheapModel: "anthropic/claude-opus-5",
+    },
+    expected: { fastCheapModel: "openrouter/anthropic/claude-opus-5" },
+  },
+];
+test.each(openRouterRows)("$outcome", async ({ effective, expected }) => {
   const user = setupUser();
-  const fake = readyClient((client) => {
-    client.on("evener/instance/list", () => ({
-      instances: [
-        { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
-        { ...hubInstance("anthropic"), disabled: true },
-      ] satisfies InstanceEntry[],
-      availableProviders: [],
-    }));
-    client.on("model/list", () => ({
-      data: [
-        { provider: "openrouter", model: "anthropic/claude-opus-5", displayName: "OpenRouter Claude Opus" },
-        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Anthropic Claude", instanceDisabled: true },
-      ],
-    }));
-    client.on("evener/launch/resolve", () => ({
-      effective: {
-        model: "openrouter/anthropic/claude-opus-5",
-        fastCheapModel: "anthropic/claude-opus-5",
-      },
-      layers: {},
-      provenance: {},
-    }));
-  });
+  const fake = openRouterClient({ effective });
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(modelValue().textContent).toContain("openrouter/anthropic/claude-opus-5"));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
-    launchOverrides: { fastCheapModel: "openrouter/anthropic/claude-opus-5" },
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
+    launchOverrides: expected,
   });
 });
 
 test("an explicit full-ID fast-cheap override is qualified to the primary instance", async () => {
   const user = setupUser();
-  const fake = readyClient((client) => {
-    client.on("evener/instance/list", () => ({
-      instances: [
-        { ...hubInstance("anthropic"), name: "openrouter", providerId: "openrouter", disabled: false },
-        { ...hubInstance("anthropic"), disabled: true },
-      ] satisfies InstanceEntry[],
-      availableProviders: [],
-    }));
-    client.on("model/list", () => ({
-      data: [
-        { provider: "openrouter", model: "anthropic/claude-opus-5", displayName: "OpenRouter Claude Opus" },
-        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Anthropic Claude", instanceDisabled: true },
-      ],
-    }));
-    client.on("evener/launch/resolve", () => ({
-      effective: { model: "openrouter/anthropic/claude-opus-5" },
-      layers: {},
-      provenance: {},
-    }));
-    client.on("evener/launch/schema", () => ({
-      options: [
-        {
-          field: "fastCheapModel",
-          wireField: "fastCheapModel",
-          label: "Fast cheap model",
-          group: "model",
-          kind: "modelPicker",
-          perLaunch: true,
-        } satisfies LaunchOption,
-      ],
-    }));
+  const fake = openRouterClient({
+    effective: { model: "openrouter/anthropic/claude-opus-5" },
+    configure: (client) =>
+      client.on("evener/launch/schema", () => ({
+        options: [
+          {
+            field: "fastCheapModel",
+            wireField: "fastCheapModel",
+            label: "Fast cheap model",
+            group: "model",
+            kind: "modelPicker",
+            perLaunch: true,
+          } satisfies LaunchOption,
+        ],
+      })),
   });
   renderSpawn(fake);
   await settled();
@@ -939,9 +811,8 @@ test("an explicit full-ID fast-cheap override is qualified to the primary instan
   await settled();
   await waitFor(() => expect(modelValue().textContent).toContain("openrouter/anthropic/claude-opus-5"));
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     launchOverrides: { fastCheapModel: "openrouter/anthropic/claude-opus-5" },
   });
 });
@@ -949,11 +820,7 @@ test("an explicit full-ID fast-cheap override is qualified to the primary instan
 test("broken provider files preserve draft filtering and make switches read-only", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -978,10 +845,7 @@ test("broken provider files preserve draft filtering and make switches read-only
 });
 
 test("a host change clears the old host's availability overrides", async () => {
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
+  seedSources(REMOTE_SOURCES);
   const fake = availabilityClient();
   renderSpawn(fake);
   await settled();
@@ -1006,9 +870,8 @@ test("opting into a hub-off default submits it without saving a sticky default",
   await user.click(await screen.findByRole("switch", { name: "openai" }));
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     model: "openai/gpt-5",
   });
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
@@ -1028,9 +891,8 @@ test("an opted-in default launches explicitly during the catalog debounce", asyn
   await user.click(screen.getByText("Advanced"));
   await user.click(await screen.findByRole("switch", { name: "openai" }));
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     model: "openai/gpt-5",
   });
 });
@@ -1038,11 +900,7 @@ test("an opted-in default launches explicitly during the catalog debounce", asyn
 test("an opted-in default canonicalizes provider casing through the catalog", async () => {
   const user = setupUser();
   const fake = singleHubOffClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "OpenAI/gpt-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "OpenAI/gpt-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -1051,9 +909,8 @@ test("an opted-in default canonicalizes provider casing through the catalog", as
   await act(() => vi.advanceTimersByTimeAsync(300));
   await settled();
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     model: "openai/gpt-5",
   });
   expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
@@ -1070,11 +927,7 @@ test("an opted-in hub-off default absent from the filtered catalog is not adopte
     client.on("model/list", () => ({
       data: [{ provider: "openai", model: "gpt-5", instanceDisabled: true }],
     }));
-    client.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-4.1" },
-      layers: {},
-      provenance: {},
-    }));
+    client.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-4.1" }));
   });
   renderSpawn(fake);
   await settled();
@@ -1085,17 +938,13 @@ test("an opted-in hub-off default absent from the filtered catalog is not adopte
   await settled();
 
   expect(completionDraft("/tmp/project").fields.getState().model).not.toBe("openai/gpt-4.1");
-  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
+  await waitFor(() => expect(startButton().disabled).toBe(true));
 });
 
 test("a fallback caused by draft availability does not save a sticky default", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -1106,9 +955,8 @@ test("a fallback caused by draft availability does not save a sticky default", a
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   expect(completionDraft("/tmp/project").fields.getState().model).toBe("");
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "openai/gpt-5" });
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ model: "openai/gpt-5" });
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.model")).toBeNull();
   expect(JSON.parse(localStorage.getItem("evener-hub.spawn-defaults./tmp/project") ?? "{}")).not.toHaveProperty(
     "model",
@@ -1119,11 +967,7 @@ test("a fallback caused by draft availability does not save a sticky default", a
 test("restoring a default instance retires its automatic fallback", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -1160,11 +1004,7 @@ test("an automatic fallback preserves and restores the chosen effort", async () 
       },
     ],
   }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5" }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -1185,13 +1025,9 @@ test("an automatic fallback preserves and restores the chosen effort", async () 
   await user.click(screen.getByRole("switch", { name: "anthropic" }));
   await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({ model: "openai/gpt-5" });
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).not.toHaveProperty(
-    "reasoningEffort",
-    "high",
-  );
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({ model: "openai/gpt-5" });
+  expect(params).not.toHaveProperty("reasoningEffort", "high");
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
   expect(effortSelect().value).toBe("high");
 });
@@ -1218,11 +1054,7 @@ test.each(["advanced", "slash"] as const)(
         },
       ],
     }));
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "anthropic/claude-sonnet-4-5", reasoningEffort: "high" },
-      layers: {},
-      provenance: {},
-    }));
+    fake.on("evener/launch/resolve", resolvesTo({ model: "anthropic/claude-sonnet-4-5", reasoningEffort: "high" }));
     renderSpawn(fake);
     await settled();
     await setWorkingDir(user, "/tmp/project");
@@ -1238,9 +1070,7 @@ test.each(["advanced", "slash"] as const)(
     await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
     expect(screen.getByTestId("spawn-effort-value").textContent).not.toContain("high");
     await waitForStartReady();
-    await user.click(screen.getByTestId("spawn-submit"));
-    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-    const params = fake.calls.find((call) => call.method === "thread/start")?.params;
+    const params = await submitAndReadStart(user, fake);
     expect(params).toMatchObject({ model: "openai/gpt-5" });
     expect(params).not.toHaveProperty("reasoningEffort", "high");
     expect(params).not.toHaveProperty("launchOverrides.reasoningEffort", "high");
@@ -1253,11 +1083,10 @@ test.each(["advanced", "slash"] as const)(
 test("a draft-enabled inherited fast-cheap model is explicit for that launch", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on(
+    "evener/launch/resolve",
+    resolvesTo({ model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" }),
+  );
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -1266,9 +1095,8 @@ test("a draft-enabled inherited fast-cheap model is explicit for that launch", a
   await act(() => vi.advanceTimersByTimeAsync(300));
   await settled();
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     launchOverrides: { fastCheapModel: "openai/gpt-5" },
   });
 });
@@ -1283,40 +1111,33 @@ test("an inherited model's per-model credential override survives instance crede
     ],
     availableProviders: [],
   }));
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on(
+    "evener/launch/resolve",
+    resolvesTo({ model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" }),
+  );
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
   await act(() => vi.advanceTimersByTimeAsync(300));
   await settled();
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).not.toHaveProperty(
-    "launchOverrides.fastCheapModel",
-    "anthropic/claude-sonnet-4-5",
-  );
+  const params = await submitAndReadStart(user, fake);
+  expect(params).not.toHaveProperty("launchOverrides.fastCheapModel", "anthropic/claude-sonnet-4-5");
 });
 
 test("a draft-excluded inherited fast-cheap model falls back to the primary", async () => {
   const user = setupUser();
   const fake = availabilityClient();
-  fake.on("evener/launch/resolve", () => ({
-    effective: { model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" },
-    layers: {},
-    provenance: {},
-  }));
+  fake.on(
+    "evener/launch/resolve",
+    resolvesTo({ model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" }),
+  );
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+  const params = await submitAndReadStart(user, fake);
+  expect(params).toMatchObject({
     launchOverrides: { fastCheapModel: "anthropic/claude-sonnet-4-5" },
   });
 });
@@ -1401,7 +1222,7 @@ test("Create & start recomputes resolution and applies the draft exclusion befor
   await settled();
 
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
 
@@ -1440,7 +1261,7 @@ test("Create & start still blocks thread/start when every provider is excluded",
   await settled();
 
   await waitForStartReady();
-  await user.click(screen.getByTestId("spawn-submit"));
+  await user.click(startButton());
   fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(completionDraft("/tmp/new-all-excluded").fields.getState().busy).toBe(false));
   expect(screen.queryByRole("dialog")).toBeNull();

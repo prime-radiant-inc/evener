@@ -74,6 +74,7 @@ print_install_remedy() {
 	fi
 }
 
+# shellcheck disable=SC3013 # -nt is supported by /bin/sh on macOS and dash on Linux, the supported platforms
 if [ -L node_modules ]; then
 	node_modules_symlink=1
 	target=$(readlink node_modules)

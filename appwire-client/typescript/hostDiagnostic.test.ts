@@ -139,6 +139,16 @@ describe("normalizeHostDiagnostic", () => {
     expect(normalized?.summary).toBe("Host key verification failed.");
   });
 
+  test("a remoteHubUnavailable-wrapped preflight host-key refusal keeps its cause whatever the host", () => {
+    const raw =
+      'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.';
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.detail).toBe(raw);
+    expect(normalized?.summary).toBe("Host key verification failed.");
+  });
+
   test("a plan invalid evener_path refusal keeps the executable path reason inline", () => {
     const raw =
       'host "m5max": sshconn: run target cannot serve a hub: host "m5max" evener_path "/usr/local/bin/evener-dev" names "evener-dev", the development tooling binary (cmd/evener-dev), which does not provide the hub command and has no launch-check, so it can never serve a hub; configure the evener binary';

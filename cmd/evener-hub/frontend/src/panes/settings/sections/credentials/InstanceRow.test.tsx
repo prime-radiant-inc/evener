@@ -93,72 +93,54 @@ describe("the row carries identity and status only", () => {
 // signed in to or stored a key for is their own, and the badge would name a
 // source it never read.
 describe("environment-backed instances", () => {
-  test("a 'from environment' badge marks an instance an environment variable supplies", () => {
-    render(
-      <InstanceRow
-        instance={instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" })}
-        onSelect={() => {}}
-      />,
-    );
+  test.each<[string, ReturnType<typeof instance>]>([
+    [
+      "a 'from environment' badge marks an instance an environment variable supplies",
+      instance({ name: "groq", providerId: "groq", implicit: true, activeSource: "env:GROQ_API_KEY" }),
+    ],
+    [
+      "a 'from environment' badge marks an instance the ADC file supplies",
+      instance({
+        name: "vertex",
+        providerId: "google-vertex",
+        implicit: true,
+        activeSource: "adc",
+        auth: "gcp-adc",
+      }),
+    ],
+  ])("%s", (_name, entry) => {
+    render(<InstanceRow instance={entry} onSelect={() => {}} />);
     expect(chipKinds()).toEqual(["environment"]);
   });
 
-  test("a 'from environment' badge marks an instance the ADC file supplies", () => {
-    render(
-      <InstanceRow
-        instance={instance({
-          name: "vertex",
-          providerId: "google-vertex",
-          implicit: true,
-          activeSource: "adc",
-          auth: "gcp-adc",
-        })}
-        onSelect={() => {}}
-      />,
-    );
-    expect(chipKinds()).toEqual(["environment"]);
-  });
-
-  test("a stored key through the UI carries no badge", () => {
-    render(
-      <InstanceRow
-        instance={instance({
-          name: "groq",
-          providerId: "groq",
-          implicit: true,
-          activeSource: "store",
-          hasStoredFile: true,
-        })}
-        onSelect={() => {}}
-      />,
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a signed-in Codex account carries no badge", () => {
-    render(
-      <InstanceRow
-        instance={instance({
-          name: "openai-codex",
-          providerId: "openai-codex",
-          auth: "oauth-openai-codex",
-          implicit: true,
-          activeSource: "oauth",
-          hasStoredOAuth: true,
-        })}
-        onSelect={() => {}}
-      />,
-    );
-    expect(chipKinds()).not.toContain("environment");
-  });
-
-  test("a non-implicit instance carries no badge", () => {
-    render(
-      <InstanceRow
-        instance={instance({ name: "work", providerId: "groq", base: "groq", implicit: false })}
-        onSelect={() => {}}
-      />,
-    );
+  test.each<[string, ReturnType<typeof instance>]>([
+    [
+      "a stored key through the UI carries no badge",
+      instance({
+        name: "groq",
+        providerId: "groq",
+        implicit: true,
+        activeSource: "store",
+        hasStoredFile: true,
+      }),
+    ],
+    [
+      "a signed-in Codex account carries no badge",
+      instance({
+        name: "openai-codex",
+        providerId: "openai-codex",
+        auth: "oauth-openai-codex",
+        implicit: true,
+        activeSource: "oauth",
+        hasStoredOAuth: true,
+      }),
+    ],
+    [
+      "a non-implicit instance carries no badge",
+      instance({ name: "work", providerId: "groq", base: "groq", implicit: false }),
+    ],
+  ])("%s", (_name, entry) => {
+    render(<InstanceRow instance={entry} onSelect={() => {}} />);
     expect(chipKinds()).not.toContain("environment");
   });
 });

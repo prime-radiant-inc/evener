@@ -3,7 +3,6 @@
 import type {
   AnyNotification,
   AskBatch,
-  Thread,
   ThreadHistoryItemsFetchResponse,
   ThreadReadResponse,
 } from "@evener/appwire-client";
@@ -34,40 +33,9 @@ import {
 } from "../../../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../../../../threadTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../../../../threadTestUtils";
 import { askDockStore, resetAskDockStoreForTests } from "./askDockStore";
-import { ackAskUserCall, askPendingStatusChanged, ONE_QUESTION } from "./askDockTestUtils";
-
-// --- fixtures (mirrors stores/threads.test.ts's own harness) -------------
-
-function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
-  return {
-    id: `thr_${ref}`,
-    sessionId: `sess_${ref}`,
-    preview: "test",
-    ephemeral: false,
-    modelProvider: "anthropic/claude-sonnet-4-5",
-    createdAt: 1000,
-    updatedAt: 1000,
-    status: { type: "idle" },
-    cwd: "/tmp/project",
-    cliVersion: "1.0.0",
-    source: "evener",
-    evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 } },
-    ...overrides,
-  };
-}
-
-function readResponse(ref: string): ThreadReadResponse {
-  // Establishes the versioned-history baseline (bootGeneration/epoch/
-  // snapshot.incarnation) every history/updated push in this file's fixtures
-  // carries ("1"/1/"inc-1"): a read that omits `snapshot` hydrates a
-  // pre-v6, unversioned model instead, and the first live push then reads as
-  // an incarnation CHANGE from the (unset) baseline — classifySignal calls
-  // that "invalidate", not "apply", so the pushed item never merges and no
-  // batch is ever seen.
-  return { thread: testThread(ref), bootGeneration: "1", epoch: 1, snapshot: { incarnation: "inc-1", length: 0 } };
-}
+import { ackAskUserCall, ONE_QUESTION, readResponse, startTurn } from "./askDockTestUtils";
 
 const TWO_QUESTIONS = [
   { header: "First", question: "q1", options: [{ label: "a", description: "b" }] },
@@ -92,25 +60,6 @@ const MULTI_THEN_SINGLE = [
   { header: "Second", question: "q2", options: [{ label: "e", description: "f" }] },
 ];
 
-// startTurn emits turn/started - every item/started|completed notification
-// below requires its turn to already exist in the model
-// (reducer.ts's resolveInsertTurnId), exactly like the real wire: a turn
-// always starts before any of its items do. Each distinct turnId used by a
-// test must be started exactly once.
-function startTurn(fake: FakeClient, ref: string, turnId: string): void {
-  fake.emitNotification({
-    method: "history/updated",
-    params: {
-      threadId: `thr_${ref}`,
-      ref,
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 1 },
-      turns: [{ id: turnId, status: "inProgress", itemsView: "" }],
-    },
-  });
-}
-
 function userMessageNotification(ref: string, turnId: string, itemId: string, text: string): AnyNotification {
   return {
     method: "history/updated",
@@ -123,43 +72,6 @@ function userMessageNotification(ref: string, turnId: string, itemId: string, te
       items: [{ type: "userMessage", id: itemId, turnId, text, status: "completed" }],
     },
   };
-}
-
-// ackAskUserCallWith is askDockTestUtils's ackAskUserCall with a
-// parameterized question set, generalized for the multi-question batches the
-// kata-99yf active-tab tests need.
-function ackAskUserCallWith(
-  fake: FakeClient,
-  ref: string,
-  turnId: string,
-  itemId: string,
-  callId: string,
-  questions: readonly unknown[],
-): void {
-  for (const status of ["inProgress", "completed"] as const) {
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: `thr_${ref}`,
-        ref,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        items: [
-          {
-            type: "commandExecution",
-            id: itemId,
-            turnId,
-            toolName: "ask_user",
-            callId,
-            status,
-            argumentsJson: askUserArgs(questions),
-          },
-        ],
-      },
-    });
-  }
-  fake.emitNotification(askPendingStatusChanged(ref));
 }
 
 beforeEach(() => {
@@ -380,7 +292,7 @@ describe("active tab (kata 99yf)", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", questions);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", questions);
     const batchId = askDockStore.getState().byRef.get("ref_a")?.batches[0]?.id;
     if (!batchId) throw new Error("test setup: expected one batch to exist");
     return batchId;
@@ -513,7 +425,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toEqual({
       resolution: { kind: "option", labels: ["Approve"] },
@@ -526,7 +438,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_MULTI);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_MULTI);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toEqual({
       resolution: { kind: "option", labels: ["a"] },
@@ -539,7 +451,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toBeUndefined();
   });
@@ -549,10 +461,10 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", ONE_QUESTION);
     askDockStore.setAnswer("ref_a", "call_1:0", { kind: "free", text: "partial" });
 
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_2", "call_2", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", RECOMMENDED_QUESTION);
 
     const answers = askDockStore.getState().byRef.get("ref_a")?.answers;
     expect(answers?.["call_1:0"]).toEqual({ resolution: { kind: "free", text: "partial" }, note: "" });
@@ -564,10 +476,10 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
     askDockStore.setAnswer("ref_a", "call_1:0", null);
 
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_2", "call_2", ONE_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", ONE_QUESTION);
 
     expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]).toEqual({
       resolution: null,
@@ -580,7 +492,7 @@ describe("recommended default seeding", () => {
     fake.on("thread/read", () => readResponse("ref_a"));
     await threadsStore.getState().ensureThread("ref_a");
     startTurn(fake, "ref_a", "turn_1");
-    ackAskUserCallWith(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1", RECOMMENDED_QUESTION);
     const batchId = askDockStore.getState().byRef.get("ref_a")?.batches[0]?.id;
     if (!batchId) throw new Error("test setup: expected one batch to exist");
     fake.on("turn/start", () => new Promise(() => {}));

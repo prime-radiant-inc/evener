@@ -153,13 +153,7 @@ func TestOpenBeneathRefusesSymlinkComponent(t *testing.T) {
 	}
 
 	_, err := s.readFile("read_file", filepath.Join(link, "secret.txt"))
-	if err == nil {
-		t.Fatal("reading through a symlink component must be refused, not followed")
-	}
-	var denied *sandbox.DeniedError
-	if !asDenied(err, &denied) {
-		t.Fatalf("symlink refusal must be a *sandbox.DeniedError, got %T: %v", err, err)
-	}
+	mustDenied(t, err, "reading through a symlink component must be refused, not followed")
 }
 
 func TestOpenBeneathRefusesDotDotEscape(t *testing.T) {
@@ -173,13 +167,7 @@ func TestOpenBeneathRefusesDotDotEscape(t *testing.T) {
 	// A ../ path that textually escapes the worktree root.
 	escape := filepath.Join(worktree, "..", "outside-secret.txt")
 	_, err := s.readFile("read_file", escape)
-	if err == nil {
-		t.Fatal("a ../ escape out of the root must be refused")
-	}
-	var denied *sandbox.DeniedError
-	if !asDenied(err, &denied) {
-		t.Fatalf("dotdot escape must be a *sandbox.DeniedError, got %T: %v", err, err)
-	}
+	mustDenied(t, err, "a ../ escape out of the root must be refused")
 }
 
 func TestDenylistRefusesPseudoFS(t *testing.T) {
@@ -200,14 +188,7 @@ func TestDenylistRefusesPseudoFS(t *testing.T) {
 	}
 	for _, p := range denied {
 		_, err := s.readFile("read_file", p)
-		if err == nil {
-			t.Errorf("read of denylisted path %q must be refused", p)
-			continue
-		}
-		var de *sandbox.DeniedError
-		if !asDenied(err, &de) {
-			t.Errorf("denylist refusal for %q must be *sandbox.DeniedError, got %T: %v", p, err, err)
-		}
+		mustDenied(t, err, "read of denylisted path %q", p)
 	}
 }
 
@@ -271,13 +252,7 @@ func TestEnsureDirsBeneathRefusesSymlinkComponent(t *testing.T) {
 	}
 	target := filepath.Join(worktree, "link", "planted.txt")
 	err := s.writeFile("write_file", target, []byte("nope"), 0o644)
-	if err == nil {
-		t.Fatal("writeFile through a symlinked component must be refused")
-	}
-	var denied *sandbox.DeniedError
-	if !asDenied(err, &denied) {
-		t.Fatalf("symlinked-parent write refusal must be *sandbox.DeniedError, got %T: %v", err, err)
-	}
+	mustDenied(t, err, "writeFile through a symlinked component must be refused")
 	if _, statErr := os.Stat(filepath.Join(home, "planted.txt")); statErr == nil {
 		t.Error("a refused write must not create a file outside the root via the symlink")
 	}
@@ -340,20 +315,14 @@ func TestDenialRedactionIsSingleRule(t *testing.T) {
 	s, home, worktree := newSB(t, sandbox.ModeReadOnly)
 
 	_, err := s.readFile("read_file", filepath.Join(home, ".ssh", "id_rsa"))
-	var masked *sandbox.DeniedError
-	if !asDenied(err, &masked) {
-		t.Fatalf("masked read must be a *sandbox.DeniedError, got %T: %v", err, err)
-	}
+	masked := mustDenied(t, err, "masked read")
 	// Exact equality already excludes the secret basename.
 	if got := masked.Redacted(); got != "<denied>" {
 		t.Errorf("masked denial Redacted() = %q, want <denied>", got)
 	}
 
 	err = s.writeFile("write_file", filepath.Join(worktree, "note.txt"), []byte("x"), 0o644)
-	var write *sandbox.DeniedError
-	if !asDenied(err, &write) {
-		t.Fatalf("write in read-only must be a *sandbox.DeniedError, got %T: %v", err, err)
-	}
+	write := mustDenied(t, err, "write in read-only")
 	if got := write.Redacted(); got != "note.txt" {
 		t.Errorf("write denial Redacted() = %q, want basename note.txt", got)
 	}
@@ -362,35 +331,41 @@ func TestDenialRedactionIsSingleRule(t *testing.T) {
 	}
 }
 
-// TestDenyReasonAnnouncesImmutablePolicy: a NON-sensitive denial appends a clause
-// telling the model the box is fixed for the session (so it stops retrying); a
-// SENSITIVE (credential) denial stays terse — no clause, no path hint.
-func TestDenyReasonAnnouncesImmutablePolicy(t *testing.T) {
+// TestDenialKindSeparatesWritesDisabledFromMasked: a read-only write denial
+// carries the writes-disabled kind and no sensitivity, while a masked
+// credential denial carries the masked kind and redacts its path.
+func TestDenialKindSeparatesWritesDisabledFromMasked(t *testing.T) {
 	t.Parallel()
 	s, home, worktree := newSB(t, sandbox.ModeReadOnly)
 
 	err := s.writeFile("write_file", filepath.Join(worktree, "note.txt"), []byte("x"), 0o644)
-	var de *sandbox.DeniedError
-	if !asDenied(err, &de) {
-		t.Fatalf("write in read-only must be a *sandbox.DeniedError, got %T: %v", err, err)
-	}
+	de := mustDenied(t, err, "write in read-only")
 	if de.Sensitive {
 		t.Fatal("a write-denied error must not be Sensitive")
 	}
-	if !strings.Contains(de.Reason, "fixed for the session") {
-		t.Errorf("non-sensitive denial must announce the fixed policy, got reason %q", de.Reason)
+	if de.ReasonKind != sandbox.DenialWritesDisabled {
+		t.Errorf("write denial kind = %v, want writes-disabled", de.ReasonKind)
+	}
+	if de.Mode != sandbox.ModeReadOnly || de.Tool != "write_file" {
+		t.Errorf("write denial mode=%v tool=%q, want read-only write_file", de.Mode, de.Tool)
+	}
+	if want := "writes are denied in this sandbox mode; this sandbox policy is fixed for the session"; de.Reason != want {
+		t.Errorf("write denial reason = %q, want %q", de.Reason, want)
 	}
 
 	_, err = s.readFile("read_file", filepath.Join(home, ".ssh", "id_rsa"))
-	var mde *sandbox.DeniedError
-	if !asDenied(err, &mde) {
-		t.Fatalf("masked read must be a *sandbox.DeniedError, got %T: %v", err, err)
-	}
+	mde := mustDenied(t, err, "masked read")
 	if !mde.Sensitive {
 		t.Fatal("a masked credential denial must be Sensitive")
 	}
-	if strings.Contains(mde.Reason, "fixed for the session") {
-		t.Errorf("sensitive denial must stay terse, got reason %q", mde.Reason)
+	if mde.ReasonKind != sandbox.DenialMasked {
+		t.Errorf("masked read kind = %v, want masked", mde.ReasonKind)
+	}
+	if got := mde.Redacted(); got != "<denied>" {
+		t.Errorf("masked denial Redacted() = %q, want <denied>", got)
+	}
+	if want := "credential or pseudo-filesystem path is masked"; mde.Reason != want {
+		t.Errorf("masked denial reason = %q, want %q", mde.Reason, want)
 	}
 }
 

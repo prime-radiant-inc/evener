@@ -575,10 +575,15 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           make tools-gitleaks
 
-      - name: Lint repository structure, source audits, generated output, formatting, and secrets
+      - name: Install shellcheck
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          make tools-shellcheck
+
+      - name: Lint repository structure, shell scripts, source audits, generated output, formatting, and secrets
         env:
           EVENER_GITLEAKS_REQUIRED: "1"
-        run: make lint-generated lint-naming lint-gofmt lint-goimports lint-internal lint-prompt-eval lint-package-imports lint-js-toolchain-pins lint-repo-audit secret-scan
+        run: make lint-shellcheck lint-generated lint-naming lint-gofmt lint-goimports lint-internal lint-prompt-eval lint-package-imports lint-js-toolchain-pins lint-repo-audit secret-scan
 
       - name: Prove each module's go.mod is complete for an out-of-workspace consumer
         run: make lint-go-module-consumer
@@ -835,8 +840,8 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
           path: |
-            /dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
-            /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
+            /dev/shm/evener-module-tests.*/tmp-_/hub-test-shards.*/shard[0-9]*.log
+            /tmp/evener-module-tests.*/tmp-_/hub-test-shards.*/shard[0-9]*.log
 
       # Parts that share a cache kind have one saver, and go-cache-save keeps
       # only what its own job used. Where the other parts build test binaries
@@ -939,8 +944,8 @@ jobs:
           path: |
             /dev/shm/evener-module-tests.*/agent.log
             /tmp/evener-module-tests.*/agent.log
-            /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
-            /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
+            /dev/shm/evener-module-tests.*/tmp-agent/agent-test-shards.*/shard[0-9]*.log
+            /tmp/evener-module-tests.*/tmp-agent/agent-test-shards.*/shard[0-9]*.log
 
       # As in race-root: the saver also builds the subpackages' test binaries,
       # and the agent without the race detector, which one of its tests loads.
@@ -1100,12 +1105,12 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
           path: |
-            /dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
-            /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
+            /dev/shm/evener-module-tests.*/tmp-_/hub-test-shards.*/survey.log
+            /dev/shm/evener-module-tests.*/tmp-agent/agent-test-shards.*/survey.log
             /dev/shm/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
             /dev/shm/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
-            /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
-            /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
+            /tmp/evener-module-tests.*/tmp-_/hub-test-shards.*/survey.log
+            /tmp/evener-module-tests.*/tmp-agent/agent-test-shards.*/survey.log
             /tmp/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
             /tmp/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
 

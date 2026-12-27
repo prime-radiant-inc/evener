@@ -194,9 +194,10 @@ The tests for both scripts are in `hooks_test.go` (part of `make test`); `EVENER
 
 | Command | Summary |
 | --- | --- |
-| `make tools` | Install the CI-pinned golangci-lint and gitleaks versions from .tool-versions, so a local make lint runs exactly what CI runs. |
+| `make tools` | Install the CI-pinned golangci-lint, gitleaks and shellcheck versions from .tool-versions, so a local make lint runs exactly what CI runs. |
 | `make tools-golangci` | Install the CI-pinned golangci-lint version from .tool-versions. |
 | `make tools-gitleaks` | Install the CI-pinned gitleaks version from .tool-versions. |
+| `make tools-shellcheck` | Install the CI-pinned shellcheck version from .tool-versions. |
 | `make hooks` | Install the checked-in git hooks (core.hooksPath=scripts/hooks): pre-commit formats staged TypeScript with each tree's own pinned Biome. |
 | `make refresh-model-catalog` | Replace the embedded models.dev snapshot in llm/registry/data/ with the current upstream and run the converter tests and overlay report. |
 | `make generate` | Run the appwire, maketargetsdoc and knobtable `go generate` directives: the AppWire protocol reference and frontend TypeScript declarations from appwire/protocol.go, the per-family make-target tables in docs/developing-evener/, and the configuration knob table. |

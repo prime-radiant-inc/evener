@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"primeradiant.com/evener/identifier"
 )
 
 // goSource is one non-test Go file: where it lives and what it says.
@@ -20,27 +22,46 @@ type goSource struct {
 
 func (s goSource) dir() string { return filepath.ToSlash(filepath.Dir(s.path)) }
 
-// repoFiles lists the files git tracks or would track (untracked, not
-// ignored) under the given pathspecs, as slash paths relative to root. Asking
-// git keeps ignored trees (reference copies, review caches, nested checkouts)
-// out of the inventory, so it does not depend on what a particular checkout
-// happens to hold. Test files, testdata and files deleted from this checkout
-// are left out.
-func repoFiles(root string, pathspecs ...string) ([]string, error) {
+// RepoFiles lists the files git tracks or would track (untracked, not
+// ignored) under the given pathspecs, as slash paths relative to root, and
+// leaves out files deleted from this checkout. Asking git keeps ignored
+// trees (reference copies, review caches, nested checkouts) out of the
+// inventory, so it does not depend on what a particular checkout happens
+// to hold.
+func RepoFiles(root string, pathspecs ...string) ([]string, error) {
 	args := append([]string{"-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}, pathspecs...)
-	listing, err := exec.CommandContext(context.Background(), "git", args...).Output()
+	cmd := exec.CommandContext(context.Background(), "git", args...)
+	// The root names the repository; an exported GIT_DIR must not redirect it.
+	cmd.Env = identifier.FilteredGitEnvironment(os.Environ())
+	listing, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("listing %v in %s: %w", pathspecs, root, err)
 	}
 	var out []string
 	for rel := range strings.SplitSeq(string(listing), "\x00") {
-		if rel == "" || strings.HasSuffix(rel, "_test.go") || underTestdata(rel) {
+		if rel == "" {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		out = append(out, rel)
+	}
+	return out, nil
+}
+
+// repoFiles lists the non-test Go source files RepoFiles inventories: test
+// files and testdata are left out.
+func repoFiles(root string, pathspecs ...string) ([]string, error) {
+	rels, err := RepoFiles(root, pathspecs...)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, rel := range rels {
+		if !strings.HasSuffix(rel, "_test.go") && !UnderTestdata(rel) {
+			out = append(out, rel)
+		}
 	}
 	return out, nil
 }
@@ -62,9 +83,9 @@ func scanGoSources(root string) ([]goSource, error) {
 	return out, nil
 }
 
-// underTestdata reports whether rel is inside a testdata directory, whose Go
+// UnderTestdata reports whether rel is inside a testdata directory, whose Go
 // files the build never compiles.
-func underTestdata(rel string) bool {
+func UnderTestdata(rel string) bool {
 	return strings.HasPrefix(rel, "testdata/") || strings.Contains(rel, "/testdata/")
 }
 

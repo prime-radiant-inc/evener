@@ -69,6 +69,7 @@ format_tree() {
 		return 1
 	fi
 
+	# shellcheck disable=SC2033 # xargs runs the git binary, so the wrapper's flags are spelled out here
 	partial=$(printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 git --literal-pathspecs -c core.quotePath=false diff --name-only --)
 	if [ -n "$partial" ]; then
 		echo "pre-commit: these files have unstaged edits on top of what is staged; formatting would stage the edits too:" >&2
@@ -105,6 +106,7 @@ fi
 
 # A copy or symlink of this very hook in .git/hooks would re-exec forever.
 existing="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+# shellcheck disable=SC3013 # -ef is supported by dash and bash, the shells /bin/sh resolves to on the supported platforms
 if [ -x "$existing" ] && [ ! "$existing" -ef "$0" ]; then
 	exec "$existing" "$@"
 fi

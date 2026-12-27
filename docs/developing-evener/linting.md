@@ -8,7 +8,8 @@ test gate reaches.) `make lint` is `LINT_TARGETS`: `lint-naming`,
 `lint-gofmt`, `lint-goimports`, `lint-evenerfuzz`, `lint-eval`,
 `lint-internal`, `lint-golangci`, `lint-generated`, `lint-fuzz-registry`, `lint-prompt-eval`,
 `lint-package-imports`, `lint-go-module-consumer`, `lint-js-toolchain-pins`,
-`lint-repo-audit`, and `secret-scan`. `make lint` runs all of them; CI enforces
+`lint-shellcheck`, `lint-repo-audit`, and `secret-scan`. `make lint` runs all
+of them; CI enforces
 every one across its split jobs, and each target's trigger says which. The
 frontend Biome scopes are the one static check that lives in the test gate
 instead: `make test-web` runs them through the frontend's own `lint` script, so
@@ -17,7 +18,8 @@ they run once per gate rather than twice.
 For untagged local package edits, `make lint-changed` is a fast mid-branch check:
 it lints only the Go packages that differ from the merge base with `origin/main`
 for the host OS, runs goimports on only the changed files, adds the quick
-whole-tree checks, and scans for secrets in everything new since the merge base
+whole-tree checks (including `lint-shellcheck`), and scans for secrets in
+everything new since the merge base
 (each unpushed commit included, since this repository is public). It skips
 `-tags=evenerfuzz`, `-tags=eval`, cross-OS vet/lint, unchanged reverse
 dependencies, `lint-prompt-eval`, `lint-fuzz-registry`,
@@ -33,8 +35,20 @@ and reports zero tests run — so the target invokes pytest. pytest exits 5 when
 it collects nothing, which makes a renamed or deleted test file fail here
 instead of passing green.
 
-`make tools` installs the versions of `golangci-lint` and `gitleaks`
-pinned in `.tool-versions`. Missing `golangci-lint` fails the gate.
+`make tools` installs `golangci-lint`, `gitleaks` and `shellcheck`
+at the versions in `.tool-versions`. Missing `golangci-lint` fails
+the gate. To install just ShellCheck, run `make tools-shellcheck`.
+CI runs this target before linting.
+
+`make lint-shellcheck` checks tracked `.sh` files and extensionless
+files with a recognized shell shebang (`sh`, `bash`, `dash` or `ksh`,
+directly or through `/usr/bin/env`). It skips files missing from the
+working tree. It tries `shellcheck` on `PATH`, then the first
+`GOPATH` entry's `bin/shellcheck`. If neither matches the pin, the
+check fails. The recipe passes `--norc` to ignore local configuration
+and `-x -P SCRIPTDIR` to follow sourced files relative to the script.
+Warnings and errors fail the check. Info and style findings do not.
+
 If gitleaks is missing, `scripts/ops/gitleaks-scan.sh` warns and exits
 zero unless `EVENER_GITLEAKS_REQUIRED` equals `1`. That rule covers
 `repo`, `changed`, and [`corpus`](fuzzing.md#secret-scanning--corpus-harvesting).
@@ -49,7 +63,7 @@ lint target and focused package tests before the full gate.
 
 `lint-prompt-eval` needs `python3` and `pytest`, which `make tools` does not
 install (they are not Go tools). `pytest` is pinned in the same `.tool-versions`
-file as the other two, so the version is the one CI runs. Without it, `make
+file as the other tools, so the version is the one CI runs. Without it, `make
 lint` stops at `No module named pytest`; install the pin with
 `python3 -m pip install "pytest==$(awk '$1=="pytest" {print $2}' .tool-versions)"`.
 
@@ -84,9 +98,12 @@ change to an unrelated file reds that package. Such rules live in
 package's `checks` list; `make lint-repo-audit` runs them all through
 `evener-dev dev repo-audit` and prints each finding under its check's name.
 A check reports with `a.Errorf` and keeps going, or with `a.Fatalf` when it
-cannot read what it audits. A ratchet that has slack, such as a count that
-fell below its checked-in baseline, reports with `a.Notef`: the run passes and
-`make lint` prints the `NOTE` line asking for the baseline to come down. The
+cannot read what it audits. A ratchet pins what the repository holds today
+and fails in both directions: a new site fails until the baseline is raised
+with its reason in the commit, and a count that fell below the baseline
+leaves slack that would admit that many new sites unreviewed, so the stale
+baseline fails too and comes down with the removal. `a.Notef` records a note
+that is reported without failing the run. The
 checker's own logic (a predicate, a parser)
 gets unit tests against fixtures in the same package, which `go test` runs.
 A test that executes a script, a recipe or a binary and asserts what it does
@@ -310,7 +327,8 @@ it fails with cache-miss errors and needs a rerun.
 | `make lint-package-imports` | Fail if a web import names the AppWire TypeScript package by path instead of by its package name. | Every import specifier under cmd/evener-hub/frontend/src spells the package @evener/appwire-client (or a subpath its exports map publishes), with no file exempt. | Required CI (via make lint); local pre-merge. Well under a second. | None beyond a POSIX shell and grep. | Any import specifier in that tree names the package directory or the protocol/ directory it moved out of, or the tree is missing. |
 | `make lint-go-module-consumer` | Check each module from a consumer outside the workspace. | A scratch consumer requiring one workspace module resolves its packages with go list -deps, GOWORK=off, and GOPROXY=off. The probe excludes test-only imports. | Required CI in lint-repository and local make lint. | Go and jq. The recipe runs go mod download all before the offline probe. | The download or probe fails. The script reports missing requirements separately from consumer setup errors. |
 | `make lint-js-toolchain-pins` | Fail if Biome, Vitest, TypeScript or React is not an exact version, if the toolchain differs between npm trees (React may), or a biome.jsonc $schema names another Biome. | Every npm tree that declares @biomejs/biome, vitest, @vitest/coverage-v8, typescript, react, react-dom, @types/react or @types/react-dom pins it to an exact version, all trees agree on all but react and react-dom, and each biome.jsonc $schema URL names its tree's Biome version. | Required CI (via make lint); local pre-merge. Well under a second. | node. | A shared toolchain package uses a range, two trees pin different versions, or a biome.jsonc $schema names another Biome version. |
+| `make lint-shellcheck` | Run shellcheck over every tracked shell script, failing on errors and warnings. | Tracked .sh files and extensionless scripts with a recognized sh, bash, dash or ksh shebang pass ShellCheck 0.12.0 at warning severity. The check skips files missing from the working tree and uses --norc -x -P SCRIPTDIR. Info and style findings do not gate. | Required CI (via make lint); local pre-merge. Included in make lint-changed's quick checks. | shellcheck 0.12.0, on PATH or installed by make tools-shellcheck in GOPATH/bin. Locally, a missing binary fails with a hint to run that target; CI installs the pinned version before the gate. | no shellcheck of the pinned version is installed, tracked files cannot be enumerated, or shellcheck reports an error or warning in any tracked shell script. |
 | `make lint-repo-audit` | Run the repository source audits in internal/devtool/repoaudit: one source for shared constants and configs, safe scratch and recursive deletes in scripts and Makefile recipes, and the repository's layout rules. | The quiet threshold, custom content seed, effort vocabulary, canonical temp-dir helper and e2e providers.toml writer each have one source; projection-work test policy stays in the host; the coverage scripts count through covstmt; the e2e and UI runners isolate through the shared helpers; and no script or recipe mints scratch outside TMPDIR or deletes recursively from a variable beyond the reviewed allowlists; no TypeScript test or Vitest config lets a fake clock follow wall time (shouldAdvanceTime); only agent/internal/mcphttp builds an MCP http or sse transport; every registered knob has a consumer; the execsupport packages stay library packages covered by the revive exported rule; scenario cards cite source paths and lines that exist and declare the Go symbols they anchor to; runbooks isolate HOME through e2e_isolate_home; and every Makefile rule is .PHONY with a recipe, in a family file, with LINT_TARGETS defined once and naming every lint rule. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain and git. | Any check in internal/devtool/repoaudit reports a finding. |
-| `make lint` | Go lint, formatting, tagged floors, generated outputs, imports, repository source audits, and secrets. The frontend's Biome scopes run in `make test-web`, not here. | TOML naming; gofmt and goimports over every tracked .go file; the evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every workspace module; generated-output freshness; the fuzz registry check; that no web import names the AppWire TypeScript package by path; that Biome, Vitest, TypeScript and React are pinned to one exact version across the npm trees; the repository source audits in internal/devtool/repoaudit; the prompt-eval harness's own tests; and the repo secret scan. | Required CI; local pre-merge. | golangci-lint, gitleaks, python3 with pytest, and the frontend node_modules install. `make tools` installs the first two and not pytest. | Any member of LINT_TARGETS exits nonzero. |
-| `make lint-changed` | The local lint before a push: golangci-lint's usual rules on only the Go packages that differ from the merge base with origin/main, a secret scan of everything new since then, and the checks that are quick over the whole tree. CI runs the full `make lint` set. | Packages with a changed, uncommitted or untracked .go file pass both golangci-lint configs for the host OS, as do all packages if .golangci*.yml or .tool-versions changed; goimports would change none of those .go files; no secret matches the gitleaks ruleset in any line added since the merge base, whether in a commit (even if a later one removes it), uncommitted or untracked; and lint-gofmt, lint-naming, lint-internal, lint-package-imports, lint-js-toolchain-pins and lint-repo-audit pass. | Local, before pushing. Fetch origin first if origin/main is old. | golangci-lint, node, origin/main, and gitleaks, whose local absence only warns. Leaves to CI: unchanged packages that a change breaks, files for another OS, lint-evenerfuzz, lint-eval, lint-generated, lint-fuzz-registry, lint-prompt-eval, lint-go-module-consumer and secret-scan's whole-tree scan. | Any of those checks fails, or git or go cannot tell which packages changed. |
+| `make lint` | Go lint, shell scripts, formatting, tagged floors, generated outputs, imports, repository source audits, and secrets. The frontend's Biome scopes run in `make test-web`, not here. | TOML naming; gofmt and goimports over every tracked .go file; the evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every workspace module; generated-output freshness; the fuzz registry check; that no web import names the AppWire TypeScript package by path; that tracked shell scripts pass lint-shellcheck; that Biome, Vitest, TypeScript and React are pinned to one exact version across the npm trees; the repository source audits in internal/devtool/repoaudit; the prompt-eval harness's own tests; and the repo secret scan. | Required CI; local pre-merge. | golangci-lint, gitleaks, shellcheck, python3 with pytest, and the frontend node_modules install. `make tools` installs the first three and not pytest. | Any member of LINT_TARGETS exits nonzero. |
+| `make lint-changed` | The local lint before a push: golangci-lint's usual rules on only the Go packages that differ from the merge base with origin/main, a secret scan of everything new since then, and the checks that are quick over the whole tree. CI runs the full `make lint` set. | Packages with a changed, uncommitted or untracked .go file pass both golangci-lint configs for the host OS, as do all packages if .golangci*.yml or .tool-versions changed; goimports would change none of those .go files; no secret matches the gitleaks ruleset in any line added since the merge base, whether in a commit (even if a later one removes it), uncommitted or untracked; and lint-gofmt, lint-naming, lint-internal, lint-package-imports, lint-js-toolchain-pins, lint-shellcheck and lint-repo-audit pass. | Local, before pushing. Fetch origin first if origin/main is old. | golangci-lint, node, origin/main and shellcheck; a missing golangci-lint or shellcheck fails, while gitleaks's local absence only warns. Leaves to CI: unchanged packages that a change breaks, files for another OS, lint-evenerfuzz, lint-eval, lint-generated, lint-fuzz-registry, lint-prompt-eval, lint-go-module-consumer and secret-scan's whole-tree scan. | Any of those checks fails, or git or go cannot tell which packages changed. |
 <!-- END GENERATED -->

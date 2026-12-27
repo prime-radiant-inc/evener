@@ -1,10 +1,4 @@
-import type {
-  EmptyResponse,
-  ScheduleJobView,
-  ScheduleListResponse,
-  ScheduleRun,
-  ScheduleRunNowResponse,
-} from "@evener/appwire-client";
+import type { EmptyResponse, ScheduleListResponse, ScheduleRun, ScheduleRunNowResponse } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -17,6 +11,7 @@ import { connectionStore, resetConnectionStoreForTests } from "../../stores/conn
 import { Toast } from "../../widgets";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
 import SchedulesPane from "./SchedulesPane";
+import { makeJob } from "./schedulesTestUtils";
 
 afterAll(
   registerPaneForTests({
@@ -27,25 +22,6 @@ afterAll(
 );
 
 const CODE_CONFLICT = -32013;
-
-function makeJob(overrides: Partial<ScheduleJobView> = {}): ScheduleJobView {
-  return {
-    id: "morning",
-    name: "Morning PR review",
-    enabled: true,
-    cron: "30 8 * * MON-FRI",
-    timezone: "America/Los_Angeles",
-    session: "sticky",
-    model: "anthropic/claude-sonnet-4-5",
-    cwd: "/home/jesse/git/repo",
-    prompt: "Review pull requests opened since the last run.",
-    grace: "6h",
-    maxRun: "45m",
-    keepRuns: 20,
-    createdBy: "file",
-    ...overrides,
-  };
-}
 
 let client: FakeClient;
 

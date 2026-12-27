@@ -266,8 +266,8 @@ func assertPrivateModuleEnv(t *testing.T, record map[string]string, module, ambi
 	if tmp == "" {
 		t.Fatalf("%s recorded no TMPDIR", module)
 	}
-	if base := filepath.Base(tmp); base != module {
-		t.Errorf("%s TMPDIR = %q, want its last element to be the module name %q", module, tmp, module)
+	if base := filepath.Base(tmp); base != "tmp-"+module {
+		t.Errorf("%s TMPDIR = %q, want its last element to be tmp-%s", module, tmp, module)
 	}
 	if tmp == ambientTMPDIR {
 		t.Errorf("%s TMPDIR = %q is the ambient TMPDIR; each stream must get a private one", module, tmp)
