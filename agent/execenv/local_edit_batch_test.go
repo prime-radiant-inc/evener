@@ -15,6 +15,543 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
+// newEditFileEnv creates a fresh local environment with content written to
+// path, returning the environment and the absolute file path for assertions.
+func newEditFileEnv(t *testing.T, path, content string) (*LocalExecutionEnvironment, string) {
+	t.Helper()
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	if _, err := env.WriteFile(path, content); err != nil {
+		t.Fatal(err)
+	}
+	return env, filepath.Join(dir, path)
+}
+
+// readEditFile returns the file's bytes at path, failing the test on read error.
+func readEditFile(t *testing.T, path string) string {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+// Compile-time check that the local environment implements the batch editor
+// interface the table drives.
+var _ BatchFileEditor = (*LocalExecutionEnvironment)(nil)
+
+type editBatchCase struct {
+	name         string
+	content      string
+	edits        []FileEdit
+	want         string
+	wantSummary  string
+	refuse       bool
+	wantErrHas   []string
+	wantErrOmits []string
+}
+
+// TestEditFileBatch_ApplyOrRefuse pins the batch-edit contract: disjoint and
+// touching spans apply in file order; a missing, empty, ambiguous, overlapping,
+// or no-op batch refuses without writing; line endings, a BOM, and blank-line
+// tolerance round-trip; and the finish hook runs exactly on success.
+func TestEditFileBatch_ApplyOrRefuse(t *testing.T) {
+	t.Parallel()
+
+	cases := []editBatchCase{
+		{
+			name:    "disjoint edits in forward order",
+			content: "alpha\nbeta\ngamma\n",
+			edits: []FileEdit{
+				{OldString: "alpha", NewString: "ALPHA"},
+				{OldString: "gamma", NewString: "GAMMA"},
+			},
+			want: "ALPHA\nbeta\nGAMMA\n",
+		},
+		{
+			name:    "disjoint edits in reverse order",
+			content: "first\nsecond\nthird\n",
+			edits: []FileEdit{
+				{OldString: "third", NewString: "THIRD"},
+				{OldString: "first", NewString: "FIRST"},
+			},
+			want: "FIRST\nsecond\nTHIRD\n",
+		},
+		{
+			// [0,3) and [3,6) touch without overlapping.
+			name:    "adjacent touching spans",
+			content: "aaabbbccc",
+			edits: []FileEdit{
+				{OldString: "bbb", NewString: "BBB"},
+				{OldString: "aaa", NewString: "AAA"},
+			},
+			want: "AAABBBccc",
+		},
+		{
+			name:    "edit 0 matches edit 1 misses",
+			content: "one\ntwo\nthree\n",
+			edits: []FileEdit{
+				{OldString: "one", NewString: "ONE"},
+				{OldString: "missing", NewString: "MISSING"},
+			},
+			refuse: true,
+		},
+		{
+			name:    "empty old_string in batch",
+			content: "keep me\n",
+			edits: []FileEdit{
+				{OldString: "keep", NewString: "KEEP"},
+				{OldString: "", NewString: "bad"},
+			},
+			refuse: true,
+		},
+		{
+			name:    "empty edits slice",
+			content: "keep me\n",
+			refuse:  true,
+		},
+		{
+			name:    "partial overlap",
+			content: "abcdefg\n",
+			edits: []FileEdit{
+				{OldString: "abcd", NewString: "W"},
+				{OldString: "cdef", NewString: "Z"},
+			},
+			refuse:     true,
+			wantErrHas: []string{"[0]", "[1]"},
+		},
+		{
+			name:    "nested span",
+			content: "prefix middle suffix\n",
+			edits: []FileEdit{
+				{OldString: "prefix middle suffix", NewString: "ALL"},
+				{OldString: "middle", NewString: "MID"},
+			},
+			refuse:     true,
+			wantErrHas: []string{"[0]", "[1]"},
+		},
+		{
+			name:    "identical duplicate edits",
+			content: "unique token here\n",
+			edits: []FileEdit{
+				{OldString: "unique token", NewString: "ONE"},
+				{OldString: "unique token", NewString: "TWO"},
+			},
+			refuse:     true,
+			wantErrHas: []string{"[0]", "[1]"},
+		},
+		{
+			name:    "replace_all overlapping another edit",
+			content: "foo bar\nbaz bar\n",
+			edits: []FileEdit{
+				{OldString: "bar", NewString: "BAR", ReplaceAll: true},
+				{OldString: "baz bar", NewString: "BAZ"},
+			},
+			refuse:     true,
+			wantErrHas: []string{"[0]", "[1]"},
+		},
+		{
+			name:    "ascii self-overlapping needle in banana is ambiguous",
+			content: "banana",
+			edits:   []FileEdit{{OldString: "ana", NewString: "X", ReplaceAll: false}},
+			refuse:  true,
+		},
+		{
+			name:    "replace_all consumes self-overlapping ascii matches",
+			content: "banana",
+			edits:   []FileEdit{{OldString: "ana", NewString: "X", ReplaceAll: true}},
+			want:    "bXna",
+		},
+		{
+			// "αβαβα" has two overlapping occurrences of "αβα": [0,6) and [4,10).
+			name:    "utf8 self-overlapping needle in αβαβα is ambiguous",
+			content: "αβαβα",
+			edits:   []FileEdit{{OldString: "αβα", NewString: "X", ReplaceAll: false}},
+			refuse:  true,
+		},
+		{
+			name:    "replace_all consumes utf8 self-overlapping matches in αβαβα",
+			content: "αβαβα",
+			edits:   []FileEdit{{OldString: "αβα", NewString: "X", ReplaceAll: true}},
+			want:    "Xβα",
+		},
+		{
+			// "βαβα" has exactly one occurrence of "αβα" at [2,8); byte-stepping idx+1 must not misfire.
+			name:    "utf8 single match in βαβα",
+			content: "βαβα",
+			edits:   []FileEdit{{OldString: "αβα", NewString: "X", ReplaceAll: false}},
+			want:    "βX",
+		},
+		{
+			// "βαβαβα" has two overlapping occurrences of "αβα" after "β".
+			name:    "utf8 self-overlapping needle after prefix in βαβαβα is ambiguous",
+			content: "βαβαβα",
+			edits:   []FileEdit{{OldString: "αβα", NewString: "X", ReplaceAll: false}},
+			refuse:  true,
+		},
+		{
+			name:    "replace_all consumes utf8 self-overlapping matches in βαβαβα",
+			content: "βαβαβα",
+			edits:   []FileEdit{{OldString: "αβα", NewString: "X", ReplaceAll: true}},
+			want:    "βXβα",
+		},
+		{
+			name:    "single exact no-op",
+			content: "hello world\n",
+			edits:   []FileEdit{{OldString: "world", NewString: "world"}},
+			refuse:  true,
+		},
+		{
+			name:    "adjacent cancelling edits",
+			content: "abc",
+			edits: []FileEdit{
+				{OldString: "a", NewString: "ab"},
+				{OldString: "bc", NewString: "c"},
+			},
+			refuse: true,
+		},
+		{
+			name:    "fuzzy whitespace cleanup succeeds",
+			content: "  foo   bar  \n",
+			edits:   []FileEdit{{OldString: "foo bar", NewString: "foo bar"}},
+			want:    "foo bar\n",
+		},
+		{
+			name:    "pure CRLF with UTF-8 BOM preserves BOM and CRLF",
+			content: "\xEF\xBB\xBFfirst\r\nsecond\r\nthird\r\n",
+			edits: []FileEdit{
+				{OldString: "first", NewString: "FIRST\nLINE2"},
+				{OldString: "third", NewString: "THIRD"},
+			},
+			want: "\xEF\xBB\xBFFIRST\r\nLINE2\r\nsecond\r\nTHIRD\r\n",
+		},
+		{
+			name:    "editing one line in a mixed file keeps untouched line endings",
+			content: "a\r\nb\nc\r\n",
+			edits:   []FileEdit{{OldString: "a", NewString: "A"}},
+			want:    "A\r\nb\nc\r\n",
+		},
+		{
+			name:    "CRLF-first mixed endings use CRLF for replacements only",
+			content: "a\r\nb\nc\r\n",
+			edits:   []FileEdit{{OldString: "a\r\n", NewString: "A1\r\nA2\r\n"}},
+			want:    "A1\r\nA2\r\nb\nc\r\n",
+		},
+		{
+			name:    "CRLF in OldString and NewString on LF file preserves LF",
+			content: "one\ntwo\nthree\n",
+			edits:   []FileEdit{{OldString: "one\r\ntwo\r\n", NewString: "ONE\r\nTWO\r\n"}},
+			want:    "ONE\nTWO\nthree\n",
+		},
+		{
+			name:    "LF-first mixed endings use LF for replacements only",
+			content: "a\nb\r\nc\n",
+			edits:   []FileEdit{{OldString: "b", NewString: "B1\nB2"}},
+			want:    "a\nB1\nB2\r\nc\n",
+		},
+		{
+			// The lone CR inside the second line must survive the edit as a content
+			// byte: match offsets and the per-line terminator bookkeeping are both
+			// indexed against a CRLF-only fold, so folding the lone CR into a
+			// newline would move the match window and shift every later line's
+			// restored terminator.
+			name:    "a lone CR in content stays content, not a line ending",
+			content: "first\r\nsec\rlast\r\nthird\n",
+			edits:   []FileEdit{{OldString: "sec", NewString: "SEC"}},
+			want:    "first\r\nSEC\rlast\r\nthird\n",
+		},
+		{
+			name:    "missing blank line replaces exact unique span",
+			content: "function a() {\n  return 1\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			edits:   []FileEdit{{OldString: "}\nfunction boundaryRank(x) {", NewString: "}\n\nfunction boundaryRank(x, y) {"}},
+			want:    "function a() {\n  return 1\n}\n\nfunction boundaryRank(x, y) {\n  return x\n}\n",
+		},
+		{
+			name:    "extra blank line in old_string replaces exact unique span",
+			content: "function a() {\n  return 1\n}\nfunction boundaryRank(x) {\n  return x\n}\n",
+			edits:   []FileEdit{{OldString: "}\n\nfunction boundaryRank(x) {", NewString: "}\nfunction boundaryRank(x, y) {"}},
+			want:    "function a() {\n  return 1\n}\nfunction boundaryRank(x, y) {\n  return x\n}\n",
+		},
+		{
+			name:    "missing blank line combined with tabs vs spaces",
+			content: "func a() {\n\tif ok {\n\t\treturn\n\t}\n\n\tfmt.Println(1)\n}\n",
+			edits:   []FileEdit{{OldString: "  }\n  fmt.Println(1)", NewString: "\t}\n\n\tfmt.Println(2)"}},
+			want:    "func a() {\n\tif ok {\n\t\treturn\n\t}\n\n\tfmt.Println(2)\n}\n",
+		},
+		{
+			name:    "ambiguous duplicate fails and leaves file untouched",
+			content: "}\n\nfunction dup() {\n  return 1\n}\n\nfunction dup() {\n  return 2\n}\n",
+			edits:   []FileEdit{{OldString: "}\nfunction dup() {", NewString: "}\nfunction renamed() {"}},
+			refuse:  true,
+		},
+		{
+			name:    "replace_all does not use blank-line fallback",
+			content: "}\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			edits:   []FileEdit{{OldString: "}\nfunction boundaryRank(x) {", NewString: "}\nfunction renamed(x) {", ReplaceAll: true}},
+			refuse:  true,
+		},
+		{
+			name:    "trailing newline in old_string requires a terminator in the file",
+			content: "Overview\nVersion 1",
+			edits:   []FileEdit{{OldString: "Overview\n\nVersion 1\n", NewString: "Overview\nVersion 2\n"}},
+			refuse:  true,
+		},
+		{
+			name:    "leading blank line in old_string does not corrupt boundaries",
+			content: "top\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			edits:   []FileEdit{{OldString: "\n}\nfunction boundaryRank(x) {", NewString: "REPLACED"}},
+			refuse:  true,
+		},
+		{
+			name:    "trailing whitespace-only line in old_string does not corrupt boundaries",
+			content: "top\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			edits:   []FileEdit{{OldString: "}\nfunction boundaryRank(x) {\n\t ", NewString: "REPLACED"}},
+			refuse:  true,
+		},
+		{
+			name:    "batch edits apply atomically",
+			content: "const v = 1\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			edits: []FileEdit{
+				{OldString: "const v = 1", NewString: "const v = 2"},
+				{OldString: "}\nfunction boundaryRank(x) {", NewString: "}\n\nfunction boundaryRank(x, y) {"},
+			},
+			want: "const v = 2\n}\n\nfunction boundaryRank(x, y) {\n  return x\n}\n",
+		},
+		{
+			name:    "batch aborts on ambiguous blank-line fallback",
+			content: "const v = 1\n}\n\nfunction dup() {\n  return 1\n}\n\nfunction dup() {\n  return 2\n}\n",
+			edits: []FileEdit{
+				{OldString: "const v = 1", NewString: "const v = 2"},
+				{OldString: "}\nfunction dup() {", NewString: "}\nfunction renamed() {"},
+			},
+			refuse: true,
+		},
+		{
+			name:    "unchanged leading paragraph break",
+			content: "Overview\n\nDetails\nVersion 1\n",
+			edits:   []FileEdit{{OldString: "Overview\nDetails\nVersion 1", NewString: "Overview\nDetails\nVersion 2"}},
+			want:    "Overview\n\nDetails\nVersion 2\n",
+		},
+		{
+			name:    "boundary blank gap before changed line",
+			content: "Overview\n\nVersion 1\n",
+			edits:   []FileEdit{{OldString: "Overview\nVersion 1", NewString: "Overview\nVersion 2"}},
+			want:    "Overview\n\nVersion 2\n",
+		},
+		{
+			name:    "explicit blank-line edit is honored",
+			content: "Overview\n\nVersion 1\n",
+			edits:   []FileEdit{{OldString: "Overview\nVersion 1", NewString: "Overview\n\n\nVersion 2"}},
+			want:    "Overview\n\n\nVersion 2\n",
+		},
+		{
+			name:    "shared prefix and suffix preserve internal and boundary blanks",
+			content: "a\n\nold\n\nb\n\nc\n",
+			edits:   []FileEdit{{OldString: "a\nold\nb\nc", NewString: "a\nnew\nb\nc"}},
+			want:    "a\n\nnew\n\nb\n\nc\n",
+		},
+		{
+			name:    "pure deletion keeps single paragraph break",
+			content: "a\n\ndrop\n\nb\n",
+			edits:   []FileEdit{{OldString: "a\ndrop\nb", NewString: "a\nb"}},
+			want:    "a\n\nb\n",
+		},
+		{
+			name:    "pure insertion preserves blank break once",
+			content: "a\n\nb\n",
+			edits:   []FileEdit{{OldString: "a\nb", NewString: "a\nmid\nb"}},
+			want:    "a\nmid\n\nb\n",
+		},
+		{
+			name:    "pure append and prepend preserve internal blank line",
+			content: "a\n\nb\n",
+			edits:   []FileEdit{{OldString: "a\nb", NewString: "a\nb\nc"}},
+			want:    "a\n\nb\nc\n",
+		},
+		{
+			name:    "pure prepend preserves internal blank line",
+			content: "a\n\nb\n",
+			edits:   []FileEdit{{OldString: "a\nb", NewString: "z\na\nb"}},
+			want:    "z\na\n\nb\n",
+		},
+		{
+			name:    "old_string ending with one trailing newline matches without doubling the file's newline",
+			content: "Overview\nVersion 1\nFooter\n",
+			edits:   []FileEdit{{OldString: "Overview\n\nVersion 1\n", NewString: "Overview\n\nVersion 2\n"}},
+			want:    "Overview\nVersion 2\nFooter\n",
+		},
+		{
+			name:    "CRLF file preserves CRLF endings and blank break",
+			content: "Overview\r\n\r\nDetails\r\nVersion 1\r\n",
+			edits:   []FileEdit{{OldString: "Overview\nDetails\nVersion 1", NewString: "Overview\nDetails\nVersion 2"}},
+			want:    "Overview\r\n\r\nDetails\r\nVersion 2\r\n",
+		},
+		{
+			name:    "terminator match on a CRLF file keeps CRLF endings",
+			content: "Overview\r\nVersion 1\r\nFooter\r\n",
+			edits:   []FileEdit{{OldString: "Overview\n\nVersion 1\n", NewString: "Overview\n\nVersion 2\n"}},
+			want:    "Overview\r\nVersion 2\r\nFooter\r\n",
+		},
+		{
+			name:    "terminator match with a new_string that omits the terminator drops one newline",
+			content: "Overview\nVersion 1\nFooter\n",
+			edits:   []FileEdit{{OldString: "Overview\n\nVersion 1\n", NewString: "Overview\n\nVersion 2"}},
+			want:    "Overview\nVersion 2Footer\n",
+		},
+		{
+			name:    "tab-indented unchanged context keeps real indentation and blank line",
+			content: "\tOverview\n\n\tDetails\n\tVersion 1\n",
+			edits:   []FileEdit{{OldString: "  Overview\n  Details\n  Version 1", NewString: "  Overview\n  Details\n\tVersion 2"}},
+			want:    "\tOverview\n\n\tDetails\n\tVersion 2\n",
+		},
+		{
+			name:    "changed first and last lines preserve interior paragraph breaks",
+			content: "Status 1\n\nP1\n\nP2\n\nOwner 1\n",
+			edits:   []FileEdit{{OldString: "Status 1\nP1\nP2\nOwner 1", NewString: "Status 2\nP1\nP2\nOwner 2"}},
+			want:    "Status 2\n\nP1\n\nP2\n\nOwner 2\n",
+		},
+		{
+			name:    "explicit blank-line reduction before changed line is honored",
+			content: "Heading\n\nOld text\n\nFooter\n",
+			edits:   []FileEdit{{OldString: "Heading\n\nOld text\nFooter", NewString: "Heading\nNew text\nFooter"}},
+			want:    "Heading\nNew text\n\nFooter\n",
+		},
+		{
+			name:    "explicit blank-line removal between unchanged lines is honored",
+			content: "Heading\n\nBody\n\nFooter\n",
+			edits:   []FileEdit{{OldString: "Heading\n\nBody\nFooter", NewString: "Heading\nBody\nFooter"}},
+			want:    "Heading\nBody\n\nFooter\n",
+		},
+		{
+			name:    "file-indented new_string with unindented old_string preserves interior paragraph break",
+			content: "Status 1\n\tP1\n\n\tP2\nOwner 1\n",
+			edits:   []FileEdit{{OldString: "Status 1\nP1\nP2\nOwner 1", NewString: "Status 2\n\tP1\n\tP2\nOwner 2"}},
+			want:    "Status 2\n\tP1\n\n\tP2\nOwner 2\n",
+		},
+		{
+			name:    "identical old and new on blank-tolerant match fails as no-op",
+			content: "Overview\n\nVersion 1\n",
+			edits:   []FileEdit{{OldString: "Overview\nVersion 1", NewString: "Overview\nVersion 1"}},
+			refuse:  true,
+		},
+		{
+			name:    "batch preserves blanks",
+			content: "Header\nOverview\n\nDetails\nVersion 1\n",
+			edits: []FileEdit{
+				{OldString: "Header", NewString: "Title"},
+				{OldString: "Overview\nDetails\nVersion 1", NewString: "Overview\nDetails\nVersion 2"},
+			},
+			want: "Title\nOverview\n\nDetails\nVersion 2\n",
+		},
+		{
+			// Second edit touches "Overview", which sits inside the full blank-tolerant
+			// matched span even though it is unchanged context: overlap must still reject.
+			name:    "overlap across full blank-tolerant matched span is rejected",
+			content: "Header\nOverview\n\nDetails\nVersion 1\n",
+			edits: []FileEdit{
+				{OldString: "Overview", NewString: "Summary"},
+				{OldString: "Overview\nDetails\nVersion 1", NewString: "Overview\nDetails\nVersion 2"},
+			},
+			refuse: true,
+		},
+		{
+			// old_string spans two lines but with normalized (single-space) whitespace.
+			name:        "fuzzy multi-line window replaces matched lines",
+			content:     "line one\n    indented two\n\tindented three\nline four\n",
+			edits:       []FileEdit{{OldString: "indented two\nindented three", NewString: "REPLACED"}},
+			want:        "line one\nREPLACED\nline four\n",
+			wantSummary: "whitespace normalization",
+		},
+		{
+			// Exact match fails, but fuzzy (whitespace-normalized) match should succeed.
+			name:        "fuzzy single-line whitespace match replaces the line",
+			content:     "func foo() {\n\tbar := 1\n\tbaz  :=  2\n}\n",
+			edits:       []FileEdit{{OldString: "baz := 2", NewString: "baz := 42"}},
+			want:        "func foo() {\n\tbar := 1\nbaz := 42\n}\n",
+			wantSummary: "whitespace normalization",
+		},
+		{
+			name:         "wholly dissimilar old_string reports not found without nearest region",
+			content:      "aaaa\nbbbb\ncccc\n",
+			edits:        []FileEdit{{OldString: "qqqqqqqqzzzzzzzz", NewString: "X"}},
+			refuse:       true,
+			wantErrHas:   []string{"old_string not found"},
+			wantErrOmits: []string{"nearest text"},
+		},
+		{
+			name:       "duplicate exact match without replace_all is refused",
+			content:    "dup\ndup\n",
+			edits:      []FileEdit{{OldString: "dup", NewString: "X", ReplaceAll: false}},
+			refuse:     true,
+			wantErrHas: []string{"not unique"},
+		},
+		{
+			name:        "replace_all replaces every exact match",
+			content:     "x\nx\nx\n",
+			edits:       []FileEdit{{OldString: "x", NewString: "Y", ReplaceAll: true}},
+			want:        "Y\nY\nY\n",
+			wantSummary: "3 replacements",
+		},
+		{
+			name:    "wholly wrong old_string fails",
+			content: "func foo() {}\n",
+			edits:   []FileEdit{{OldString: "completely_nonexistent_string", NewString: "replacement"}},
+			refuse:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, path := newEditFileEnv(t, "file.txt", tc.content)
+			finishCalled := false
+			res, err := env.EditFileBatchWithCtx(context.Background(), "file.txt", tc.edits, func(b []byte) []byte {
+				finishCalled = true
+				return b
+			})
+			if tc.refuse {
+				if err == nil {
+					t.Fatal("expected refusal, got nil error")
+				}
+				if finishCalled {
+					t.Fatal("finish hook must not run on refused batch")
+				}
+				if got := readEditFile(t, path); got != tc.content {
+					t.Fatalf("refused batch mutated file: got %q, want %q", got, tc.content)
+				}
+				msg := err.Error()
+				for _, want := range tc.wantErrHas {
+					if !strings.Contains(msg, want) {
+						t.Fatalf("error missing %q:\n%s", want, msg)
+					}
+				}
+				for _, omit := range tc.wantErrOmits {
+					if strings.Contains(msg, omit) {
+						t.Fatalf("error should omit %q:\n%s", omit, msg)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("EditFileBatchWithCtx: %v", err)
+			}
+			if !finishCalled {
+				t.Fatal("success did not call finish hook")
+			}
+			if res == "" {
+				t.Fatal("expected non-empty summary")
+			}
+			if tc.wantSummary != "" && !strings.Contains(res, tc.wantSummary) {
+				t.Fatalf("summary %q missing %q", res, tc.wantSummary)
+			}
+			if got := readEditFile(t, path); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEditFileBatch_DisjointForwardReverseAdjacent(t *testing.T) {
 	t.Parallel()
 

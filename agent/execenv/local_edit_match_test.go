@@ -20,6 +20,248 @@ func findFuzzyMatch(content, oldString string) string {
 	return content[spans[0].start:spans[0].end]
 }
 
+// TestFindFuzzyMatchSpans pins every accepted span as an exact byte range of
+// the file content (the returned offsets slice the file's own whitespace
+// variant of the needle, not a normalized copy), the ambiguous candidate line
+// numbers, the span budget, and the blank-line-tolerant unique fallback.
+func TestFindFuzzyMatchSpans(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		content    string
+		old        string
+		replaceAll bool
+		maxSpans   int
+		wantSpans  []string
+		wantAmbig  []int
+		wantLimit  bool
+		wantBlank  bool
+	}{
+		{
+			name:      "single line span slices the file bytes",
+			content:   "alpha\n  foo    bar  \n\tbaz\tqux\nomega\n",
+			old:       "foo bar",
+			maxSpans:  10,
+			wantSpans: []string{"  foo    bar  "},
+		},
+		{
+			name:      "multi line span slices the file bytes",
+			content:   "alpha\n  foo    bar  \n\tbaz\tqux\nomega\n",
+			old:       "foo bar\nbaz qux",
+			maxSpans:  10,
+			wantSpans: []string{"  foo    bar  \n\tbaz\tqux"},
+		},
+		{
+			name:     "whitespace-only needle matches nothing in single mode",
+			content:  "one\n\nthree\n",
+			old:      "\t  ",
+			maxSpans: 10,
+		},
+		{
+			name:       "whitespace-only needle matches nothing in replace_all mode",
+			content:    "one\n\nthree\n",
+			old:        "\t  ",
+			replaceAll: true,
+			maxSpans:   10,
+		},
+		{
+			name:      "ambiguous matches report candidate line numbers",
+			content:   "  foo bar\nmiddle\n\tfoo\tbar\nother\nfoo   bar\n",
+			old:       "foo bar",
+			maxSpans:  10,
+			wantAmbig: []int{1, 3, 5},
+		},
+		{
+			name:      "ambiguous candidate lines stop at ten",
+			content:   "  foo bar\n" + strings.Repeat("middle\n  foo bar\n", 11),
+			old:       "foo bar",
+			maxSpans:  100,
+			wantAmbig: []int{1, 3, 5, 7, 9, 11, 13, 15, 17, 19},
+		},
+		{
+			name:       "replace_all collects each whitespace variant",
+			content:    "  foo bar\nmiddle\n\tfoo\tbar\nfoo   bar\n",
+			old:        "foo bar",
+			replaceAll: true,
+			maxSpans:   100,
+			wantSpans:  []string{"  foo bar", "\tfoo\tbar", "foo   bar"},
+		},
+		{
+			name:       "replace_all consumes a matched multi-line window",
+			content:    "a\na\na",
+			old:        "a\na",
+			replaceAll: true,
+			maxSpans:   100,
+			wantSpans:  []string{"a\na"},
+		},
+		{
+			name:       "replace_all collects non-overlapping multi-line windows",
+			content:    "a\na\nmid\na\na",
+			old:        "a\na",
+			replaceAll: true,
+			maxSpans:   100,
+			wantSpans:  []string{"a\na", "a\na"},
+		},
+		{
+			name:      "zero span budget rejects single match",
+			content:   "foo bar\n",
+			old:       "foo bar",
+			maxSpans:  0,
+			wantLimit: true,
+		},
+		{
+			name:       "span budget discards every collected span",
+			content:    "foo bar\nmid\nfoo bar\nmid\nfoo bar\n",
+			old:        "foo bar",
+			replaceAll: true,
+			maxSpans:   2,
+			wantLimit:  true,
+		},
+		{
+			name:      "one span budget reports ambiguity instead of overflow",
+			content:   "  foo bar\nmiddle\n\tfoo\tbar\n",
+			old:       "foo bar",
+			maxSpans:  1,
+			wantAmbig: []int{1, 3},
+		},
+		{
+			name:      "missing blank line unique match",
+			content:   "alpha\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			old:       "}\nfunction boundaryRank(x) {",
+			maxSpans:  10,
+			wantSpans: []string{"}\n\nfunction boundaryRank(x) {"},
+			wantBlank: true,
+		},
+		{
+			name:      "extra blank line in oldString unique match",
+			content:   "alpha\n}\nfunction boundaryRank(x) {\n  return x\n}\n",
+			old:       "}\n\nfunction boundaryRank(x) {",
+			maxSpans:  10,
+			wantSpans: []string{"}\nfunction boundaryRank(x) {"},
+			wantBlank: true,
+		},
+		{
+			name:      "missing blank line combined with tabs vs spaces",
+			content:   "pkg\n\t}\n\n\tfunction   boundaryRank(x) {\n\t\treturn x\n\t}\n",
+			old:       "  }\n  function boundaryRank(x) {",
+			maxSpans:  10,
+			wantSpans: []string{"\t}\n\n\tfunction   boundaryRank(x) {"},
+			wantBlank: true,
+		},
+		{
+			name:      "ambiguous blank-line fallback reports candidate lines",
+			content:   "}\n\nfunction f() {\n  return 1\n}\n\nfunction f() {\n  return 2\n}\n",
+			old:       "}\nfunction f() {",
+			maxSpans:  10,
+			wantAmbig: []int{1, 5},
+		},
+		{
+			name:      "self-overlapping blank-separated repeats are ambiguous",
+			content:   "foo()\n\nfoo()\n\nfoo()\n",
+			old:       "foo()\nfoo()",
+			maxSpans:  10,
+			wantAmbig: []int{1, 3},
+		},
+		{
+			name:       "replace_all disables blank-line fallback",
+			content:    "alpha\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			old:        "}\nfunction boundaryRank(x) {",
+			replaceAll: true,
+			maxSpans:   10,
+		},
+		{
+			name:      "terminator is included in the matched span",
+			content:   "Overview\nVersion 1\nFooter\n",
+			old:       "Overview\n\nVersion 1\n",
+			maxSpans:  10,
+			wantSpans: []string{"Overview\nVersion 1\n"},
+			wantBlank: true,
+		},
+		{
+			name:     "terminator is required in the file",
+			content:  "Overview\nVersion 1",
+			old:      "Overview\n\nVersion 1\n",
+			maxSpans: 10,
+		},
+		{
+			name:      "unterminated EOF occurrence is not a second match",
+			content:   "Overview\nVersion 1\nmid\nOverview\nVersion 1",
+			old:       "Overview\n\nVersion 1\n",
+			maxSpans:  10,
+			wantSpans: []string{"Overview\nVersion 1\n"},
+			wantBlank: true,
+		},
+		{
+			name:     "trailing blank line disables fallback",
+			content:  "Overview\nVersion 1\nFooter\n",
+			old:      "Overview\n\nVersion 1\n\n",
+			maxSpans: 10,
+		},
+		{
+			name:     "trailing whitespace-only line in oldString disables fallback",
+			content:  "Overview\nVersion 1\nFooter\n",
+			old:      "Overview\n\nVersion 1\n  \n",
+			maxSpans: 10,
+		},
+		{
+			name:     "leading blank line disables fallback",
+			content:  "alpha\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			old:      "\n}\nfunction boundaryRank(x) {",
+			maxSpans: 10,
+		},
+		{
+			name:     "leading whitespace-only line disables fallback",
+			content:  "alpha\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			old:      "   \n}\nfunction boundaryRank(x) {",
+			maxSpans: 10,
+		},
+		{
+			name:     "trailing whitespace-only line after brace disables fallback",
+			content:  "alpha\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			old:      "}\nfunction boundaryRank(x) {\n\t ",
+			maxSpans: 10,
+		},
+		{
+			name:      "maxSpans zero rejects blank-line fallback",
+			content:   "alpha\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+			old:       "}\nfunction boundaryRank(x) {",
+			maxSpans:  0,
+			wantLimit: true,
+		},
+		{
+			name:      "maxSpans one budget reports ambiguous blank-line fallback",
+			content:   "}\n\nfunction f() {\n}\n\nfunction f() {\n",
+			old:       "}\nfunction f() {",
+			maxSpans:  1,
+			wantAmbig: []int{1, 4},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spans, ambigLines, limitExceeded, blankTolerant := findFuzzyMatchSpans(tc.content, tc.old, tc.replaceAll, tc.maxSpans)
+			if limitExceeded != tc.wantLimit || blankTolerant != tc.wantBlank {
+				t.Fatalf("findFuzzyMatchSpans(%q, %q, %v, %d): limitExceeded=%v blankTolerant=%v, want %v %v",
+					tc.content, tc.old, tc.replaceAll, tc.maxSpans, limitExceeded, blankTolerant, tc.wantLimit, tc.wantBlank)
+			}
+			if (ambigLines == nil) != (tc.wantAmbig == nil) || !slices.Equal(ambigLines, tc.wantAmbig) {
+				t.Fatalf("findFuzzyMatchSpans(%q, %q, %v, %d): ambigLines = %v, want %v",
+					tc.content, tc.old, tc.replaceAll, tc.maxSpans, ambigLines, tc.wantAmbig)
+			}
+			if (spans == nil) != (tc.wantSpans == nil) || len(spans) != len(tc.wantSpans) {
+				t.Fatalf("findFuzzyMatchSpans(%q, %q, %v, %d): spans = %v, want %v",
+					tc.content, tc.old, tc.replaceAll, tc.maxSpans, spans, tc.wantSpans)
+			}
+			for i, want := range tc.wantSpans {
+				if got := tc.content[spans[i].start:spans[i].end]; got != want {
+					t.Fatalf("findFuzzyMatchSpans(%q, %q, %v, %d): span %d = %q, want %q",
+						tc.content, tc.old, tc.replaceAll, tc.maxSpans, i, got, want)
+				}
+			}
+		})
+	}
+}
+
 // TestFindFuzzyMatchSpans_SingleAndMultiLineOffsets pins that every accepted
 // span is an exact byte range of the file content: the returned offsets must
 // slice the file's own whitespace variant of the needle, not a normalized copy.
