@@ -28,6 +28,43 @@ func (s subscribeForbiddenSource) SubscribeThread(context.Context, appwire.Threa
 	return nil, nil
 }
 
+// relayReadOutcome is the result of one asynchronous readThread call.
+type relayReadOutcome struct {
+	read *hubThreadReadResult
+	err  error
+}
+
+// newTestRelay builds a relay over a fresh app server named serverName with cfg
+// and an empty source registry.
+func newTestRelay(t *testing.T, serverName string, cfg hubcore.WebConfig) *hubRelay {
+	t.Helper()
+	server := appserver.NewServer(appserver.ServerConfig{ServerName: serverName, SourceID: "local"})
+	return newHubRelay(server, cfg, appsource.NewRegistry())
+}
+
+// startRelayRead starts a subscribed readThread in a goroutine and returns the
+// channel its outcome arrives on.
+func startRelayRead(t *testing.T, relays *hubRelay, source appsource.Source, ref string) <-chan relayReadOutcome {
+	t.Helper()
+	out := make(chan relayReadOutcome, 1)
+	go func() {
+		read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
+		out <- relayReadOutcome{read: read, err: err}
+	}()
+	return out
+}
+
+// readRelayThread performs a subscribed readThread and completes its result,
+// failing the test if the read errors.
+func readRelayThread(t *testing.T, relays *hubRelay, source appsource.Source, ref string) {
+	t.Helper()
+	read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
+	if err != nil {
+		t.Fatalf("readThread(%q): %v", ref, err)
+	}
+	read.finish(false)
+}
+
 func TestHubRelayCanceledRecoveryDoesNotSubscribeAgain(t *testing.T) {
 	const threadID = "th_stop_no_resubscribe"
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1339,7 +1376,7 @@ func TestHubRelaySurvivesInitiatingRequestCancellationAfterAttachment(t *testing
 		t.Fatal("initiating request cancellation caused a replacement upstream subscription")
 	default:
 	}
-	notifications <- relayDeltaNotification(t, threadID, "survived request cancellation")
+	notifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "survived request cancellation")
 }
 
 func TestHubRelayStoppedInitializerRejectsSuccessfulSubscribeAndLeavesReplacement(t *testing.T) {
@@ -1440,7 +1477,7 @@ func TestHubRelayStoppedInitializerRejectsSuccessfulSubscribeAndLeavesReplacemen
 	default:
 	}
 
-	freshNotifications <- relayDeltaNotification(t, threadID, "fresh remains live")
+	freshNotifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "fresh remains live")
 }
 
 func TestHubRelayStopImmediatelyAfterReadinessAllowsFreshStart(t *testing.T) {
@@ -1605,7 +1642,7 @@ func TestHubRelayStopBeforeLaunchCommitPreventsSupervisorAndAllowsFreshStart(t *
 	default:
 	}
 
-	freshNotifications <- relayDeltaNotification(t, threadID, "fresh survives old launch")
+	freshNotifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "fresh survives old launch")
 }
 
 func TestHubRelayInitialRegistrationFailureCancelsAndAllowsFreshStart(t *testing.T) {

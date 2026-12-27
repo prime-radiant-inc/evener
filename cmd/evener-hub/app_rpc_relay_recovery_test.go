@@ -441,7 +441,7 @@ func TestHubRelayRecoveryEmitsThreadResyncBeforeReplacementNotifications(t *test
 				t.Fatalf("initial relay emitted notification %+v, want none", got)
 			default:
 			}
-			notificationsA <- relayDeltaNotification(t, tc.threadID, tc.initialDelta)
+			notificationsA <- relayDeltaNotification(t, tc.threadID, "codex:"+tc.threadID, tc.initialDelta)
 			expectRelayDelta(t, client.Notifications(), tc.initialDelta)
 
 			close(notificationsA)
@@ -455,7 +455,7 @@ func TestHubRelayRecoveryEmitsThreadResyncBeforeReplacementNotifications(t *test
 			results <- relaySubscribeResult{notifications: notificationsB}
 			expectRelayResync(t, client.Notifications(), tc.threadID, "codex:"+tc.threadID)
 
-			notificationsB <- relayDeltaNotification(t, tc.threadID, tc.replacementDelta)
+			notificationsB <- relayDeltaNotification(t, tc.threadID, "codex:"+tc.threadID, tc.replacementDelta)
 			expectRelayDelta(t, client.Notifications(), tc.replacementDelta)
 		})
 	}
@@ -510,7 +510,7 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 	// relay's own ("codex:"+threadID).
 	expectRelayResync(t, client.Notifications(), threadID, "codex:canonical")
 	// A duplicate would have been sent before the frames that follow it.
-	notificationsB <- relayDeltaNotification(t, threadID, "after recovery")
+	notificationsB <- relayDeltaNotification(t, threadID, "codex:"+threadID, "after recovery")
 	expectRelayDelta(t, client.Notifications(), "after recovery")
 }
 
@@ -632,7 +632,7 @@ func TestHubRelayRecoveryUsesAuthoritativeRefNotStaleThreadID(t *testing.T) {
 	results <- relaySubscribeResult{notifications: notificationsB}
 	// The source claimed its subscription again, so the recovered relay delivers.
 	expectRelayResync(t, client.Notifications(), liveID, stableRef)
-	notificationsB <- relayDeltaNotification(t, liveID, "recovered event")
+	notificationsB <- relayDeltaNotification(t, liveID, "codex:"+liveID, "recovered event")
 	expectRelayDelta(t, client.Notifications(), "recovered event")
 
 	params := source.subscribeParams()
@@ -724,7 +724,7 @@ func TestHubRPCThreadReadRelayRecoveryBackoffAndReset(t *testing.T) {
 	notificationsB := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsB}
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-	notificationsB <- relayDeltaNotification(t, threadID, "recovered")
+	notificationsB <- relayDeltaNotification(t, threadID, "codex:"+threadID, "recovered")
 	expectRelayDelta(t, client.Notifications(), "recovered")
 
 	close(notificationsB)
@@ -1094,7 +1094,7 @@ func TestHubRPCThreadReadRecoveryBacksOffUnusableChannelsWithoutDroppingFirstNot
 
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	buffered := make(chan appwire.Notification, 1)
-	buffered <- relayDeltaNotification(t, threadID, "first notification")
+	buffered <- relayDeltaNotification(t, threadID, "codex:"+threadID, "first notification")
 	close(buffered)
 	results <- relaySubscribeResult{notifications: buffered}
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
@@ -1302,7 +1302,7 @@ func TestHubRPCThreadReadRereadJoinsRelayRecovery(t *testing.T) {
 	notificationsB := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsB}
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-	notificationsB <- relayDeltaNotification(t, threadID, "after joined recovery")
+	notificationsB <- relayDeltaNotification(t, threadID, "codex:"+threadID, "after joined recovery")
 	expectRelayDelta(t, client.Notifications(), "after joined recovery")
 }
 
@@ -1388,7 +1388,7 @@ func TestHubRPCThreadReadReplacementStopsOldRelayRecovery(t *testing.T) {
 	default:
 	}
 
-	newSource.notifications <- relayDeltaNotification(t, "th_active_replacement", "active replacement")
+	newSource.notifications <- relayDeltaNotification(t, "th_active_replacement", "codex:th_active_replacement", "active replacement")
 	expectRelayDelta(t, client.Notifications(), "active replacement")
 }
 
@@ -1698,7 +1698,7 @@ func TestHubRPCThreadReadSerializesRereadRegistrationAgainstIdleRetirement(t *te
 		t.Fatalf("reread ThreadRead: %v", err)
 	}
 
-	source.notifications <- relayDeltaNotification(t, threadID, "joined before idle delete")
+	source.notifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "joined before idle delete")
 	expectRelayDelta(t, client2.Notifications(), "joined before idle delete")
 	select {
 	case <-source.canceled:
@@ -1885,8 +1885,8 @@ func TestHubRPCThreadReadSubscribeFailureDoesNotLeaveClientSubscribed(t *testing
 // inspected. ID is "host", standing in for a federated source.
 type recordingSubscribeParamsSource struct {
 	relayLifecycleSource
-	results        <-chan relaySubscribeResult
-	subscribeCalls chan<- struct{}
+	results        chan relaySubscribeResult
+	subscribeCalls chan struct{}
 
 	mu     sync.Mutex
 	params []appwire.ThreadReadParams
@@ -1909,6 +1909,14 @@ func (s *recordingSubscribeParamsSource) subscribeParams() []appwire.ThreadReadP
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]appwire.ThreadReadParams(nil), s.params...)
+}
+
+func (s *recordingSubscribeParamsSource) relaySubscribeResults() chan<- relaySubscribeResult {
+	return s.results
+}
+
+func (s *recordingSubscribeParamsSource) relaySubscribeCalls() <-chan struct{} {
+	return s.subscribeCalls
 }
 
 type blockingRecoveryRelaySource struct {
