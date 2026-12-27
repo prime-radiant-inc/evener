@@ -99,31 +99,9 @@ describe("restoring a captured top anchor", () => {
     name: string,
     positions: ViewAnchorPosition[],
     captures: Array<{ captured: ViewAnchorPosition; restored: ReturnType<typeof restoreTopAnchor> }>,
-    after?: (positions: ViewAnchorPosition[]) => void,
   ];
 
   test.each([
-    [
-      "exact and nearest restoration stay within transformed row indexes",
-      [
-        { id: "tool-1", sourceIndex: 1, index: 0, offset: 0, isMessage: false },
-        { id: "agent-2", sourceIndex: 2, index: 0, offset: 0, isMessage: true },
-        { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
-      ],
-      [
-        {
-          captured: { id: "tool-1", sourceIndex: 1, index: 0, offset: 0, isMessage: false },
-          restored: { id: "tool-1", index: 0, offset: 0 },
-        },
-        {
-          captured: { id: "hidden", sourceIndex: 3, index: 0, offset: 18, isMessage: false },
-          restored: { id: "agent-2", index: 0, offset: 18 },
-        },
-      ],
-      (positions: ViewAnchorPosition[]) => {
-        expect(positions.every((anchor) => anchor.index >= 0 && anchor.index < 2)).toBe(true);
-      },
-    ],
     [
       "an anchor captured on a call that has since folded restores to its run row",
       // Only the first folded entry's id used to map to the run; the second
@@ -232,11 +210,33 @@ describe("restoring a captured top anchor", () => {
         },
       ],
     ],
-  ] as PureRestoreRow[])("%s", (_name, positions, captures, after) => {
+  ] as PureRestoreRow[])("%s", (_name, positions, captures) => {
     for (const { captured, restored } of captures) {
       expect(restoreTopAnchor(captureTopAnchor(captured), positions)).toEqual(restored);
     }
-    after?.(positions);
+  });
+
+  test("exact and nearest restoration stay within transformed row indexes", () => {
+    const transformedAnchors: ViewAnchorPosition[] = [
+      { id: "tool-1", sourceIndex: 1, index: 0, offset: 0, isMessage: false },
+      { id: "agent-2", sourceIndex: 2, index: 0, offset: 0, isMessage: true },
+      { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
+    ];
+    const firstAnchor = transformedAnchors[0];
+    if (!firstAnchor) throw new Error("missing transformed test anchor");
+
+    expect(restoreTopAnchor(captureTopAnchor(firstAnchor), transformedAnchors)).toEqual({
+      id: "tool-1",
+      index: 0,
+      offset: 0,
+    });
+    expect(
+      restoreTopAnchor(
+        captureTopAnchor({ id: "hidden", sourceIndex: 3, index: 0, offset: 18, isMessage: false }),
+        transformedAnchors,
+      ),
+    ).toEqual({ id: "agent-2", index: 0, offset: 18 });
+    expect(transformedAnchors.every((anchor) => anchor.index >= 0 && anchor.index < 2)).toBe(true);
   });
 });
 
