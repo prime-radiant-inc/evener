@@ -570,7 +570,7 @@ test("leading dismissControl places a size=md dismiss button before h2, keeps he
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-test("leading dismissControl without headerActions or custom icon/label defaults to one leading Close button and aligns header padding with topBar", () => {
+test("leading dismissControl without headerActions or custom icon/label defaults to one leading Close button", () => {
   render(
     <Sheet open side="left" onClose={vi.fn()} title="Sessions" dismissControl={{ placement: "leading" }}>
       <p>List</p>
@@ -922,7 +922,7 @@ test("a descendant calling stopPropagation on touchend or touchcancel does not w
   }
 });
 
-test("grab pill and bottom sheet header declare touch-action: none and apply .bottomHeader only to side=bottom", () => {
+test("bottom sheet header applies .bottomHeader only to side=bottom", () => {
   const bottomHeaderClass = requireClass(sheetStyles.bottomHeader, "sheet.module.css", "bottomHeader");
 
   const plain = render(
