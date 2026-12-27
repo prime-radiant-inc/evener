@@ -976,16 +976,7 @@ func TestListSessions_OverBoundTranscriptCorruptInWindowStaysUnreadable(t *testi
 		turns[i] = padding
 	}
 	writeSessionsFixtureSession(t, bucket, sid, transcript.Header{CreatedAt: time.Unix(1, 0).UTC()}, turns, schema.SessionMeta{}, nil, time.Unix(2, 0).UTC())
-	transcriptFile, err := os.OpenFile(filepath.Join(bucket, "sessions", sid+".transcript.jsonl"), os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transcriptFile.WriteString("{not json}\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := transcriptFile.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, filepath.Join(bucket, "sessions", sid+".transcript.jsonl"), "{not json}\n")
 
 	res, err := ListSessions(context.Background(), base, SessionsOpts{})
 	if err != nil {

@@ -331,16 +331,7 @@ func TestAPILogPartialTailMakesUnsettledGroupUnknown(t *testing.T) {
 	attempt := doctorAttempt("ag_partial", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0)
 	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt}, schema.SessionMeta{})
 	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString("{\"kind\":\"attempt_group_settlement\""); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, path, "{\"kind\":\"attempt_group_settlement\"")
 
 	res, err := APILog(context.Background(), base, sidA, APILogOpts{})
 	if err != nil {
@@ -358,16 +349,7 @@ func TestAPILogInteriorCorruptionIsError(t *testing.T) {
 	attempt := doctorAttempt("ag_corrupt", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0)
 	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt}, schema.SessionMeta{})
 	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString("{bad json}\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, path, "{bad json}\n")
 	if _, err := APILog(context.Background(), base, sidA, APILogOpts{}); err == nil {
 		t.Fatal("APILog accepted interior corruption")
 	}
