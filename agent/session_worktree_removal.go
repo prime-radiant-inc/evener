@@ -139,22 +139,24 @@ func borrowWorktreeRemovalControl(control *execenv.LocalExecutionEnvironment, ma
 // zero extra clones.
 func (s *Session) worktreeLaneReadRunner(ctx context.Context, run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, metaDir, lanePath string, sc worktree.Sidecar) (worktree.GitRunner, func()) {
 	noop := func() {}
-	if control == nil || !sandboxed(control) {
-		return run, noop
-	}
-	cleanLane := filepath.Clean(lanePath)
-	hiddenPrivateMount := control.Sandbox.Mode == sandbox.ModeWorkspaceWrite &&
-		(identifier.PathUnder(cleanLane, "/tmp") || identifier.PathUnder(cleanLane, "/dev/shm"))
-	if control.Sandbox.Mode != sandbox.ModeRestricted && !hiddenPrivateMount {
+	if control == nil || !sandboxed(control) || control.Sandbox.Mode == sandbox.ModeReadOnly {
 		return run, noop
 	}
 	mainRoot := control.WorkingDirectory()
-	var ok bool
-	cleanLane, _, ok = s.managedLaneHolder(mainRoot, metaDir, lanePath, sc)
+	cleanLane, resolvedHolder, ok := s.managedLaneHolder(mainRoot, metaDir, lanePath, sc)
 	if !ok {
 		return run, noop
 	}
-	if fi, err := os.Lstat(cleanLane); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+	resolvedLane := filepath.Join(resolvedHolder, filepath.FromSlash(sc.Name))
+	hiddenPrivateMount := control.Sandbox.Mode == sandbox.ModeWorkspaceWrite &&
+		(identifier.PathUnder(resolvedLane, "/tmp") || identifier.PathUnder(resolvedLane, "/dev/shm"))
+	if control.Sandbox.Mode != sandbox.ModeRestricted && !hiddenPrivateMount {
+		return run, noop
+	}
+	if err := symlinkErrorDeep(resolvedLane, resolvedHolder); err != nil {
+		return run, noop
+	}
+	if fi, err := os.Lstat(resolvedLane); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return run, noop
 	}
 	readControl := control.WithWorkingDirectory(mainRoot)
@@ -166,14 +168,25 @@ func (s *Session) worktreeLaneReadRunner(ctx context.Context, run worktree.GitRu
 		endEnvironmentScratch(readControl)
 		return run, noop
 	}
-	if err := readControl.UseControlReadRoots(cleanLane); err != nil {
+	if err := readControl.UseControlReadRoots(resolvedLane); err != nil {
 		endEnvironmentScratch(readControl)
 		return run, noop
 	}
 	readRun := s.newWorktreeGitRunner(ctx, readControl)
 	wrapped := func(args ...string) (string, error) {
-		if len(args) >= 2 && args[0] == "-C" && filepath.Clean(args[1]) == cleanLane {
-			return readRun(args...)
+		if len(args) >= 2 && args[0] == "-C" {
+			argPath := filepath.Clean(args[1])
+			if argPath == cleanLane || argPath == resolvedLane {
+				rewritten := append([]string{"-C", resolvedLane}, args[2:]...)
+				return readRun(rewritten...)
+			}
+		}
+		if len(args) >= 3 && args[0] == "worktree" && args[1] == "unlock" {
+			argPath := filepath.Clean(args[2])
+			if argPath == cleanLane || argPath == resolvedLane {
+				rewritten := append([]string{"worktree", "unlock", resolvedLane}, args[3:]...)
+				return readRun(rewritten...)
+			}
 		}
 		return run(args...)
 	}

@@ -371,29 +371,55 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 // worktree_dir that is itself a symlink to an external directory (the holder
 // project directory underneath it is a real directory), dispose and close-time
 // retirement must grant the resolved holder path so openLinkedWorktree matches
-// git's resolved gitdir pointer.
+// git's resolved gitdir pointer. When the symlink points into /tmp, the
+// read-only inspection bind must also check and bind the resolved lane path so
+// Bubblewrap's private /tmp mount does not hide it.
 func TestSandboxedSymlinkedWorktreeDirBaseDisposesDelegateLane(t *testing.T) {
 	// Serial: newSandboxedWorktreeRepo adjusts the process-wide close pass budget.
 	ctx := context.Background()
-	r, outside := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
-	target := filepath.Join(outside, "real-wt-base")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		t.Fatalf("mkdir target: %v", err)
-	}
-	linkBase := filepath.Join(outside, "link-wt-base")
-	if err := os.Symlink(target, linkBase); err != nil {
-		t.Fatalf("symlink base: %v", err)
-	}
-	r.s.cfg.WorktreeDir = linkBase
-	id, lane, _ := r.seedStableIsolationLane(t)
-	if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err != nil {
-		t.Fatalf("dispose via symlinked worktree_dir base: %v", err)
-	}
-	if _, err := os.Lstat(lane); !os.IsNotExist(err) {
-		t.Fatalf("lane still exists at %s (lstat err=%v)", lane, err)
-	}
-	resolvedLane := filepath.Join(target, filepath.Base(filepath.Dir(lane)), filepath.Base(lane))
-	if _, err := os.Lstat(resolvedLane); !os.IsNotExist(err) {
-		t.Fatalf("resolved lane still exists at %s (lstat err=%v)", resolvedLane, err)
+	for _, intoTmp := range []bool{false, true} {
+		name := "var_tmp"
+		if intoTmp {
+			name = "into_tmp"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, outside := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
+			var target string
+			if intoTmp {
+				tmpTarget, err := os.MkdirTemp("/tmp", "evener-wt-link-target-*")
+				if err != nil {
+					t.Fatalf("MkdirTemp: %v", err)
+				}
+				t.Cleanup(func() {
+					if err := os.RemoveAll(tmpTarget); err != nil {
+						t.Errorf("remove tmp target: %v", err)
+					}
+				})
+				if target, err = filepath.EvalSymlinks(tmpTarget); err != nil {
+					t.Fatalf("EvalSymlinks: %v", err)
+				}
+			} else {
+				target = filepath.Join(outside, "real-wt-base")
+				if err := os.MkdirAll(target, 0o755); err != nil {
+					t.Fatalf("mkdir target: %v", err)
+				}
+			}
+			linkBase := filepath.Join(outside, "link-wt-base")
+			if err := os.Symlink(target, linkBase); err != nil {
+				t.Fatalf("symlink base: %v", err)
+			}
+			r.s.cfg.WorktreeDir = linkBase
+			id, lane, _ := r.seedStableIsolationLane(t)
+			if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err != nil {
+				t.Fatalf("dispose via symlinked worktree_dir base: %v", err)
+			}
+			if _, err := os.Lstat(lane); !os.IsNotExist(err) {
+				t.Fatalf("lane still exists at %s (lstat err=%v)", lane, err)
+			}
+			resolvedLane := filepath.Join(target, filepath.Base(filepath.Dir(lane)), filepath.Base(lane))
+			if _, err := os.Lstat(resolvedLane); !os.IsNotExist(err) {
+				t.Fatalf("resolved lane still exists at %s (lstat err=%v)", resolvedLane, err)
+			}
+		})
 	}
 }
