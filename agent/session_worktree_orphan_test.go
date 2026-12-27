@@ -467,6 +467,12 @@ func TestOrphanArmDisarmsWithoutStateDir(t *testing.T) {
 	}
 }
 
+// The arm's safety contract runs both directions: a released lane must be
+// re-locked by the parent's own revival. Close-time disposal, the orphan arm,
+// and the documented manual unlock all leave a kept lane unlocked, so a
+// delegate_send that restarts the child must re-take the marker before the
+// child runs another turn in it.
+//
 // TestDelegateReviveLaneLockHandling covers how revival treats an isolation
 // lane: an unlocked lane is re-locked for the revived child, a lane held by a
 // foreign session is refused without touching that lock, and a collected lane
@@ -524,7 +530,12 @@ func TestDelegateReviveLaneLockHandling(t *testing.T) {
 		{
 			// What a collection leaves: no checkout directory at all — removed
 			// while this parent stays resident, the shape an armed prune leaves
-			// behind.
+			// behind. A removed lane must fail revival loudly: the arm (or
+			// dispose) removes only lanes the ordinary gates judged disposable,
+			// but a cold delegate's environment reconstruction does not validate
+			// that the recorded working directory still exists, so without this
+			// refusal a send could launch the provider into a checkout that is
+			// no longer there.
 			name:       "gone lane refused",
 			lane:       "revive-gone",
 			delegateID: "dlg_revivetest00003",
@@ -591,105 +602,6 @@ func TestDelegateReviveLaneLockHandling(t *testing.T) {
 	}
 }
 
-// The arm's safety contract runs both directions: a released lane must be
-// re-locked by the parent's own revival. Close-time disposal, the orphan arm,
-// and the documented manual unlock all leave a kept lane unlocked, so a
-// delegate_send that restarts the child must re-take the marker before the
-// child runs another turn in it.
-func TestDelegateReviveReLocksUnlockedLane(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	var lanePath string
-	fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
-		d.Isolation = "worktree"
-		lanePath = r.delegateLane(t, "revive-unlocked", "dlg_revivetest00000", "034placeholder000000000")
-		d.WorkingDir = lanePath
-	})
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	fixture.ownLane(t, r, lanePath)
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	sub, restored, err := (delegateRuntime{owner: root}).restoreIdle(started)
-	if err != nil {
-		t.Fatalf("revive an unlocked lane: %v", err)
-	}
-	if restored {
-		sub.sess.discardRestoredCandidate()
-	}
-	_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
-
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatal("revived delegate's lane left unlocked")
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != root.id {
-		t.Fatalf("revived lane's lock = %q, want this session's marker for %s", reason, fixture.delegateID)
-	}
-}
-
-// A lane the release exposed may have been adopted by another session since.
-// Revival refuses rather than run the child in a checkout someone else owns,
-// and never displaces the newer lock.
-func TestDelegateReviveRefusesForeignLockedLane(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	var lanePath string
-	fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
-		d.Isolation = "worktree"
-		lanePath = r.delegateLane(t, "revive-foreign", "dlg_revivetest00001", "034placeholder000000001")
-		d.WorkingDir = lanePath
-	})
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	const foreignSID = "034somebodyelse00000000000"
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-	// The way a real adoption locks: another session switches in and locks
-	// under its own session marker. (A delegate marker's identity is its
-	// delegate id — lockstate classifies the same dlg id as that delegate's
-	// own marker whatever session id it carries — so this is the shape that
-	// genuinely belongs to someone else.)
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(foreignSID), lanePath)
-
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	if _, _, err := (delegateRuntime{owner: root}).restoreIdle(started); err == nil {
-		t.Fatal("revive proceeded into a lane held by another session")
-	}
-	// The refused revive leaves its committed start unlaunched: fail it as
-	// the send that owns it does, so the root's Close has no run to wait on.
-	_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
-
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatal("the foreign lock was displaced")
-	}
-	if m, ok := worktree.ParseMarker(reason); !ok || m.SessionID != foreignSID {
-		t.Fatalf("foreign lock = %q, want the other session's marker", reason)
-	}
-}
-
 // A retained child is the other revive path: a second delegate_send returns
 // the resident child without reconstructing it, so that return must carry the
 // same lane revalidation — the arm's released lock cannot be left off a child
@@ -722,47 +634,6 @@ func TestDelegateSendReLocksUnlockedLaneForRetainedChild(t *testing.T) {
 	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != root.id {
 		t.Fatalf("re-locked lane's lock = %q, want this session's marker for %s", reason, fixture.delegateID)
 	}
-}
-
-// A removed lane must fail revival loudly. The arm (or dispose) removes only
-// lanes the ordinary gates judged disposable, but a cold delegate's environment
-// reconstruction does not validate that the recorded working directory still
-// exists, so without this refusal a send could launch the provider into a
-// checkout that is no longer there.
-func TestDelegateReviveRefusesGoneLane(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	var lanePath string
-	fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
-		d.Isolation = "worktree"
-		lanePath = r.delegateLane(t, "revive-gone", "dlg_revivetest00003", "034placeholder000000003")
-		d.WorkingDir = lanePath
-	})
-	root, err := restoreDelegateResourceBootstrapSessionWithTestConfig(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir, testConfig{sandboxProber: unsandboxedProber(fixture.workspace)})
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	// What a collection leaves: no checkout directory at all — removed while
-	// this parent stays resident, the shape an armed prune leaves behind.
-	if err := os.RemoveAll(lanePath); err != nil {
-		t.Fatalf("remove the collected lane's directory: %v", err)
-	}
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	_, _, err = (delegateRuntime{owner: root}).restoreIdle(started)
-	if err == nil {
-		t.Fatal("revive proceeded into a removed lane")
-	}
-	// The refused revive leaves its committed start unlaunched: fail it as
-	// the send that owns it does, so the root's Close has no run to wait on.
-	_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
 }
 
 // The arm's residue can wake a retained child through the automatic paths
