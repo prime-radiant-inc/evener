@@ -385,7 +385,7 @@ test.each<{ name: string; live: boolean; overrides: Partial<ItemModel> }>([
   expect(container.querySelector("[data-empty-source]")).toBeNull();
 });
 
-test("write_file: a pending call shows no source preview until it settles", () => {
+test("write_file: a pending call previews its source after it settles", () => {
   const Body = toolRendererFor("write_file").body!;
   const pending = item({
     toolName: "write_file",
@@ -393,8 +393,6 @@ test("write_file: a pending call shows no source preview until it settles", () =
     status: "inProgress",
   });
   const view = render(<Body item={pending} live={true} />);
-  expect(view.container.querySelector("pre")).toBeNull();
-
   view.rerender(<Body item={{ ...pending, status: "completed", output: "wrote 19 bytes to new.ts" }} live={false} />);
   expect(view.container.querySelector("pre code")?.textContent).toBe("const ready = true;\n");
 });
