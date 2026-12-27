@@ -8,6 +8,7 @@ import type {
   ModelListResponse,
   ThreadStartParams,
 } from "@evener/appwire-client";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
@@ -198,6 +199,38 @@ test("kata xgk8: an Advanced-options model override satisfies the requirement wi
   expectModelReadsDefault(); // top-level chip untouched
 });
 
+function modelOverrideClient(): FakeClient {
+  return readyClient((f) => {
+    f.on("evener/launch/schema", () => ({
+      options: [
+        { field: "model", wireField: "model", label: "Model", group: "general", kind: "modelPicker", perLaunch: true },
+      ],
+    }));
+    f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+  });
+}
+
+function effortOverrideClient(): FakeClient {
+  return readyClient((f) =>
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "reasoning_effort",
+          wireField: "reasoningEffort",
+          label: "Reasoning effort",
+          group: "model",
+          kind: "select",
+          perLaunch: true,
+          choices: [
+            { value: "low", label: "low" },
+            { value: "high", label: "high" },
+          ],
+        },
+      ],
+    })),
+  );
+}
+
 // roborev: the Advanced-options model override used to win at submit even
 // after the user touched the visible top-level Model control, so the chip
 // displayed one model while thread/start launched another. Touching the
@@ -353,6 +386,58 @@ test("an Advanced-options effort override set after the top-level Effort still w
   await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
   const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
   expect(params.reasoningEffort).toBe("high");
+});
+
+// The reverse order stays intact: an Advanced override set AFTER the
+// top-level control is the user's newest intent and still wins at submit.
+type OverrideUser = ReturnType<typeof setupUser>;
+test.each([
+  {
+    outcome: "an Advanced-options model override set after the top-level Model still wins",
+    createClient: modelOverrideClient,
+    setTopLevel: async (user: OverrideUser, fake: FakeClient) => {
+      await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
+      await pickModel(user, "claude-sonnet-4-5", "anthropic/claude-sonnet-4-5");
+    },
+    setAdvanced: async (user: OverrideUser) => {
+      await user.click(screen.getByText("Advanced"));
+      const advancedPickers = screen.getAllByRole("button", { name: /change model/i });
+      await user.click(advancedPickers[advancedPickers.length - 1]!);
+      const advancedCombo = await screen.findByRole("combobox", { name: "Model" });
+      await user.type(advancedCombo, "gpt-5");
+      await user.click(await screen.findByText("openai/gpt-5"));
+    },
+    prompt: "override wins",
+    expected: { model: "openai/gpt-5" },
+  },
+  {
+    outcome: "an Advanced-options effort override set after the top-level Effort still wins",
+    createClient: effortOverrideClient,
+    setTopLevel: async (_user: OverrideUser, _fake: FakeClient) => {
+      fireEvent.change(effortControl(), { target: { value: "low" } });
+    },
+    setAdvanced: async (user: OverrideUser) => {
+      await user.click(screen.getByText("Advanced"));
+      await user.selectOptions(screen.getByLabelText("Reasoning effort"), "high");
+    },
+    prompt: "effort override wins",
+    expected: { reasoningEffort: "high" },
+  },
+])("$outcome", async ({ createClient, setTopLevel, setAdvanced, prompt, expected }) => {
+  const user = setupUser();
+  const fake = createClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+
+  await setTopLevel(user, fake);
+  await setAdvanced(user);
+
+  await fillPrompt(user, prompt);
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
+  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
+  expect(params).toMatchObject(expected);
 });
 
 // --- resolved-default labels -------------------------------------------------
