@@ -125,12 +125,15 @@ is still the shared attention classification:
   rail's error toast, and leaves the row in place, so the same control
   retries the page. The band shows every row of the hub's tier, including one
   the rail files as archived by age: the tier never decays, and Next needs you
-  walks these rows in the hub's needs-you order. The header's chip is a
-  second number: it is the hub's attention summary, which files a failed
-  session under its own error count while the band lists it here, so a failed
-  session shows in the band without adding to the chip. The two sections are
-  read separately; while the
-  needs-you section lists a session, its copy is the one the rail shows.
+  walks these rows in the hub's needs-you order. When both sections supply a
+  session, the rail uses its Needs you copy.
+
+  The web sidebar badge counts the queue, including failures. With a
+  current manifest, [`selectNeedsYouCount`](../../appwire-client/typescript/state/navigation/selectors.ts)
+  reads the section count when present. Without a usable manifest it
+  counts loaded rows from the current generation on pages free of errors.
+  The hub also reports an attention summary. That summary counts failures
+  separately under `error`.
 - **Working** holds the sessions whose own turn is active (the phone floats a
   may-be-stuck one to the top).
 - **Waiting** holds the rows whose turn ended while something they own will
@@ -189,116 +192,166 @@ after the needs-you section does not replace a row the reader is using
 
 ## The floating control
 
-The Next-needs-you control floats above the composer at every web width —
-phone, tablet and desktop — in the measured overlay stack
-([`FlowOverlay`](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/FlowOverlay.tsx)),
-so it never consumes transcript space or disturbs the composer's own controls.
-A dormant transcript docks it in the pane's attention dock instead. The
-control renders per focused conversation: the focused session pane, or a
-cascade's active leaf.
+The web app offers the **Needs you** button above the composer at every
+width. Press it to advance, or use the ellipsis to choose another session.
+For focus, gestures, and layout see
+[the floating control](../web-ui/README.md#floating-next-needs-you-control).
 
-The control stays visible while the composer has focus. Only three things
-suppress it: an in-progress IME composition in the focused conversation, a
-pending question or approval there, and an open blocking modal or the command
-palette. Editor focus never hides it — a session open autofocuses its
-composer, so a focus-based rule would take the control away before the reader
-could ever use it — and a saved draft never hides it either.
-[`ConversationBody`](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
-owns that gate: its `hidden` input is the composer's IME-composition signal
-(`onEditingChange`, reported by
-[`Composer`](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.tsx)),
-and the shared `blocked` snapshot from the controller
-([`nextNeedsYouVisible`](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx))
-covers the palette and blocking modals. There is one shared blocked snapshot,
-not one observer per consumer; the palette reads the same controller through
-its own subscription and defers its needs-you actions until the snapshot
-unblocks.
+[ConversationBody](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
+gives the control to the focused reader, including the active leaf of
+a cascade. The mounted control shares a measured
+[overlay](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/FlowOverlay.tsx)
+with New Content. New Content moves inside the conversation. Needs you
+switches sessions. A dormant conversation has a separate dock.
 
-"Needs you" is a claim that a session is waiting on the reader, so the same
-predicate also decides whether there is one to offer. The control appears for
-a resolved next session, or while rows it already holds have another page of
-the queue still to read — the last loaded row has no known successor until
-that page arrives. It does not appear while the queue is merely unread, while
-a read is in flight, or after a read failed: nothing there says a session
-needs the reader, and the manifest's attention count is not evidence on its
-own, because it refreshes on its own schedule and can lag a queue that
-drained. A cold shell and a failed navigation surface therefore show no
-control, and the queue stays reachable through the chord and the palette,
-which demand page zero from the same controller. The sidebar header's count
-comes from the hub's attention summary, not from this predicate, so neither
-surface invents presence on its own.
+Check these conditions when the button disappears.
 
-A long press on the Next button opens the list of other needs-you sessions;
-the button beside it — a More affordance (an ellipsis icon labelled "More
-needs-you sessions"), not a down arrow — opens the same list with a click.
-Rows that cannot act yet (a page still refreshing or failed) render disabled
-with their state as the row's meta, and the list offers a Load more control
-bounded by the queue's remaining pages.
+1. The focused reader must be free of IME composition, a pending question,
+   an approval, and an external harness permission request. Focus in the
+   composer and draft text alone keep the control available.
+2. The controller blocks during an open palette or a modal in the main
+   document or the focused reader's document. A dialog in an unfocused
+   popout falls outside that check.
+3. [`nextNeedsYouVisible`](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
+   needs a selectable successor or a reason to page. In the second case
+   `canLoadMore` must be true and either `remaining` must be positive
+   or the controller must hold a row for another session. A cold read
+   or a failed read without those signals leaves the button hidden.
+   Check the keyboard shortcut or the palette even if the button is absent.
 
 ## Controller ownership
 
-One shared needs-you controller owns the queue for the whole shell:
-[`createNeedsYouController`](../../cmd/evener-hub/frontend/src/shell/needsYouActions.ts)
-builds the snapshot from the shared navigation store's `needs_you` section,
-and every activation surface — the floating control, the Mod+J chord, the
-palette's next-needs-you command and its needs-you result rows — enters this
-one controller, so each produces the same paging, URL and placement from the
-same state. The controller resolves the next session from the focused reader:
-after the focused one in server order, wrapping to the first, except while
-more of the queue is unloaded — the last loaded row has no known successor
-until the next page arrives, so a wrap there would skip unread rows
-([`resolveNextRef`](../../cmd/evener-hub/frontend/src/shell/needsYouActions.ts)
-and [`nextNeedsYouRef`](../../cmd/evener-hub/frontend/src/shell/rail/needsYouCycle.ts)).
+[`NeedsYouProvider`](../../cmd/evener-hub/frontend/src/shell/NeedsYouProvider.tsx)
+constructs one [controller](../../cmd/evener-hub/frontend/src/shell/needsYouActions.ts)
+above the desktop and phone hosts. The first subscriber starts observation.
+If React discards a render, the unused controller has no subscriptions to
+leak. The provider replaces a disposed controller on a StrictMode remount.
+Disposal releases subscriptions, the popstate listener, and modal observation.
 
-The provider builds the controller during render so the shell's content
-commits on the first pass, and starts observation on the first subscriber's
-effect, never in an effect that gates children
-([`NeedsYouProvider`](../../cmd/evener-hub/frontend/src/shell/NeedsYouProvider.tsx)).
-Building is pure: a controller whose render React discards under StrictMode
-registers nothing, and the effect replaces a disposed controller rather than
-handing consumers a released owner. `dispose()` releases every subscription,
-the popstate listener and the modal observer exactly once. Additional
-consumers share the one controller and add no store subscriptions of their
-own.
+The default Mod+J shortcut, floating button, and palette command share
+`runNext`. It follows the hub's `needs_you` order independently of the
+sidebar sort. Deduplicate by ref. Start at the first row if the focused
+session is absent. Otherwise advance one row and wrap at the end. A lone
+current session has no successor. While more rows remain, the last loaded
+row has no known successor. Wrapping there would skip sessions.
 
-A deferred navigation (a queue page still loading, a modal closing) cancels
-when the world moves: a popstate, a route change, a navigation
-client-generation change, the focused reader changing identity (including a
-Clear rebinding or a cascade rebind), a palette state flip, or a modal
-transition. The visible
-control's own unmount and the control's visible-to-hidden flip cancel the
-controller's pending intent the same way, so a late reply cannot act for a
-control the reader can no longer see.
+### Paging and failed reads
+
+- [`selectSectionCanDemand`](../../appwire-client/typescript/state/navigation/selectors.ts)
+  uses the manifest count only until a visible page settles. Before
+  that, an unknown count or a count larger than the loaded list allows
+  demand. A settled response with no data counts. The last visible
+  page with data supplies `remaining`. If no rows remain and no page
+  failed, an outdated manifest total cannot reopen a finished queue,
+  even if two pages overlap.
+- A failed page or positive remaining count permits demand. A populated
+  page loading again also keeps `canLoadMore` true. The floating list
+  disables **Load more** while the controller is loading.
+- If the next ref is missing or unavailable, Next can request one page
+  and recalculate. Demand retries the earliest visible failed page at
+  its original offset and limit before advancing. **Load more** requests
+  a page without navigating. Fresh rows on other pages stay selectable.
+
+### Stale choices
+
+The first page by offset containing a ref determines its availability.
+The controller publishes `selectable` and `refreshState` for each choice.
+An error means `failed`, a stale page means `refreshing`, and a missing
+page prevents selection even without a reason. A change of refresh state
+alone must reach subscribers. Both the list and the empty-query palette
+expose unavailable rows with `aria-disabled` and the reason, when known,
+in `data-refresh-state`.
+
+The floating list omits the current session. The palette can include it.
+The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+checks the rendered choice and reads the latest snapshot before closing.
+A stale page at that point leaves the palette open. For an available row
+it closes, waits for the controller to unblock, and checks again. If the
+page went stale in between, the palette stays closed and the reader stays
+put. The controller verifies membership and page freshness and refuses
+to reopen the current session.
+
+### Cancel a pending action
+
+A later action, browser history traversal, route change, new navigation
+client generation, or change of focused reader can invalidate a pending
+Next. Check the session binding and thread instance as well as the pane
+ID. Clear can replace the thread under the same route. A palette or
+modal transition also cancels a pending Next. When the control disappears
+from a still-focused reader, `ConversationBody` cancels pending navigation.
+
+A palette action waiting for its own dialog to close has a separate
+lifetime. Any workspace write, even a host change, can cancel it.
+A new palette opening, a newer modal, a client generation or route
+change, browser traversal, or unmount also discards it. A late reply
+may refresh the queue without moving the reader.
 
 ## Hops and retention
 
-Activating a session from the needs-you queue — the floating control, the
-chord or the palette — is one hop through
-[`openAttentionSession`](../../cmd/evener-hub/frontend/src/shell/attentionHistory.ts).
-A hop retains the exact source reader invisibly under workspace ownership
-rather than disposing it or exposing another pane: the source pane moves to
-the `parked` slot, keeps its pane lifetime, its transcript read view, its
-composer draft and its staged work, and Back restores that exact reader —
-same lifetime, same reading position — without adding visible panes. Forward
-returns to the destination the same way. Only attention substitution parks a
-source; ordinary pane placement adopts no hidden retention. Closing the
-attention target retires its history entry instead of reopening the closed
-conversation over the parked source, and closing the source retires the entry
-that owns it. An entry survives a mobile remount: restoration runs before the
-shell publishes any stale focused URL. A drill inside a cascade an entry owns
-refreshes that entry's placement rather than invalidating it.
+[`openAttentionSession`](../../cmd/evener-hub/frontend/src/shell/attentionHistory.ts)
+records the destination in browser history. With a focused pane it
+also records the departure. Each distinct jump gets a step. Back and
+Forward can restore a reader even when two entries share a URL.
 
-Attention navigation preserves structured work, not new caret state. A hop
-preserves draft contents, selected skills and commands, staged images, pending
-attachment processing and transcript reading position — the retained reader's
-own state. It adds no new caret or selected-text-range retention across
-editor remounts: selected skill and command metadata is one thing, a text
-selection range is another, and attention navigation owns no restoration
-promise for the latter. Separate views of one conversation within a tab (an
-ordinary pane and a cascade column embedding it) do not synchronize their
-drafts live; each reader keeps its own pane-lifetime composer source, and
-navigation preserves each through the hop rather than introducing an editor
-collaboration protocol between them.
+- [Placement](../../cmd/evener-hub/frontend/src/shell/attentionPlacement.ts)
+  focuses an already presented target in place. To open another target
+  from a focused pane, it parks that pane and fills its slot with a
+  parked or new destination. Independent panes keep their places.
+- Without a focused origin, opening a target that is not on display
+  calls [`replacePrimary`](../../cmd/evener-hub/frontend/src/shell/workspace.ts).
+  This clears the other panes. Back has no departure binding to restore.
+- Parking preserves the reader, its transcript position, structured draft,
+  staged images, and pending attachment work. The history entry points
+  to the live objects. It stores no second copy. Separate views of one
+  session do not synchronize drafts live. Restoring a reader promises
+  neither caret position nor text selection across editor remounts.
+- Check the runtime generation, URL, placement revision, pane lifetime,
+  requested ref, and read view before restoring a conversation. A drill
+  in a cascade refreshes the current entry. A change between desktop
+  and phone hosts can keep the same reader. Explicit Close invalidates
+  the affected binding. Discarding Forward history releases parked panes
+  that no remaining entry needs. Reload loses runtime bindings. Never
+  rely on reload to restore attachment bytes.
+
+### Phone toolbar Back
+
+In the web phone layout, toolbar Back can perform a local return.
+[`StackHost`](../../cmd/evener-hub/frontend/src/shell/mobile/StackHost.tsx)
+can defer to a pane's own Back action. In its conversation handler it
+dismisses a cascade first. For an ordinary session owned by the current
+attention entry it can use browser Back when the immediate predecessor
+has a valid binding. Otherwise it looks for a previous presented pane,
+then a retained parent where applicable, and falls back to Welcome.
+A top-level session with no return path can hide the button.
+
+When a local return opens Welcome from a session route, the phone host
+publishes `/`. [`AppShell`](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
+skips an effect whose captured pathname no longer matches the address
+bar. Reopening the session from the previous render would push spurious
+history entries. The phone host waits while actual route placement is
+deferred, so a temporary Welcome pane cannot overwrite a pending deep link.
+
+### Verify navigation changes
+
+Use the real controller and scripted client. Exercise a cold queue,
+overlapping pages with an inflated manifest count, failure and retry,
+and a page that goes stale between render and activation. Keep the list
+mounted with a populated retry or a failed page. A click on a detached
+row proves nothing. Check initial focus, refusal, recovery, and navigation
+through both Enter and click. Observe route pushes and replacements.
+An ordinary return to Welcome from a different path should push `/` once.
+A successful attention Back traverses history without adding an entry.
+
+Try Next twice, then Back and Forward. Check reader identity, draft
+contents, staged image bytes, a pending attachment, scroll position, and
+unrelated panes. Include a secondary origin, a cascade, a visible target,
+a host swap, and explicit Close. Leave and return during a pending read.
+Confirm that reconnecting after a later page cannot steal focus.
+
+At widths of 320, 390, 700, 899, 900, 1024, and 1400 CSS pixels, check
+long titles, list bounds, keyboard resize, hold cancellation, and the
+click after a hold. Confirm that Send and Stop remain reachable and that
+the last message clears both floating controls.
 
 ## Composer Stop
 

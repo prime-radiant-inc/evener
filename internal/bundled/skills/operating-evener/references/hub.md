@@ -20,6 +20,21 @@ Run `endpoint`, `login-url` and `restart` as the service user with the service's
 
 `evener hub restart` and `attach` need a hub with a loopback origin, even when the socket exists. For a hub bound only to a private network address, `attach` is refused and the user restarts it from **Settings → Hub**.
 
+## Help a user navigate Needs you
+
+In the web workspace, **Needs you** above the composer advances in
+the hub's queue order. The sidebar can show a different sort order.
+The ellipsis opens a list of other sessions. The command palette also
+offers **Go to next session needing you**.
+
+If the button disappears, check the focused conversation for a question,
+permission request, or text composition in progress. Check open dialogs
+and the palette. A count alone cannot establish that another session
+is ready to open. A stale row can stay visible during a refresh.
+Use **Load more** when available to retry a failed page. Avoid asking
+the user to reload or close a pane with unsent attachments. Browser
+Back can restore the original reader while it remains in memory.
+
 ## Listener and origins
 
 The listener is chosen in this order: `--addr`, `EVENER_HUB_LISTEN_ADDR`, `addr` in `hub.toml`, then `127.0.0.1:9180`. A variable or flag that is present but empty is an error. Port `0` picks a free port, which can change on each start.

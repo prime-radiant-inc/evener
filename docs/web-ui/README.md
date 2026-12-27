@@ -402,17 +402,18 @@ Transcript region.
 
 ## Floating Next-needs-you control
 
-The focused conversation carries one
-[floating attention control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
-above the composer at every width. **Next** moves to the next session that needs a
-person. The horizontal-ellipsis **More** button opens the same queue's list, where
-each row selects that session and **Load more** asks for another page. A row whose
-page is refreshing or failed is refused and says why; a refused row cannot
-navigate. A press held
-for 500 ms opens the list. Movement beyond 10 CSS pixels, release, cancellation,
-lost pointer capture or unmount ends a pending hold without
-opening anything. A completed hold consumes the single click its release emits;
-the next intentional click still runs Next.
+In the focused conversation the
+[floating control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
+shows **Needs you** and the next session's title when available.
+Press it to advance. Press **More** (the horizontal ellipsis) or hold
+the main button for 500 ms to choose from the other loaded sessions.
+Moving more than 10 CSS pixels, releasing early, or cancelling the gesture
+ends the hold. A completed hold consumes the trailing click.
+
+The list focuses its first enabled button, which can be **Load more**.
+If none qualify it focuses the list itself. Escape returns focus to More.
+Scrolling inside the list keeps it open. Outside clicks, outer scrolling,
+and resizing dismiss it without forcing focus back to More.
 
 The control and the New Content affordance share one stack at the transcript's
 trailing bottom edge, with New Content above Next. Only the Next slot (together
@@ -428,37 +429,32 @@ visibility predicate holds — and the stack disappears entirely while neither
 would. End clearance disappears whenever Next is unmounted, so no clearance
 band pads the transcript's end until Next floats over it.
 
-That predicate also answers whether anything needs the reader: Next mounts for
-a session it can offer, or for rows already loaded while another page of the
-queue is still to read, and stays unmounted while the queue is unread, a read
-is in flight, or a read failed. A manifest count with no loaded row behind it
-never mounts it.
+The control appears for an available successor. It can also appear
+when the controller can request a page and either the queue reports
+more rows or it already lists a different session. That keeps a
+populated page usable during a retry. A count in the navigation manifest
+alone cannot put the control on screen.
 
-The control hides while an IME composition is in progress, while a question or
-approval is pending in the focused conversation, or while the command palette or
-another blocking modal owns interaction. It returns when that state ends. Editor
-focus and a saved draft never hide it. Because that suppression unmounts the
-control rather than leaving it mounted-but-hidden, the mounting gate owns the
-cancellation the control performed on its own visible-to-hidden transition: a
-needs-you navigation armed before suppression began is dropped, so a delayed
-reply cannot navigate the reader's pane away mid-edit. Losing focus unmounts the
-control without that cancellation — the shared controller's reader guard drops a
-deferred navigation when the focused reader changes, so nothing armed survives a
-pane the reader has left.
+Only the focused reader can show it, including the active leaf of a
+cascade. Text input through an IME, a pending question or approval,
+an external harness permission prompt, the palette, or a blocking
+modal can hide it. Ordinary editor focus and a saved draft leave it
+available. A change of reader invalidates a pending jump. If the same
+reader loses the control, `ConversationBody` cancels the jump.
 
-Keyboard Next, the palette's needs-you rows and the palette's next-needs-you
-command share the shell's one needs-you controller. The palette renders each row
-from the controller's published choice: a row whose page is refreshing or failed
-is refused, says why, and stays in the palette until the page is current again.
-The floating control changes none of their ordering, validity or navigation
-decisions.
+Keyboard Next, the palette, and the floating control use the
+[same controller](../product/attention-navigation.md#controller-ownership).
+The list and palette label unavailable rows **Refreshing** or
+**Couldn't refresh** when the controller knows the reason. Tab can
+reach these rows in the list, but clicking or pressing Enter on one
+leaves the list open. Fresh rows on other pages still work.
 
-A settled `needs_you` page owns completion: when it reports no remaining rows,
-the queue is finished and neither Next nor **Load more** asks for another page,
-whatever the navigation manifest's own count still says. The manifest total
-justifies demand only before any page has settled. A failed boundary page keeps
-its retry, and a populated page whose retry is in flight keeps the control
-available until that read lands.
+The last visible page with data supplies the remaining
+count. Once a visible page settles, a larger manifest count cannot
+keep **Load more** alive. A failed page can still be retried.
+
+See [history and draft retention](../product/attention-navigation.md#hops-and-retention)
+for what Back restores and how phone toolbar Back chooses its destination.
 
 ## Session Overview
 
