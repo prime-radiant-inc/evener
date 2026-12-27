@@ -11,6 +11,7 @@ import { APPWIRE_PROTOCOL_VERSION } from "../../client";
 
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { WireError } from "../../errors";
+import { deferred } from "../../testing/deferred";
 import { FakeClient } from "../../testing/fakeClient";
 import {
   capability,
@@ -69,15 +70,6 @@ beforeEach(() => {
 const generation = "generation_test";
 const flush = async () => {
   for (let i = 0; i < 64; i++) await Promise.resolve();
-};
-const deferred = <T>() => {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((r, j) => {
-    resolve = r;
-    reject = j;
-  });
-  return { promise, resolve, reject };
 };
 const emptyManifest = (overrides = {}) => manifest(overrides);
 type NavigationScript = (params: NavigationReadParams) => NavigationReadResponse | Promise<NavigationReadResponse>;

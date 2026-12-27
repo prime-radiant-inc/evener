@@ -1,10 +1,14 @@
 import { expect, test } from "vitest";
+import { manifest } from "../../testing/navigation";
 import type { NavigationManifest, NavigationSessionSummary } from "../../types.gen";
 import { normalizedGraphFromSnapshot } from "./codec";
 import {
   quotaWaitRemainingMs,
   quotaWaitState,
   selectDisplaySources,
+  selectNeedsYouCount,
+  selectNeedsYouRows,
+  selectNextSectionOffset,
   selectProjectPage,
   selectProjectResource,
   selectSectionCanDemand,
@@ -13,7 +17,14 @@ import {
   subagentTallyToShow,
 } from "./selectors";
 import type { NavigationStoreState } from "./store";
-import { isSettledGone, keyID, navigationViewScope, type ResourceKey, type ResourceState } from "./types";
+import {
+  isSettledGone,
+  keyID,
+  navigationViewScope,
+  nextNavigationOffset,
+  type ResourceKey,
+  type ResourceState,
+} from "./types";
 
 test.each([
   [
@@ -365,4 +376,200 @@ test("a settled page the reader cannot see does not own completion", () => {
   // page is always registered as the reader's, so the hidden case is live's.
   const state = demandState([sectionPage("live", { rows: ["a"] })], manifestWithCount("live", 4), "none");
   expect(selectSectionCanDemand("live", state)).toBe(true);
+});
+
+const generation = "generation_test";
+const needsYouPage = { kind: "section", section: "needs_you", offset: 0, limit: 50 } as const;
+function needsYouRow(ref: string) {
+  return {
+    ref,
+    host_id: "local",
+    session_id: ref,
+    title: ref,
+    project: "",
+    state: "awaiting",
+    kind: "session",
+    live: false,
+    children: [],
+  };
+}
+
+function resourceState(overrides: Partial<ResourceState> = {}): ResourceState {
+  return {
+    key: needsYouPage,
+    data: null,
+    loadedRevision: 1,
+    targetRevision: 1,
+    forceToken: 0,
+    etag: "a",
+    loading: false,
+    stale: false,
+    error: null,
+    generationID: generation,
+    ...overrides,
+  };
+}
+
+test("needs-you selectors keep manifest count, first-occurrence order, short-page cursor, and remaining", () => {
+  const short = { kind: "section", section: "needs_you", offset: 2, limit: 50 } as const;
+  const resources = new Map([
+    [
+      keyID(needsYouPage),
+      resourceState({
+        data: {
+          generation_id: generation,
+          revision: 1,
+          sessions: [needsYouRow("a"), needsYouRow("b")],
+          remaining: 25,
+          truncated: true,
+        },
+      }),
+    ],
+    [
+      keyID(short),
+      resourceState({
+        key: short,
+        data: {
+          generation_id: generation,
+          revision: 1,
+          sessions: [needsYouRow("b"), needsYouRow("c")],
+          remaining: 0,
+          truncated: false,
+        },
+        etag: "b",
+      }),
+    ],
+  ]);
+  const state = {
+    mode: "v3",
+    manifest: resourceState({
+      key: { kind: "manifest" },
+      data: manifest({ sections: { live: { count: 0 }, needs_you: { count: 75 }, pin_sections: { count: 0 } } }),
+      etag: "m",
+    }),
+    resources,
+    visibleResourceKeys: new Set(resources.keys()),
+  } as unknown as NavigationStoreState;
+  expect(selectNeedsYouCount(state)).toBe(75);
+  expect(selectNeedsYouRows(state).map((item) => item.ref)).toEqual(["a", "b", "c"]);
+  expect(selectSectionRemaining("needs_you", state)).toBe(0);
+  expect(nextNavigationOffset(2, 2)).toBe(4); // not 2 + requested limit 50
+  expect(selectNextSectionOffset("needs_you", state)).toBe(4);
+});
+
+// A generation change keeps the previous manifest's data and marks it stale
+// while the fresh read lands, and any failed read leaves the data in place with
+// an error. Either way the count is the previous generation's answer, and the
+// badge that renders it would claim a queue the store has already replaced.
+test("needs-you count refuses a manifest from a replaced generation", () => {
+  for (const carried of [
+    { stale: true, loading: true, error: null },
+    { stale: true, loading: false, error: new Error("read failed") },
+  ]) {
+    const state = {
+      mode: "v3",
+      manifest: resourceState({
+        key: { kind: "manifest" },
+        data: manifest({ sections: { live: { count: 0 }, needs_you: { count: 75 }, pin_sections: { count: 0 } } }),
+        loadedRevision: null,
+        etag: "m",
+        ...carried,
+      }),
+      resources: new Map(),
+      visibleResourceKeys: new Set(),
+    } as unknown as NavigationStoreState;
+    expect(selectNeedsYouCount(state)).toBe(0);
+  }
+});
+
+// A refresh inside one generation is not a replaced queue: the manifest keeps
+// its loadedRevision while it re-reads, so the count it already announced stands
+// instead of dropping to whatever rows happen to be loaded.
+test("needs-you count survives a refresh within one generation", () => {
+  const state = {
+    mode: "v3",
+    manifest: resourceState({
+      key: { kind: "manifest" },
+      data: manifest({ sections: { live: { count: 0 }, needs_you: { count: 75 }, pin_sections: { count: 0 } } }),
+      targetRevision: 2,
+      etag: "m",
+      loading: true,
+      stale: true,
+    }),
+    resources: new Map(),
+    visibleResourceKeys: new Set(),
+  } as unknown as NavigationStoreState;
+  expect(selectNeedsYouCount(state)).toBe(75);
+});
+
+// The rows are not settled evidence on their own: a generation change marks the
+// carried-over pages stale with loadedRevision null, and a failed re-read keeps
+// them behind an error. The badge must not count those, or it announces the
+// replaced queue for as long as the re-read takes - and for good if it fails.
+// A same-generation refresh keeps loadedRevision, so it must keep counting.
+test("needs-you count ignores rows carried over from a replaced generation", () => {
+  const page = (loadedRevision: number | null, extra: Partial<ResourceState> = {}) =>
+    resourceState({
+      data: {
+        generation_id: generation,
+        revision: 1,
+        sessions: [needsYouRow("a"), needsYouRow("b")],
+        remaining: 0,
+        truncated: false,
+      },
+      loadedRevision,
+      ...extra,
+    });
+  const staleManifest = resourceState({
+    key: { kind: "manifest" },
+    data: manifest({ sections: { live: { count: 0 }, needs_you: { count: 2 }, pin_sections: { count: 0 } } }),
+    loadedRevision: null,
+    etag: "m",
+    stale: true,
+  });
+
+  for (const carried of [page(null, { stale: true }), page(null, { error: new Error("read failed") })]) {
+    const state = {
+      mode: "v3",
+      manifest: staleManifest,
+      resources: new Map([[keyID(needsYouPage), carried]]),
+      visibleResourceKeys: new Set([keyID(needsYouPage)]),
+    } as unknown as NavigationStoreState;
+    expect(selectNeedsYouCount(state)).toBe(0);
+  }
+
+  // A refresh within the same generation keeps the loaded revision: the rows
+  // are still this generation's, so the count stands rather than blinking.
+  const state = {
+    mode: "v3",
+    manifest: staleManifest,
+    resources: new Map([[keyID(needsYouPage), page(1, { stale: true })]]),
+    visibleResourceKeys: new Set([keyID(needsYouPage)]),
+  } as unknown as NavigationStoreState;
+  expect(selectNeedsYouCount(state)).toBe(2);
+});
+
+test("needs-you cursor uses limit as the same-offset canonical tie-break", () => {
+  const narrow = { kind: "section", section: "needs_you", offset: 10, limit: 10 } as const;
+  const wide = { kind: "section", section: "needs_you", offset: 10, limit: 20 } as const;
+  const resources = new Map([
+    [keyID(narrow), resourceState({ key: narrow, data: { sessions: [needsYouRow("a")], remaining: 1 } })],
+    [
+      keyID(wide),
+      resourceState({
+        key: wide,
+        data: { sessions: [needsYouRow("b"), needsYouRow("c")], remaining: 2 },
+        etag: "b",
+      }),
+    ],
+  ]);
+  const state = {
+    mode: "v3",
+    manifest: null,
+    resources,
+    visibleResourceKeys: new Set([keyID(narrow), keyID(wide)]),
+  } as unknown as NavigationStoreState;
+  expect(selectSectionRemaining("needs_you", state)).toBe(2);
+  // The last page by offset/limit tie-break is wide, but it returned two rows.
+  expect(selectNextSectionOffset("needs_you", state)).toBe(12);
 });
