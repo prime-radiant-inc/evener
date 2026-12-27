@@ -65,8 +65,10 @@ that point. **Copy source** copies the recorded text even if the preview
 cuts it short. An empty file has its own label. If the call has no recorded
 source, you see only the result.
 
-Choose **Open beside** on a file to read the current copy on the session's
-host. A later edit can make this copy differ from the transcript. For
+Click a file link in the conversation. On a tool row, you can also click
+the **Open** icon when it appears beside the file. A screen reader announces
+**Open beside** and the path. The pane reads the current file on the
+session's host. Later edits can make it differ from the transcript. For
 Markdown, **Raw** and **Rendered** show two views of the same preview.
 
 Choose **Download** to fetch the whole file, including anything beyond the

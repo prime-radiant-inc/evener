@@ -64,7 +64,7 @@ setting, transcript, or HTTP response independently.
 | --- | --- |
 | [First task](../getting-started.md) and [daily work](../daily-work.md) | Run `node --test docs-site/scripts/documented-shell.test.mjs`. Exercise the published blocks with a new directory, occupied names, symlinks, and an unwritable parent. A failed setup must stop before it can change someone else's project. |
 | [Upgrade](../../UPGRADING.md#before-shutting-down-an-older-session) | [The upgrade rehearsal](../../agent/upgrade_runbook_test.go) keeps the backup unchanged. Copies with legacy delegate jobs or watches can resume and append history, but the retired delegate state stays behind. A fresh root starts a different history. |
-| [Backup and reconstruction](../troubleshooting.md#check-that-a-backup-restores) | [The doctor rehearsals](../../cmd/evener-doctor/recovery_runbook_test.go) compare input hashes and read the staged transcript. Check the recovery boundary in the report. Reading a transcript proves neither resumability nor recovery of active jobs. |
+| [Backup](../troubleshooting.md#check-that-a-backup-restores) and [reconstruction](../troubleshooting.md#reconstruct-a-lost-transcript) | [The doctor rehearsals](../../cmd/evener-doctor/recovery_runbook_test.go) compare input hashes and read the staged transcript. For reconstruction, check the cutoff and omissions in `report.json`. Reading a transcript proves neither resumability nor recovery of active jobs. |
 | [Lost access credentials](../evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) | Use the [isolated token rotation test](../../cmd/evener-hub/tutorial_recovery_test.go). Verify the old bearer and cookie fail after restart and a trusted client can reconnect. Keep live credentials out of the test. |
 | [Device pairing](../device-pairing.md#trust-and-transports) | Check the destination in the approved envelope and the protection of the subsequent connection separately. |
 | [Working files](../native-app.md#save-or-share-a-file-from-a-session) | The [iPhone UI test](../../ios/UITests/EvidenceTests.swift) opens the share sheet. The [core tests](../../ios/Packages/EvenerKit/Tests/EvenerCoreTests/App/WorkingFileTests.swift) check export. To verify delivery, compare the bytes at the chosen destination. Exercise cancellation and retry separately. |
@@ -97,9 +97,11 @@ for checking outcomes before each capture.
 
 A native publication change would need twelve new checkpoints alongside
 the existing 24. Version the manifest, validator, and assets together.
-Record the simulator device, runtime, build, image dimensions, and relevant
-app and driver sources. Keep the same privacy, integrity, and independent
-review checks. Run native checks separately on macOS without distribution
+Record the simulator device, runtime, build, and image dimensions. Extend
+the source digest to include the iPhone app, shared Swift packages, and
+native driver. Verify that changing a captured Swift view alone triggers
+the stale evidence warning. Keep the same privacy, integrity, and
+independent review checks. Run native checks separately on macOS without distribution
 uploads or live credentials. Report missing prerequisites and untested
 destinations. Simulator results do not establish camera or device behavior.
 
