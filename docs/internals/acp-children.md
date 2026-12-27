@@ -94,7 +94,13 @@ Deadline and observed-call breaches request cancellation with
 a five-second grace period. A normal end during deadline grace
 can still succeed. The 65th distinct call triggers
 `observed_activity_limit`. An item overflow fails the run as
-`unavailable`. A storage error must propagate.
+`unavailable`.
+
+If the worker cannot flush transcript updates or finish the
+turn in the archive, it marks execution uncertain. An otherwise
+successful report becomes `failed` with reason `unavailable`.
+A failed or cancelled run can retain its original outcome and
+reason in `delegate_read`.
 
 The controller records preparation, finish, and delivery
 acknowledgment together on ordinary settlement. The parent polls
@@ -121,9 +127,11 @@ report's phase and resumability without changing its outcome.
 
 In Full mode, Manager or peer messaging can share the
 `delegate_send` name. With both routes available, `input_mode`
-selects the hub. Without it, `child_id` selects the ACP child,
-and `to` or `ref` without `child_id` selects the hub. Use
-`brief` for a child.
+selects the hub. Without it, `child_id` selects the ACP child.
+Otherwise either `to` or `ref` routes the call to the hub.
+Both hub schemas require `to` as the recipient. A `ref` field
+affects routing only. For an ACP child, send `child_id`,
+`after_run`, `brief`, and `request_id`.
 
 [Stop handling](../../agent/acpdelegate/fence.go) distinguishes
 three cases.
