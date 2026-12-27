@@ -1511,8 +1511,8 @@ phone top bar's Back control closes a new inspector and leaves its original
 source useful (or restores a legacy saved source). The phone's cascade chrome
 stays single-layer: the mobile top bar carries the selected conversation's
 name and Back dismissal control, the column's own title stays desktop-only, and
-the column's runtime state and live conversation composer sit in the column's
-bottom bar above its activity controls. The pane footer's status bar and scope crumbs are
+the column's runtime state and composer sit above its activity controls.
+A managed child can show **Open parent** in place of the composer. The pane footer's status bar and scope crumbs are
 desktop-only on the cascade: the column's own controls below the transcript
 carry the activity, so the phone never stacks a second chips row at the pane
 bottom.
@@ -1532,11 +1532,17 @@ A session and a job log take different routes through the workspace.
 Use a test session with a chain of six descendants. Native roots
 default to two levels. To build a deeper tree, start the root
 with `--max-subagent-depth 6` and grant each child the remaining
-depth. In a browser, start with a draft and a staged image in
+depth. In a desktop browser, stage an image and start a draft in
 the root. Open a direct child, then two more generations. Expect one
 ancestor strip and two readable columns. Once the layout settles,
-scroll the columns independently. Leave a draft in one, go deeper,
-and come back. Check the recipient before sending.
+scroll the columns independently.
+
+To check a draft, choose a column with an editable composer and
+at least two more generations below it. If both columns show
+**Open parent**, use another branch for this check. Leave a draft
+in the composer. Open descendants until that column becomes a
+strip, then select the strip. Verify the text and recipient
+without sending.
 
 Continue to the sixth generation. Expect four strips and two
 columns while the root stays open. Closing the inspector should keep the
