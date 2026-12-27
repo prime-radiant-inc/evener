@@ -71,6 +71,11 @@ evener --resume-with SESSION_ID --timeout 2m 'Review the earlier findings indepe
 - `--resume-with` starts a new session with the old one as context.
 - `--resume-last` continues the most recent session. Use IDs in scripts.
 
+A `--resume-with` child inherits the saved sandbox, network policy, and
+round limit. The flags `--sandbox`, `--sandbox-net`, and `--max-rounds`
+cannot tighten those settings on restore. Start a fresh session if you
+need different limits. Copying a transcript does not isolate the project.
+
 Without a prompt, a resumed session is told to continue where it left off. `--enabled-plugins` can't be combined with `--resume` or `--resume-last`, and `--ask-responder` can't be combined with any resume flag.
 
 Without `--state-dir` or `EVENER_STATE_DIR`, `--resume` searches this project first, then other projects. A session found elsewhere runs in its own recorded directory (or its worktree, if that still exists); `--dir` overrides it. An ID saved in more than one project is refused, so choose one with `--state-dir`. `--resume-last` and `--resume-with` stay in the current project.
@@ -91,7 +96,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 | `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. `trust`: review and approve this project's `.evener/mcp.json` and the MCP config files its launch settings name. |
 | `harness` | `check <id> [--json]`: test that an ACP harness opens a session. Exits 1 if the check fails, 2 for a usage error. See [External harnesses](external-harnesses.md). |
 | `plugin` | Manage marketplaces and plugins. See [Plugins](plugins.md). |
-| `doctor` | Read-only inspection of sessions, jobs, watches, schedules and harnesses. |
+| `doctor` | Inspect saved work and host settings, or reconstruct history in a new directory. |
 | `migrate` | Migrate stored user data. Back up state first. |
 | `upgrade` | Upgrade installed binaries. |
 | `install` | Install on a remote macOS or Linux host over SSH. |
@@ -135,26 +140,31 @@ A selector takes one of these forms:
 | `local:SESSION_ID` | The same. It doesn't mean the current directory. |
 | `proj:PROJECT_ID:SESSION_ID` | One project, for an ID saved in several. |
 
-Copy `PROJECT_ID` from the `sessions` output; it isn't a repository path. Quote `proj:` selectors in the shell. An empty selector and `current` are rejected.
+Copy the whole `transcript_ref` from `sessions --json` when possible. The project ID names a state directory. Quote `proj:` selectors in the shell. An empty selector and `current` are rejected.
 
-`--state-dir PATH` selects another state root. The default is `EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`; use the same one for listing and reading. `sessions`, `turnids`, `audit`, `plugins`, `schedules`, `lifecycle` and `harnesses` take no session selector. Run `evener doctor SUBCOMMAND -h` for flags. Transcripts and API logs can contain secrets; review them before you share.
+For session inspection, `--state-dir PATH` selects another state root. A project
+folder under `evener/projects/` still includes its siblings in the search.
+Use `sessions --bucket PROJECT_ID` to list one project. A scratch directory
+outside that layout with its own `sessions/` works as a single project.
+
+Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`. `sessions`, `turnids`, `audit`, `plugins`, `schedules`, `lifecycle` and `harnesses` take no session selector. Run `evener doctor SUBCOMMAND -h` for flags. Transcripts and API logs can contain secrets; review them before you share.
 
 ### Doctor subcommands
 
-| Subcommand | Reads |
+| Subcommand | What it does |
 | --- | --- |
-| `locate` | The transcript, API log, metadata, jobs and mutation files a selector resolves to. |
+| `locate` | Lists expected file paths. Check each file separately for availability. |
 | `transcript` | Turns; `--format outline`, `--count TOOL` counts calls, `--health` prints session metrics. |
-| `apilog` | Provider attempts: tokens, latency, errors, cache spikes; `--summary`, `--health`, `--validate`. |
+| `apilog` | Summarizes [recorded provider attempts](troubleshooting.md#check-provider-attempts) with `--summary`, `--health` or `--validate`. |
 | `jobs` | Every job the session ran, with status, exit code, output size and timings. |
-| `mutations` | The journal of client requests and the queued input. |
+| `mutations` | Shows [recorded requests and queued input](troubleshooting.md#check-a-missing-reply). |
 | `watches` | Watch deliveries and their limits; `--self-loops` shows runaways only. |
 | `tree` | Parent, delegate and observer sessions; `--observers`, `--depth N`. |
 | `reconstruct` | Rebuilds a lost transcript to a staging copy from an archive; live state is unchanged. |
 | `sessions` | Sessions by last activity. |
 | `turnids` | Every session, for turn IDs that collide with transcript entry numbers. |
 | `audit` | A named runbook's checks over `--sessions` or `--since`. |
-| `plugins` | Plugin store health: registry drift, marketplaces, component validity, auto-upgrade. |
+| `plugins` | Checks plugin health. Tests write access with a temporary file in the store. Use `--store-root` to select a store. |
 | `schedules` | Scheduled jobs: next run, stuck runs, missing sessions, file errors. `--hub-config` or `--schedules-dir` picks the store, `--state-dir` where to find sessions; ignores `EVENER_STATE_DIR`; `--json`. |
 | `lifecycle` | Evener's runtime states and legal transitions; `--json`. |
 | `harnesses` | Harness launch readiness and last failure; `--harness`, `--json`; no `--state-dir`; exits 1 if any profile can't launch. |

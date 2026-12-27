@@ -6,7 +6,9 @@ A failed or interrupted call does not show that nothing happened. Check the reco
 
 ## Inspect a saved session
 
-`evener doctor` reads saved files and changes nothing. Get an ID or full ref from `sessions` and use it in place of `SESSION`.
+These commands inspect saved state without changing it. Substitute the
+`transcript_ref` from `sessions --json` for `SESSION`. If the reference is
+empty, use `session_id`.
 
 ```sh
 evener doctor sessions --json
@@ -17,17 +19,27 @@ evener doctor jobs SESSION
 evener doctor apilog SESSION --summary
 ```
 
-If an ID matches more than one project, use `proj:PROJECT_ID:SESSION_ID`. `current` is not accepted. `--state-dir DIR` reads a specific project folder. A live process may not have finished writing. The output can contain private content.
+If an ID matches more than one project, use `proj:PROJECT_ID:SESSION_ID`. `current` is not accepted. Use `sessions --bucket PROJECT_ID` to narrow the listing. Passing a project directory under `evener/projects/` to `--state-dir` still lets doctor search sibling projects. A live process may not have finished writing. The output can contain private content.
 
 | Command | Use |
 | --- | --- |
 | `evener doctor tree SESSION` | Parent, delegate and observer relationships. `--observers`, `--depth N`. |
-| `evener doctor watches SESSION` | Watch deliveries. `--self-loops` shows watches stopped for looping. |
-| `evener doctor plugins` | Plugin store health. |
+| `evener doctor watches SESSION` | Watch deliveries. `--self-loops` selects watches with recorded runaway drops. |
+| `evener doctor plugins` | Plugin store health. A temporary file tests write access. |
 | `evener doctor schedules` | Scheduled jobs. |
-| `evener doctor harnesses`, `evener harness check ID` | External harness readiness. |
+| `evener doctor harnesses` | External harness readiness. |
 
-Every subcommand and flag: https://evener.org/docs/cli.html
+`evener harness check ID` launches a live session with the shell's environment
+and without the hub's sandbox admission. Run it only when you intend to
+start that external software.
+
+Use `evener doctor SUBCOMMAND -h` to check flags. See the [CLI reference](https://evener.org/docs/cli.html) for command scope.
+
+For a missing reply, run `evener doctor mutations SESSION --json`. Match
+`client_mutation_id` against the client outbox and check for a rejection,
+queued input, or pending execution. Check `queue_held` and `steering_held`
+after a stop. Without a durable receipt, delivery remains uncertain. Verify
+the effect before retrying.
 
 ## Provider calls
 
@@ -42,7 +54,13 @@ evener doctor apilog SESSION --health     # one-line verdict
 evener doctor apilog SESSION --validate   # whole-history integrity
 ```
 
-Logging is off by default, so the log may be empty. It has to be on before reproducing: the hub's `api_log` setting, or `--api-log on` for a one-shot run. It records full request and response bodies, so turning it on is the user's decision. An attempt record shows what Evener observed; after an interrupted stream the provider's side is unknown.
+Logging is off by default, so the log may be empty or missing. It has to be on before reproducing: the hub's `api_log` setting, or `--api-log on` for a one-shot run. It records full request and response bodies, so turning it on is the user's decision. An attempt record shows what Evener observed; after an interrupted stream the provider's side is unknown.
+
+Row filters leave whole-session totals intact. Check `matching_calls` and
+`calls_truncated` in JSON. The report keeps the last 100 matches.
+`--cache-spikes` compares the threshold with the recorded uncached input.
+Subtracting cache reads again would undercount. A retry group contains
+several attempts, so count distinct groups when investigating repeated work.
 
 ## Reconstruct a lost transcript
 
@@ -56,7 +74,7 @@ evener doctor reconstruct "$session" \
   --output-dir "$staging" --json
 ```
 
-Add `--mutations "$mutations_copy"` if the matching mutation journal survives. It recovers input identities, not a runnable queue. A nonzero exit means the archive was refused: keep the inputs and find out why rather than editing them.
+Add `--mutations "$mutations_copy"` if the matching mutation journal survives. It recovers input identities, not a runnable queue. On a nonzero exit, preserve the inputs and check the reported failure before trying a fresh staging directory.
 
 Then read `report.json` in the staging folder. Compare `recovered_through` with `metadata_updated_at`, since the metadata may describe later work the archive lacks. Review `missing_tool_outputs`, `historical_attention_records` and `limitations`. Check `transcript_sha256` and `source_snapshot_sha256` (the second is of the normalized `source-snapshot.json`), and recheck the original hashes.
 

@@ -26,10 +26,13 @@ Diagnosis is pure over cold artifacts. `doctor_evener` (and the `evener doctor`
 CLI) reads the shell/watch and
 stable delegate journals through read-only event readers and folds; it must not
 open an append-capable store, truncate a tail, construct a Session, call a
-provider, or trigger hooks/nudges/salvage. The exact
-`legacy_delegate_state` and `legacy_delegate_watch_state` findings are flag-day
-refusals, not migration invitations: preserve the evidence and direct the
-operator to a fresh compatible state root.
+provider, or trigger hooks/nudges/salvage. Preserve evidence behind `legacy_delegate_state` and
+`legacy_delegate_watch_state`. A session may reopen without restoring old
+delegate work. Check the backup and the new history separately.
+
+The plugin check tests write access with a temporary file in the plugin
+store. The CLI's `reconstruct` command writes a new recovery directory.
+Neither operation changes the saved conversation.
 
 ## Core-skill / doctor-tool repair — the two gates
 
@@ -44,11 +47,9 @@ operator to a fresh compatible state root.
    - **`data-model.md` is updated in the same change** if the on-disk format note
      moved, so the conceptual reference tracks the code.
 
-**Prose repair** (a reference, the persona, the skill text): the ≥2 byte-majority
-**does not apply** — independent prose rewrites are essentially never
-byte-identical. These go through **review + the consult/validation gate** (does it
-still match the verified §8 facts? does it still describe the real
-`evener doctor` surface?), not a byte-vote.
+**Prose repair.** Have reviewers compare the new instructions with the
+readers, CLI, and tool schema. Exercise the examples. Independent prose
+revisions need not match word for word.
 
 ## Why this shape
 

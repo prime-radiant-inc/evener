@@ -76,7 +76,34 @@ evener doctor transcript SESSION --format outline
 evener doctor apilog SESSION --errors
 ```
 
-Take `SESSION` from the first command. The API log is empty unless `api_log` was on. The output can contain private code, so read it before you share it.
+Replace `SESSION` with a [session selector](cli.md#doctor-session-selectors)
+from the first command. Check the output for private information before sharing it.
+
+### Check a missing reply
+
+Run `evener doctor mutations SESSION --json`. If you have the client mutation
+ID (`clientMutationId`), look for it in `journal` under `client_mutation_id`. Check for a rejection,
+a queued message, or work still in progress. After **Stop**, `queue_held` or
+`steering_held` can explain why a message is waiting.
+
+A missing receipt leaves the outcome open. The request may never have arrived,
+the daemon may have failed before saving it, or an older version may have
+discarded the record. Check the conversation, files, and any external service
+before you send the request again.
+
+### Check provider attempts
+
+Evener leaves API logging off by default. An empty or missing log tells you
+nothing about how many requests reached the provider. If you need a new
+recording, review what the task will send first. Logging includes private
+request and response bodies. Enable `api_log` for a new session or use
+`--api-log on` for a one-shot run. Repeating a request can incur charges.
+
+Run `evener doctor apilog SESSION --summary` for totals. Use `--errors` to
+inspect failed attempts and `--health` to see retries and unsettled groups.
+Several attempts can belong to one model call. An interrupted stream can
+leave the provider's outcome unknown. Use `--validate` to check the file
+itself. It reports an incomplete last line separately from corrupt records.
 
 ## Check that a backup restores
 
