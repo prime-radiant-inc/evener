@@ -30,15 +30,31 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
-// stubListDirRead interposes on the directory-listing seam the off-sandbox
-// list_dir walk reads through, so a test can drive the exported entry point
-// while counting — or cancelling at — each real listing, and restores the
-// seam when the test ends. Not parallel: the seam is a package variable.
-func stubListDirRead(t *testing.T, read func(ctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error)) {
-	t.Helper()
-	orig := listDirRead
-	listDirRead = read
-	t.Cleanup(func() { listDirRead = orig })
+// envArm is one implementation a folded plain/sandboxed pair pins: the name
+// its subtest carries and the environment it builds.
+type envArm struct {
+	name  string
+	build func(*testing.T) (*LocalExecutionEnvironment, string)
+}
+
+func plainEnvArm() envArm {
+	return envArm{"plain", func(t *testing.T) (*LocalExecutionEnvironment, string) {
+		root := t.TempDir()
+		return NewLocalExecutionEnvironment(root), root
+	}}
+}
+
+func sandboxedEnvArm() envArm {
+	return envArm{"sandboxed", func(t *testing.T) (*LocalExecutionEnvironment, string) {
+		env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
+		return env, worktree
+	}}
+}
+
+// envArms returns the plain and sandboxed environments a folded test runs its
+// body against.
+func envArms() []envArm {
+	return []envArm{plainEnvArm(), sandboxedEnvArm()}
 }
 
 // stubMaxListDirWalkEntries lowers the entry-visit cap of one list_dir walk
@@ -72,6 +88,17 @@ func writeListDirTree(t *testing.T, root string) {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+}
+
+// writeListDirFlat writes n leaf%03d.txt files into root, so a per-directory
+// budget shrunk for a test has a directory larger than it.
+func writeListDirFlat(t *testing.T, root string, n int) {
+	t.Helper()
+	for i := range n {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("leaf%03d.txt", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -127,57 +154,57 @@ func TestListDirBudgetCompletesASmallDirectoryExactlyLikeTheLegacyWalk(t *testin
 	}
 }
 
-// TestListDirBudgetStopsWalkingOnceThePageIsFull is the issue's limit=1
-// regression proof for the unconfined arm: the walk must stop once it has
-// collected enough entries to answer the page — one page entry plus the one
-// that proves more exist — rather than enumerating the whole subtree. The
-// instrumented listing seam counts directory listings: a completed walk
-// over this fixture lists all 7 directories, a limit=1 page must stop after 2
-// (the root and the first subdirectory) holding the exact legacy prefix.
-func TestListDirBudgetStopsWalkingOnceThePageIsFull(t *testing.T) {
-	root := listDirTreeFixture(t)
-	env := NewLocalExecutionEnvironment(root)
-	legacy, err := env.ListDirectory(root, 4)
-	if err != nil {
-		t.Fatalf("legacy ListDirectory: %v", err)
-	}
+// TestListDirBudgetWalkStopsOnceThePageIsFull is the issue's limit=1
+// regression proof for both arms: the walk must stop once it has collected
+// enough entries to answer the page — one page entry plus the one that proves
+// more exist — rather than enumerating the whole subtree. The budget reports
+// directory listings: a completed walk over this fixture lists all 7
+// directories, a limit=1 page must stop after 2 (the root and the first
+// subdirectory) holding the exact legacy prefix.
+func TestListDirBudgetWalkStopsOnceThePageIsFull(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirTree(t, root)
+			legacy, err := env.ListDirectory(root, 4)
+			if err != nil {
+				t.Fatalf("legacy ListDirectory: %v", err)
+			}
 
-	var control int
-	stubListDirRead(t, func(ctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error) {
-		control++
-		return listDirReadOS(ctx, absPath, dir, budget)
-	})
-	if _, err := env.ListDirectoryWithBudget(t.Context(), root, 4, NewDirListBudget(0, 1000, 0)); err != nil {
-		t.Fatalf("control run: %v", err)
-	}
-	if control != 7 {
-		t.Fatalf("control run made %d listings, want 7 (every directory in the fixture)", control)
-	}
+			controlBudget := NewDirListBudget(0, 1000, 0)
+			if _, err := env.ListDirectoryWithBudget(t.Context(), root, 4, controlBudget); err != nil {
+				t.Fatalf("control run: %v", err)
+			}
+			if controlBudget.listings != 7 {
+				t.Fatalf("control run made %d listings, want 7 (every directory in the fixture)", controlBudget.listings)
+			}
 
-	var capped int
-	stubListDirRead(t, func(ctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error) {
-		capped++
-		return listDirReadOS(ctx, absPath, dir, budget)
-	})
-	budget := NewDirListBudget(0, 1, 0)
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 4, budget)
-	if err != nil {
-		t.Fatalf("limit=1 page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("limit=1 walk collected %d entries, want 2 (the page entry plus the one that proves more exist)", len(got))
-	}
-	if !slices.Equal(got, legacy[:2]) {
-		t.Fatalf("limit=1 walk = %v, want the legacy prefix %v", got, legacy[:2])
-	}
-	if budget.TruncatedAt() != 2 {
-		t.Fatalf("limit=1 walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
-	}
-	if capped != 2 {
-		t.Fatalf("limit=1 walk made %d directory listings, want 2 (the root and the first subdirectory)", capped)
-	}
-	if capped >= control {
-		t.Fatalf("limit=1 walk listed %d directories, want fewer than the completed walk's %d", capped, control)
+			budget := NewDirListBudget(0, 1, 0)
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 4, budget)
+			if err != nil {
+				t.Fatalf("limit=1 page: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("limit=1 walk collected %d entries, want 2 (the page entry plus the one that proves more exist)", len(got))
+			}
+			if !slices.Equal(got, legacy[:2]) {
+				t.Fatalf("limit=1 walk = %v, want the legacy prefix %v", got, legacy[:2])
+			}
+			if budget.TruncatedAt() != 2 {
+				t.Fatalf("limit=1 walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
+			}
+			if budget.HitWalkCap() {
+				t.Fatal("limit=1 walk reported HitWalkCap()=true, want false")
+			}
+			if budget.listings != 2 {
+				t.Fatalf("limit=1 walk listed %d directories, want 2 (the root and the first subdirectory)", budget.listings)
+			}
+			if budget.listings >= controlBudget.listings {
+				t.Fatalf("limit=1 walk listed %d directories, want fewer than the completed walk's %d", budget.listings, controlBudget.listings)
+			}
+		})
 	}
 }
 
@@ -220,71 +247,82 @@ func TestListDirBudgetPagesCoherentlyAcrossCalls(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetStopsOnCancellationMidWalk is the issue's cancellation
-// regression proof for the unconfined arm: cancelling the context mid-walk
-// must abort the traversal and surface the cancellation, not let the walk
-// run to completion. The instrumented listing seam cancels on its second
-// listing, partway through the fixture.
-func TestListDirBudgetStopsOnCancellationMidWalk(t *testing.T) {
-	root := listDirTreeFixture(t)
-	env := NewLocalExecutionEnvironment(root)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	listings := 0
-	stubListDirRead(t, func(cctx context.Context, absPath, dir string, budget *GlobBudget) ([]fs.DirEntry, error) {
-		listings++
-		if listings == 2 {
-			cancel()
-		}
-		return listDirReadOS(cctx, absPath, dir, budget)
-	})
-	entries, err := env.ListDirectoryWithBudget(ctx, root, 4, NewDirListBudget(0, 1000, 0))
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("mid-walk cancellation = (%v, %v), want context.Canceled", entries, err)
-	}
-	if listings > 2 {
-		t.Fatalf("walk kept going after cancellation: %d listings", listings)
+// TestListDirBudgetWalkStopsOnMidWalkCancellation is the issue's cancellation
+// regression proof for both arms: cancelling the context mid-walk must abort
+// the traversal and surface the cancellation, not let the walk run to
+// completion. The budget's onListing hook cancels on the second listing,
+// after the walk has already collected the root's entries. The budget's
+// attempt count must stay at two: a walker that only notices cancellation when
+// the reader refuses would still charge a third attempt before that refusal.
+func TestListDirBudgetWalkStopsOnMidWalkCancellation(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirTree(t, root)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			budget := NewDirListBudget(0, 1000, 0)
+			budget.onListing = func() {
+				if budget.listings == 2 {
+					cancel()
+				}
+			}
+			entries, err := env.ListDirectoryWithBudget(ctx, root, 4, budget)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("mid-walk cancellation = (%v, %v), want context.Canceled", entries, err)
+			}
+			if budget.glob.listings != 2 {
+				t.Fatalf("walk attempted %d listings after cancellation, want 2", budget.glob.listings)
+			}
+		})
 	}
 }
 
-// TestListDirBudgetClampsModelSuppliedDepth pins the depth bound: depth is
-// model-supplied and previously unbounded, so the budgeted walk clamps it to
-// MaxListDirDepth — a depth of 1000 over a 24-level chain returns exactly the
-// depth-16 listing, and depth <= 0 still means 1 as the legacy walk treats it.
-func TestListDirBudgetClampsModelSuppliedDepth(t *testing.T) {
+// TestListDirBudgetWalkClampsRequestedDepth pins the depth bound on both arms:
+// depth is model-supplied and previously unbounded, so the budgeted walk clamps
+// it to MaxListDirDepth — a depth of 1000 over a 24-level chain returns exactly
+// the depth-16 listing, and depth <= 0 still means 1 as the legacy walk treats
+// it.
+func TestListDirBudgetWalkClampsRequestedDepth(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	writeListDirChain(t, root, 24)
-	env := NewLocalExecutionEnvironment(root)
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirChain(t, root, 24)
 
-	want, err := env.ListDirectory(root, MaxListDirDepth)
-	if err != nil {
-		t.Fatalf("legacy walk at the clamp: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 1000, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("budgeted walk at depth 1000: %v", err)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("depth 1000 = %d entries, want the clamped depth-%d listing of %d", len(got), MaxListDirDepth, len(want))
-	}
-	unclamped, err := env.ListDirectory(root, 24)
-	if err != nil {
-		t.Fatalf("legacy walk past the clamp: %v", err)
-	}
-	if slices.Equal(got, unclamped) {
-		t.Fatalf("depth 1000 walked past the clamp: %d entries, same as the full depth-24 chain", len(got))
-	}
-	shallow, err := env.ListDirectory(root, 1)
-	if err != nil {
-		t.Fatalf("legacy shallow walk: %v", err)
-	}
-	zeroDepth, err := env.ListDirectoryWithBudget(t.Context(), root, 0, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("budgeted walk at depth 0: %v", err)
-	}
-	if !slices.Equal(zeroDepth, shallow) {
-		t.Fatalf("depth 0 = %v, want the legacy depth-1 listing %v", zeroDepth, shallow)
+			want, err := env.ListDirectory(root, MaxListDirDepth)
+			if err != nil {
+				t.Fatalf("legacy walk at the clamp: %v", err)
+			}
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 1000, NewDirListBudget(0, 1000, 0))
+			if err != nil {
+				t.Fatalf("budgeted walk at depth 1000: %v", err)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("depth 1000 = %d entries, want the clamped depth-%d listing of %d", len(got), MaxListDirDepth, len(want))
+			}
+			unclamped, err := env.ListDirectory(root, 24)
+			if err != nil {
+				t.Fatalf("legacy walk past the clamp: %v", err)
+			}
+			if slices.Equal(got, unclamped) {
+				t.Fatalf("depth 1000 walked past the clamp: %d entries, same as the full depth-24 chain", len(got))
+			}
+			shallow, err := env.ListDirectory(root, 1)
+			if err != nil {
+				t.Fatalf("legacy shallow walk: %v", err)
+			}
+			zeroDepth, err := env.ListDirectoryWithBudget(t.Context(), root, 0, NewDirListBudget(0, 1000, 0))
+			if err != nil {
+				t.Fatalf("budgeted walk at depth 0: %v", err)
+			}
+			if !slices.Equal(zeroDepth, shallow) {
+				t.Fatalf("depth 0 = %v, want the legacy depth-1 listing %v", zeroDepth, shallow)
+			}
+		})
 	}
 }
 
@@ -363,21 +401,24 @@ func TestListDirBudgetConstructorClampsOffsetAndLimit(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetRefusesOnePathologicalDirectory pins the per-directory
-// bound on the unconfined arm: one directory too large to materialize is
-// refused through the same globBudgetError glob raises, visibly, rather than
-// read whole.
-func TestListDirBudgetRefusesOnePathologicalDirectory(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	root := flatEntriesFixture(t, 30)
-	env := NewLocalExecutionEnvironment(root)
-	entries, err := env.ListDirectoryWithBudget(t.Context(), root, 1, NewDirListBudget(0, 1000, 0))
-	refusal, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("listing a 30-entry directory against a per-directory budget of 10 = (%d entries, %v), want a *globBudgetError", len(entries), err)
-	}
-	if refusal.op != "list_dir" || refusal.kind != budgetEntries {
-		t.Fatalf("refusal = (op=%q, kind=%v), want (list_dir, budgetEntries)", refusal.op, refusal.kind)
+// TestListDirBudgetRefusesOversizedDirectory pins the per-directory bound on
+// both arms: one directory too large to materialize is refused through the
+// same globBudgetError glob raises, visibly, rather than read whole.
+func TestListDirBudgetRefusesOversizedDirectory(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxGlobDirEntries(t, 10)
+			env, root := arm.build(t)
+			writeListDirFlat(t, root, 30)
+			entries, err := env.ListDirectoryWithBudget(t.Context(), root, 1, NewDirListBudget(0, 1000, 0))
+			refusal, refused := errors.AsType[*globBudgetError](err)
+			if !refused {
+				t.Fatalf("listing a 30-entry directory against a per-directory budget of 10 = (%d entries, %v), want a *globBudgetError", len(entries), err)
+			}
+			if refusal.op != "list_dir" || refusal.kind != budgetEntries {
+				t.Fatalf("refusal = (op=%q, kind=%v), want (list_dir, budgetEntries)", refusal.op, refusal.kind)
+			}
+		})
 	}
 }
 
@@ -474,133 +515,52 @@ func TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly(t *testing.T) {
 	}
 }
 
-// TestSandboxedListDirBudgetStopsWalkingOnceThePageIsFull is the issue's
-// limit=1 regression proof for the confined arm: the fd-anchored walk stops
-// after the root and the first subdirectory — 2 of the fixture's 7 listings,
-// read off the budget's own accounting — holding the exact legacy prefix.
-func TestSandboxedListDirBudgetStopsWalkingOnceThePageIsFull(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirTree(t, worktree)
-	legacy, err := env.ListDirectory(worktree, 4)
-	if err != nil {
-		t.Fatalf("legacy confined walk: %v", err)
-	}
-	budget := NewDirListBudget(0, 1, 0)
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 4, budget)
-	if err != nil {
-		t.Fatalf("limit=1 confined page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("limit=1 confined walk collected %d entries, want 2", len(got))
-	}
-	if !slices.Equal(got, legacy[:2]) {
-		t.Fatalf("limit=1 confined walk = %v, want the legacy prefix %v", got, legacy[:2])
-	}
-	if budget.TruncatedAt() != 2 {
-		t.Fatalf("limit=1 confined walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
-	}
-	if budget.HitWalkCap() {
-		t.Fatal("limit=1 confined walk reported HitWalkCap()=true, want false")
-	}
-	if budget.listings != 2 {
-		t.Fatalf("limit=1 confined walk listed %d directories, want 2 (the root and the first subdirectory)", budget.listings)
-	}
-}
-
-// TestSandboxedListDirBudgetStopsOnCancellationMidWalk is the issue's
-// cancellation regression proof for the confined arm: cancelling the context
-// mid-traversal aborts the fd-anchored walk and surfaces the cancellation.
-// The budget's onListing seam cancels on the second listing, after the walk
-// has already collected the root's entries.
-func TestSandboxedListDirBudgetStopsOnCancellationMidWalk(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirTree(t, worktree)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	budget := NewDirListBudget(0, 1000, 0)
-	listings := 0
-	budget.onListing = func() {
-		listings++
-		if listings == 2 {
-			cancel()
-		}
-	}
-	entries, err := env.ListDirectoryWithBudget(ctx, worktree, 4, budget)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("mid-walk cancellation = (%v, %v), want context.Canceled", entries, err)
-	}
-}
-
-// TestSandboxedListDirBudgetRefusesOnePathologicalDirectory pins the
-// per-directory bound on the confined arm: a single directory too large to
-// materialize is refused through the shared chunked reader's budget, not
-// read whole off its fd.
-func TestSandboxedListDirBudgetRefusesOnePathologicalDirectory(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	flat := filepath.Join(worktree, "flat")
-	if err := os.MkdirAll(flat, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 30 {
-		if err := os.WriteFile(filepath.Join(flat, fmt.Sprintf("leaf%03d.txt", i)), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	entries, err := env.ListDirectoryWithBudget(t.Context(), flat, 1, NewDirListBudget(0, 1000, 0))
-	refusal, refused := errors.AsType[*globBudgetError](err)
-	if !refused {
-		t.Fatalf("confined listing of a 30-entry directory against a per-directory budget of 10 = (%d entries, %v), want a *globBudgetError", len(entries), err)
-	}
-	if refusal.op != "list_dir" || refusal.kind != budgetEntries {
-		t.Fatalf("refusal = (op=%q, kind=%v), want (list_dir, budgetEntries)", refusal.op, refusal.kind)
-	}
-}
-
-// TestSandboxedListDirBudgetClampsModelSuppliedDepth pins the depth bound on
-// the confined arm: a model-supplied depth of 1000 returns exactly the
-// depth-MaxListDirDepth listing over a deeper chain.
-func TestSandboxedListDirBudgetClampsModelSuppliedDepth(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirChain(t, worktree, 24)
-	want, err := env.ListDirectory(worktree, MaxListDirDepth)
-	if err != nil {
-		t.Fatalf("legacy confined walk at the clamp: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 1000, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("budgeted confined walk at depth 1000: %v", err)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("depth 1000 = %d entries, want the clamped depth-%d confined listing of %d", len(got), MaxListDirDepth, len(want))
-	}
-}
-
-// TestListDirBudgetNamesTheRequestedPathInRootErrors pins the fix-round
-// finding for #2375: a root-listing failure must name the requested path. The
+// TestListDirBudgetMissingRootErrorNamesPath pins the fix-round finding for
+// #2375 on both arms: a root-listing failure must name the requested path. The
 // first budgeted walk was fs-rooted and reported "open .: no such file or
-// directory", which told the model nothing about which of its paths was
-// wrong; the walk now reads absolute OS paths, whose listing errors name the
-// path exactly the legacy walk's raw paths did. The underlying error (here
-// fs.ErrNotExist) must stay preserved for errors.Is.
-func TestListDirBudgetNamesTheRequestedPathInRootErrors(t *testing.T) {
+// directory", which told the model nothing about which of its paths was wrong;
+// the walk now reads absolute OS paths, whose listing errors name the path
+// exactly the legacy walk's raw paths did. The confined arm wraps the
+// resolver's bare errno with the requested path, matching the unconfined arm's
+// message shape. The underlying error (here fs.ErrNotExist) must stay
+// preserved for errors.Is.
+func TestListDirBudgetMissingRootErrorNamesPath(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			const missing = "/definitely-not-here-xyz"
+			env, _ := arm.build(t)
+
+			_, err := env.ListDirectoryWithBudget(t.Context(), missing, 1, NewDirListBudget(0, 1000, 0))
+			if err == nil {
+				t.Fatal("listing a missing directory succeeded")
+			}
+			var perr *fs.PathError
+			if !errors.As(err, &perr) || perr.Path != missing {
+				t.Fatalf("missing-root error = %q, want a *fs.PathError naming the requested path %q", err, missing)
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("missing-root error = %q, want fs.ErrNotExist preserved through the rewritten path", err)
+			}
+		})
+	}
+}
+
+// TestListDirBudgetRootErrorMatchesTheLegacyWalk pins the unconfined arm's
+// exact error-text parity with the legacy walk on a missing root: the budgeted
+// walk reads the same raw OS paths, so its root error is the legacy walk's
+// error text. The confined arm's legacy walk returns the resolver's bare
+// errno, which the budgeted walk wraps with the requested path, so only the
+// unconfined arm has a legacy error text to match.
+func TestListDirBudgetRootErrorMatchesTheLegacyWalk(t *testing.T) {
 	t.Parallel()
 	const missing = "/definitely-not-here-xyz"
-	env := NewLocalExecutionEnvironment(t.TempDir())
+	env, _ := plainEnvArm().build(t)
 
 	_, err := env.ListDirectoryWithBudget(t.Context(), missing, 1, NewDirListBudget(0, 1000, 0))
 	if err == nil {
 		t.Fatal("listing a missing directory succeeded")
-	}
-	var perr *fs.PathError
-	if !errors.As(err, &perr) || perr.Path != missing {
-		t.Fatalf("missing-root error = %q, want a *fs.PathError naming the requested path %q", err, missing)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing-root error = %q, want fs.ErrNotExist preserved through the rewritten path", err)
 	}
 	_, legacyErr := env.ListDirectory(missing, 1)
 	if legacyErr == nil || err.Error() != legacyErr.Error() {
@@ -608,88 +568,38 @@ func TestListDirBudgetNamesTheRequestedPathInRootErrors(t *testing.T) {
 	}
 }
 
-// TestSandboxedListDirBudgetNamesTheRequestedPathInRootErrors pins the same
-// contract for the confined arm: the model must see which path it got wrong.
-// The legacy confined walk returns the resolver's bare errno for a missing
-// root; the budgeted walk — the only one the tool calls — wraps it with the
-// requested path, matching the unconfined arm's message shape, while the
-// underlying error stays inspectable.
-func TestSandboxedListDirBudgetNamesTheRequestedPathInRootErrors(t *testing.T) {
-	t.Parallel()
-	const missing = "/definitely-not-here-xyz"
-	env, _, _ := sandboxedEnv(t, sandbox.ModeReadOnly)
+// TestListDirBudgetServesPagePastTheWalkEntriesCap pins the deep-offset half
+// of the window contract for both arms: the walk's entry cap bounds what is
+// RETAINED — the page window — not what is visited, so the offset prefix is
+// charged and discarded instead of clamping the walk short of the page. A flat
+// directory bigger than a shrunk cap must still answer a page from beyond the
+// cap.
+func TestListDirBudgetServesPagePastTheWalkEntriesCap(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxListDirWalkEntries(t, 6)
+			env, root := arm.build(t)
+			writeListDirFlat(t, root, 20)
+			legacy, err := env.ListDirectory(root, 1)
+			if err != nil {
+				t.Fatalf("legacy ListDirectory: %v", err)
+			}
 
-	_, err := env.ListDirectoryWithBudget(t.Context(), missing, 1, NewDirListBudget(0, 1000, 0))
-	if err == nil {
-		t.Fatal("confined listing of a missing directory succeeded")
-	}
-	var perr *fs.PathError
-	if !errors.As(err, &perr) || perr.Path != missing {
-		t.Fatalf("confined missing-root error = %q, want a *fs.PathError naming the requested path %q", err, missing)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("confined missing-root error = %q, want fs.ErrNotExist preserved through the wrap", err)
-	}
-}
-
-// TestListDirBudgetReachesPagesPastTheWalkEntriesCap pins the deep-offset
-// half of the window contract: the walk's entry cap bounds what is RETAINED —
-// the page window — not what is visited, so the offset prefix is charged and
-// discarded instead of clamping the walk short of the page. A flat directory
-// bigger than a shrunk cap must still answer a page from beyond the cap.
-func TestListDirBudgetReachesPagesPastTheWalkEntriesCap(t *testing.T) {
-	stubMaxListDirWalkEntries(t, 6)
-	root := flatEntriesFixture(t, 20)
-	env := NewLocalExecutionEnvironment(root)
-	legacy, err := env.ListDirectory(root, 1)
-	if err != nil {
-		t.Fatalf("legacy ListDirectory: %v", err)
-	}
-
-	budget := NewDirListBudget(8, 1, 0) // offset past the shrunk cap of 6
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 1, budget)
-	if err != nil {
-		t.Fatalf("offset-past-the-cap page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("offset-past-the-cap page collected %d entries, want the page entry plus its lookahead (the prefix is charged, not held)", len(got))
-	}
-	if !slices.Equal(got, legacy[8:10]) {
-		t.Fatalf("offset-past-the-cap page = %v, want the canonical listing's window %v", got, legacy[8:10])
-	}
-	if budget.TruncatedAt() != 10 {
-		t.Fatalf("offset-past-the-cap page reported truncatedAt=%d, want 10 (the visit position where the walk stopped: 8 skipped plus the 2-entry window)", budget.TruncatedAt())
-	}
-}
-
-// TestSandboxedListDirBudgetReachesPagesPastTheWalkEntriesCap is the
-// deep-offset regression for the confined arm.
-func TestSandboxedListDirBudgetReachesPagesPastTheWalkEntriesCap(t *testing.T) {
-	stubMaxListDirWalkEntries(t, 6)
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	for i := range 20 {
-		if err := os.WriteFile(filepath.Join(worktree, fmt.Sprintf("leaf%03d.txt", i)), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	legacy, err := env.ListDirectory(worktree, 1)
-	if err != nil {
-		t.Fatalf("legacy confined walk: %v", err)
-	}
-
-	budget := NewDirListBudget(8, 1, 0)
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 1, budget)
-	if err != nil {
-		t.Fatalf("confined offset-past-the-cap page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("confined offset-past-the-cap page collected %d entries, want the page entry plus its lookahead", len(got))
-	}
-	if !slices.Equal(got, legacy[8:10]) {
-		t.Fatalf("confined offset-past-the-cap page = %v, want the canonical listing's window %v", got, legacy[8:10])
-	}
-	if budget.TruncatedAt() != 10 {
-		t.Fatalf("confined offset-past-the-cap page reported truncatedAt=%d, want 10", budget.TruncatedAt())
+			budget := NewDirListBudget(8, 1, 0) // offset past the shrunk cap of 6
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 1, budget)
+			if err != nil {
+				t.Fatalf("offset-past-the-cap page: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("offset-past-the-cap page collected %d entries, want the page entry plus its lookahead (the prefix is charged, not held)", len(got))
+			}
+			if !slices.Equal(got, legacy[8:10]) {
+				t.Fatalf("offset-past-the-cap page = %v, want the canonical listing's window %v", got, legacy[8:10])
+			}
+			if budget.TruncatedAt() != 10 {
+				t.Fatalf("offset-past-the-cap page reported truncatedAt=%d, want 10 (the visit position where the walk stopped: 8 skipped plus the 2-entry window)", budget.TruncatedAt())
+			}
+		})
 	}
 }
 
@@ -715,59 +625,39 @@ func listDirCharWindowFixture(t *testing.T, root string, bigCount int) {
 	}
 }
 
-// TestListDirBudgetStopsAtTheRenderedCharacterBudget pins the character half
-// of the window contract on the unconfined arm: the walk must stop once the
-// page's rendered size is full plus one lookahead, exactly where the rendered
-// page will cut — so an oversized directory beyond the rendered page is never
+// TestListDirBudgetStopsAtRenderedCharacterBudget pins the character half of
+// the window contract on both arms: the walk must stop once the page's
+// rendered size is full plus one lookahead, exactly where the rendered page
+// will cut — so an oversized directory beyond the rendered page is never
 // opened and cannot fail a call whose page is already complete.
-func TestListDirBudgetStopsAtTheRenderedCharacterBudget(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	root := t.TempDir()
-	listDirCharWindowFixture(t, root, 30)
-	env := NewLocalExecutionEnvironment(root)
+func TestListDirBudgetStopsAtRenderedCharacterBudget(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxGlobDirEntries(t, 10)
+			env, root := arm.build(t)
+			listDirCharWindowFixture(t, root, 30)
 
-	// Each 5-character name renders as 21 budgeted characters, so a
-	// 100-character page fits four entries and retains the fifth as its
-	// lookahead; zz/ sits beyond both and must never be opened.
-	budget := NewDirListBudget(0, 1000, 100)
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, budget)
-	if err != nil {
-		t.Fatalf("a page the character budget already filled must not be failed by the directory beyond it: %v", err)
-	}
-	if len(got) != 5 {
-		t.Fatalf("character-budgeted walk collected %d entries, want the 4-entry page plus its lookahead", len(got))
-	}
-	if got[4].Name != "e.txt" {
-		t.Fatalf("the character budget's lookahead = %q, want the 5th file", got[4].Name)
-	}
-	if budget.TruncatedAt() != 5 {
-		t.Fatalf("character-budgeted walk reported truncatedAt=%d, want 5 (the visit position where the rendered page filled)", budget.TruncatedAt())
-	}
-	if budget.listings != 1 {
-		t.Fatalf("the walk listed %d directories, want 1 (the root only; the oversized directory beyond the rendered page must not be opened)", budget.listings)
-	}
-}
-
-// TestSandboxedListDirBudgetStopsAtTheRenderedCharacterBudget is the
-// character-budget regression for the confined arm.
-func TestSandboxedListDirBudgetStopsAtTheRenderedCharacterBudget(t *testing.T) {
-	stubMaxGlobDirEntries(t, 10)
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	listDirCharWindowFixture(t, worktree, 30)
-
-	budget := NewDirListBudget(0, 1000, 100)
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 2, budget)
-	if err != nil {
-		t.Fatalf("a confined page the character budget already filled must not be failed by the directory beyond it: %v", err)
-	}
-	if len(got) != 5 {
-		t.Fatalf("confined character-budgeted walk collected %d entries, want the 4-entry page plus its lookahead", len(got))
-	}
-	if budget.TruncatedAt() != 5 {
-		t.Fatalf("confined character-budgeted walk reported truncatedAt=%d, want 5", budget.TruncatedAt())
-	}
-	if budget.listings != 1 {
-		t.Fatalf("the confined walk listed %d directories, want 1 (the root only; the oversized directory beyond the rendered page must not be opened)", budget.listings)
+			// Each 5-character name renders as 21 budgeted characters, so a
+			// 100-character page fits four entries and retains the fifth as its
+			// lookahead; zz/ sits beyond both and must never be opened.
+			budget := NewDirListBudget(0, 1000, 100)
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, budget)
+			if err != nil {
+				t.Fatalf("a page the character budget already filled must not be failed by the directory beyond it: %v", err)
+			}
+			if len(got) != 5 {
+				t.Fatalf("character-budgeted walk collected %d entries, want the 4-entry page plus its lookahead", len(got))
+			}
+			if got[4].Name != "e.txt" {
+				t.Fatalf("the character budget's lookahead = %q, want the 5th file", got[4].Name)
+			}
+			if budget.TruncatedAt() != 5 {
+				t.Fatalf("character-budgeted walk reported truncatedAt=%d, want 5 (the visit position where the rendered page filled)", budget.TruncatedAt())
+			}
+			if budget.listings != 1 {
+				t.Fatalf("the walk listed %d directories, want 1 (the root only; the oversized directory beyond the rendered page must not be opened)", budget.listings)
+			}
+		})
 	}
 }
 
@@ -800,51 +690,35 @@ func writeListDirBadName(t *testing.T, root string) {
 	}
 }
 
-// TestListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8 pins the
-// traverse a directory whose name io/fs path validation rejects, exactly as
-// the legacy walk's raw OS paths did, instead of failing the whole page on
-// it.
-func TestListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8(t *testing.T) {
+// TestListDirBudgetListsNonUTF8DirectoryNames pins both arms: a recursive
+// listing must traverse a directory whose name io/fs path validation rejects,
+// exactly as the legacy walk's raw OS paths did, instead of failing the whole
+// page on it. The confined arm reads through descriptors and openat with raw
+// names and never consults io/fs path validation, so a non-UTF-8 name must
+// list identically on both walks.
+func TestListDirBudgetListsNonUTF8DirectoryNames(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	writeListDirBadName(t, root)
-	env := NewLocalExecutionEnvironment(root)
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirBadName(t, root)
 
-	legacy, err := env.ListDirectory(root, 2)
-	if err != nil {
-		t.Fatalf("legacy walk over a non-UTF-8 name: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("a recursive listing must traverse a non-UTF-8 directory name the way the legacy walk does, not error on it: %v", err)
-	}
-	if !slices.Equal(got, legacy) {
-		t.Fatalf("budgeted walk = %v, want exactly the legacy listing %v", got, legacy)
-	}
-	if !slices.ContainsFunc(got, func(e DirEntry) bool { return e.Name == "bad\xff" && e.IsDir }) {
-		t.Fatalf("the non-UTF-8 directory is missing from the listing: %v", got)
-	}
-}
-
-// TestSandboxedListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8 pins
-// the same contract for the confined arm, which reads through descriptors and
-// openat with raw names and never consults io/fs path validation — so a
-// non-UTF-8 name must list identically on both walks.
-func TestSandboxedListDirBudgetListsDirectoriesWhoseNamesAreNotValidUTF8(t *testing.T) {
-	t.Parallel()
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	writeListDirBadName(t, worktree)
-
-	legacy, err := env.ListDirectory(worktree, 2)
-	if err != nil {
-		t.Fatalf("legacy confined walk over a non-UTF-8 name: %v", err)
-	}
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 2, NewDirListBudget(0, 1000, 0))
-	if err != nil {
-		t.Fatalf("confined budgeted walk over a non-UTF-8 name: %v", err)
-	}
-	if !slices.Equal(got, legacy) {
-		t.Fatalf("confined budgeted walk = %v, want exactly the legacy confined listing %v", got, legacy)
+			legacy, err := env.ListDirectory(root, 2)
+			if err != nil {
+				t.Fatalf("legacy walk over a non-UTF-8 name: %v", err)
+			}
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, NewDirListBudget(0, 1000, 0))
+			if err != nil {
+				t.Fatalf("a recursive listing must traverse a non-UTF-8 directory name the way the legacy walk does, not error on it: %v", err)
+			}
+			if !slices.Equal(got, legacy) {
+				t.Fatalf("budgeted walk = %v, want exactly the legacy listing %v", got, legacy)
+			}
+			if !slices.ContainsFunc(got, func(e DirEntry) bool { return e.Name == "bad\xff" && e.IsDir }) {
+				t.Fatalf("the non-UTF-8 directory is missing from the listing: %v", got)
+			}
+		})
 	}
 }
 
@@ -870,62 +744,35 @@ func listDirLookaheadFixture(t *testing.T, root string) {
 	}
 }
 
-// TestListDirBudgetKeepsThePageWhenTheLookaheadDirectoryIsTooBig pins the
-// no-fail-closed half of the budget contract on the unconfined arm: once the
-// page need is met, a subdirectory that would never be shown must not be
-// opened either — an oversized one must not turn a valid page into a
-// globBudgetError.
-func TestListDirBudgetKeepsThePageWhenTheLookaheadDirectoryIsTooBig(t *testing.T) {
-	stubMaxGlobDirEntries(t, 5)
-	root := t.TempDir()
-	listDirLookaheadFixture(t, root)
-	env := NewLocalExecutionEnvironment(root)
+// TestListDirBudgetKeepsPageWhenLookaheadDirectoryIsOversized pins the
+// no-fail-closed half of the budget contract on both arms: once the page need
+// is met, a subdirectory that would never be shown must not be opened either —
+// an oversized one must not turn a valid page into a globBudgetError.
+func TestListDirBudgetKeepsPageWhenLookaheadDirectoryIsOversized(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxGlobDirEntries(t, 5)
+			env, root := arm.build(t)
+			listDirLookaheadFixture(t, root)
 
-	budget := NewDirListBudget(0, 1, 0) // need 2: the page entry plus the lookahead
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, budget)
-	if err != nil {
-		t.Fatalf("a page already collected must not be failed by a lookahead directory: %v", err)
-	}
-	var names []string
-	for _, e := range got {
-		names = append(names, filepath.ToSlash(e.Name))
-	}
-	if want := []string{"a.txt", "b"}; !slices.Equal(names, want) {
-		t.Fatalf("limit=1 page = %v, want %v", names, want)
-	}
-	if budget.TruncatedAt() != 2 {
-		t.Fatalf("lookahead walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
-	}
-	if budget.listings != 1 {
-		t.Fatalf("the walk listed %d directories, want 1 (the root only; a need-met walk must not open the lookahead)", budget.listings)
-	}
-}
-
-// TestSandboxedListDirBudgetKeepsThePageWhenTheLookaheadDirectoryIsTooBig is
-// the same regression for the confined arm: the fd-anchored walk must not
-// openat a subdirectory once the page need is met, so an oversized one cannot
-// fail a call whose page is already in hand.
-func TestSandboxedListDirBudgetKeepsThePageWhenTheLookaheadDirectoryIsTooBig(t *testing.T) {
-	stubMaxGlobDirEntries(t, 5)
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	listDirLookaheadFixture(t, worktree)
-
-	budget := NewDirListBudget(0, 1, 0)
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 2, budget)
-	if err != nil {
-		t.Fatalf("a confined page already collected must not be failed by a lookahead directory: %v", err)
-	}
-	var names []string
-	for _, e := range got {
-		names = append(names, filepath.ToSlash(e.Name))
-	}
-	if want := []string{"a.txt", "b"}; !slices.Equal(names, want) {
-		t.Fatalf("confined limit=1 page = %v, want %v", names, want)
-	}
-	if budget.TruncatedAt() != 2 {
-		t.Fatalf("confined lookahead walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
-	}
-	if budget.listings != 1 {
-		t.Fatalf("the confined walk listed %d directories, want 1 (the root only; a need-met walk must not openat the lookahead)", budget.listings)
+			budget := NewDirListBudget(0, 1, 0) // need 2: the page entry plus the lookahead
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 2, budget)
+			if err != nil {
+				t.Fatalf("a page already collected must not be failed by a lookahead directory: %v", err)
+			}
+			var names []string
+			for _, e := range got {
+				names = append(names, filepath.ToSlash(e.Name))
+			}
+			if want := []string{"a.txt", "b"}; !slices.Equal(names, want) {
+				t.Fatalf("limit=1 page = %v, want %v", names, want)
+			}
+			if budget.TruncatedAt() != 2 {
+				t.Fatalf("lookahead walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
+			}
+			if budget.listings != 1 {
+				t.Fatalf("the walk listed %d directories, want 1 (the root only; a need-met walk must not open the lookahead)", budget.listings)
+			}
+		})
 	}
 }
