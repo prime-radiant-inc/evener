@@ -53,6 +53,12 @@ Parse stdout, validate it against the same schema and check the content. A model
 
 ## Handle completion, cancellation and retries
 
+If a script starts tests in a background job, a progress message can
+appear before the tests finish. A quiet wait leaves a note in the
+session history. Neither tells you whether the tests passed. Check
+the final result and the test output. A one-shot run and its delegates
+cannot set timers. Use a persistent session to schedule a wake.
+
 - **Wait for the process to exit.** It can keep working after the first answer while background jobs and delegates finish. Detached processes can outlive it, so don't let an unattended run start them.
 - **Set two deadlines:** `--timeout` and your CI job's. The first SIGINT or SIGTERM asks for a clean stop; a second forces exit and can lose saved state.
 - **A provider usage limit fails the run.** A one-shot run doesn't wait for the reset.

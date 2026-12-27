@@ -51,7 +51,7 @@ Hook changes reach new sessions only. To stop a hook, leave the plugin out or di
 | `PostToolUse` | After a tool succeeds | Claude tool name |
 | `PostToolUseFailure` | After a tool fails | Claude tool name |
 | `PostToolBatch` | After a round that ran tools, before the next model request | Nothing |
-| `Stop` | Before the session stops | Nothing |
+| `Stop` | Before a final reply settles | Nothing |
 | `SubagentStart` | Before a delegate's first model request | Agent type |
 | `SubagentStop` | After a delegate finishes, before it settles | Agent type |
 | `StopFailure` | A turn ends on a provider or model failure | Claude error name |
@@ -62,7 +62,11 @@ Hook changes reach new sessions only. To stop a hook, leave the plugin out or di
 
 Each is a subset of Claude's event; differences are in `hook-events.md`. Other Claude event names (such as `PermissionRequest`, `Setup`, `FileChanged`, `TaskCreated`) load with a warning and never fire.
 
-`Stop` hooks do not run when the turn ends on an `ask_user` question.
+The reply `Stop` hook can review a final result or an eligible
+tool-free reply. A quiet wait or a progress update alone skips Stop.
+A final reply in the same round can still trigger it. A newly posted
+`ask_user` question or an accepted `send_and_await_answer` request
+bypasses it. Use `SessionEnd` for teardown.
 
 ## Matchers
 

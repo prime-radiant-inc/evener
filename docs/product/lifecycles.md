@@ -71,11 +71,14 @@ States: `idle`, `active`, `awaiting`, `closed`. `closed` is terminal.
 `active` returns to `idle` or `awaiting`; `awaiting` returns to `active` when
 the human answers, or to `idle` when autonomous work takes over.
 
-The daemon enters `awaiting` when an `ask_user` question is pending or when a
-`communicate` call used `next="send_and_await_answer"` to stop for a free-form
-answer or partner action. A final reply clears either pause and rests `idle`; a
-quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
-keeps an awaiting-answer pause. `WireState` may raise a resting state to
+At the end of a turn, a pending `ask_user` question or an accepted
+`send_and_await_answer` request can leave the session `awaiting`.
+Answer a question through its form. Reply to a free-form request in
+the conversation. A quiet wait preserves an outstanding request for a
+reply. An accepted final reply can clear it. See [session replies](session-replies.md)
+for the rules when calls share a round or work outlives a turn.
+
+`WireState` may raise a resting state to
 `active` when the session owns work that can start its next turn without user
 input, or owes an idle delegate news it can pass on now. What a Stop holds back
 does not count, nor does a delegate that already works: its own state shows
@@ -86,12 +89,10 @@ waiting work starts only once the stop ends.
 
 Observed states, no owner transitions: `idle`, `active`, `awaiting`,
 `warning`, `closed`, `notLoaded`, `systemError`, `restartRequired`. On navigation
-surfaces, a pending question, an awaited answer (`awaitingAnswer`), or a pending
-approval keeps its attention state; an `ask_user` question and a `communicate`
-call with `next="send_and_await_answer"` are the producers of an `awaiting`
-turn. Legacy or remote wire frames that report `awaiting` without a pending
-question, an awaited answer, or an approval normalize to Idle rather than Needs
-you. Clients normalize `closed` to `ended` and `systemError` to `errored`.
+surfaces, an `awaiting` turn with a pending question or requested answer
+needs a person. A pending approval can do the same even mid-turn. A
+bare `awaiting` without any of the three rests in Waiting with a wake
+source or Idle without one. Clients normalize `closed` to `ended` and `systemError` to `errored`.
 `idle` and `systemError` are resting; `systemError` is a failed rest, which is
 why resting is a declared fact rather than a class comparison.
 
