@@ -129,7 +129,10 @@ describe("hide / show", () => {
     expect(screen.queryByTestId("rail-search")).toBeNull();
 
     const show = screen.getByRole("button", { name: /show sidebar/i });
+    const chipBar = show.closest("[data-rail-chip]");
+    expect(chipBar).toBe(show.parentElement);
     const collapsedMark = screen.getByTestId("collapsed-rail-mark");
+    expect(chipBar?.contains(collapsedMark)).toBe(true);
     expect(collapsedMark.getAttribute("aria-hidden")).toBe("true");
 
     await user.click(show);
