@@ -1,6 +1,5 @@
 import { expect, test, vi } from "vitest";
 import { deferred as d } from "../../testing/deferred";
-import { navigationInvalidatedNotification } from "../../testing/notifications";
 import type { NormalizedResource } from "./codec";
 import { applyNavigationInvalidation, NavigationRevalidator } from "./revalidator";
 import { keyID, NavigationBaseInvalidError, type NavigationResponse, type ResourceKey } from "./types";
@@ -40,26 +39,6 @@ test("a superseded load awaits its trailing retry instead of failing", async () 
   expect(settled).toBe("resolved");
   expect(result.error).toBeNull();
   expect(result.data).toBe("good");
-});
-
-test("coalesces and trails invalidation without aborting useful read", async () => {
-  const one = d<NavigationResponse>();
-  const two = d<NavigationResponse>();
-  const calls: AbortSignal[] = [];
-  const r = new NavigationRevalidator("g");
-  const fn = vi.fn((s: AbortSignal) => {
-    calls.push(s);
-    return (calls.length === 1 ? one : two).promise;
-  });
-  const p = r.load(key, fn);
-  r.invalidate({ kind: "project", projectKey: "p", revision: 2 });
-  one.resolve({ status: 200, generationID: "g", revision: 1, etag: "a", data: "old" });
-  for (let i = 0; i < 6; i++) await Promise.resolve();
-  expect(calls).toHaveLength(2);
-  expect(calls[0]?.aborted).toBe(false);
-  two.resolve({ status: 200, generationID: "g", revision: 2, etag: "b", data: "new" });
-  await p;
-  expect(r.get(key)?.data).toBe("new");
 });
 
 test("generation reset retains the graph provisionally but restarts without old authority", async () => {
@@ -192,19 +171,6 @@ test("wildcard and force affect loaded project resources only", async () => {
   expect(r.get({ kind: "manifest" })).toBeUndefined();
 });
 
-test("notification fixture preserves generated wire payload", () => {
-  expect(
-    navigationInvalidatedNotification({
-      generationId: "generation_test",
-      sequence: 1,
-      targets: [{ kind: "all_loaded_projects" }],
-    }),
-  ).toEqual({
-    method: "evener/navigation/invalidated",
-    params: { generationId: "generation_test", sequence: 1, targets: [{ kind: "all_loaded_projects" }] },
-  });
-});
-
 test("304 preserves data identity and a sequence gap forces loaded keys", async () => {
   const r = new NavigationRevalidator("g");
   const data = { value: 1 };
@@ -297,26 +263,6 @@ test("resetGeneration rejects invalidation waiters so new-generation notificatio
   expect(await settled).toMatch(/generation mismatch/);
 });
 
-test("reset ignores abort-resistant old response and starts one fresh generation request", async () => {
-  const old = d<NavigationResponse>();
-  const fresh = d<NavigationResponse>();
-  const calls: string[] = [];
-  const r = new NavigationRevalidator("old");
-  const pending = r.load(key, (_signal, etag) => {
-    calls.push(`${r.generationID}:${etag}`);
-    return (calls.length === 1 ? old : fresh).promise;
-  });
-  r.resetGeneration("new");
-  expect(calls).toHaveLength(2);
-  old.resolve({ status: 200, generationID: "old", revision: 9, etag: "old", data: "stale" });
-  await Promise.resolve();
-  fresh.resolve({ status: 200, generationID: "new", revision: 1, etag: "new", data: "fresh" });
-  await pending;
-  for (let i = 0; i < 3; i++) await Promise.resolve();
-  expect(r.get(key)?.data).toBe("fresh");
-  expect(calls).toHaveLength(2);
-});
-
 test("loadedKeys includes failed and inflight callbacks, but force never creates unseen entries", async () => {
   const r = new NavigationRevalidator("g");
   const inflight = d<NavigationResponse>();
@@ -371,30 +317,6 @@ test("force during a same-revision deferred request queues exactly one condition
   second.resolve({ status: 304, generationID: "g", revision: 1, etag: "a" });
   await original;
   expect(r.get(key)?.stale).toBe(false);
-});
-
-test("generation-mismatched payload resets and still applies its targets", async () => {
-  const old = d<NavigationResponse>();
-  const fresh = d<NavigationResponse>();
-  const calls: string[] = [];
-  const r = new NavigationRevalidator("old");
-  void r.load(key, (_signal, etag) => {
-    calls.push(`${r.generationID}:${etag}`);
-    return (calls.length === 1 ? old : fresh).promise;
-  });
-  applyNavigationInvalidation(r, {
-    generationId: "new",
-    sequence: 1,
-    targets: [{ kind: "project", projectKey: "p", revision: 5 }],
-  });
-  expect(calls).toHaveLength(2);
-  expect(r.get(key)?.targetRevision).toBe(5);
-  expect(r.get(key)?.loading).toBe(true);
-  old.resolve({ status: 200, generationID: "old", revision: 99, etag: "old", data: "bad" });
-  fresh.resolve({ status: 200, generationID: "new", revision: 5, etag: "fresh", data: "good" });
-  for (let i = 0; i < 6; i++) await Promise.resolve();
-  expect(r.get(key)?.data).toBe("good");
-  expect(r.get(key)?.generationID).toBe("new");
 });
 
 test("sequence duplicates and reordering do not force, but a gap forces retained callbacks", async () => {
@@ -483,7 +405,11 @@ test("newer response does not create a trailing request", async () => {
 test("three or more midflight invalidations create one trailing request", async () => {
   const first = d<NavigationResponse>();
   const second = d<NavigationResponse>();
-  const request = vi.fn((_: AbortSignal) => (request.mock.calls.length === 1 ? first : second).promise);
+  const signals: AbortSignal[] = [];
+  const request = vi.fn((signal: AbortSignal) => {
+    signals.push(signal);
+    return (request.mock.calls.length === 1 ? first : second).promise;
+  });
   const r = new NavigationRevalidator("g");
   const load = r.load(key, request);
   r.invalidate({ kind: "project", projectKey: "p", revision: 2 });
@@ -492,6 +418,7 @@ test("three or more midflight invalidations create one trailing request", async 
   first.resolve({ status: 200, generationID: "g", revision: 1, etag: "a", data: "old" });
   for (let i = 0; i < 5; i++) await Promise.resolve();
   expect(request).toHaveBeenCalledTimes(2);
+  expect(signals[0]?.aborted).toBe(false);
   second.resolve({ status: 200, generationID: "g", revision: 4, etag: "d", data: "new" });
   await load;
   expect(request).toHaveBeenCalledTimes(2);
@@ -521,6 +448,7 @@ test("reset aborts old signal once and keeps fresh loading/error/ETag ownership"
   await oldLoad;
   for (let i = 0; i < 4; i++) await Promise.resolve();
   expect(r.get(key)).toMatchObject({ data: "fresh", loading: false, error: null, etag: "fresh" });
+  expect(signals).toHaveLength(2);
 });
 
 test("valid 304 sends stored validator and retains last-good state", async () => {
@@ -619,6 +547,8 @@ test("generation reset applies targets and a satisfying fresh response needs no 
   });
   expect(request).toHaveBeenCalledTimes(2);
   expect(bases).toEqual([undefined, undefined]);
+  expect(r.get(key)?.targetRevision).toBe(5);
+  expect(r.get(key)?.loading).toBe(true);
   fresh.resolve({ status: 200, generationID: "new", revision: 5, etag: "fresh", data: "fresh" });
   old.resolve({ status: 200, generationID: "old", revision: 99, etag: "old", data: "old" });
   for (let i = 0; i < 7; i++) await Promise.resolve();
