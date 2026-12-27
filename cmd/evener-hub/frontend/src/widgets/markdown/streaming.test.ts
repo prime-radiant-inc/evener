@@ -164,7 +164,6 @@ test.each([
     "> - parent\n>     ```\n>     **code\n>   ```",
   ],
 
-  // --- Roborev 4581 review, fix round 1 ---------------------------------------
   [
     "a doubly-nested list item's own continuation stays active at its deeper indent",
     "> - parent\n>     - **nested\n>       continuation",
@@ -184,7 +183,6 @@ test.each([
     "> - parent\n>     > ```\n>     > code\n>     > ```",
   ],
 
-  // --- Roborev 4801 review, fix round 2 ---------------------------------------
   [
     "indented code under a later sibling list item is not over-deindented",
     "> - parent\n>     - first\n>     - second\n>           **code",
