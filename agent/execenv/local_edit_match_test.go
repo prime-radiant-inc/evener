@@ -37,6 +37,10 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 		wantLimit  bool
 		wantBlank  bool
 	}{
+		// single line span slices the file bytes pins that every accepted
+		// span is an exact byte range of the file content: the returned offsets must
+		// slice the file's own whitespace variant of the needle, not a normalized copy.
+		// Also applies to "multi line span slices the file bytes".
 		{
 			name:      "single line span slices the file bytes",
 			content:   "alpha\n  foo    bar  \n\tbaz\tqux\nomega\n",
@@ -51,6 +55,10 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 			maxSpans:  10,
 			wantSpans: []string{"  foo    bar  \n\tbaz\tqux"},
 		},
+		// whitespace-only needle matches nothing in single mode guards the whitespace-only
+		// needle: normalizing to "" must match nothing, in either collection mode, so
+		// a tab-only old_string never selects an empty line.
+		// Also applies to "whitespace-only needle matches nothing in replace_all mode".
 		{
 			name:     "whitespace-only needle matches nothing in single mode",
 			content:  "one\n\nthree\n",
@@ -64,6 +72,10 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 			replaceAll: true,
 			maxSpans:   10,
 		},
+		// ambiguous matches report candidate line numbers pins the single-match contract:
+		// two or more distinct whitespace variants are ambiguous, and the candidates
+		// name their 1-based file lines without rescanning.
+		// Also applies to "ambiguous candidate lines stop at ten".
 		{
 			name:      "ambiguous matches report candidate line numbers",
 			content:   "  foo bar\nmiddle\n\tfoo\tbar\nother\nfoo   bar\n",
@@ -71,6 +83,7 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 			maxSpans:  10,
 			wantAmbig: []int{1, 3, 5},
 		},
+		// The candidate list stops at ten lines even when more variants match.
 		{
 			name:      "ambiguous candidate lines stop at ten",
 			content:   "  foo bar\n" + strings.Repeat("middle\n  foo bar\n", 11),
@@ -78,6 +91,10 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 			maxSpans:  100,
 			wantAmbig: []int{1, 3, 5, 7, 9, 11, 13, 15, 17, 19},
 		},
+		// replace_all collects each whitespace variant pins replace_all collection:
+		// every whitespace variant is returned by offset, and a matched multi-line
+		// window is consumed so its overlapping successor windows are not emitted.
+		// Also applies to "replace_all consumes a matched multi-line window" and "replace_all collects non-overlapping multi-line windows".
 		{
 			name:       "replace_all collects each whitespace variant",
 			content:    "  foo bar\nmiddle\n\tfoo\tbar\nfoo   bar\n",
@@ -102,6 +119,10 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 			maxSpans:   100,
 			wantSpans:  []string{"a\na", "a\na"},
 		},
+		// zero span budget rejects single match pins the span budget: a budget that is
+		// already used up rejects the first match, and exceeding the budget discards
+		// every collected span rather than returning a partial result.
+		// Also applies to "span budget discards every collected span".
 		{
 			name:      "zero span budget rejects single match",
 			content:   "foo bar\n",
@@ -117,6 +138,9 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 			maxSpans:   2,
 			wantLimit:  true,
 		},
+		// Single-match mode never adds a second span, so a one-span budget must
+		// not turn a second distinct match into an overflow: ambiguity outranks
+		// the budget and reports its candidate lines instead.
 		{
 			name:      "one span budget reports ambiguity instead of overflow",
 			content:   "  foo bar\nmiddle\n\tfoo\tbar\n",
@@ -262,9 +286,6 @@ func TestFindFuzzyMatchSpans(t *testing.T) {
 	}
 }
 
-// TestFindFuzzyMatchSpans_SingleAndMultiLineOffsets pins that every accepted
-// span is an exact byte range of the file content: the returned offsets must
-// slice the file's own whitespace variant of the needle, not a normalized copy.
 func TestReconcileBlankTolerantReplacement(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

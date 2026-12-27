@@ -886,6 +886,7 @@ func TestEditFileBatch_ReadFileBOMRoundTrip(t *testing.T) {
 	}
 }
 
+// Not parallel: mutates package-level MaxEditFileSpans and MaxEditFileOutputBytes.
 func TestEditFileBatch_ResourceBounds(t *testing.T) {
 	origSpans := MaxEditFileSpans
 	origOut := MaxEditFileOutputBytes
