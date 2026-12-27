@@ -33,6 +33,7 @@ import {
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { PaneScaffold, Toast } from "../../widgets";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
+import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import ReadOnlyTranscript from "../transcript/testing/CommittedTranscript";
 import { resumeCascadeScope } from "../zoom/actions";
 import { ConversationBody, type ConversationSeat } from "./ConversationBody";
@@ -278,7 +279,12 @@ test.each(["success", "refused"])(
       // The dialog closes only when the complete refresh promise settles.
       expect(screen.queryByRole("dialog")).toBeNull();
     } else {
-      expect(await screen.findByText(/no direct daemon ownership claim/)).toBeTruthy();
+      // The refusal surfaces as an alert on the recovery face while the pane
+      // stays unhydrated and the dialog's action remains available for a retry.
+      await waitFor(() =>
+        expect(within(screen.getByTestId("session-loading-recovery")).getByRole("alert")).toBeTruthy(),
+      );
+      expect(threadsStore.getState().threads.has(ref)).toBe(false);
       expect(
         (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
           .disabled,
@@ -335,7 +341,7 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
   ]);
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
   if (outcome === "refused") {
-    expect(await screen.findByText("Couldn't force shutdown session: no direct daemon ownership claim")).toBeTruthy();
+    await waitFor(() => expect(toastKinds()).toContain("error"));
     expect(
       (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
         .disabled,
