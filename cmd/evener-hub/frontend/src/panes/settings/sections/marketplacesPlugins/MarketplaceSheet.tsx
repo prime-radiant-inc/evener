@@ -1,11 +1,6 @@
-// MarketplaceSheet: the marketplace's editor (the 2026-09-07 spec's §3 sheet,
-// restored). Opens from a Plugins-segment group header's Manage control and IS
-// the edit surface: Name and the source are prefilled form fields, Save in the
-// footer lights up when either differs, and a changed source says it will
-// re-fetch. The catalog is not here - the Plugins segment's folds own it - so
-// the sheet is the editor, the meta table, and one compact action line:
-// Refresh left, the dangerQuiet Remove right behind its ConfirmDialog. A wide
-// right Sheet on desktop, a bottom Sheet on mobile.
+// Manage edits a registered marketplace. Add opens the same sheet with
+// a blank draft and an optional Git ref. The catalog stays on the page.
+// See docs/internals/plugins.md for conflicts and removal outcomes.
 //
 // The draft compares against its pinned baseline, not the live entry.
 // Untouched forms follow canonical changes. Edited forms retain their input

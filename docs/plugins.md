@@ -2,60 +2,162 @@
 
 Install a plugin to add someone's skills, commands, hooks, delegate roles and MCP servers in one step, or make one to share your own.
 
-**A plugin can run commands on your machine. Installing it means trusting its author.** Read it first. A [sandbox](sandboxing.md) limits what it can reach, and you should still trust it.
+**A plugin can run commands on your machine. Review its code before you install it.**
+Check its commands, hooks, and server settings even when you plan
+to use a [sandbox](sandboxing.md).
 
 ## Install from a marketplace
 
-A marketplace is a catalog of plugins. Adding one installs nothing. A new setup already lists `claude-plugins-official` and `superpowers-marketplace`.
+A marketplace lists plugins. A new store includes
+`claude-plugins-official` and `superpowers-marketplace`. Adding a
+marketplace installs nothing. Opening a catalog or filtering the list
+can download repositories to the selected host.
 
-In the web app, open **Settings → Extensions → Plugins** and pick the host. Use **+ Add marketplace** if yours isn't listed, select a plugin and choose **Install**.
+1. Open **Settings → Extensions → Plugins**. Choose the host where
+   you'll run the session. The number beside **Plugins** counts
+   installed plugins, including ones you've turned off.
+2. If you need another source, choose **+ Add marketplace** above
+   the list. Enter a Git URL, GitHub `owner/repo`, or an absolute
+   path to a marketplace on that host. For Git, you can specify a branch or
+   tag. Leave the name blank to use the catalog's name. Choose **Add**.
+3. Expand the catalog under the marketplace or filter by name,
+   description, or category. Installed plugins appear above the
+   catalog. Open the entry. **Source** identifies the marketplace.
+   A plugin can come from a different repository. Check the entry
+   and its code [before you install](#review-the-plugin-source).
+4. Choose **Install** and confirm the plugin and marketplace. The same
+   panel now shows the installed plugin's controls.
 
-From a terminal, with real names for `OWNER/REPOSITORY`, `MARKETPLACE` and `PLUGIN`:
+## Review the plugin source
+
+From a terminal on that host, replace `OWNER/REPOSITORY` with a
+repository you've reviewed. Skip the first command for a registered
+marketplace. For a local marketplace, use an absolute path. If
+the folder sits directly under `/`, add a trailing slash, as in
+`/plugins/`. This keeps the CLI from reading it as GitHub shorthand.
+Use the registered name from the list for `MARKETPLACE`.
 
 ```bash
-evener plugin marketplace add OWNER/REPOSITORY
-evener plugin marketplace browse MARKETPLACE
-evener plugin install PLUGIN@MARKETPLACE
+evener plugin marketplace add --yes OWNER/REPOSITORY
+evener plugin marketplace list
+evener plugin marketplace browse --json MARKETPLACE
+evener plugin list
 ```
 
-Evener asks you to confirm trust. `--yes` skips that, so use it only for a source you've reviewed.
+Find the plugin under `plugins` in the JSON. Inspect its `source`,
+including any repository, subdirectory, branch, tag, or commit.
+Review the files there and any commands, hooks, or servers declared
+in the entry itself.
+
+If the plugin is already installed, [upgrade it](#turn-off-upgrade-or-remove)
+to keep your switches. Reinstalling enables the plugin and turns off
+automatic upgrades. For a new install, replace `PLUGIN` with its catalog
+name. Both `add` and `install` require `--yes`. Without it, the command
+prints a warning and stops.
+
+```bash
+evener plugin install --yes PLUGIN@MARKETPLACE
+```
 
 ## Check what's on
 
-A new install is enabled. The plugin's page in Settings lists its skills, commands, agents, hooks and MCP servers. To see what a new session will load:
+Open an installed plugin to see its skills, commands, agents, hooks,
+and MCP servers. Expand **+N more** for a long list. Read any warnings.
+If a session skips a command file, other parts can still work.
+Installing or upgrading to a copy with a skipped command fails.
+
+A new install starts with **Enabled by default** on and **Auto-upgrade**
+off. Changing either switch takes effect immediately. A running session
+keeps its selection. To choose plugins for just one new native session,
+open **Plugins** in **New session**. Check the source, switches, and
+preview warnings. On a phone, choose **Done** to keep the selection.
+
+To compare all installations with the plugins a direct command would
+load by default, run both commands on the same host. Supply any
+`--plugin-dir` options to the second command. It doesn't read the
+web app's launch settings.
 
 ```bash
+evener plugin list
 evener plugin list --effective
 ```
 
-Changes reach new sessions only.
-
 ## Turn off, upgrade or remove
 
+Choose the action you need in the installed plugin's panel. From
+the terminal, you can change the default for new sessions with
+`evener plugin disable PLUGIN@MARKETPLACE` or
+`evener plugin enable PLUGIN@MARKETPLACE`.
+
+Before upgrading from a Git marketplace, refresh it and check the
+plugin's source again. The catalog and any plugins stored in the
+marketplace repository can otherwise come from an old checkout.
+
 ```bash
-evener plugin disable PLUGIN@MARKETPLACE
-evener plugin enable PLUGIN@MARKETPLACE
-evener plugin upgrade PLUGIN@MARKETPLACE
-evener plugin remove PLUGIN@MARKETPLACE
+evener plugin marketplace refresh MARKETPLACE
+evener plugin marketplace browse --json MARKETPLACE
+evener plugin list --json
 ```
 
-The same controls are on the plugin's page. Disabling or removing doesn't change running sessions, but removing deletes the files, so end sessions that use it first.
+After review, run `evener plugin upgrade PLUGIN@MARKETPLACE`. Check
+`evener plugin list --json` again. Compare `gitCommitSha` to see
+whether the revision changed. The command can print “Upgraded” even
+when you already have that revision.
 
-**Auto-upgrade** is off. Turning it on means new code from that author runs without your review.
+- Opening the settings page can contact Git remotes to check for
+  updates. **Upgrade** appears when the check finds a different
+  revision. A missing button can also mean the check failed. Check
+  the source again before upgrading. **Auto-upgrade** lets Evener
+  install changes without your review.
+- Upgrades keep old copies on disk for sessions that still need them.
+  **Remove** or `evener plugin remove PLUGIN@MARKETPLACE` uninstalls
+  the plugin and can delete the current copy.
+  Finish sessions that depend on it first. A plugin loaded in place
+  from a local folder keeps its files.
 
-Old versions stay on disk after an upgrade so existing sessions keep working. Nothing cleans them up, so they take space over time.
+If a list fails to load, retry that list. If installation or loading
+fails, run `evener plugin doctor` on the same host.
 
-If installing or loading fails, run `evener plugin doctor` or ask Evener about the warning.
+## Change a marketplace
+
+Choose **Manage** beside its name. **Refresh** reads the source again.
+To rename it or change its source, edit the fields and choose **Save**.
+Renaming keeps the branch or tag. Changing the source drops the old
+pin and can change where future upgrades come from. Review any
+automatic upgrades before you switch.
+
+If another client changes the source, **Reload latest** discards your
+draft. **Keep my edits** preserves the draft for a new save. Compare
+the sources first. Closing the panel discards unsaved edits.
+
+Removing a marketplace leaves its installed plugins in the list.
+They lose the catalog and **Manage** button. You can still turn them
+off or remove them. Upgrades need a registered source.
 
 ## Load a local plugin
 
-To try a plugin from a folder, without installing it, pass `--plugin-dir`, or add the folder under **Plugins → Directories**. With the [example checkout](getting-started.md#optional-disposable-exercise), from the `evener-docs` directory (`git clone --depth 1 https://github.com/prime-radiant-inc/evener.git evener-docs` if you deleted it):
+For one command, use `--plugin-dir` with the plugin root. To save
+a directory for new hub launches on a host, add it under **Settings
+→ Extensions → Plugins → Directories**. Use the folder containing
+the manifest directory.
+
+From the `evener-docs` directory in the
+[example checkout](getting-started.md#optional-disposable-exercise),
+inspect the example before calling a model.
+
+```bash
+evener plugin list --effective --plugin-dir ./docs/examples/extensions/hello-plugin
+```
+
+Look for `hello-plugin` with one agent, one command, and one hook.
+Substitute a configured model for `provider/model` to run it. This
+request may cost money.
 
 ```bash
 evener --model provider/model --sandbox read-only --plugin-dir ./docs/examples/extensions/hello-plugin "/hello-plugin:hello world"
 ```
 
-Expect a `hello-plugin startup hook ran` warning and a greeting. This calls your model provider, which may cost money.
+Expect a `hello-plugin startup hook ran` warning and a greeting.
 
 ## Share your own
 
@@ -63,7 +165,16 @@ Ask Evener:
 
 > Make a plugin from my release-check skill so I can share it with my team.
 
-A plugin is a folder with `.claude-plugin/plugin.json` and the parts beside it. Share the folder or a repository, or list it in a marketplace. Leave secrets out of it. When Evener installs or updates a copy of a plugin, a link to a file in the same repository can become a copy of that file, and other links are kept only when they resolve inside the plugin. Evener skips the rest and names them in a warning, on the command line or in the hub's log. When a marketplace folder on your machine lists a plugin by its local folder, Evener uses that folder in place, links and all.
+Put `.claude-plugin/plugin.json` in the plugin folder alongside the
+directories for the parts you ship. Share the folder or a repository,
+or list it in a marketplace. Leave secrets out.
+
+Include a manifest even if the marketplace lists all the parts.
+Evener can generate one for a copy it installs in its cache. It
+won't write one into a local plugin it uses in place. Check the
+installed contents. An installation can succeed with no components.
+
+When Evener installs or updates a copy of a plugin, a link to a file in the same repository can become a copy of that file, and other links are kept only when they resolve inside the plugin. Evener skips the rest and names them in a warning, on the command line or in the hub's log. When a marketplace folder on your machine lists a plugin by its local folder, Evener uses that folder in place, links and all.
 
 ## Add a delegate role
 

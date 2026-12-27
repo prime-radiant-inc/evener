@@ -1016,7 +1016,7 @@ during implementation (noted inline); this table is the one to trust.
 | **DiffTable** | `{columns: {key,label}[]; rows: {key; cells: Record<string,{value; proposed?}>}[]}` | Tabular proposed edits: struck-through old value beside the new one on the neutral `--diff-add-bg` wash — same hue-gate exemption as DiffBlock. Ported from Beautiful UI's Diff Table. |
 | **Loader** | `{label?; rail?; startedAt?; now?}` | Indeterminate-wait indicator (pixel grid + mm:ss elapsed); prop-driven like Cadence, no internal timers. Its animation is the sanctioned exception for user-initiated waits — never agent liveness — and lives entirely inside the reduced-motion gate. `rail` seats the grid in the transcript's icon-rail slot (the content-free "Thinking…" row's status glyph). Ported from Beautiful UI's Loading State. |
 | **ContextCard** | `{source; snippet; meta?; href?}` | Retrieved-knowledge chunk: inset card, ToolIcon source glyph, 3-line snippet clamp; renders as a link when `href` given. Ported from Beautiful UI's Context Cards. |
-| **Card** | `{children: ReactNode; variant?: "flat"\|"outlined"; tone?: "neutral"\|"attention"} & Omit<HTMLAttributes<HTMLDivElement>, "children"\|"className"\|"style">` | `variant="flat"` (default) is the roomy rounded surface for a section of a page: `--surface-1`, `--radius-pane`, `--space-4` padding, and `--shadow-card-ringed`, whose 1px `--edge` ring is drawn in the shadow, so the edge costs no box size. `variant="outlined"` is the same surface with a real border and tighter padding for a block inside a denser flow (an `ask_user` question in the transcript, a pending AskDock batch, the spawn form's access tile and its plugin and advanced-options panels, the marketplace add form, the provider-connection review summary): 1px `--edge`, `--radius-pane`, `--surface-1`, `--shadow-card`, `--space-3` padding. Pending AskDock batches use this neutral frame with a small `StatusDot` needs-you cue rather than an amber envelope. `tone="attention"` is the "a human is needed right now" envelope (a parked sandbox approval): the outlined geometry without the lift, in `color-mix(--attention 24%, --surface-1)` over a `color-mix(--attention 55%, --edge)` edge, mixed past the `--attention-bg/-edge` token defaults because those barely tint dark's `--surface-1`; it ignores `variant`. Card is on the token-contract `SEMANTIC_USE_ALLOWLIST` for that tone. Spreads native attributes (`role`, `aria-*`, `data-*`, `id`, `tabIndex`, key handlers) onto its `<div>` before `className`, so a caller can make the card a labelled group with a shared keybinding; `className`/`style` are not accepted. Layout of the children (a flex column and its gap) is the caller's, on an inner element. Passive: no focus ring of its own. |
+| **Card** | `{children: ReactNode; variant?: "flat"\|"outlined"; tone?: "neutral"\|"attention"} & Omit<HTMLAttributes<HTMLDivElement>, "children"\|"className"\|"style">` | `variant="flat"` (default) is the roomy rounded surface for a section of a page: `--surface-1`, `--radius-pane`, `--space-4` padding, and `--shadow-card-ringed`, whose 1px `--edge` ring is drawn in the shadow, so the edge costs no box size. `variant="outlined"` is the same surface with a real border and tighter padding for a block inside a denser flow (an `ask_user` question in the transcript, a pending AskDock batch, the spawn form's access tile and its plugin and advanced-options panels, the provider-connection review summary): 1px `--edge`, `--radius-pane`, `--surface-1`, `--shadow-card`, `--space-3` padding. Pending AskDock batches use this neutral frame with a small `StatusDot` needs-you cue rather than an amber envelope. `tone="attention"` is the "a human is needed right now" envelope (a parked sandbox approval): the outlined geometry without the lift, in `color-mix(--attention 24%, --surface-1)` over a `color-mix(--attention 55%, --edge)` edge, mixed past the `--attention-bg/-edge` token defaults because those barely tint dark's `--surface-1`; it ignores `variant`. Card is on the token-contract `SEMANTIC_USE_ALLOWLIST` for that tone. Spreads native attributes (`role`, `aria-*`, `data-*`, `id`, `tabIndex`, key handlers) onto its `<div>` before `className`, so a caller can make the card a labelled group with a shared keybinding; `className`/`style` are not accepted. Layout of the children (a flex column and its gap) is the caller's, on an inner element. Passive: no focus ring of its own. |
 | **PromptCard** | `{field: ReactNode; leading?: ReactNode; actions?: ReactNode; folded?: boolean; foldedCompact?: boolean; controlsTestId?; "data-testid"?; hidden?: boolean}` | The app's one prompt surface — the session composer and the spawn form both render it: a `--radius-panel` `--surface-1` card with a 1px `--edge` border and `--shadow-raised`, holding `field` (a `seamless` autoGrow Textarea) over a control row (`leading` slot, spacer, `actions` cluster). Padding is `--space-3` above the field and `--space-2` at the sides and bottom, with a `--space-2` gap to the control row, with circular icon buttons and capsule labels. The field adds its own `--space-2` inline inset, and the folded one-line card takes `--space-2` above and below. The card owns the border, padding and the `:focus-within` ring (the accent hairline with `--focus-halo` under it), so the field inside must draw neither; no state, no opinion about verbs. The card clips its own overflow, so slot content stays inside its rounded box; anchored popovers mount outside it, as both callers' slash menus do. `folded` puts the field and control row on one line at every card width and animates the height only when folding. Opening uses the full stacked height immediately. Only engaged content (a draft, an attachment) stacks it — width pressure compresses the row instead, and the status row's ladder owns what drops. `foldedCompact` lets a caller that knows its control row is compact use the one-line shape's compact variant (the phone's menu-only resting row). `hidden` also makes the card `inert`. |
 | **Input** | `{value: string; onChange; placeholder?; disabled?; required?; autoComplete?; type?: "text"\|"password"\|"email"\|"search"\|"number"\|"tel"\|"url"; id?; name?; "aria-label"?; "aria-describedby"?}` | Controlled only; labeling is the consumer's job via `<label htmlFor>`. `aria-label` names a field with no visible label (the settings filter, an env-add row) in place of a hand-made visually-hidden `<label>`. |
 | **Textarea** | `{value: string; onChange; placeholder?; disabled?; autoGrow?: boolean; rows?; minLines?; id?; name?; onKeyDown?; onFocus?; onBlur?; onPaste?; "aria-label"?; seamless?: boolean; monospace?: boolean}` | `forwardRef<HTMLTextAreaElement>`. `autoGrow` measures the rendered `scrollHeight` after each value change (so wrapped lines grow it too), clamped to half the viewport height. `minLines` sets the resting height in lines. `seamless` drops the field's own box and focus ring for a card that draws one (PromptCard), which must then own the focus affordance. `monospace` sets the mono face for text edited as code or config (the AGENTS.md editor, a credential's JSON); only the face changes, so the field keeps its control-size floor on phones. |
@@ -1554,59 +1554,54 @@ unified `.dialogBody` scroller on short landscape-phone keyboard viewports (`@me
 
 ## 10. Collection pages: segmented workspaces and detail sheets
 
-**The pattern (2026-08-29): when one page holds several same-weight collections, segment them —
-never stack them.** The first collection page this shipped on is Settings → Marketplaces &
-Plugins (`panes/settings/sections/marketplacesPlugins/`), which previously stacked three
-sections (registered marketplaces, the browse tree, the installed list) down one long scroll.
-It is the reference implementation for the two idioms below, with Settings → Providers &
-credentials (`panes/settings/sections/credentials/InstanceSheet.tsx`) the reference for the
-sheet-as-editor form; any future page with the same shape (several sibling lists, plus per-item
-detail and actions) should reuse them rather than inventing a third layout.
+Use a page-level `SegmentedControl` for peer collections. Show one
+list at a time and put counts in its segment label where useful.
+Opening a row should leave the list in place. Keep the editor in a
+`Sheet` on the right on desktop or at the bottom on mobile. Use
+`useIsMobile` for that choice and `size="wide"` for a form.
 
-**One list at a time, chosen by a page-level SegmentedControl.** Each sibling collection becomes
-a segment; the segment labels carry the counts (`Installed (7)`, `Marketplaces (3)`), and the
-per-section headers — title plus count — are deleted, because duplicating that identity under
-the segment control is noise. The default segment is the one the user maintains most (Installed,
-not Browse). Switching segments is a page-level navigation act: page-scoped overlays owned by
-the outgoing segment close (see the sheet rule below), while per-segment UI state that is
-expensive to rebuild (the browse tree's expansion and its lazy catalog cache) is lifted to the
-page so it survives the round trip.
+### Choose the target
 
-**Rows are single tappable targets; the detail sheet is the item's editor.** A collection row
-carries identity and status only — `StatusDot`, name, state chips, one mono meta line
-(`@ marketplace · v1.2.0`) — and a trailing chevron; it is one full-width `<button>`, so the
-whole row is the target on desktop and touch alike. A row NEVER grows a trailing cluster of
-small action buttons (the pre-redesign installed row had four): everything about the item lives
-in its **detail sheet**, a `Sheet` with `side="right"` on desktop and `side="bottom"` at the
-mobile breakpoint (chosen via `useIsMobile`, the same source the shell uses), `size="wide"`
-when it carries a form. The sheet is the item's editor, not an inspector (2026-09-07): every
-authored, editable fact renders as a prefilled form field in place — `FormRow` over `Input` /
-`Select`, one column — with a dirty-gated **Save** as the footer's primary `Button`, and
-renaming is editing the name field. Read-only facts keep the meta-table idiom below.
-Display-only content a row does not carry (a plugin's catalog description) is pulled lazily
-through the browse cache — one store-level entry per marketplace, so re-open is free.
-A separate `Dialog` is reserved for write-only secret entry (an API key, a credential JSON) and
-multi-step flows (OAuth); it never exists to edit a field the sheet could show. Binary state
-(Enabled, Auto-upgrade) is a `Switch` row that applies immediately, disabled while its RPC is
-in flight; the destructive action keeps its `ConfirmDialog` even though that nests a second
-modal over the sheet — `OverlayPanel` instances stack in DOM order, each traps and restores
-focus down the stack, and its `preventDefault` on Escape is what keeps the settings pane's own
-document-level Escape handler from closing the pane out from under an open overlay. Closing a
-sheet with unsaved edits discards them silently; the sheet reseeds only when a different item
-opens or its own save lands, so another client's refresh never clobbers a draft.
+Use one full-width button per item. Put the name, status, and a short
+line of metadata on the row. Keep the actions in its sheet. Use
+`aria-current` on the selected opener. Reserve `aria-expanded` and
+`aria-controls` for a disclosure that actually expands in the list.
+In [Plugins](../internals/plugins.md), for example, **Manage** opens
+the marketplace editor, the catalog disclosure expands the list, and
+a plugin row opens its own sheet. This keeps browsing and editing at
+the same depth even on a narrow screen.
 
-**The meta table idiom.** Inside a detail sheet, read-only facts render as label/value rows: a
-fixed-width (96px) caption-color label column, values in the UI font, and `var(--font-mono)` for
-anything machine-shaped — versions, sources, paths — truncating with ellipsis rather than
-wrapping. This is the same vocabulary as the list row's meta line, one zoom level up.
+### Edit in the sheet
 
-**A detail sheet is only as alive as its subject.** The detail sheet reads its entity from the
-store rather than a prop snapshot, so cross-client changes land while it is open; when the
-entity disappears from the store (its own Remove completing, or another client's), the sheet
-closes itself instead of offering actions on a ghost — except when the disappearance is the
-sheet's own rename landing, where the section re-selects the item under its new name and the
-sheet stays open — and a failed Remove keeps the sheet and dialog open for retry. Segments own
-their overlays: switching away closes the sheet, coming back does not reopen it.
+Prefill editable values in one column. Renaming means editing the name.
+Enable **Save** in the footer once the draft has a valid change.
+Use a separate dialog for a secret the user can only replace or a flow
+with several steps, such as OAuth. A binary setting can use a `Switch`
+that writes immediately. Disable competing writes until it settles.
+Confirm destructive actions with `ConfirmDialog`.
+
+Use `PropertyList` for read-only facts. The standard layout pairs a
+96px label column with a value that truncates with an ellipsis. Use
+`mono` for paths, source addresses, and versions. Use `tabular` for
+aligned figures such as the marketplace timestamp. Wrap values the
+user needs to check in full. The stacked layout puts each value below
+its label.
+
+### Keep focus and drafts with their owners
+
+- Stack `OverlayPanel` instances in DOM order. Trap focus in the
+  top overlay. Escape should dismiss one layer, consume the event,
+  and return focus to the opener if it still exists. Use the portal's
+  own document and window. Test the case where a write disables or
+  removes the focused control.
+- Read the selected item from the store. Preserve unsaved edits on
+  a background refresh and surface conflicts before saving. Closing
+  the marketplace editor discards its draft. A change of segment
+  closes that segment's sheets.
+- Close a sheet when an authoritative list drops its item. During
+  its own rename, let the editor follow the new name. A failed read
+  proves nothing about removal. Distinguish a refused write from a
+  successful removal followed by failed cleanup before offering a retry.
 
 ## 11. Mobile forms and honest cold starts
 
