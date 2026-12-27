@@ -44,11 +44,11 @@ func newTestRelay(t *testing.T, serverName string, cfg hubcore.WebConfig) *hubRe
 
 // startRelayRead starts a subscribed readThread in a goroutine and returns the
 // channel its outcome arrives on.
-func startRelayRead(t *testing.T, relays *hubRelay, source appsource.Source, ref string) <-chan relayReadOutcome {
+func startRelayRead(ctx context.Context, t *testing.T, relays *hubRelay, source appsource.Source, ref string) <-chan relayReadOutcome {
 	t.Helper()
 	out := make(chan relayReadOutcome, 1)
 	go func() {
-		read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
+		read, err := relays.readThread(ctx, source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
 		out <- relayReadOutcome{read: read, err: err}
 	}()
 	return out
@@ -56,9 +56,9 @@ func startRelayRead(t *testing.T, relays *hubRelay, source appsource.Source, ref
 
 // readRelayThread performs a subscribed readThread and completes its result,
 // failing the test if the read errors.
-func readRelayThread(t *testing.T, relays *hubRelay, source appsource.Source, ref string) {
+func readRelayThread(ctx context.Context, t *testing.T, relays *hubRelay, source appsource.Source, ref string) {
 	t.Helper()
-	read, err := relays.readThread(t.Context(), source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
+	read, err := relays.readThread(ctx, source, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
 	if err != nil {
 		t.Fatalf("readThread(%q): %v", ref, err)
 	}
@@ -177,8 +177,8 @@ func TestHubRelayKeyStopKeepsCanonicalSiblingAndListener(t *testing.T) {
 		},
 	}
 	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
-	readRelayThread(t, relays, source, rootRef)
-	readRelayThread(t, relays, source, childRef)
+	readRelayThread(context.Background(), t, relays, source, rootRef)
+	readRelayThread(context.Background(), t, relays, source, childRef)
 	if got := source.acquireCallCount(); got != 1 {
 		t.Fatalf("initial relay acquisitions = %d, want one canonical handle", got)
 	}
@@ -187,7 +187,7 @@ func TestHubRelayKeyStopKeepsCanonicalSiblingAndListener(t *testing.T) {
 	if got := lease.closeCallCount(); got != 0 {
 		t.Fatalf("lease closes after child-key stop = %d, want 0 while root remains", got)
 	}
-	readRelayThread(t, relays, source, childRef)
+	readRelayThread(context.Background(), t, relays, source, childRef)
 	if got := source.acquireCallCount(); got != 1 {
 		t.Fatalf("relay acquisitions after child rebind = %d, want existing canonical handle", got)
 	}
@@ -211,7 +211,7 @@ func TestHubRelayKeyStopDefersFinalTeardownForInFlightCommand(t *testing.T) {
 	lease.closeHook = func() { close(leaseClosed) }
 	source := &relaySessionTestSource{lease: lease}
 	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
-	readResult := startRelayRead(t, relays, source, relayKey)
+	readResult := startRelayRead(context.Background(), t, relays, source, relayKey)
 	<-readEntered
 
 	relays.stopRelay(relayKey)
@@ -276,14 +276,14 @@ func TestHubRelayPostStopCommandWaitsForFreshGeneration(t *testing.T) {
 		},
 	}
 	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
-	oldResult := startRelayRead(t, relays, source, relayKey)
+	oldResult := startRelayRead(context.Background(), t, relays, source, relayKey)
 	<-oldReadEntered
 	relays.stopRelay(relayKey)
 
 	postStopDeferred := make(chan struct{})
 	restoreWait := installObserveHubRelayWait(func() { close(postStopDeferred) })
 	t.Cleanup(restoreWait)
-	postStopResult := startRelayRead(t, relays, source, relayKey)
+	postStopResult := startRelayRead(context.Background(), t, relays, source, relayKey)
 	select {
 	case <-postStopDeferred:
 	case <-time.After(time.Second):
@@ -400,12 +400,12 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 		},
 	}
 	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
-	readA := startRelayRead(t, relays, source, relayKey)
+	readA := startRelayRead(context.Background(), t, relays, source, relayKey)
 	<-heldA.entered
 	resolveMu.Lock()
 	resolved = canonicalB
 	resolveMu.Unlock()
-	readB := startRelayRead(t, relays, source, relayKey)
+	readB := startRelayRead(context.Background(), t, relays, source, relayKey)
 	<-heldB.entered
 	if got := relays.relayCommandCount(relayKey); got != 2 {
 		t.Fatalf("overlapping pending command owners = %d, want 2", got)
@@ -421,7 +421,7 @@ func TestHubRelayStopCoversOverlappingPendingGenerations(t *testing.T) {
 	deferred := make(chan struct{}, 3)
 	restoreWait := installObserveHubRelayWait(func() { deferred <- struct{}{} })
 	t.Cleanup(restoreWait)
-	postStop := startRelayRead(t, relays, source, relayKey)
+	postStop := startRelayRead(context.Background(), t, relays, source, relayKey)
 	select {
 	case <-deferred:
 	case <-time.After(time.Second):
@@ -529,8 +529,8 @@ func TestHubRelayCanonicalStopRetiresOnlyNamedHandle(t *testing.T) {
 		},
 	}
 	relays := newTestRelay(t, "relay-test", hubcore.WebConfig{})
-	readRelayThread(t, relays, source, canonicalA.String())
-	readRelayThread(t, relays, source, canonicalB.String())
+	readRelayThread(context.Background(), t, relays, source, canonicalA.String())
+	readRelayThread(context.Background(), t, relays, source, canonicalB.String())
 
 	relays.stopCanonicalRelay(canonicalA)
 	if got := leaseA.closeCallCount(); got != 1 {
@@ -539,7 +539,7 @@ func TestHubRelayCanonicalStopRetiresOnlyNamedHandle(t *testing.T) {
 	if got := leaseB.closeCallCount(); got != 0 {
 		t.Fatalf("unrelated canonical lease closes = %d, want 0", got)
 	}
-	readRelayThread(t, relays, source, canonicalB.String())
+	readRelayThread(context.Background(), t, relays, source, canonicalB.String())
 	if got := leaseB.listenCallCount(); got != 1 {
 		t.Fatalf("unrelated canonical listener starts = %d, want retained single listener", got)
 	}
@@ -571,7 +571,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 		},
 	}
 	relays := newTestRelay(t, "canonical-stop-busy", hubcore.WebConfig{})
-	readRelayThread(t, relays, source, relayKey)
+	readRelayThread(t.Context(), t, relays, source, relayKey)
 
 	busyEntered := make(chan struct{})
 	releaseBusy := make(chan struct{})
@@ -581,7 +581,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 		<-releaseBusy
 	}
 	oldLease.mu.Unlock()
-	busyResult := startRelayRead(t, relays, source, relayKey)
+	busyResult := startRelayRead(t.Context(), t, relays, source, relayKey)
 	<-busyEntered
 	relays.stopCanonicalRelay(canonical)
 	if got := oldLease.closeCallCount(); got != 0 {
@@ -597,7 +597,7 @@ func TestHubRelayCanonicalStopRetainsBusyPublishedHandleUntilFreshGeneration(t *
 	var deferredOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
-	postStopResult := startRelayRead(t, relays, source, relayKey)
+	postStopResult := startRelayRead(t.Context(), t, relays, source, relayKey)
 	select {
 	case <-deferred:
 	case <-time.After(time.Second):
@@ -679,9 +679,9 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 		},
 	}
 	relays := newTestRelay(t, "canonical-stop-pending", hubcore.WebConfig{})
-	resultA := startRelayRead(t, relays, source, relayA)
+	resultA := startRelayRead(t.Context(), t, relays, source, relayA)
 	<-gates[relayA].entered
-	resultB := startRelayRead(t, relays, source, relayB)
+	resultB := startRelayRead(t.Context(), t, relays, source, relayB)
 	<-gates[relayB].entered
 	if got := relays.relayCommandCount(relayA) + relays.relayCommandCount(relayB); got != 2 {
 		t.Fatalf("overlapping canonical pending owners = %d, want 2", got)
@@ -695,7 +695,7 @@ func TestHubRelayCanonicalStopRetainsOverlappingPendingStates(t *testing.T) {
 	var deferredOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { deferredOnce.Do(func() { close(deferred) }) })
 	t.Cleanup(restoreWait)
-	postStop := startRelayRead(t, relays, source, relayA)
+	postStop := startRelayRead(t.Context(), t, relays, source, relayA)
 	select {
 	case <-deferred:
 	case <-time.After(time.Second):
@@ -770,14 +770,14 @@ func TestHubRelayCanonicalStopWaitsForInitializingAcquire(t *testing.T) {
 		},
 	}
 	relays := newTestRelay(t, "canonical-stop-initializing", hubcore.WebConfig{})
-	initial := startRelayRead(t, relays, source, relayKey)
+	initial := startRelayRead(t.Context(), t, relays, source, relayKey)
 	<-firstAcquireEntered
 	relays.stopCanonicalRelay(canonical)
 	waiting := make(chan struct{})
 	var waitingOnce sync.Once
 	restoreWait := installObserveHubRelayWait(func() { waitingOnce.Do(func() { close(waiting) }) })
 	t.Cleanup(restoreWait)
-	later := startRelayRead(t, relays, source, relayKey)
+	later := startRelayRead(t.Context(), t, relays, source, relayKey)
 	select {
 	case <-waiting:
 	case <-secondAcquireEntered:
@@ -850,10 +850,10 @@ func TestHubRelayCanonicalStopInitializingAcquireErrorUnblocksFreshGeneration(t 
 		},
 	}
 	relays := newTestRelay(t, "canonical-stop-initializing-error", hubcore.WebConfig{})
-	initial := startRelayRead(t, relays, source, relayKey)
+	initial := startRelayRead(t.Context(), t, relays, source, relayKey)
 	<-firstAcquireEntered
 	relays.stopCanonicalRelay(canonical)
-	later := startRelayRead(t, relays, source, relayKey)
+	later := startRelayRead(t.Context(), t, relays, source, relayKey)
 	close(releaseFirstAcquire)
 	first := <-initial
 	if !errors.Is(first.err, acquireFailure) {
@@ -924,7 +924,7 @@ func newInitializingCanonicalRelay(t *testing.T) *initializingCanonicalRelay {
 }
 
 func (f *initializingCanonicalRelay) read() <-chan relayReadOutcome {
-	return startRelayRead(f.t, f.relays, f.source, f.canonical.String())
+	return startRelayRead(f.t.Context(), f.t, f.relays, f.source, f.canonical.String())
 }
 
 func TestHubRelayCanonicalStopRetainsInitializingHandleUntilListenCancellationReturns(t *testing.T) {
