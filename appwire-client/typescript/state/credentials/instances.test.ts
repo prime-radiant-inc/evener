@@ -226,6 +226,20 @@ describe("listing reads and writes", () => {
     expect(await store.getState().fetch()).toBe(false);
     expect(store.getState().error).toBe(friendlyErrorMessage(new Error("offline")));
     expect(store.getState().loading).toBe(false);
+
+    // A failed read after a successful one leaves the prior rows on screen.
+    const populated = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const live = readyClient();
+    live.on("evener/instance/list", () => LISTING);
+    populated.connectionChanged(live, "ready");
+    await populated.getState().fetch();
+    live.on("evener/instance/list", () => {
+      throw new Error("boom");
+    });
+    await populated.getState().fetch();
+    expect(populated.getState().loading).toBe(false);
+    expect(populated.getState().error).toBe(friendlyErrorMessage(new Error("boom")));
+    expect(populated.getState().instances).toEqual([WORK]);
   });
 
   // The error is translated while it still has its type: a hub's own WireError
@@ -335,6 +349,7 @@ describe("listing reads and writes", () => {
     const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
     store.connectionChanged(readyClient(), "ready");
     await store.getState().fetch();
+    expect(store.getState().listingFromPreviousConnection).toBe(false);
 
     const restore = deferred<InstanceListResponse>();
     const replacement = new FakeClient("ready");
@@ -342,7 +357,9 @@ describe("listing reads and writes", () => {
     replacement.on("evener/instance/setDefault", () => LISTING);
     // The replacement's own restore read is issued by the store and held open.
     store.connectionChanged(replacement, "ready");
+    expect(store.getState().listingFromPreviousConnection).toBe(true);
 
+    await expect(store.getState().setDefault("work")).rejects.toThrow(/connection changed/);
     const refusal = await store
       .getState()
       .setDefault("work")
@@ -353,6 +370,7 @@ describe("listing reads and writes", () => {
     expect(isStaleListingRefusal(refusal)).toBe(true);
     expect(refusal?.message).toBe(CONNECTION_REPLACED_ERROR);
     expect(replacement.calls.filter((call) => call.method === "evener/instance/setDefault")).toHaveLength(0);
+    expect(store.getState().listingFromPreviousConnection).toBe(true);
 
     restore.resolve(LISTING);
     await vi.waitFor(() => expect(store.getState().listingFromPreviousConnection).toBe(false));
@@ -362,12 +380,21 @@ describe("listing reads and writes", () => {
   test("a same-client state transition keeps the rows this client's", async () => {
     const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
     const fake = readyClient();
+    fake.on("evener/instance/setDefault", () => LISTING);
     store.connectionChanged(fake, "ready");
     await store.getState().fetch();
 
     store.connectionChanged(fake, "reconnecting");
     expect(store.getState().listingFromPreviousConnection).toBe(false);
     expect(store.getState().instances).toEqual([WORK]);
+
+    // Once the client is ready again the rows are still this client's, so a
+    // write from them is issued rather than refused as a replaced
+    // connection's - and the reconnect's own read is what the retry lands on.
+    store.connectionChanged(fake, "ready");
+    await vi.waitFor(() => expect(listReads(fake)).toBe(2));
+    await store.getState().setDefault("work");
+    expect(fake.calls.filter((call) => call.method === "evener/instance/setDefault")).toHaveLength(1);
   });
 });
 
@@ -381,6 +408,32 @@ describe("connection changes", () => {
     store.connectionChanged(fake, "reconnecting");
     store.connectionChanged(fake, "ready");
     await vi.waitFor(() => expect(listReads(fake)).toBe(2));
+
+    // A fetch interrupted by disconnecting releases its spinner, and the ready
+    // transition reloads the list; the interrupted answer cannot replace it.
+    const interrupted = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const oldFake = new FakeClient("ready");
+    let finishOld!: (value: InstanceListResponse) => void;
+    oldFake.on(
+      "evener/instance/list",
+      () =>
+        new Promise<InstanceListResponse>((resolve) => {
+          finishOld = resolve;
+        }),
+    );
+    interrupted.connectionChanged(oldFake, "ready");
+    const old = interrupted.getState().fetch();
+    await Promise.resolve();
+    interrupted.connectionChanged(oldFake, "reconnecting");
+    expect(interrupted.getState().loading).toBe(false);
+    oldFake.on("evener/instance/list", () => LISTING);
+    interrupted.connectionChanged(oldFake, "ready");
+    await Promise.resolve();
+    await Promise.resolve();
+    finishOld({ instances: [], availableProviders: [] });
+    await old;
+    expect(interrupted.getState().instances).toEqual([WORK]);
+    expect(interrupted.getState().loading).toBe(false);
   });
 
   test("a store that never read does not fetch on ready", async () => {
@@ -812,7 +865,7 @@ describe("credential mutations", () => {
     const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
     const fake = new FakeClient("ready");
     fake.on("evener/instance/list", () => ({
-      instances: [{ ...WORK, models: [{ id: "live-old" }] }],
+      instances: [{ ...WORK, activeSource: "none", models: [{ id: "live-old" }] }],
       availableProviders: [],
     }));
     store.connectionChanged(fake, "ready");
@@ -836,12 +889,17 @@ describe("credential mutations", () => {
     }));
     await store.getState().fetch();
     expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["live-post"]);
+    expect(store.getState().instances[0]?.activeSource).toBe("store");
 
     // The refresh's snapshot predates the write: its stale inventory must be
     // discarded, not merged over the post-write listing.
-    refreshAnswer.resolve({ instances: [{ ...WORK, models: [{ id: "stale-live" }] }], availableProviders: [] });
+    refreshAnswer.resolve({
+      instances: [{ ...WORK, activeSource: "none", models: [{ id: "stale-live" }] }],
+      availableProviders: [],
+    });
     await refresh;
     expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["live-post"]);
+    expect(store.getState().instances[0]?.activeSource).toBe("store");
   });
 
   test("a credential write that errors after applying still retires the in-flight refreshModels", async () => {
