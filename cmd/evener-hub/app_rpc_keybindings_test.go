@@ -69,7 +69,7 @@ func TestHubRPCKeybindingsPatchBroadcastsCanonicalValue(t *testing.T) {
 		t.Fatalf("PATCH result = %#v, want revision 1 and canonical rules", result)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveKeybindingsChanged(t, client)
+		notification := receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings")
 		if notification.Revision != result.Revision || notification.Version != result.Version || !equalKeybindingsRules(notification.Rules, result.Rules) {
 			t.Fatalf("notification = %#v, result = %#v", notification, result)
 		}
@@ -124,7 +124,7 @@ func TestHubRPCKeybindingsPatchPostRenameErrorStillBroadcasts(t *testing.T) {
 		t.Fatalf("applied = %#v, want revision 1 and the canonical rules", data.Applied)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveKeybindingsChanged(t, client)
+		notification := receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings")
 		if notification.Revision != 1 || notification.Version != 1 || !equalKeybindingsRules(notification.Rules, config.Rules) {
 			t.Fatalf("notification = %#v, want revision 1 and the canonical rules", notification)
 		}
@@ -149,7 +149,7 @@ func TestHubRPCKeybindingsPatchRawUnknownFieldRejectedWithoutNotification(t *tes
 	}
 	var result appwire.KeybindingsPatchResponse
 	err = client.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsPatch, json.RawMessage(raw), &result)
-	assertKeybindingsWireCode(t, err, appwire.CodeInvalidParams)
+	requireWireError(t, err, appwire.CodeInvalidParams)
 	requireNothingDelivered(t, web.appRPC, client)
 }
 
@@ -195,7 +195,7 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 	}
 	var invalidResult appwire.KeybindingsPatchResponse
 	err = clientA.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsPatch, json.RawMessage(invalidRaw), &invalidResult)
-	assertKeybindingsWireCode(t, err, appwire.CodeInvalidParams)
+	requireWireError(t, err, appwire.CodeInvalidParams)
 	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 
 	changed := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
@@ -210,7 +210,7 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 		t.Fatalf("first PATCH: %v", err)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		if got := receiveKeybindingsChanged(t, client); got.Revision != 1 || !equalKeybindingsRules(got.Rules, changed.Rules) {
+		if got := receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings"); got.Revision != 1 || !equalKeybindingsRules(got.Rules, changed.Rules) {
 			t.Fatalf("notification = %#v, want revision 1 and the saved rules", got)
 		}
 	}
@@ -253,7 +253,7 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 			ExpectedRevision: 1,
 			Config:           failedConfig,
 		}, &failedResult)
-	assertKeybindingsWireCode(t, err, appwire.CodeInternalError)
+	requireWireError(t, err, appwire.CodeInternalError)
 	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 }
 
@@ -271,7 +271,7 @@ func TestHubRPCKeybindingsPatchPersistsAcrossRestart(t *testing.T) {
 		appwire.KeybindingsPatchParams{Config: config}, &result); err != nil {
 		t.Fatalf("PATCH: %v", err)
 	}
-	_ = receiveKeybindingsChanged(t, client)
+	_ = receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings")
 	client.Close()
 	hub.Close()
 
@@ -330,7 +330,7 @@ func TestHubRPCKeybindingsMalformedStateUsesFallbackAndRemainsReadOnly(t *testin
 		appwire.KeybindingsPatchParams{Config: appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 			{Action: "thread.new", Chord: new("ctrl+n")},
 		}}}, &result)
-	assertKeybindingsWireCode(t, err, appwire.CodeInternalError)
+	requireWireError(t, err, appwire.CodeInternalError)
 	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 	unchanged, err := os.ReadFile(statePath)
 	if err != nil {
@@ -356,6 +356,25 @@ func receiveKeybindingsChanged(t *testing.T, client *appwire.Client) appwire.Key
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for keybindings notification")
 		return appwire.KeybindingsChangedParams{}
+	}
+}
+
+func receiveNotification[T any](t *testing.T, client *appwire.Client, method, waitingFor string) T {
+	t.Helper()
+	select {
+	case notification := <-client.Notifications():
+		if notification.Method != method {
+			t.Fatalf("notification method = %q, want %q", notification.Method, method)
+		}
+		var params T
+		if err := json.Unmarshal(notification.Params, &params); err != nil {
+			t.Fatalf("decode notification: %v", err)
+		}
+		return params
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for " + waitingFor + " notification")
+		var zero T
+		return zero
 	}
 }
 

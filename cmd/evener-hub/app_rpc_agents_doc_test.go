@@ -79,9 +79,73 @@ func TestHubRPCAgentsDocGetReportsABlankFileAsExisting(t *testing.T) {
 	}
 }
 
+func TestHubRPCAgentsDocGetReportsFileState(t *testing.T) {
+	cases := []struct {
+		name    string
+		setup   func(*testing.T, string)
+		exists  bool
+		content string
+	}{
+		{
+			name:    "missing file reports no document",
+			setup:   func(*testing.T, string) {},
+			exists:  false,
+			content: "",
+		},
+		{
+			name: "existing file returns its content",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# mine\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			exists:  true,
+			content: "# mine\n",
+		},
+		{
+			// A blank file is Exists=true with its actual content. agent.LoadUserDoc
+			// treats a whitespace-only AGENTS.md as absent, but that is a judgement about
+			// what is worth putting in a prompt: the editor edits the file on disk, and
+			// telling it the file is missing would make "clear the box and save" look
+			// like it never happened.
+			name: "blank file is reported as existing",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("  \n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			exists:  true,
+			content: "  \n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			tc.setup(t, root)
+			hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+
+			var got appwire.AgentsDocResponse
+			if err := client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocGet, appwire.EmptyParams{}, &got); err != nil {
+				t.Fatalf("get: %v", err)
+			}
+			want := appwire.AgentsDocResponse{Path: filepath.Join(root, "AGENTS.md"), Exists: tc.exists, Content: tc.content}
+			if got != want {
+				t.Fatalf("get = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A save through the handler broadcasts exactly once: the store's OnCommitted
+// port is the only path, so the handler's former manual broadcast cannot double
+// it. Every subscriber sees one notification, and no second one trails it.
 func TestHubRPCAgentsDocSetWritesVerbatimAndBroadcasts(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "evener") // the config root itself may not exist yet
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	clientA := dialHubRPC(t, hub)
 	defer clientA.Close()
@@ -120,11 +184,12 @@ func TestHubRPCAgentsDocSetWritesVerbatimAndBroadcasts(t *testing.T) {
 	requireNoAgentsDocTempFiles(t, root)
 
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveAgentsDocChanged(t, client)
+		notification := receiveNotification[appwire.AgentsDocResponse](t, client, appwire.NotifyEvenerSettingsAgentsDocChanged, "the agentsDoc")
 		if notification != want {
 			t.Fatalf("notification = %+v, want %+v", notification, want)
 		}
 	}
+	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 }
 
 func TestHubRPCAgentsDocSetReplacesThePreviousContent(t *testing.T) {
@@ -144,7 +209,7 @@ func TestHubRPCAgentsDocSetReplacesThePreviousContent(t *testing.T) {
 		if string(onDisk) != content {
 			t.Fatalf("on disk = %q after set %q", onDisk, content)
 		}
-		receiveAgentsDocChanged(t, client)
+		receiveNotification[appwire.AgentsDocResponse](t, client, appwire.NotifyEvenerSettingsAgentsDocChanged, "the agentsDoc")
 	}
 }
 
@@ -170,7 +235,7 @@ func TestHubRPCAgentsDocSetBroadcastsExactlyOnce(t *testing.T) {
 	}
 	want := appwire.AgentsDocResponse{Path: filepath.Join(root, "AGENTS.md"), Exists: true, Content: content}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		if got := receiveAgentsDocChanged(t, client); got != want {
+		if got := receiveNotification[appwire.AgentsDocResponse](t, client, appwire.NotifyEvenerSettingsAgentsDocChanged, "the agentsDoc"); got != want {
 			t.Fatalf("notification = %+v, want %+v", got, want)
 		}
 	}
@@ -290,7 +355,7 @@ func TestHubRPCAgentsDocConcurrentSavesLeaveTheFinalNotificationMatchingTheFile(
 	}
 	var last appwire.AgentsDocResponse
 	for range saves {
-		last = receiveAgentsDocChanged(t, observer)
+		last = receiveNotification[appwire.AgentsDocResponse](t, observer, appwire.NotifyEvenerSettingsAgentsDocChanged, "the agentsDoc")
 	}
 	requireNothingDelivered(t, web.appRPC, observer)
 	if last.Content != string(onDisk) {
@@ -346,7 +411,7 @@ func TestHubRPCAgentsDocSetSurfacesTheFailureWhenTheReadBackFails(t *testing.T) 
 	// hears the canonical content.
 	want := appwire.AgentsDocResponse{Path: path, Exists: true, Content: content}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		if notification := receiveAgentsDocChanged(t, client); notification != want {
+		if notification := receiveNotification[appwire.AgentsDocResponse](t, client, appwire.NotifyEvenerSettingsAgentsDocChanged, "the agentsDoc"); notification != want {
 			t.Fatalf("notification = %+v, want %+v", notification, want)
 		}
 	}
