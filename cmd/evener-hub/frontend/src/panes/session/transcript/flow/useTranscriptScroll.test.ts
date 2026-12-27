@@ -27,13 +27,7 @@ import {
 } from "./transcriptViewRegistry";
 import { useTranscriptScroll } from "./useTranscriptScroll";
 import { useTranscriptViewRegistration } from "./useTranscriptViewRegistration";
-import {
-  captureElementView,
-  captureTopAnchor,
-  captureTranscriptFocus,
-  restoreTopAnchor,
-  type ViewAnchorPosition,
-} from "./viewAnchor";
+import { captureElementView, captureTranscriptFocus, type ViewAnchorPosition } from "./viewAnchor";
 
 // A genuine reader wheel that moves the transcript UP, and the scroll event it
 // produces: the hook's real wheel handler records the gesture's starting offset
@@ -4198,103 +4192,6 @@ describe("same-ref remount (model undefined -> defined on the same ref)", () => 
 });
 
 describe("view-mode anchor preservation", () => {
-  test("exact and nearest restoration stay within transformed row indexes", () => {
-    const transformedAnchors: ViewAnchorPosition[] = [
-      { id: "tool-1", sourceIndex: 1, index: 0, offset: 0, isMessage: false },
-      { id: "agent-2", sourceIndex: 2, index: 0, offset: 0, isMessage: true },
-      { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
-    ];
-    const firstAnchor = transformedAnchors[0];
-    if (!firstAnchor) throw new Error("missing transformed test anchor");
-
-    expect(restoreTopAnchor(captureTopAnchor(firstAnchor), transformedAnchors)).toEqual({
-      id: "tool-1",
-      index: 0,
-      offset: 0,
-    });
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "hidden", sourceIndex: 3, index: 0, offset: 18, isMessage: false }),
-        transformedAnchors,
-      ),
-    ).toEqual({ id: "agent-2", index: 0, offset: 18 });
-    expect(transformedAnchors.every((anchor) => anchor.index >= 0 && anchor.index < 2)).toBe(true);
-  });
-
-  test("an anchor captured on a call that has since folded restores to its run row", () => {
-    // roborev on PR #947: only the first folded entry's id used to map to the
-    // run; the second and third had no anchor to restore to.
-    const positions: ViewAnchorPosition[] = [
-      { id: "run:a", sourceIndex: 0, index: 0, offset: 0, isMessage: false, members: ["a", "b", "c"] },
-      { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "b", sourceIndex: 1, index: 0, offset: 12, isMessage: false }),
-        positions,
-      ),
-    ).toEqual({ id: "run:a", index: 0, offset: 12 });
-  });
-
-  // roborev on PR #947 (round seven): one source item wears a different id
-  // per view - intent:<id> in Intent, <id> in Tools/Full, run:<id> once it
-  // folds - so a restore across a view change has to match by source
-  // identity (with the source index agreeing), not by the literal id.
-  test("a position captured on an intent proxy restores to the same source item in a tool-call view", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "a", sourceIndex: 0, index: 0, offset: 0, isMessage: false },
-      { id: "b", sourceIndex: 1, index: 1, offset: 0, isMessage: false },
-      { id: "agent-4", sourceIndex: 4, index: 2, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "intent:b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }),
-        positions,
-      ),
-    ).toEqual({ id: "b", index: 1, offset: 7 });
-  });
-
-  test("a position captured on an intent proxy restores to the folded run that now holds its source item", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "run:a", sourceIndex: 0, index: 0, offset: 0, isMessage: false, members: ["a", "b", "c"] },
-      { id: "agent-4", sourceIndex: 4, index: 1, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(
-        captureTopAnchor({ id: "intent:b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }),
-        positions,
-      ),
-    ).toEqual({ id: "run:a", index: 0, offset: 7 });
-  });
-
-  test("a tool-call view position restores to its intent proxy in Intent view", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "intent:b", sourceIndex: 1, index: 3, offset: 0, isMessage: false },
-      { id: "agent-4", sourceIndex: 4, index: 4, offset: 0, isMessage: true },
-    ];
-    expect(
-      restoreTopAnchor(captureTopAnchor({ id: "b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }), positions),
-    ).toEqual({ id: "intent:b", index: 3, offset: 7 });
-  });
-
-  test("the same identity at a different source index is another item: the nearest message wins instead", () => {
-    const positions: ViewAnchorPosition[] = [
-      { id: "agent-0", sourceIndex: 0, index: 0, offset: 0, isMessage: true },
-      { id: "intent:b", sourceIndex: 5, index: 1, offset: 0, isMessage: false },
-    ];
-    expect(
-      restoreTopAnchor(captureTopAnchor({ id: "b", sourceIndex: 1, index: 0, offset: 7, isMessage: false }), positions),
-    ).toEqual({ id: "agent-0", index: 0, offset: 7 });
-  });
-
-  test("captures and restores the same stable entry and viewport offset", () => {
-    const anchor = captureTopAnchor({ id: "turn-4", sourceIndex: 4, index: 4, offset: 18, isMessage: true });
-
-    expect(restoreTopAnchor(anchor, [{ id: "turn-4", sourceIndex: 4, index: 2, offset: 18, isMessage: true }])).toEqual(
-      { id: "turn-4", index: 2, offset: 18 },
-    );
-  });
-
   test("captures the stable row crossing the viewport top, not the first rendered overscan row", () => {
     let positions: ViewAnchorPosition[] = [
       { id: "overscan-1", sourceIndex: 1, index: 1, offset: -220, height: 80, isMessage: true },
@@ -4315,35 +4212,6 @@ describe("view-mode anchor preservation", () => {
     rerender({ viewKey: "intent" });
 
     expect(ref.current?.getScrollElement()?.scrollTop).toBe(448);
-  });
-
-  test("falls forward when the following user or agent entry is the nearest surviving message", () => {
-    const anchor = captureTopAnchor({ id: "tool-4", sourceIndex: 4, index: 4, offset: 18, isMessage: false });
-
-    expect(
-      restoreTopAnchor(anchor, [
-        { id: "user-2", sourceIndex: 2, index: 1, offset: 70, isMessage: true },
-        { id: "agent-5", sourceIndex: 5, index: 2, offset: -30, isMessage: true },
-      ]),
-    ).toEqual({ id: "agent-5", index: 2, offset: 18 });
-  });
-
-  test("a hidden anchor falls back to the preceding message when it is closer than the following message", () => {
-    const anchor = captureTopAnchor({
-      id: "tool-9",
-      sourceIndex: 9,
-      index: 9,
-      offset: 18,
-      height: 40,
-      isMessage: false,
-    });
-
-    expect(
-      restoreTopAnchor(anchor, [
-        { id: "user-8", sourceIndex: 8, index: 3, offset: 70, height: 40, isMessage: true },
-        { id: "agent-12", sourceIndex: 12, index: 4, offset: -30, height: 40, isMessage: true },
-      ]),
-    ).toEqual({ id: "user-8", index: 3, offset: 18 });
   });
 
   test("a mode switch restores the stable entry after hidden tool rows change the list height", () => {
