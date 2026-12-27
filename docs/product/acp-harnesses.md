@@ -74,29 +74,69 @@ Open **Settings → Agent setup → External harnesses** and pick the host that 
 | `opencode` | `curl -fsSL https://opencode.ai/v2/install \| bash` or `npm i -g @opencode/cli@latest` ([OpenCode README](https://github.com/anomalyco/opencode)) | none; native ACP |
 | `antigravity` | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` ([Antigravity CLI setup](https://antigravity.google/docs/getting-started?tab=cli)) | none; native ACP |
 
-**Install connector** publishes only Evener’s connector for the harness; it does not enable the harness. **Enable** is a separate step: it requires the connector, the agent, and Node where the connector needs it, and offers the harness in New Session once all of them resolve. Each row in the External harnesses list summarizes the harness’s availability, active operation or attention state, tool mode, and resolved agent/connector versions, and opens a detail sheet holding the full facts and controls: the resolved connector with its name and pinned version, the resolved agent with its name and path, the agent version once **Check** has probed it, a missing fact naming an absent operator program with the vendor source that installs it, shadowed copies of the agent or Node later on `PATH`, the profile's latest failure with its class and next step, and a leftover note for files a pre-upgrade Evener release installed. Harnesses that support full-tools mode (`antigravity`, `claude`, `pi`) also offer a **Tool mode** switch (**Traditional** vs **Full (Evener tools)**) in the detail sheet, backed by `evener/harness/setMode`, which atomically edits `[mcp.<id>] mode` in `acp-harnesses.toml` in place while preserving comments, formatting, symlink targets, `[[harness]]` entries, sibling `[mcp.*]` tables, and existing `tools`/`children` keys; when `pi` is set to `full` on a host with `pi < 1.10.0`, the Pi row flags the upgrade requirement and its detail sheet shows the version-floor warning inline. A manual harness reports its configured command as the manual command; it reports an agent path and version only when the entry identifies the underlying agent. Settings keeps its enabled selections separate in `acp-harnesses-managed.toml` (only the **Tool mode** switch writes to `acp-harnesses.toml`), and a manual entry takes precedence even if its executable is missing.
+Use the host service's account and `PATH`. An interactive shell can
+resolve another copy. Open the detail sheet and compare the selected
+path with any shadowed copies. A manual entry wins even if the
+configured program is missing.
 
-**Check connection** opens a disposable ACP session without sending a model prompt and probes the agent’s version. A successful check proves the connector can open a session; it does not prove the account can run a model.
+### Set up a built-in harness
 
-**Remove** appears when the host holds managed files for the row, including a damaged connector publication and pre-upgrade leftovers, and deletes that managed directory. It keeps the enabled selection, saved threads, and your own installations; it asks for confirmation and is refused while a live session runs the harness. A leftover note carries the same action, and Settings never removes leftover files automatically.
+1. Check the agent and any missing program. Pi and Codex need the
+   operator's Node. On Linux the Claude connector needs glibc 2.26
+   or newer. Settings checks the loader and repeats the check before
+   the download.
+2. For a managed connector, review **Install connector** on the
+   selected host. It names the account, packages, versions, and
+   sources. The host verifies the archive and publishes the connector.
+   An older host can offer **Install and enable** for a full bundle.
+3. Select **Enable** once the programs resolve. This changes
+   `acp-harnesses-managed.toml`. A missing program can keep a registered
+   harness out of **New session**. A repaired installation can return
+   without another **Enable**.
+4. Sign in on that host using the vendor's tools. A missing login
+   program or manual command can leave Settings without instructions.
+   Managed Pi offers **Sign-in instructions** even after a successful
+   connection. Run `pi` and choose a provider.
+5. **Check connection** can open and close a disposable session and
+   probe the agent version. It sends no prompt. A successful check
+   can leave a sign-in request from a real turn in place.
 
-On Linux, only the native `claude-agent-acp` connector carries Evener’s glibc floor of 2.26. The node-based connectors run on your Node, so your agents and Node run with your installation’s own compatibility. Settings checks the loader before offering or downloading a connector that needs it, re-probes the loader within a minute of polling, and checks again before downloading.
-
-If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. Settings resolves the agent and its companions on the host service’s `PATH`. If the login tool is missing or you configured a manual override, Settings leaves the command to you. Evener does not collect the vendor’s credentials.
-
-For managed Pi, open **Sign-in instructions** in web Settings even if **Check connection** succeeds. Run the displayed `pi` command on the host, choose a provider in Pi, then try a prompt. Pi can open an ACP session without a provider and fail on the first prompt without requesting sign-in.
-
-If a connector installation fails, Settings distinguishes a full disk or quota, a download failure, and a verification failure. It shows a general failure for other causes. Raw installer errors stay out of the response.
-
-While Settings is open, the host checks the files recorded for an Evener-managed connector. If a required file is missing, or inspection finds damage, the host keeps the registration but stops offering that harness in New Session. Settings identifies the component when possible and clears the previous connection check. Reinstall the connector on that host. Once it passes its checks, the harness is available again without re-enabling it. When repair cannot succeed, **Remove** deletes the damaged managed publication, and a fresh **Install connector** publishes it again. Saved threads remain readable throughout.
-
-**Stop offering** removes a Settings-managed selection from New Session. It leaves installed files, running sessions and saved history alone. A stopped session may need the selection enabled again before it can resume.
+**Tool mode** appears for supported profiles. It updates
+`acp-harnesses.toml` separately from registration. On a Pi profile
+in Full mode, listing the inventory can run `pi --version` and flag
+a version below 1.10.0.
 
 ### Migrating from bundled installations
 
-Earlier Evener releases installed the agent and a private Node beside the connector. Those managed directories no longer supply an agent or Node: agents come from your `PATH`, and only the connector’s recorded files matter. Files beyond the current connector receipt show as leftover; they are inert and never damage a thread. **Remove** clears them and reclaims roughly 1 GB on hosts that had the full bundles. A host without Node loses the Pi and Codex connectors until you install Node.
+Current managed profiles resolve vendor agents and Node on the
+service's `PATH`. Evener no longer prepends the managed bin
+directory. Check the selected path before removing an older bundle.
+Settings reports obsolete components as leftovers. For Pi an old
+npm launcher also blocks launch, even though it has the right name.
+A blocked Pi row can omit the installed connector version. The
+install prompt names the replacement version.
 
-**Upgrading Pi from `pi-acp` 0.0.35 or a private-Node bundle:** Stop the host’s running Pi sessions, open the Pi detail sheet in Settings, choose **Remove**, then **Install connector**. Evener blocks new launches and resumes with the old launcher until you replace it. Settings shows the replacement version in the install prompt and leaves the version blank beside the blocked connector. Both steps keep the enabled selection, saved threads and your Pi installation. Resume an existing thread to continue its Pi session.
+- Use **Stop offering** to hide a managed harness. Running
+  sessions can continue. A stopped session can need its profile enabled
+  again.
+- Wait for inspection before retrying an interrupted install.
+  Check failures for disk space or quota, download, verification,
+  or another error. Repair the named component and check again.
+- Before replacing a damaged connector or old Pi launcher, verify
+  that the host supports reinstallation. **Remove** can appear
+  even if the platform or Linux loader prevents installation.
+  Finish work and choose **Shut down** from the browser session
+  menu. Closing the tab leaves the worker running. A harness
+  without resume support loses the live conversation on shutdown.
+- Review the files before confirming **Remove**. This deletes the
+  entire managed directory, including leftovers. It preserves
+  registration, saved threads, and software installed elsewhere.
+  Choose **Install connector** and restore any missing programs.
+  If you want to offer a disabled harness, choose **Enable**.
+  Then select **Check connection**.
+
+See [connector installation and recovery](../internals/acp-connectors.md)
+for host operations, receipt checks, and regression cases.
 
 ## Register a harness manually
 
@@ -113,7 +153,23 @@ env = ["PI_ACP_PI_BIN", "PI_ACP_SUBAGENTS"]
 
 For a **manual** Atrium connector, set `PI_ACP_PI_BIN` to the absolute path of `pi` and `PI_ACP_SUBAGENTS=0` in the host service’s environment. The `env` list above passes those values through. Managed Pi sets both automatically and needs no `[[harness]]` entry. Similarly, for a **manual** standalone `claude-agent-acp` without a bundled sibling `claude` binary, allowlist `CLAUDE_CODE_EXECUTABLE` in `env`; managed Claude sets `CLAUDE_CODE_EXECUTABLE` automatically to the operator’s resolved `claude`.
 
-A built-in recipe resolves its connector from Evener's managed directory and its agent on the host process's absolute `PATH` entries. Settings-managed built-ins run Evener's managed connector. A manual entry resolves its command on the host `PATH` only: that holds for a manual override of a built-in id too, because the override replaces the built-in resolution entirely and Evener's managed connector is not used for that row. A manual entry wins even when its executable is missing. The hub inherits the `PATH` of the service that starts it, so an agent installed for an interactive shell only is invisible to a hub started by launchd or systemd; install the agent where that service's `PATH` reaches. A missing agent omits that profile from discovery; listing profiles starts no harness and proves neither login nor model access. For an installation outside that path, specify the absolute executable and its **complete** argument list. `env` names host environment variables to pass, not values to store in the file:
+A manual entry replaces the entire managed profile for that ID,
+even when its executable is missing. To withdraw it, review
+the grants under `[mcp.<id>]`, remove the `[[harness]]` table,
+and recheck Settings. A previously enabled built-in can return
+with the same grants. Choose **Stop offering** to hide it.
+
+- For a built-in ID, omit both `command` and `args` to use the
+  recipe's command and arguments. The hub searches absolute entries
+  on its service `PATH`. It skips Evener's managed connector lookup.
+  A program on your interactive shell's path can be invisible to
+  launchd or systemd.
+- Otherwise, give the absolute path to the executable and its
+  **complete** argument list. The executable can live outside
+  `PATH`. Use `env` to name variables to pass through.
+
+A manual connector can resolve even when its agent is missing.
+Listing profiles proves neither login nor model access.
 
 ```toml
 [[harness]]

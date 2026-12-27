@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.27 (go.work workspace), `github.com/coder/acp-go-sdk` (prime-radiant fork), `execsupport` module (stdlib only).
 
-**Spec:** `docs/superpowers/specs/2026-12-17-acp-harness-diagnostics-design.md` (Phasing item 1). Read it first, then `docs/superpowers/specs/2026-12-18-acp-operator-owned-harnesses-design.md` for the resolution this builds on. The plan argues from the spec.
+**Spec:** `docs/superpowers/specs/2026-12-17-acp-harness-diagnostics-design.md` (Phasing item 1). For current resolution rules, see [connector installation and recovery](../../internals/acp-connectors.md).
 
 ## Global Constraints
 

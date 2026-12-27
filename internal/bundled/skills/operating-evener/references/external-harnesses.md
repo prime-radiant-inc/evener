@@ -14,7 +14,38 @@ Harnesses run their own processes outside Evener's sandbox. Registering a progra
 | `opencode` | `curl -fsSL https://opencode.ai/v2/install \| bash` or `npm i -g @opencode/cli@latest` | none (speaks ACP) |
 | `antigravity` | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | none (speaks ACP) |
 
-Upgrading a vendor agent takes effect on the next session.
+The hub resolves agents and Node from absolute entries on its
+service `PATH`. Upgrades apply when the next process starts.
+For managed Claude, Codex, and Pi, Settings installs only the
+connector. The host can have the connector and still lack the
+agent or Node.
+
+### Recover a setup request
+
+1. Match the host, account, and harness ID. In AppWire,
+   `evener/harness/list` returns the Settings inventory.
+   `evener/harnesses/list` lists choices for a new session.
+   Resolve a missing manual command in the registry. A managed
+   installation cannot take its place.
+2. Before confirming installation, verify the package, version,
+   and source. An older host offering **Install and enable** can
+   install the whole bundle. Obtain approval for that scope.
+3. After a disconnect, read the inventory again on the same host.
+   Check the operation, connector path, missing programs, repair
+   status, and registration. Wait for verification. If installation
+   finished, proceed to **Enable** when requested. Never infer
+   failure from a missing reply.
+4. Distinguish a failed check from a sign-in request during a turn.
+   A successful check can leave that request visible. Have the user
+   sign in with the vendor on the host. A real turn can cost money.
+5. **Stop offering** keeps the files and running sessions.
+   **Remove** deletes the managed directory including leftovers,
+   preserves registration, and can interrupt future launches.
+   Before removal, get explicit permission, verify that the host
+   supports reinstallation, and check for running sessions and
+   children. Shutting down a harness without resume support ends
+   that conversation. After reinstalling, restore missing programs.
+   Enable a disabled harness only on request.
 
 ## Registry file
 
@@ -35,6 +66,7 @@ args = []
 env = ["ANTHROPIC_API_KEY"]
 ```
 
+- Removing a manual override can expose an enabled built-in with the same `[mcp.<id>]` grants. Review the grants before removal and recheck the host's inventory afterward.
 - `id` cannot be `evener` or `local`. A manual entry with a built-in ID replaces the built-in completely, including Evener's connector, even if the program is missing.
 - `command` is an absolute path to an executable. For a built-in ID found on the hub's `PATH`, omit both `command` and `args`. `args` without `command` is an error. A syntax error or invalid harness entry can break the registry. Check it after editing.
 - Overriding a built-in `command` needs its full `args` (OpenCode: `args = ["acp"]`).

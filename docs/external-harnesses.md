@@ -8,12 +8,22 @@ Run Claude Code, Codex, Pi, OpenCode, Antigravity or your own agent inside Evene
 
 Do this on the machine that holds your project.
 
-1. Install the agent with its vendor's installer (see below). It must be on the hub service's `PATH`, which can differ from your terminal's.
-2. In the browser, open **Settings → Agent setup → External harnesses** and choose the host.
-3. Select the harness to open its details. If it offers **Install connector**, select it. Evener downloads and verifies the adapter.
-4. Select **Enable**. The harness now appears in **New session**.
-5. Sign in to the vendor on that host, as the account that runs the hub. Evener doesn't collect vendor credentials.
-6. Select **Check connection**. It opens a throwaway session without sending a prompt. **A pass doesn't prove you're signed in** or have model access.
+1. Install the agent using the vendor's instructions below. Put it
+   on the hub service's `PATH`, which can differ from your terminal's.
+   Codex and Pi also need Node on that path.
+2. In the browser, open **Settings → Agent setup → External harnesses**.
+   Choose the host and open the harness. Check which copy of the
+   agent Evener found. Update that copy with your usual tools.
+3. If you see **Install connector**, review the host, account, package,
+   version, and source. Confirm to download and verify the adapter.
+   OpenCode and Antigravity speak ACP directly and skip this step.
+4. Select **Enable** if the harness isn't already registered.
+   Check **New session** on that host.
+5. Sign in with the vendor on the host as the account running the
+   hub. Evener leaves sign-in to you.
+6. Select **Check connection**. It opens and closes a disposable
+   session without sending a prompt. You can still need to sign in
+   or choose a model before the first turn.
 
 | Agent | Install | Sign in |
 | --- | --- | --- |
@@ -25,7 +35,37 @@ Do this on the machine that holds your project.
 
 On Linux, the Claude connector needs glibc 2.26 or newer. Pi can pass the connection check with no provider set up and then fail on your first prompt.
 
-**Stop offering** hides a harness from **New session** and keeps everything else. **Remove** deletes Evener's connector files only, and is refused while a session is using the harness.
+If the host offers **Install and enable**, it runs an older release.
+That action can download the vendor agent as well as the connector.
+Review the package list before you decide.
+
+### Hide a harness or repair a connector
+
+**Stop offering** hides a managed harness from **New session**.
+Running sessions and saved history stay intact. Enable the harness
+again if you need to resume a stopped session.
+
+If you lose the connection during setup, reopen the same host's
+settings and check the operation and installed files before retrying.
+A missing agent or Node needs attention on the host. For damaged
+connector files, check again after repair.
+
+**Remove** deletes the harness's entire Evener-managed directory,
+including files left by an older installation. It keeps the enabled
+selection, saved sessions, and software you installed elsewhere.
+To replace a damaged connector or an old Pi launcher, first check
+that the host can reinstall it. Evener offers connectors for macOS
+and Linux on Intel/AMD 64-bit and ARM64. Check the Linux requirement
+for Claude above. **Remove** can appear even on an unsupported host.
+
+1. Finish work in sessions that use the harness. In the browser,
+   choose **Shut down** in each session menu. Closing a tab leaves
+   the agent running. If the harness can't resume, shutdown ends
+   the conversation permanently. You can still read the transcript.
+2. Review the files, confirm **Remove**, and choose **Install connector**.
+3. Restore any missing agent or Node installation. If you want to
+   offer the harness and it's disabled, select **Enable**. Then
+   choose **Check connection**.
 
 ## Start and use a session
 

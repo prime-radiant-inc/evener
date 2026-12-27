@@ -2,7 +2,9 @@
 
 Responds to [#9022](https://github.com/prime-radiant-inc/evener/issues/9022) (companions #9020, #9021, #9023). The issue asks for an `evener doctor harnesses` check; this design treats it as a request for working instruments when a harness will not start: one diagnostic, captured when a launch fails and rendered in every Evener surface.
 
-Builds on #9020 as implemented in #9037 (`docs/superpowers/specs/2026-12-18-acp-operator-owned-harnesses-design.md`). Evener installs and pins only the ACP connectors (`claude-agent-acp`, `codex-acp`, `pi-acp`) under `<state root>/harnesses/<id>/bin`. The agent, and the Node a node-based connector runs on, are the operator's and resolve on the hub process's absolute `PATH` entries. OpenCode and Antigravity speak ACP natively and resolve their one command on `PATH`; a manual entry resolves its own command. #9037 already reports what will run (`InventoryEntry`: connector path and pinned version, agent path, source and version, a missing operator program with its install pointer, a blocked publication, leftovers) and carries a missing program on hub launch refusals (`acpprofile.MissingError`, `appwire.HarnessMissingErrorData`). This design reuses those facts and adds what is still absent: why a harness that resolved failed to start or keep running.
+> For the current installation model, see
+> [connector installation and recovery](../../internals/acp-connectors.md).
+> The diagnostics below describe the original proposal.
 
 ## Intent
 
