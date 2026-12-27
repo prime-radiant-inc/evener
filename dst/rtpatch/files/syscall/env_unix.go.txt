@@ -1,0 +1,124 @@
+//go:build unix || (js && wasm) || plan9 || wasip1
+
+// Environment variables, one table per simulated process.
+
+package syscall
+
+import (
+	"simrt"
+	"sync"
+)
+
+func runtime_envs() []string // in package runtime
+
+type envTable struct {
+	lock sync.RWMutex
+	pos  map[string]int
+	envs []string
+}
+
+var (
+	envSlot = simrt.NewSlot()
+	envZero = newEnvTable(runtime_envs())
+)
+
+func newEnvTable(envs []string) *envTable {
+	t := &envTable{pos: map[string]int{}, envs: append([]string(nil), envs...)}
+	for i, s := range t.envs {
+		for j := 0; j < len(s); j++ {
+			if s[j] == '=' {
+				key := s[:j]
+				if _, ok := t.pos[key]; !ok {
+					t.pos[key] = i
+				} else {
+					t.envs[i] = ""
+				}
+				break
+			}
+		}
+	}
+	return t
+}
+
+func curEnv() *envTable {
+	if simrt.Node() == 0 {
+		return envZero
+	}
+	return simrt.Slot(envSlot, func() any { return newEnvTable(nil) }).(*envTable)
+}
+
+// SimSetEnviron installs a new process's environment.
+func SimSetEnviron(envs []string) { *curEnv() = *newEnvTable(envs) }
+
+func Unsetenv(key string) error {
+	t := curEnv()
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	if i, ok := t.pos[key]; ok {
+		t.envs[i] = ""
+		delete(t.pos, key)
+	}
+	return nil
+}
+
+func Getenv(key string) (value string, found bool) {
+	if len(key) == 0 {
+		return "", false
+	}
+	t := curEnv()
+	t.lock.RLock()
+	defer t.lock.RUnlock()
+	i, ok := t.pos[key]
+	if !ok {
+		return "", false
+	}
+	return t.envs[i][len(key)+1:], true
+}
+
+func Setenv(key, value string) error {
+	if len(key) == 0 {
+		return EINVAL
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] == '=' || key[i] == 0 {
+			return EINVAL
+		}
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] == 0 {
+			return EINVAL
+		}
+	}
+	t := curEnv()
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	kv := key + "=" + value
+	if i, ok := t.pos[key]; ok {
+		t.envs[i] = kv
+	} else {
+		t.pos[key] = len(t.envs)
+		t.envs = append(t.envs, kv)
+	}
+	return nil
+}
+
+func Clearenv() {
+	t := curEnv()
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	t.pos = map[string]int{}
+	t.envs = nil
+}
+
+func Environ() []string {
+	t := curEnv()
+	t.lock.RLock()
+	defer t.lock.RUnlock()
+	a := make([]string, 0, len(t.envs))
+	for _, env := range t.envs {
+		if env != "" {
+			a = append(a, env)
+		}
+	}
+	return a
+}

@@ -1,0 +1,38 @@
+{
+ "seed": 1,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 5000,
+   "do": "kill",
+   "on": "hub",
+   "for": 3000
+  },
+  {
+   "at": 5000,
+   "do": "start",
+   "on": "web-1",
+   "chat": 2,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 6000,
+   "do": "reload",
+   "on": "web-1",
+   "mode": "crash",
+   "for": 6000
+  }
+ ]
+}

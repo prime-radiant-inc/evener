@@ -1,0 +1,51 @@
+{
+ "guards": "^refused",
+ "seed": 5,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 10,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m0 [say]"
+  },
+  {
+   "at": 1500,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 3000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [run 3000] [say]"
+  },
+  {
+   "at": 3001,
+   "do": "crash",
+   "on": "daemon",
+   "chat": 1,
+   "mode": "after",
+   "n": 14
+  },
+  {
+   "at": 3002,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m2 [say]"
+  }
+ ]
+}

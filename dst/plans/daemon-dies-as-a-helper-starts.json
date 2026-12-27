@@ -1,0 +1,39 @@
+{
+ "guards": "^(stuck|disagree|harness)",
+ "seed": 1001893,
+ "clients": [
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 173,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 13286,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m5 [delegate 2 716]"
+  },
+  {
+   "at": 13292,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 13479,
+   "do": "kill",
+   "on": "hub",
+   "for": 161
+  }
+ ],
+ "wake": true
+}

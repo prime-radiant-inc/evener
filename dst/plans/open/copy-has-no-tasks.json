@@ -1,0 +1,5 @@
+{"seed":7,"name":"copy-has-no-tasks","clients":[{"id":"ios-1","kind":"ios"}],"uses":["copies","tasks"],"steps":[
+{"at":0,"do":"start","on":"ios-1","chat":1,"text":"m1 [tasks 4] [say]"},
+{"at":4000,"do":"send","on":"ios-1","chat":1,"text":"m2 [say]"},
+{"at":8000,"do":"fork","on":"ios-1","chat":1,"mode":"defer 0","text":"m4 [say]","n":2},
+{"at":14000,"do":"send","on":"ios-1","chat":2,"text":"m5 [done 2] [say]"}]}

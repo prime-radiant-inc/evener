@@ -1,0 +1,5 @@
+{"seed":7,"clients":[{"id":"ios-1","kind":"ios"}],"uses":["copies"],"steps":[
+{"at":0,"do":"start","on":"ios-1","chat":1,"text":"m1 [delegate 1 1400] [say] [wait 6000] [say]"},
+{"at":5000,"do":"fork","on":"ios-1","chat":1,"mode":"aside","n":2,"for":3000},
+{"at":9000,"do":"send","on":"ios-1","chat":2,"text":"m2 [say]"},
+{"at":30000,"do":"send","on":"ios-1","chat":1,"text":"m3 [say]"}]}

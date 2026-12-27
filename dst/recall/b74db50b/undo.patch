@@ -1,0 +1,13 @@
+diff --git a/agent/internal/foldcache/foldcache.go b/agent/internal/foldcache/foldcache.go
+index 89b018474a..a03025bfa7 100644
+--- a/agent/internal/foldcache/foldcache.go
++++ b/agent/internal/foldcache/foldcache.go
+@@ -477,7 +477,7 @@ func (c *Cache[T]) refresh(ctx context.Context, path string, info os.FileInfo, e
+ 					var zero Result[T]
+ 					return zero, tailErr
+ 				}
+-				if !match {
++				if false && !match {
+ 					// The old prefix did not survive: a rewrite, not an
+ 					// append. Discard and bump epoch exactly like a
+ 					// shrink or a same-size rewrite; fromOffset stays 0

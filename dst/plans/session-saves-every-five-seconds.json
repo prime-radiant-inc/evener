@@ -1,0 +1,77 @@
+{
+ "seed": 1020288,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 135,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say 3 236]"
+  },
+  {
+   "at": 792,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 1220,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [crew 1005 2 2 4508 4]"
+  },
+  {
+   "at": 1220,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 5,
+    "file": "transcript.jsonl$",
+    "from": "called",
+    "skip": 2,
+    "for": 131,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 1313,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [crew 1007 2 4 3001 4]"
+  },
+  {
+   "at": 1313,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 5,
+    "owed": 1,
+    "for": 794,
+    "limit": 12000
+   }
+  },
+  {
+   "at": 1313,
+   "do": "account",
+   "on": "hub"
+  }
+ ],
+ "uses": [
+  "background",
+  "compact",
+  "tree"
+ ],
+ "wake": true
+}

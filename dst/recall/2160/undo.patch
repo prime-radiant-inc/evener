@@ -1,0 +1,13 @@
+diff --git a/cmd/evener-hub/session_input.go b/cmd/evener-hub/session_input.go
+index 81de774b9a..45126ed023 100644
+--- a/cmd/evener-hub/session_input.go
++++ b/cmd/evener-hub/session_input.go
+@@ -256,7 +256,7 @@ func (o *sessionOperations) Queue(ctx context.Context, params appwire.TurnQueueP
+ 	// session (appwire-client/typescript/sendQueueAvailability.ts) — so the
+ 	// message was dropped instead of being queued behind the resume that send
+ 	// had started.
+-	resp, err := withSessionResume(ctx, cfg, sources, params.Ref, params.ClientMutationID, nil, func() (appwire.TurnQueueResponse, error) {
++	resp, err := withDeletionTargetOwnership(ctx, cfg, params.Ref, "", params.ClientMutationID, func() (appwire.TurnQueueResponse, error) {
+ 		source, err := sourceForThread(sources, params.Ref, "")
+ 		if err != nil {
+ 			return appwire.TurnQueueResponse{}, err

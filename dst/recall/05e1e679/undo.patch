@@ -1,0 +1,13 @@
+diff --git a/agent/session_client_mutation_queue.go b/agent/session_client_mutation_queue.go
+index 8fe913a403..de9a3a9968 100644
+--- a/agent/session_client_mutation_queue.go
++++ b/agent/session_client_mutation_queue.go
+@@ -2192,8 +2192,6 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
+ 		// WireState and the queued-input wake all read the process-local copy,
+ 		// so without this the message is durably present and invisible -- and
+ 		// the wake that would run it gates on that same stale depth.
+-		s.reflectDurableInputQueue()
+-		s.wakeForPendingQueuedInput()
+ 	}
+ 	return stopFinalized, err
+ }

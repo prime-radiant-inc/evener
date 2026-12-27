@@ -1,0 +1,42 @@
+{
+ "guards": "unavailable for this session",
+ "seed": 4030071,
+ "clients": [
+  {
+   "id": "web-2",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 3217,
+   "do": "start",
+   "on": "web-2",
+   "chat": 2,
+   "text": "m3 [say]"
+  },
+  {
+   "at": 7264,
+   "do": "stall",
+   "on": "daemons",
+   "for": 37140
+  },
+  {
+   "at": 11000,
+   "do": "kill",
+   "on": "hub",
+   "for": 76
+  },
+  {
+   "at": 45535,
+   "do": "send",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m21 [say 4 240]"
+  }
+ ],
+ "uses": [
+  "storage"
+ ],
+ "wake": true
+}

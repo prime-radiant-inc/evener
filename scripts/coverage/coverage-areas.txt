@@ -22,6 +22,7 @@ small-modules primeradiant.com/evener/invariant
 - primeradiant.com/evener/cmd/evener-go-deps  # dependency review tool
 - primeradiant.com/evener/cmd/evener-internalcheck  # lint tool
 - primeradiant.com/evener/cmd/evener-tomlcheck  # lint tool
+- primeradiant.com/evener/dst  # the crash simulator
 - primeradiant.com/evener/docs/examples  # documentation examples
 - primeradiant.com/evener/fuzz  # fuzzing toolkit
 - primeradiant.com/evener/internal/appwiredoc  # code generator

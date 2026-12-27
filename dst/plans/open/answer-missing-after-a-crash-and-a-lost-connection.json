@@ -1,0 +1,43 @@
+{
+ "name": "answer-missing-after-a-crash-and-a-lost-connection",
+ "seed": 7000,
+ "wake": true,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 500,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [wait 2000] [run 9000] [say]"
+  },
+  {
+   "at": 501,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1,
+   "when": {
+    "on": "hub",
+    "op": 7,
+    "file": "creations/",
+    "after": true,
+    "for": 2500,
+    "locks": 1110,
+    "any": true,
+    "limit": 8000
+   }
+  },
+  {
+   "at": 851,
+   "do": "cut",
+   "on": "ios-1",
+   "mode": "reset",
+   "for": 59
+  }
+ ]
+}

@@ -1,0 +1,52 @@
+{
+	"seed": 2007364,
+	"yield": 1,
+	"slow": 284,
+	"think": 3000,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "web-2",
+			"kind": "web"
+		}
+	],
+	"steps": [
+		{
+			"at": 290,
+			"do": "start",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m1 [run 311] [wait 2906]"
+		},
+		{
+			"at": 6772,
+			"do": "full",
+			"n": 2652,
+			"for": 10304
+		},
+		{
+			"at": 11485,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m7 [say 2 3]"
+		},
+		{
+			"at": 11956,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m8 [delegate 1 412] [say]"
+		},
+		{
+			"at": 13103,
+			"do": "kill",
+			"on": "daemon",
+			"chat": 1
+		}
+	],
+	"wake": true
+}

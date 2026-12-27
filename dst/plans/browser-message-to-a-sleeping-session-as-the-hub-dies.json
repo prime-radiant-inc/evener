@@ -1,0 +1,39 @@
+{
+ "guards": "^(stuck|lost|hidden)",
+ "seed": 5,
+ "slow": 0,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 10,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 4000,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 4500,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m5 [say]"
+  },
+  {
+   "at": 4504,
+   "do": "kill",
+   "on": "hub",
+   "for": 5000
+  }
+ ]
+}

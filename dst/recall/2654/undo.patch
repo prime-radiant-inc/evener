@@ -1,0 +1,15 @@
+diff --git a/appwire-client/typescript/client.ts b/appwire-client/typescript/client.ts
+index fadf40c4f1..4f8c3ef55c 100644
+--- a/appwire-client/typescript/client.ts
++++ b/appwire-client/typescript/client.ts
+@@ -943,6 +943,10 @@ export class AppwireClient {
+ 
+   private sendHeartbeat(): void {
+     if (this.connectionState !== "ready") return;
++    if (this.pending.size > 0) {
++      this.armHeartbeat();
++      return;
++    }
+     const socket = this.socket;
+     if (!socket) return;
+     this.request("ping", {}, { timeoutMs: this.heartbeatTimeoutMs() }).catch(() => {

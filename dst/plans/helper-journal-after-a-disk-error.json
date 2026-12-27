@@ -1,0 +1,51 @@
+{
+ "guards": "^stuck",
+ "seed": 619,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "uses": [
+  "overlook"
+ ],
+ "steps": [
+  {
+   "at": 263,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 1094,
+   "do": "badfile",
+   "text": "delegates.jsonl",
+   "mode": "sync",
+   "n": 1194,
+   "for": 5000
+  },
+  {
+   "at": 1200,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [delegate 1 100] [say]"
+  },
+  {
+   "at": 30000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [delegate 1 100] [say]"
+  },
+  {
+   "at": 40000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [jobs 1 500] [say]"
+  }
+ ]
+}

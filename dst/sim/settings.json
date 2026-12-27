@@ -1,0 +1,7 @@
+[
+  "context_strategy = \"(session-log|ooda|compact)\"",
+  "max_concurrent_delegate_turns = [1-9]",
+  "max_retained_terminal = [1-9]",
+  "sandbox = \"workspace-write\"",
+  "reasoning_effort = \"none such\""
+]

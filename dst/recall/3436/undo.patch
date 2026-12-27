@@ -1,0 +1,15 @@
+diff --git a/agent/delegate_tree_attention.go b/agent/delegate_tree_attention.go
+index a5347d5e5e..04e0c6bc92 100644
+--- a/agent/delegate_tree_attention.go
++++ b/agent/delegate_tree_attention.go
+@@ -1056,9 +1056,7 @@ func (c *delegateTreeController) nextIdleDelegateAttentionLocked() (string, stri
+ 	// Turns: a delegate the drive has not picked yet first, in id order,
+ 	// then the one it picked longest ago. One delegate that can't be restored,
+ 	// or whose drive keeps declining, must not hold every sibling back.
+-	delegateID := slices.MinFunc(delegateIDs, func(left, right string) int {
+-		return cmp.Or(cmp.Compare(c.attentionDriveTurnLocked(left), c.attentionDriveTurnLocked(right)), cmp.Compare(left, right))
+-	})
++	delegateID := slices.Min(delegateIDs)
+ 	rows := c.durable[delegateID].PendingAttention
+ 	attentionIDs := make([]string, 0, len(rows))
+ 	for _, row := range rows {

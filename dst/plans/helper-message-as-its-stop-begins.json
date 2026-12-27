@@ -1,0 +1,45 @@
+{
+ "guards": "^disagree",
+ "seed": 5,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 10,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m0 [say]"
+  },
+  {
+   "at": 2500,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [crew 1001 1 10 6000] [run 700] [stopwork] [say]"
+  },
+  {
+   "at": 2501,
+   "do": "hold",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "from": "called",
+    "op": 46,
+    "file": "transcript.jsonl$",
+    "for": 1500,
+    "limit": 6000,
+    "after": true
+   }
+  }
+ ],
+ "uses": [
+  "tree",
+  "halt"
+ ]
+}

@@ -1,0 +1,51 @@
+{
+ "guards": "^(stuck|lost|hidden)",
+ "seed": 51,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 150,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 3000,
+   "do": "archive",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 3000,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 3001,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]",
+   "when": {
+    "on": "daemon",
+    "at": "dead",
+    "op": 1,
+    "for": 5000,
+    "limit": 150000
+   }
+  },
+  {
+   "at": 3061,
+   "do": "kill",
+   "on": "hub",
+   "for": 1600
+  }
+ ]
+}

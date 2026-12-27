@@ -1,0 +1,56 @@
+{
+ "name": "helper-waits-behind-one-without-an-account",
+ "guards": "^(stuck|lost|repeated|disagree)",
+ "undo": "a-helper-that-cannot-go-on-blocks-the-others.patch",
+ "seed": 116,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 174,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 1500,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [crew 1001 2 5 3000 4] [say]"
+  },
+  {
+   "at": 1500,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "owed": 2,
+    "limit": 60000
+   }
+  },
+  {
+   "at": 1500,
+   "do": "account",
+   "on": "hub"
+  },
+  {
+   "at": 2000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  }
+ ],
+ "uses": [
+  "accounts"
+ ],
+ "wake": true
+}

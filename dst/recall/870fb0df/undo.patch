@@ -1,0 +1,14 @@
+diff --git a/internal/appserver/dispatch.go b/internal/appserver/dispatch.go
+index b248169f3c..5cecbfb5dc 100644
+--- a/internal/appserver/dispatch.go
++++ b/internal/appserver/dispatch.go
+@@ -72,6 +72,9 @@ func (c *Connection) clearRecoveryOnPanic(id string, fn func()) {
+ // handlers were written against. A method added here must be safe to run
+ // out of order against every other request on the connection.
+ func concurrentDispatchMethod(method string) bool {
++	if method != "" {
++		return true
++	}
+ 	switch method {
+ 	case appwire.MethodThreadRead, appwire.MethodThreadTurnsList,
+ 		appwire.MethodThreadHistoryRead, appwire.MethodThreadHistoryTurnsList,

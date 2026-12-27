@@ -1,0 +1,44 @@
+{
+ "name": "start-again-while-the-second-machine-is-away",
+ "guards": "^(stuck|lost|repeated|disagree|harness)",
+ "seed": 1004069,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "uses": [
+  "machine"
+ ],
+ "wake": true,
+ "steps": [
+  {
+   "at": 3000,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [wait 1922]"
+  },
+  {
+   "at": 3300,
+   "do": "cut",
+   "on": "ssh",
+   "mode": "silent",
+   "for": 8000
+  },
+  {
+   "at": 6000,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "host": "far",
+   "text": "m2 [wait 1615]"
+  }
+ ]
+}

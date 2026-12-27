@@ -1,0 +1,688 @@
+// Deterministic simulation support, added to the runtime by an overlay.
+//
+// One M runs one P. Every runnable goroutine sits in the local run queue and
+// a seeded generator picks the next one, so a seed fixes the interleaving.
+// Time is simulated: it moves only when the driver goroutine moves it.
+
+package runtime
+
+import (
+	"internal/runtime/atomic"
+	"internal/runtime/maps"
+	"internal/runtime/syscall/linux"
+	"math/bits"
+	"unsafe"
+)
+
+type simcall struct {
+	trap  uintptr
+	a     [6]uintptr
+	r1    uintptr
+	r2    uintptr
+	errno uintptr
+}
+
+const simMaxNode = 1 << 20
+
+var sim struct {
+	on        bool
+	schedRand uint64
+	userRand  uint64
+	hostRand  uint64 // for the simulator itself, so that watching a run does not change it
+	yield     uint32 // a yield point yields when a 32-bit draw is below this
+	lag       uint32 // a yield point falls asleep when a 32-bit draw is below this
+	lagRand   uint64
+	lags      uint64 // how often that happened
+	stall     struct { // one stall at a chosen place
+		gp   guintptr // of this goroutine, or
+		node int32    // of any goroutine of this node
+		in   int32    // yield points to go
+		d    int64
+		met  bool
+		pcs  [24]uintptr // where that was
+		n    int
+	}
+	steps     uint64
+	budget    uint64 // steps left before the driver is resumed although others can run
+	hash      uint64
+	driver    guintptr
+	handler   guintptr
+	trapHead  guintptr
+	trapTail  guintptr
+	next      guintptr // runs before any random pick
+	dropped   uint64
+	dead      *[simMaxNode / 8]uint8
+	class     *[1024]uint8
+	base      int64
+	node0     int32 // node numbers are hashed relative to this
+	ids       *[simIDs]simID
+	idCount   uint64
+	held      [64]simHeld
+	log       []uint64 // when set, records the first scheduling decisions
+	logged    int
+}
+
+// Heap addresses differ from one execution to the next, and the order in which
+// a map with pointer keys is walked depends on their hashes. The simulator
+// hashes a number that depends only on when the address was first hashed.
+// Nothing is ever freed while a run lasts, so an address keeps its number.
+const simIDs = 1 << 19
+
+type simID struct{ addr, id uint64 }
+
+//go:nosplit
+func simOnHeap(x uint64) bool { return x>>36 == 0xc000000000>>36 }
+
+//go:linkname simHashKey internal/runtime/maps.simHashKey
+//go:nosplit
+func simHashKey(x uint64) uint64 {
+	if !simOnHeap(x) || sim.ids == nil {
+		return x
+	}
+	i := (x * 0x9e3779b97f4a7c15) >> (64 - 19)
+	for {
+		e := &sim.ids[i]
+		if e.addr == x {
+			return e.id
+		}
+		if e.addr == 0 {
+			if sim.idCount >= simIDs/2 {
+				return x
+			}
+			sim.idCount++
+			e.addr, e.id = x, sim.idCount
+			return e.id
+		}
+		i = (i + 1) % simIDs
+	}
+}
+
+// simMemHash hashes a key of any size with its addresses translated. For 4
+// and 8 bytes it gives what memhash32 and memhash64 give.
+//
+//go:nosplit
+func simMemHash(p unsafe.Pointer, h, s uintptr) uintptr {
+	if s == 8 {
+		return maps.MemHash64(simHashKey(readUnaligned64(p)), h)
+	}
+	var b [8]uint64
+	for {
+		n := min(s, unsafe.Sizeof(b))
+		for i := uintptr(0); i < n/8; i++ {
+			b[i] = simHashKey(readUnaligned64(add(p, i*8)))
+		}
+		for i := n &^ 7; i < n; i++ {
+			*(*byte)(add(noescape(unsafe.Pointer(&b)), i)) = *(*byte)(add(p, i))
+		}
+		h = maps.MemHash(noescape(unsafe.Pointer(&b)), h, n)
+		if s -= n; s == 0 {
+			return h
+		}
+		p = add(p, n)
+	}
+}
+
+func simInit() {
+	sim.ids = (*[simIDs]simID)(persistentalloc(unsafe.Sizeof([simIDs]simID{}), 8, &memstats.other_sys))
+}
+
+// simHeld is a lock in shared memory that a node holds. A real process takes
+// its locks with it when it dies; here the kernel has to release them.
+type simHeld struct {
+	addr uintptr
+	node int32
+	kind uint8
+}
+
+// simOwn reports whether memory was allocated during the run. All other memory
+// is seen by every node.
+//
+//go:nosplit
+func simOwn(addr uintptr) bool {
+	s := spanOf(addr)
+	return s != nil && s.simnew
+}
+
+//go:linkname sim_locked sync.runtime_simLocked
+//go:nosplit
+func sim_locked(addr unsafe.Pointer, kind uint8) {
+	gp := getg()
+	if gp.simnode == 0 || simOwn(uintptr(addr)) {
+		return
+	}
+	gp.simlocks++
+	free := -1
+	for i := range sim.held {
+		h := &sim.held[i]
+		if h.addr == uintptr(addr) && h.kind == 1 && kind == 2 { // the mutex inside an RWMutex
+			gp.simlocks--
+			h.kind = 2
+			return
+		}
+		if h.addr == 0 && free < 0 {
+			free = i
+		}
+	}
+	if free < 0 {
+		throw("too many shared locks held at once")
+	}
+	sim.held[free] = simHeld{uintptr(addr), gp.simnode, kind}
+}
+
+//go:linkname sim_unlocked sync.runtime_simUnlocked
+//go:nosplit
+func sim_unlocked(addr unsafe.Pointer, kind uint8) {
+	gp := getg()
+	if gp.simnode == 0 || simOwn(uintptr(addr)) {
+		return
+	}
+	for i := range sim.held {
+		h := &sim.held[i]
+		if h.addr == uintptr(addr) && h.kind == kind && h.node == gp.simnode {
+			h.addr = 0
+			if gp.simlocks > 0 {
+				gp.simlocks--
+			}
+			return
+		}
+	}
+}
+
+// sim_heldBy takes one lock that a dead node still holds off the list.
+//
+//go:linkname sim_heldBy simrt.HeldBy
+func sim_heldBy(node int32) (addr unsafe.Pointer, kind uint8) {
+	for i := range sim.held {
+		h := &sim.held[i]
+		if h.addr != 0 && h.node == node {
+			addr, kind = unsafe.Pointer(h.addr), h.kind
+			h.addr = 0
+			return
+		}
+	}
+	return nil, 0
+}
+
+// sim_fork splits this process in two. The child has only the calling thread,
+// so it starts with a clean list of threads and its own epoll instance.
+//
+//go:linkname sim_fork simrt.fork
+func sim_fork() (pid int, errno uintptr) {
+	systemstack(func() {
+		r, _, e := linux.Syscall6(_SYS_clone_sim, 17 /* SIGCHLD */, 0, 0, 0, 0, 0)
+		pid, errno = int(r), e
+		if e != 0 || r != 0 {
+			return
+		}
+		mp := getg().m
+		mp.procid = uint64(gettid())
+		sched.nmfreed += int64(sched.nmidle)
+		sched.nmidle = 0
+		sched.midle = listHeadManual{}
+		sched.midle.init(unsafe.Offsetof(m{}.idleNode))
+		if epfd >= 0 {
+			closefd(epfd)
+			closefd(int32(netpollEventFd))
+			epfd = -1
+			netpollInited.Store(0)
+			netpollWakeSig.Store(0)
+		}
+	})
+	return
+}
+
+const _SYS_clone_sim = 56
+
+//go:linkname sim_log simrt.Log
+func sim_log(buf []uint64) { sim.log, sim.logged = buf, 0 }
+
+// sim_logName names the function of a logged decision.
+//
+//go:linkname sim_logName simrt.LogName
+func sim_logName(pc uintptr) string { return funcname(findfunc(pc)) }
+
+//go:nosplit
+func simmix(s *uint64) uint64 {
+	*s += 0x9e3779b97f4a7c15
+	z := *s
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+
+//go:nosplit
+func simrandn(n uint32) uint32 {
+	hi, _ := bits.Mul64(simmix(&sim.schedRand), uint64(n))
+	return uint32(hi)
+}
+
+//go:nosplit
+func simDead(node int32) bool {
+	return node != 0 && sim.dead != nil && sim.dead[node>>3]&(1<<(node&7)) != 0
+}
+
+// simStarts remembers the numbers that simStart gave.
+var simStarts [1 << 12]struct {
+	pc   uintptr
+	what uint64
+}
+
+// simStart is a number for the function that a goroutine began with. Unlike its
+// address, that stays the same in a binary with other code around it.
+func simStart(pc uintptr) uint64 {
+	e := &simStarts[(pc>>4)%uintptr(len(simStarts))]
+	if e.pc != pc {
+		name := funcname(findfunc(pc))
+		h := uint64(0xcbf29ce484222325)
+		for i := range len(name) {
+			h = (h ^ uint64(name[i])) * 0x100000001b3
+		}
+		e.pc, e.what = pc, h
+	}
+	return e.what
+}
+
+// simPick returns the next goroutine from the local run queue, dropping
+// goroutines whose node is dead. A dropped goroutine never runs again.
+func simPick(pp *p) *g {
+	if sim.next != 0 {
+		gp := sim.next.ptr()
+		sim.next = 0
+		if !simDead(gp.simnode) {
+			return gp
+		}
+		sim.dropped++
+	}
+	for {
+		h := atomic.LoadAcq(&pp.runqhead)
+		t := pp.runqtail
+		n := t - h
+		if n == 0 {
+			return nil
+		}
+		if sim.driver != 0 {
+			if sim.budget == 0 {
+				return nil
+			}
+			sim.budget--
+		}
+		if n > 1 {
+			i := h % uint32(len(pp.runq))
+			j := (h + simrandn(n)) % uint32(len(pp.runq))
+			pp.runq[i], pp.runq[j] = pp.runq[j], pp.runq[i]
+		}
+		gp := pp.runq[h%uint32(len(pp.runq))].ptr()
+		atomic.StoreRel(&pp.runqhead, h+1)
+		if simDead(gp.simnode) {
+			sim.dropped++
+			continue
+		}
+		sim.steps++
+		what := uint64(uint32(gp.simnode-sim.node0))<<44 ^ uint64(n)<<54
+		sim.hash = (sim.hash ^ simStart(gp.startpc) ^ what) * 0x100000001b3
+		if sim.logged < len(sim.log) {
+			sim.log[sim.logged] = what ^ uint64(gp.startpc)
+			sim.logged++
+		}
+		return gp
+	}
+}
+
+// simIdle is called when nothing is runnable (or the step budget is spent).
+// It resumes the parked driver, or without a driver moves time to the next
+// timer. It reports whether the scheduler should look again.
+func simIdle(pp *p) (gp *g, again bool) {
+	if !sim.on {
+		return nil, false
+	}
+	if sim.driver != 0 {
+		gp = sim.driver.ptr()
+		sim.driver = 0
+		casgstatus(gp, _Gwaiting, _Grunnable)
+		return gp, false
+	}
+	if w := pp.timers.wakeTime(); w != 0 {
+		if w > faketime {
+			faketime = w
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func simPark(gp *g) {
+	casgstatus(gp, _Grunning, _Gwaiting)
+	dropg()
+}
+
+func simWaitIdle_m(gp *g) {
+	gp.waitreason = waitReasonZero
+	simPark(gp)
+	sim.driver.set(gp)
+	schedule()
+}
+
+func simYield_m(gp *g) {
+	casgstatus(gp, _Grunning, _Grunnable)
+	dropg()
+	runqput(getg().m.p.ptr(), gp, false)
+	schedule()
+}
+
+// simYield is a possible preemption point.
+//
+//go:nosplit
+func simYield() {
+	if sim.yield == 0 && sim.lag == 0 && sim.stall.in == 0 {
+		return
+	}
+	gp := getg()
+	if gp.simnode == 0 || gp.m.curg != gp || gp.m.locks != 0 || gp.simlocks != 0 {
+		return
+	}
+	if s := &sim.stall; s.in != 0 && (s.gp.ptr() == gp || s.gp == 0 && s.node == gp.simnode) {
+		if s.in--; s.in == 0 {
+			s.met, s.n = true, callers(1, s.pcs[:])
+			timeSleep(s.d)
+			return
+		}
+	}
+	if sim.lag != 0 && uint32(simmix(&sim.lagRand)>>32) < sim.lag {
+		simLag()
+		return
+	}
+	if uint32(simmix(&sim.schedRand)>>32) < sim.yield {
+		mcall(simYield_m)
+	}
+}
+
+// simLag keeps the goroutine from running for between 1 ms and 4 s, as when a
+// busy machine does not get round to its thread.
+func simLag() {
+	sim.lags++
+	x := simmix(&sim.lagRand)
+	d := int64(1<<20) << (x % 12)
+	timeSleep(d + int64(x>>32)%d)
+}
+
+//go:linkname sim_setLag simrt.setLag
+func sim_setLag(rate uint32) uint64 {
+	sim.lag = rate
+	return sim.lags
+}
+
+// sim_stall makes a goroutine sleep for d at its in-th yield point from now on,
+// or whichever goroutine of the node comes to the in-th one if gp is 0.
+//
+//go:linkname sim_stall simrt.stall
+func sim_stall(gp uintptr, node, in int32, d int64) {
+	s := &sim.stall
+	s.gp, s.node, s.in, s.d, s.met = guintptr(gp), node, in, d, false
+}
+
+//go:linkname sim_stalled simrt.stalled
+func sim_stalled() []uintptr {
+	if !sim.stall.met {
+		return nil
+	}
+	return sim.stall.pcs[:sim.stall.n]
+}
+
+func simTrap_m(gp *g) {
+	simPark(gp)
+	gp.schedlink = 0
+	if sim.trapTail == 0 {
+		sim.trapHead.set(gp)
+	} else {
+		sim.trapTail.ptr().schedlink.set(gp)
+	}
+	sim.trapTail.set(gp)
+	if sim.handler != 0 {
+		h := sim.handler.ptr()
+		sim.handler = 0
+		casgstatus(h, _Gwaiting, _Grunnable)
+		sim.next.set(h)
+	}
+	schedule()
+}
+
+func simNextTrap_m(gp *g) {
+	simPark(gp)
+	sim.handler.set(gp)
+	schedule()
+}
+
+// simIsLocal reports whether p is an ordinary absolute path, which needs no
+// translation.
+//
+//go:nosplit
+func simPlainPath(p unsafe.Pointer) bool {
+	b := (*[8]byte)(p)
+	if b[0] != '/' {
+		return false
+	}
+	if b[1] == 'p' && b[2] == 'r' && b[3] == 'o' && b[4] == 'c' {
+		return false
+	}
+	if b[1] == 's' && b[2] == 'y' && b[3] == 's' {
+		return false
+	}
+	if b[1] == 't' && b[2] == 'm' && b[3] == 'p' {
+		return false
+	}
+	if b[1] == 'v' && b[2] == 'a' && b[3] == 'r' {
+		return false
+	}
+	return true
+}
+
+// Trap classes, by system call number.
+const (
+	simPass     = 0 // run it
+	simAlways   = 1 // give it to the handler
+	simPathAt   = 2 // give it to the handler unless a2 is a plain absolute path
+	simPathOnly = 3 // give it to the handler unless a1 is a plain absolute path
+	simStdio    = 4 // give it to the handler only for descriptors 0-2
+)
+
+// simTrap gives the current goroutine's system call to the simulated kernel.
+// The arguments may point into this goroutine's stack, so the stack must
+// neither grow nor shrink here: everything on this path is nosplit and
+// isShrinkStackSafe refuses while a call is in flight.
+//
+//go:nosplit
+func simTrap(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr, done bool) {
+	gp := getg()
+	if gp.simnode == 0 || sim.class == nil || gp.m.curg != gp || trap >= 1024 {
+		return 0, 0, 0, false
+	}
+	switch sim.class[trap] {
+	case simPass:
+		return 0, 0, 0, false
+	case simPathAt:
+		if a2 != 0 && simPlainPath(unsafe.Pointer(a2)) {
+			return 0, 0, 0, false
+		}
+	case simPathOnly:
+		if a1 != 0 && simPlainPath(unsafe.Pointer(a1)) {
+			return 0, 0, 0, false
+		}
+	case simStdio:
+		if a1 > 2 {
+			return 0, 0, 0, false
+		}
+	}
+	if gp.m.locks != 0 {
+		return 0, 0, 0, false
+	}
+	c := &gp.simcall
+	c.trap = trap + 1
+	c.a = [6]uintptr{a1, a2, a3, a4, a5, a6}
+	mcall(simTrap_m)
+	c.trap = 0
+	return c.r1, c.r2, c.errno, true
+}
+
+//go:linkname sim_enable simrt.enable
+func sim_enable(now int64) {
+	if gomaxprocs != 1 {
+		throw("simulation needs GOMAXPROCS=1")
+	}
+	if !simOnHeap(uint64(uintptr(unsafe.Pointer(getg())))) {
+		throw("the heap is not where simHashKey looks for it")
+	}
+	sim.on = true
+	if sim.dead == nil {
+		sim.dead = (*[simMaxNode / 8]uint8)(persistentalloc(simMaxNode/8, 8, &memstats.other_sys))
+	}
+	faketime = now
+	sim.base = now
+	// Nothing allocated from here on may share a span with what was there before.
+	c := getMCache(getg().m)
+	c.tiny, c.tinyoffset = 0, 0
+	for i := range c.alloc {
+		c.alloc[i] = &emptymspan
+		c.reusableNoscan[i] = 0
+	}
+}
+
+//go:linkname sim_reseed simrt.reseed
+func sim_reseed(sched, user uint64, yield uint32, now int64, node0 int32) {
+	sim.node0 = node0
+	sim.schedRand = sched
+	sim.userRand = user
+	sim.yield = yield
+	sim.lag, sim.lagRand, sim.lags = 0, simmix(&sched), 0
+	sim_stall(0, 0, 0, 0)
+	sim.steps = 0
+	sim.idCount = max(sim.idCount, 1<<16)
+	sim.hash = 0xcbf29ce484222325
+	if now != 0 {
+		faketime = now
+	}
+}
+
+//go:linkname sim_waitIdle simrt.waitIdle
+func sim_waitIdle(budget uint64) (next int64, busy bool) {
+	sim.budget = budget
+	mcall(simWaitIdle_m)
+	busy = sim.budget == 0
+	next = getg().m.p.ptr().timers.wakeTime()
+	return
+}
+
+//go:linkname sim_advance simrt.advance
+func sim_advance(t int64) {
+	if t > faketime {
+		faketime = t
+	}
+}
+
+//go:linkname sim_kill simrt.kill
+func sim_kill(node int32) {
+	sim.dead[node>>3] |= 1 << (node & 7)
+}
+
+//go:linkname sim_revive simrt.revive
+func sim_revive(node int32) {
+	sim.dead[node>>3] &^= 1 << (node & 7)
+}
+
+//go:linkname sim_isDead simrt.isDead
+func sim_isDead(node int32) bool { return simDead(node) }
+
+//go:linkname sim_node simrt.Node
+//go:nosplit
+func sim_node() int32 { return getg().simnode }
+
+//go:nosplit
+func simNode() int32 { return getg().simnode }
+
+var simPanic func(any)
+
+//go:linkname sim_onPanic simrt.OnPanic
+func sim_onPanic(f func(any)) { simPanic = f }
+
+//go:linkname sim_realNow simrt.RealNow
+func sim_realNow() int64 { return nanotime1() }
+
+//go:linkname sim_setNode simrt.setNode
+//go:nosplit
+func sim_setNode(n int32) { getg().simnode = n }
+
+//go:linkname sim_state simrt.state
+func sim_state() (steps, hash, dropped uint64) { return sim.steps, sim.hash, sim.dropped }
+
+//go:linkname sim_draw simrt.draw
+//go:nosplit
+func sim_draw() uint64 { return simmix(&sim.schedRand) }
+
+//go:linkname sim_userDraw simrt.userDraw
+//go:nosplit
+func sim_userDraw() uint64 { return simRand() }
+
+//go:nosplit
+func simRand() uint64 {
+	if gp := getg().m.curg; gp == nil || gp.simnode == 0 {
+		return simmix(&sim.hostRand)
+	}
+	return simmix(&sim.userRand)
+}
+
+//go:linkname sim_setClass simrt.setClass
+func sim_setClass(t *[1024]uint8) { sim.class = t }
+
+//go:linkname sim_yieldPoint simrt.yieldPoint
+//go:nosplit
+func sim_yieldPoint() { simYield() }
+
+// The lock packages reach their yield points through these names.
+//
+//go:linkname sim_syncYield internal/sync.runtime_simYield
+//go:nosplit
+func sim_syncYield() { simYield() }
+
+//go:linkname sim_syncYield2 sync.runtime_simYield
+//go:nosplit
+func sim_syncYield2() { simYield() }
+
+//go:linkname sim_syscallTrap syscall.runtime_simTrap
+//go:nosplit
+func sim_syscallTrap(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr, done bool) {
+	return simTrap(trap, a1, a2, a3, a4, a5, a6)
+}
+
+// sim_nextTrap parks the handler until a node makes a system call and returns
+// that goroutine with its arguments.
+//
+//go:linkname sim_nextTrap simrt.nextTrap
+func sim_nextTrap(a *[6]uintptr) (gp uintptr, trap uintptr, node int32) {
+	for sim.trapHead == 0 {
+		mcall(simNextTrap_m)
+	}
+	g := sim.trapHead.ptr()
+	sim.trapHead = g.schedlink
+	if sim.trapHead == 0 {
+		sim.trapTail = 0
+	}
+	g.schedlink = 0
+	*a = g.simcall.a
+	return uintptr(unsafe.Pointer(g)), g.simcall.trap - 1, g.simnode
+}
+
+// sim_return finishes a trapped call. With now set the caller runs next,
+// otherwise it competes with every other runnable goroutine.
+//
+//go:linkname sim_return simrt.finish
+func sim_return(gp, r1, r2, errno uintptr, now bool) {
+	g := guintptr(gp).ptr()
+	g.simcall.r1, g.simcall.r2, g.simcall.errno = r1, r2, errno
+	systemstack(func() {
+		casgstatus(g, _Gwaiting, _Grunnable)
+		if now && sim.next == 0 {
+			sim.next.set(g)
+		} else {
+			runqput(getg().m.p.ptr(), g, false)
+		}
+	})
+}

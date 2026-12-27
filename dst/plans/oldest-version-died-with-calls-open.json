@@ -1,0 +1,36 @@
+{
+ "name": "oldest-version-died-with-calls-open",
+ "guards": "^(stuck|harness)",
+ "seed": 1173038,
+ "clients": [
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "found",
+   "chat": 2,
+   "text": "m43 [many 3 10]",
+   "for": 2
+  },
+  {
+   "at": 39035,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 2
+  },
+  {
+   "at": 44789,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 2,
+   "text": "m46 [wait 405]"
+  }
+ ],
+ "uses": [
+  "past"
+ ]
+}

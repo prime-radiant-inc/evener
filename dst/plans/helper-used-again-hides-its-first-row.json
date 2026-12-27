@@ -1,0 +1,1 @@
+{"seed": 61, "uses": ["long", "manage", "observe", "power"], "clients": [{"id": "web-1", "kind": "web"}], "steps": [{"at": 100, "do": "start", "on": "web-1", "chat": 1, "text": "m1 [posts 1 1 0 200 1]"}, {"at": 50000, "do": "send", "on": "web-1", "chat": 1, "text": "m2 [say]"}]}

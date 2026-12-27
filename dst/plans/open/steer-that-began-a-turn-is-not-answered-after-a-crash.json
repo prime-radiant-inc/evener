@@ -1,0 +1,11 @@
+{
+	"name": "steer-that-began-a-turn-is-not-answered-after-a-crash",
+	"guards": "^unanswered",
+	"seed": 7,
+	"clients": [{ "id": "web-1", "kind": "web" }],
+	"steps": [
+		{ "at": 100, "do": "start", "on": "web-1", "chat": 1, "text": "m1 [wait 2000]" },
+		{ "at": 1500, "do": "send", "on": "web-1", "chat": 1, "text": "m2 [wait 3000] [say]", "mode": "steer" },
+		{ "at": 3500, "do": "kill", "on": "daemon", "chat": 1 }
+	]
+}

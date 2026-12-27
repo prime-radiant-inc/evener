@@ -1,0 +1,69 @@
+{
+	"name": "waiting-messages-vanish-after-a-steer",
+	"guards": "^flicker",
+	"seed": 2,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "web-2",
+			"kind": "web"
+		}
+	],
+	"steps": [
+		{
+			"at": 0,
+			"do": "start",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m1 [run 9000] [say]"
+		},
+		{
+			"at": 3000,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m2 [say]",
+			"mode": "queue"
+		},
+		{
+			"at": 3500,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m3 [say]",
+			"mode": "queue"
+		},
+		{
+			"at": 4500,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m4 [say]",
+			"mode": "steer"
+		},
+		{
+			"at": 4500,
+			"do": "stall",
+			"on": "web-1",
+			"for": 6000,
+			"when": {
+				"on": "web-1",
+				"op": 1,
+				"limit": 20000,
+				"line": "\"queueEntryIds\":[\"queue_1\",\"queue_2\"]"
+			}
+		},
+		{
+			"at": 15000,
+			"do": "open",
+			"on": "web-2",
+			"chat": 1
+		}
+	],
+	"uses": [
+		"eyes"
+	]
+}

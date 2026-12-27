@@ -1,0 +1,1 @@
+{"seed": 11, "name": "cut", "clients": [{"id": "ios-1", "kind": "ios"}], "uses": ["power"], "steps": [{"at": 0, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [say]"}, {"at": 8000, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [run 2500] [run 2500] [say]"}, {"at": 10100, "do": "power", "on": "hub", "for": 3000}]}

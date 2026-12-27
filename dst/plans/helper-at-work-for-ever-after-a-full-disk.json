@@ -1,0 +1,61 @@
+{
+ "name": "helper-at-work-for-ever-after-a-full-disk",
+ "guards": "^(stuck|lost|repeated|disagree|harness)",
+ "seed": 1,
+ "yield": 5,
+ "lag": 800,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 81,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [fail 238]"
+  },
+  {
+   "at": 2238,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [crew 1001 2 10 593]"
+  },
+  {
+   "at": 2806,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  },
+  {
+   "at": 2894,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [say]",
+   "when": {
+    "on": "daemon",
+    "op": 16,
+    "file": "mutations/",
+    "for": 782,
+    "locks": 62,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 3052,
+   "do": "full",
+   "n": 3897,
+   "for": 47425
+  }
+ ],
+ "uses": [
+  "halt",
+  "turns"
+ ]
+}

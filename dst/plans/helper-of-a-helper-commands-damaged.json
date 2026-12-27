@@ -1,0 +1,40 @@
+{
+ "name": "helper-of-a-helper-commands-damaged",
+ "guards": "^(stuck|lost|disagree|harness)",
+ "seed": 1006620,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 200,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [crew 1001 1 4 3000] [say]"
+  },
+  {
+   "at": 12000,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 1,
+   "text": "helper jobs",
+   "mode": "garbage",
+   "n": 0
+  },
+  {
+   "at": 14000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]"
+  }
+ ],
+ "uses": [
+  "spoil",
+  "tree"
+ ]
+}

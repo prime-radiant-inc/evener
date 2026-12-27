@@ -1,0 +1,40 @@
+{
+ "guards": "^(lost|repeated|stuck|disagree|harness)",
+ "name": "web-page-and-hub-die-while-a-session-starts",
+ "seed": 2661700,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 3000,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 3795,
+   "do": "kill",
+   "on": "hub",
+   "for": 1000
+  },
+  {
+   "at": 3800,
+   "do": "reload",
+   "on": "web-1",
+   "mode": "crash",
+   "for": 3000
+  },
+  {
+   "at": 14000,
+   "do": "start",
+   "on": "web-1",
+   "chat": 2,
+   "text": "m2 [say]"
+  }
+ ]
+}

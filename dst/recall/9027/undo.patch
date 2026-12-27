@@ -1,0 +1,13 @@
+diff --git a/agent/session_client_mutation.go b/agent/session_client_mutation.go
+index 4132aa2691..2a1c7df9a0 100644
+--- a/agent/session_client_mutation.go
++++ b/agent/session_client_mutation.go
+@@ -784,7 +784,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
+ 	}
+ 	var response appwire.TurnStartResponse
+ 	// Sampled before the serializer: its callbacks must never wait on s.mu.
+-	questionOpen := s.hasPendingAnswerPrompt()
++	questionOpen := false
+ 	lookup, err := s.acceptClientMutation(clientMutationSpec{
+ 		actor:         actor,
+ 		method:        clientMutationMethodStart,

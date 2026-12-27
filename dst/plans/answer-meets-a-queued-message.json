@@ -1,0 +1,54 @@
+{
+ "name": "answer-meets-a-queued-message",
+ "guards": "^refused",
+ "seed": 1242141,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 173,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say 8 174]"
+  },
+  {
+   "at": 1200,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say 2 101]"
+  },
+  {
+   "at": 1443,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [ask]"
+  },
+  {
+   "at": 1443,
+   "do": "send",
+   "on": "program",
+   "chat": 1,
+   "text": "m4 [run 50]",
+   "mode": "queue"
+  },
+  {
+   "at": 1467,
+   "do": "answer",
+   "on": "program",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "halt",
+  "program",
+  "tasks"
+ ],
+ "wake": true
+}

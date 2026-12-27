@@ -1,0 +1,242 @@
+name: Crash simulator campaign
+
+# Very many runs of the crash simulator, on many runners. Nothing starts it but a
+# person. dst/README.md says how to continue one on another evening.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full hash of the commit to test. Keep it for the whole campaign.
+        required: true
+      clients:
+        description: Client kinds, drawn from evenly. A kind named twice comes twice as often.
+        required: true
+        default: ios,web
+      seed:
+        description: The first seed.
+        required: true
+        default: "1"
+      runs:
+        description: How many seeds.
+        required: true
+        default: "10000"
+      seeds:
+        description: "Instead of these two: exactly these seeds, such as 1-250,300. dsttally prints the missing ones like this."
+        required: false
+      shards:
+        description: Into how many jobs to cut the seeds (at most 256).
+        required: true
+        default: "30"
+      parallel:
+        description: How many of the jobs run at the same time. The others of the repository share the rest.
+        required: true
+        default: "15"
+      hours:
+        description: No run starts after this many hours, counted from the end of the build.
+        required: true
+        default: "8"
+
+# One at a time, so that `parallel` holds for all of them together.
+concurrency:
+  group: ${{ github.workflow }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      seeds: ${{ steps.plan.outputs.seeds }}
+      shards: ${{ steps.plan.outputs.shards }}
+      until: ${{ steps.until.outputs.until }}
+    steps:
+      - name: Check the inputs
+        id: plan
+        env:
+          COMMIT: ${{ inputs.commit }}
+          CLIENTS: ${{ inputs.clients }}
+          SEED: ${{ inputs.seed }}
+          RUNS: ${{ inputs.runs }}
+          SEEDS: ${{ inputs.seeds }}
+          SHARDS: ${{ inputs.shards }}
+          PARALLEL: ${{ inputs.parallel }}
+          HOURS: ${{ inputs.hours }}
+        run: |
+          want() { [[ "$2" =~ ^($3)$ ]] || { echo "::error::$1 is not valid"; exit 2; }; }
+          number='[1-9][0-9]{0,14}'
+          want commit "$COMMIT" '[0-9a-f]{40}'
+          want clients "$CLIENTS" '(ios|web)(,(ios|web))*'
+          want shards "$SHARDS" '[1-9][0-9]{0,2}'
+          want parallel "$PARALLEL" '[1-9][0-9]{0,2}'
+          want hours "$HOURS" '[1-9][0-9]?'
+          [ "$SHARDS" -le 256 ] || { echo "::error::a matrix has at most 256 jobs"; exit 2; }
+          if [ -z "$SEEDS" ]; then
+            want seed "$SEED" "$number"
+            want runs "$RUNS" "$number"
+            SEEDS="$SEED-$((SEED + RUNS - 1))"
+          fi
+          want seeds "$SEEDS" "$number(-$number)?(,$number(-$number)?)*"
+          echo "seeds=$SEEDS" >> "$GITHUB_OUTPUT"
+          echo "shards=[$(seq -s, "$SHARDS")]" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      - name: Install the web client's packages
+        run: npm ci --prefix cmd/evener-hub/frontend
+
+      - name: Build the simulator
+        run: make crash-sim-build
+
+      - name: Build the iPhone client
+        if: contains(inputs.clients, 'ios')
+        env:
+          SWIFT_ROOT: ${{ github.workspace }}/.build/swift
+          JOBS: "4"
+        run: |
+          libraries=(apt-get install --yes --no-install-recommends --no-upgrade libncurses6 libsqlite3-0 libxml2)
+          sudo timeout --kill-after=10s 1m "${libraries[@]}" || {
+            sudo timeout --kill-after=10s 5m apt-get update
+            sudo timeout --kill-after=10s 5m "${libraries[@]}"
+          }
+          dst/clients/ios/build.sh
+
+      # One run of each kind bundles its client.
+      - name: Pack what a run needs
+        env:
+          CLIENTS: ${{ inputs.clients }}
+          SWIFT_ROOT: ${{ github.workspace }}/.build/swift
+        run: |
+          files=(.build/dst/crash-sim)
+          for kind in $(tr , '\n' <<< "$CLIENTS" | sort -u); do
+            status=0
+            sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$SWIFT_ROOT" .build/dst/crash-sim -clients "$kind" -seed 1 || status=$?
+            [ "$status" -le 1 ] # 1 says that the run had a problem
+            case "$kind" in
+              ios) files+=(dst/clients/ios/build/built dst/clients/ios/build/package/.build/release/EvenerIOSHost .build/swift/usr/lib/swift/linux) ;;
+              *) files+=("dst/clients/$kind/dist") ;;
+            esac
+          done
+          sudo tar --dereference -cf - "${files[@]}" | zstd -T0 > .build/crash-sim.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-sim-program-${{ github.run_id }}
+          path: .build/crash-sim.tar.zst
+          compression-level: 0
+          retention-days: 2
+          overwrite: true
+
+      - name: Say when to stop
+        id: until
+        env:
+          HOURS: ${{ inputs.hours }}
+        run: echo "until=$(($(date +%s) + HOURS * 3600))" >> "$GITHUB_OUTPUT"
+
+  runs:
+    needs: build
+    runs-on: ubuntu-24.04
+    # A job may take 6 hours. The simulator starts no run after 5; the last ones end by themselves.
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel) }}
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: crash-sim-program-${{ github.run_id }}
+          path: .build
+
+      # The packed bundle counts only while every file that it was made of is there.
+      - name: Install the web client's packages
+        if: contains(inputs.clients, 'web')
+        run: npm ci --prefix cmd/evener-hub/frontend
+
+      # Every run mounts a disk in memory for itself, which takes root.
+      - name: Run
+        env:
+          CLIENTS: ${{ inputs.clients }}
+          SEEDS: ${{ needs.build.outputs.seeds }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.shards }}
+          UNTIL: ${{ needs.build.outputs.until }}
+          SWIFT_ROOT: ${{ github.workspace }}/.build/swift
+        run: |
+          left=$((UNTIL - $(date +%s)))
+          if [ "$left" -lt 300 ]; then echo "The time is over."; exit 0; fi
+          tar --zstd -xf .build/crash-sim.tar.zst
+          mkdir -p .build/tally
+          status=0
+          sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$SWIFT_ROOT" .build/dst/crash-sim \
+            -clients "$CLIENTS" -seeds "$SEEDS" -shard "$SHARD/$SHARDS" -j 4 -q \
+            -limit "$((left < 18000 ? left : 18000))s" -sum ".build/tally/$SHARD.json" || status=$?
+          [ "$status" -le 1 ] # 1 says that a run had a problem, which the tally tells
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: crash-sim-shard-${{ github.run_id }}-${{ matrix.shard }}
+          path: .build/tally/*.json
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
+  total:
+    needs: [build, runs]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: crash-sim-shard-${{ github.run_id }}-*
+          path: .build/tally
+          merge-multiple: true
+
+      - name: Add up
+        env:
+          SEEDS: ${{ needs.build.outputs.seeds }}
+          TOTAL: .build/campaign-${{ github.run_id }}.json
+        run: |
+          shopt -s nullglob
+          status=0
+          go run ./dst/cmd/dsttally -seeds "$SEEDS" -o "$TOTAL" .build/tally/*.json > .build/total.txt || status=$?
+          cat .build/total.txt
+          { echo '```'; head -c 900000 .build/total.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: crash-sim-campaign-${{ github.run_id }}
+          path: .build/campaign-${{ github.run_id }}.json
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true

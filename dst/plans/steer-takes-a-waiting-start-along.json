@@ -1,0 +1,15 @@
+{
+ "guards": "^order: web-1 sent m10 before m11",
+ "undo": "drain-leaves-waiting-starts.patch",
+ "seed": 4030117,
+ "clients": [{"id": "web-1", "kind": "web"}, {"id": "web-9", "kind": "web"}],
+ "steps": [
+  {"at": 125, "do": "start", "on": "web-1", "chat": 1, "text": "m1 [say]"},
+  {"at": 5000, "do": "open", "on": "web-9", "chat": 1},
+  {"at": 8000, "do": "cut", "on": "web-1", "mode": "deaf", "for": 2000},
+  {"at": 8200, "do": "send", "on": "web-9", "chat": 1, "text": "m6 [run 12000] [run 100]"},
+  {"at": 9000, "do": "send", "on": "web-1", "chat": 1, "text": "m10 [say 2 219]"},
+  {"at": 13000, "do": "send", "on": "web-1", "chat": 1, "text": "m11 [say 3 148]"},
+  {"at": 14000, "do": "send", "on": "web-1", "chat": 1, "text": "m12 [wait 2175]", "mode": "steer"}
+ ]
+}

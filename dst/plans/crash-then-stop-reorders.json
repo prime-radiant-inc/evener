@@ -1,0 +1,76 @@
+{
+ "seed": 44,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "found",
+   "chat": 1,
+   "text": "m4 [ask] [say]",
+   "n": 1
+  },
+  {
+   "at": 134,
+   "do": "open",
+   "on": "ios-3",
+   "chat": 1
+  },
+  {
+   "at": 574,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [run 420] [load compact_context] [fold 1] [wait 860]"
+  },
+  {
+   "at": 3935,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 4049,
+   "do": "crash",
+   "on": "daemon",
+   "chat": 1,
+   "mode": "after",
+   "n": 33
+  },
+  {
+   "at": 7364,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m6 [ask] [say]"
+  },
+  {
+   "at": 10000,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "compact",
+  "copies",
+  "machine",
+  "mixed",
+  "past",
+  "power"
+ ]
+}

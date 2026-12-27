@@ -1,0 +1,12 @@
+diff --git a/agent/task/task_store.go b/agent/task/task_store.go
+index 1a2e014baa..7318505189 100644
+--- a/agent/task/task_store.go
++++ b/agent/task/task_store.go
+@@ -323,6 +323,7 @@ func (s *TaskStore) LoadError() error {
+ }
+ 
+ func (s *TaskStore) loadErrorLocked() error {
++	s.loadErr = nil
+ 	if s.loadErr == nil {
+ 		return nil
+ 	}

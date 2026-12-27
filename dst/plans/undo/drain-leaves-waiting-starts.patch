@@ -1,0 +1,12 @@
+diff --git a/agent/session_client_mutation_input.go b/agent/session_client_mutation_input.go
+index dda197e570..b8c51378b2 100644
+--- a/agent/session_client_mutation_input.go
++++ b/agent/session_client_mutation_input.go
+@@ -187,6 +187,7 @@ func takeWaitingStarts(snapshot *clientMutationSnapshot, queued []clientMutation
+ 		return cmp.Compare(first, second)
+ 	})
+ 	messages := slices.Clone(queued)
++	starts = nil
+ 	for i, id := range starts {
+ 		start, _ := place(id)
+ 		runsNext := i == 0 && activeSlotFree(snapshot) && !slices.ContainsFunc(ahead, func(other string) bool {

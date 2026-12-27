@@ -1,0 +1,6 @@
+{"seed":85,"clients":[{"id":"web-2","kind":"web"}],"steps":[
+ {"at":291,"do":"start","on":"web-2","chat":1,"text":"m1 [run 4000]"},
+ {"at":1469,"do":"crash","on":"daemon","chat":1,"once":"work/.ran:m1.0.0#1"},
+ {"at":3000,"do":"look","text":"after2s"},
+ {"at":12000,"do":"look","text":"after12s"}
+]}

@@ -1,0 +1,13 @@
+diff --git a/agent/transcript/append_tail.go b/agent/transcript/append_tail.go
+index 37818872c4..8ab310c2b5 100644
+--- a/agent/transcript/append_tail.go
++++ b/agent/transcript/append_tail.go
+@@ -90,7 +90,7 @@ func acquireAppendTail(f afero.File) (*appendTail, error) {
+ 	}
+ 	openTails.mu.Lock()
+ 	defer openTails.mu.Unlock()
+-	if tail := findTailLocked(info); tail != nil {
++	if tail := findTailLocked(info); false && tail != nil {
+ 		tail.refs++
+ 		return tail, nil
+ 	}

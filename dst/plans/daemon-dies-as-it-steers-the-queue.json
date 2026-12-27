@@ -1,0 +1,62 @@
+{
+ "guards": "^(stuck|disagree|harness)",
+ "seed": 1000702,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 250,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 4000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [run 6000] [say]"
+  },
+  {
+   "at": 5000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 5400,
+   "do": "slowdisk",
+   "n": 200,
+   "for": 3000
+  },
+  {
+   "at": 5500,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 5800,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 9000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m5 [say]"
+  }
+ ],
+ "wake": true
+}

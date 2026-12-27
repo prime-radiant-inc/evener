@@ -1,0 +1,40 @@
+{
+ "seed": 2001087,
+ "yield": 5,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "web-2",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 161,
+   "do": "start",
+   "on": "web-2",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 3309,
+   "do": "open",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 3851,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m3 [crew 1001 3 8 2392] [run 419] [job 1821] [say]",
+   "mode": "queue"
+  }
+ ],
+ "uses": [
+  "tree"
+ ]
+}

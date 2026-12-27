@@ -1,0 +1,64 @@
+{
+ "name": "answer-to-a-job-on-a-full-disk",
+ "seed": 1245255,
+ "think": 3000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 28,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say 7 239]"
+  },
+  {
+   "at": 956,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say 3 123]"
+  },
+  {
+   "at": 1097,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  },
+  {
+   "at": 6085,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [many 4 222] [job 3898]"
+  },
+  {
+   "at": 9768,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m5 [wait 289]"
+  },
+  {
+   "at": 13214,
+   "do": "full",
+   "n": 300,
+   "for": 35209
+  },
+  {
+   "at": 23539,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m16 [wait 2290]"
+  }
+ ],
+ "uses": [
+  "failures"
+ ]
+}

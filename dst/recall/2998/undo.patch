@@ -1,0 +1,13 @@
+diff --git a/agent/session_model_call.go b/agent/session_model_call.go
+index 29f4bc3647..7e95c989de 100644
+--- a/agent/session_model_call.go
++++ b/agent/session_model_call.go
+@@ -2673,7 +2673,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
+ 		// change from racing/leaking into this request's fallback, and lets a
+ 		// fallback that supports a higher level than the primary use it.
+ 		origEffort := requestedEffort
+-		for _, fbModel := range fallbacks {
++		for _, fbModel := range s.cfg.ModelFallbacks {
+ 			// validateModelFallbacks keeps a cross-instance entry whose surface
+ 			// matches the session's (spec §7.5), so this is where the session
+ 			// resolver first runs for such an entry — it is no longer the

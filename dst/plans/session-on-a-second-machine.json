@@ -1,0 +1,30 @@
+{
+ "seed": 2000139,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 85,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say 7 139]"
+  },
+  {
+   "at": 10336,
+   "do": "start",
+   "on": "web-1",
+   "chat": 3,
+   "host": "far",
+   "text": "m15 [say 7 185]"
+  }
+ ],
+ "uses": [
+  "machine",
+  "tasks"
+ ]
+}

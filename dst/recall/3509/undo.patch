@@ -1,0 +1,13 @@
+diff --git a/agent/delegate_tree_intents.go b/agent/delegate_tree_intents.go
+index 8f37338467..63481d741a 100644
+--- a/agent/delegate_tree_intents.go
++++ b/agent/delegate_tree_intents.go
+@@ -688,7 +688,7 @@ func (c *delegateTreeController) reduceGenerationFinishIntent(intent finishInten
+ func stoppedGenerationFinishEvent(lease delegateLease, packet *delegatestore.TerminalPacket, endedAt time.Time) (delegatestore.Event, string) {
+ 	stopped := delegateStoppedTerminalPacket()
+ 	if packet != nil {
+-		stopped = delegateStoppedRunPacket(*packet)
++		stopped = cloneDelegateTerminalPacket(*packet)
+ 	}
+ 	deliveryID := delegateDeliveryID(lease.delegateID, lease.generation)
+ 	return delegateRunFinishedEvent(

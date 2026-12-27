@@ -1,0 +1,57 @@
+{
+ "guards": "^stuck",
+ "undo": "connections-of-before-a-forced-stop-stay-refused.patch",
+ "seed": 3,
+ "think": 0,
+ "wake": false,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "uses": [
+  "force",
+  "manage"
+ ],
+ "steps": [
+  {
+   "at": 174,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 4000,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 8000,
+   "do": "force",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 12000,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m2 [run 9000] [say]"
+  },
+  {
+   "at": 17000,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m3 [say]",
+   "mode": "steer"
+  }
+ ]
+}

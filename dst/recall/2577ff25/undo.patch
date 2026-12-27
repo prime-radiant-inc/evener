@@ -1,0 +1,14 @@
+diff --git a/agent/session_client_mutation_queue.go b/agent/session_client_mutation_queue.go
+index a18163aacb..b4727d18fb 100644
+--- a/agent/session_client_mutation_queue.go
++++ b/agent/session_client_mutation_queue.go
+@@ -2044,9 +2044,6 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
+ 				// Nothing is finalized here: the interrupt does that after this
+ 				// completion returns, which is exactly why the fence is still legible
+ 				// from this branch and why reporting it costs nothing.
+-				if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID {
+-					stopFinalized = true
+-				}
+ 				return nil
+ 			}
+ 		}

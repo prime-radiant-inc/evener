@@ -1,0 +1,21 @@
+diff --git a/agent/session_client_mutation.go b/agent/session_client_mutation.go
+--- a/agent/session_client_mutation.go
++++ b/agent/session_client_mutation.go
+@@ -2275,7 +2275,7 @@
+ 
+ 	committed := false
+ 	defer func() {
+-		if !committed {
++		if false && !committed {
+ 			s.settleAbandonedReservationsLocked()
+ 		}
+ 	}()
+@@ -2296,7 +2296,7 @@
+ 	renamed, err := s.save(next, clientMutationWriteEffect)
+ 	// The reservation on disk is enough for a restart to carry a cancellation
+ 	// out, so it stands although the disk refused its effect.
+-	stands := !renamed && current.Method == clientMutationMethodCancel
++	stands := false && !renamed && current.Method == clientMutationMethodCancel
+ 	if renamed || stands {
+ 		s.commitStateLocked(next)
+ 		s.unsaved = stands

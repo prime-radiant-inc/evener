@@ -1,0 +1,124 @@
+{
+ "seed": 3149305,
+ "yield": 100,
+ "lag": 800,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 0,
+   "do": "version",
+   "on": "hub",
+   "text": "seen retiring waiting history outline meters window skills before tools"
+  },
+  {
+   "at": 0,
+   "do": "version",
+   "on": "far",
+   "text": "recent sort forks"
+  },
+  {
+   "at": 0,
+   "do": "version",
+   "on": "app",
+   "text": "forks"
+  },
+  {
+   "at": 0,
+   "do": "found",
+   "chat": 1,
+   "text": "m4 [run 20] [say] | m5 [x3 run 10] [say] | m6 [many 3 10] [say] | m7 [x3 run 10] [say] | m8 [job 50] [say] | m9 [run 20] [say] | m10 [job 50] [say] | m11 [job 50] [say] | m12 [say] | m13 [x3 run 10] [say] | m14 [x3 run 10] [say] | m15 [run 20] [say] | m16 [run 20] [say] | m17 [many 3 10] [say] | m18 [say] | m19 [many 3 10] [say] | m20 [many 3 10] [say] | m21 [job 50] [say] | m22 [many 3 10] [say] | m23 [run 20] [say] | m24 [x3 run 10] [say] | m25 [x3 run 10] [say] | m26 [run 20] [say] | m27 [run 20] [say] | m28 [run 20] [say] | m29 [many 3 10] [say] | m30 [say] | m31 [many 3 10] [say] | m32 [job 50] [say] | m33 [job 50] [say] | m34 [run 20] [say] | m35 [job 50] [say] | m36 [say] | m37 [say] | m38 [x3 run 10] [say] | m39 [job 50] [say] | m40 [x3 run 10] [say] | m41 [say]",
+   "n": 2,
+   "for": 2
+  },
+  {
+   "at": 132,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 3724,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [say]"
+  },
+  {
+   "at": 4678,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 4679,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m42 [ask] [say]"
+  },
+  {
+   "at": 4679,
+   "do": "answer",
+   "on": "ios-2",
+   "chat": 1,
+   "n": 1,
+   "when": {
+    "on": "ios-2",
+    "op": 0,
+    "ask": true,
+    "limit": 8000
+   }
+  },
+  {
+   "at": 4775,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m43 [crew 1001 2 9 5472] [ask] [wait 670]",
+   "mode": "queue"
+  },
+  {
+   "at": 7443,
+   "do": "fork",
+   "on": "ios-2",
+   "chat": 1,
+   "mode": "defer 1",
+   "n": 2,
+   "for": 7467
+  },
+  {
+   "at": 7481,
+   "do": "reboot",
+   "mode": "lazy",
+   "for": 75420
+  },
+  {
+   "at": 10427,
+   "do": "power",
+   "for": 1615
+  }
+ ],
+ "uses": [
+  "copies",
+  "halt",
+  "machine",
+  "mixed",
+  "past",
+  "power"
+ ],
+ "wake": true
+}

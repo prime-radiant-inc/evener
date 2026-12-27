@@ -1,0 +1,14 @@
+diff --git a/cmd/evener-hub/frontend/src/panes/session/transcript/tools/subagentModule.tsx b/cmd/evener-hub/frontend/src/panes/session/transcript/tools/subagentModule.tsx
+index 1263e58311..2f1104b465 100644
+--- a/cmd/evener-hub/frontend/src/panes/session/transcript/tools/subagentModule.tsx
++++ b/cmd/evener-hub/frontend/src/panes/session/transcript/tools/subagentModule.tsx
+@@ -172,8 +172,7 @@ function useChildHistory(ref: string | undefined, preview: boolean) {
+   );
+   const detail = useMemo(() => {
+     if (!turns) return;
+-    // A turn that was cut off before it recorded anything is in no page of history that is read anew.
+-    const realTurns = turns.filter((t) => t.id !== SYSTEM_PRELUDE_TURN_ID && t.items.length > 0);
++    const realTurns = turns.filter((t) => t.id !== SYSTEM_PRELUDE_TURN_ID);
+     return {
+       ref,
+       quotes: deriveQuotes(turns.flatMap((t) => t.items)).slice(-RECENT_QUOTES_CAP),

@@ -1,0 +1,14 @@
+{
+ "name": "disk-full-as-a-stop-settles",
+ "seed": 1,
+ "guards": "^(stuck|lost|disagree|repeated|harness)",
+ "clients": [{"id": "ios-1", "kind": "ios"}],
+ "uses": ["tree"],
+ "steps": [
+  {"at": 200, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [run 5000] [say]"},
+  {"at": 3000, "do": "fail", "on": "daemon", "chat": 1, "text": "mutations/", "line": "\"execution_state\":\"terminal\"", "mode": "space", "n": 1, "for": 1800},
+  {"at": 11999, "do": "fail", "on": "daemon", "chat": 1, "text": "delegates.jsonl", "line": "\"kind\":\"delegate_subtree_stop_completed\"", "mode": "space", "n": 1, "for": 1800},
+  {"at": 12000, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [delegate 1 30000] [stopwork] [say]"},
+  {"at": 30000, "do": "send", "on": "ios-1", "chat": 1, "text": "m3 [say]"}
+ ]
+}

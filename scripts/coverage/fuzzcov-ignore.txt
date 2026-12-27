@@ -35,3 +35,8 @@ primeradiant.com/evener/internal/knobtable  # code GENERATOR run via go generate
 primeradiant.com/evener/internal/devtool/repoaudit  # repository lint run by make lint-repo-audit; it decodes only the local toolchain's go list -json output and the checked-in .golangci.yml, so it is not a shipped runtime decode surface
 primeradiant.com/evener/internal/devtool/testredundancy  # dev command behind evener-dev dev test-redundancy; it decodes only coverage profiles the local test binary just wrote (through covstmt) and a developer's own mutation spec, so it is not a shipped runtime decode surface
 primeradiant.com/evener/internal/acpdiag/diagfixture  # test-helper package that decodes one constant fixture literal and has no production caller, so it is not a shipped runtime decode surface
+primeradiant.com/evener/dst/cmd/dstbuild  # dev command that builds the crash simulator; decodes only the checked-in model catalog, to cut it down, so it is not a shipped runtime decode surface
+primeradiant.com/evener/dst/cmd/dstrecall  # dev command that counts which undone fixes the crash simulator notices; decodes only the simulator's own result lines, so it is not a shipped runtime decode surface
+primeradiant.com/evener/dst/globals  # source rewriter behind the crash simulator's build; names toml.Decode in a table and decodes nothing, so it is not a shipped runtime decode surface
+primeradiant.com/evener/dst/sim  # the crash simulator itself (build tag dst); decodes its own plans and what its own client hosts and daemons send, so it is not a shipped runtime decode surface
+primeradiant.com/evener/dst/tally  # running totals of the crash simulator's searches; decodes only the seed ranges its own runs wrote, so it is not a shipped runtime decode surface

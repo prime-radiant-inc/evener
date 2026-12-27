@@ -1,0 +1,12 @@
+{"seed":51,"clients":[{"id":"web-1","kind":"web"},{"id":"web-2","kind":"web"}],"steps":[
+ {"at":136,"do":"start","on":"web-1","chat":1,"text":"m1 [wait 838]"},
+ {"at":4000,"do":"open","on":"web-2","chat":1},
+ {"at":7000,"do":"kill","on":"daemon","chat":1},
+ {"at":9800,"do":"rename","on":"web-1","chat":1,"text":"title 941"},
+ {"at":11000,"do":"press","on":"web-1","text":"[data-testid=composer-form] [role=textbox]"},
+ {"at":11800,"do":"look","text":"renamed"},
+ {"at":24000,"do":"look","text":"later"},
+ {"at":25000,"do":"reload","on":"web-2","mode":"close","for":100},
+ {"at":27000,"do":"open","on":"web-2","chat":1},
+ {"at":29000,"do":"look","text":"web-2-reloaded"}
+]}

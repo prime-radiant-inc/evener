@@ -1,0 +1,45 @@
+{
+ "seed": 1004072,
+ "lag": 2500,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 109,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [crew 1001 2 0 773]"
+  },
+  {
+   "at": 9702,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "host": "far",
+   "text": "m2 [wait 1615]"
+  },
+  {
+   "at": 11825,
+   "do": "cut",
+   "on": "ssh",
+   "mode": "silent",
+   "for": 147
+  }
+ ],
+ "uses": [
+  "machine",
+  "tree",
+  "watch"
+ ],
+ "wake": true
+}

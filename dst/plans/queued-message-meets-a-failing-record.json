@@ -1,0 +1,54 @@
+{
+ "guards": "^stuck",
+ "seed": 5,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 10,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m0 [say]"
+  },
+  {
+   "at": 2500,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [run 300] [say]"
+  },
+  {
+   "at": 2600,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "mode": "queue",
+   "text": "m2 [say]"
+  },
+  {
+   "at": 2700,
+   "do": "badfile",
+   "chat": 1,
+   "text": "transcript.jsonl$",
+   "mode": "sync",
+   "for": 400,
+   "when": {
+    "on": "daemon",
+    "from": "said",
+    "op": 6,
+    "file": "transcript.jsonl$",
+    "for": 1,
+    "limit": 5000
+   }
+  }
+ ],
+ "uses": [
+  "turns",
+  "disk"
+ ]
+}

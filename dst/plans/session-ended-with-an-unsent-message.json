@@ -1,0 +1,1 @@
+{"name":"3157067","seed":3157067,"slow":261,"clients":[{"id":"ios-1","kind":"ios"}],"steps":[{"at":167,"do":"start","on":"ios-1","chat":1,"text":"m1 [say]"},{"at":36333,"do":"send","on":"ios-1","chat":1,"text":"m2 [many 4 203] [say 2 114]"},{"at":36757,"do":"term","on":"hub","for":23},{"at":36874,"do":"end","on":"ios-1","chat":1}],"uses":["disk","manage"],"wake":true}

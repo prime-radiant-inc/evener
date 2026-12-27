@@ -1,0 +1,44 @@
+{
+ "name": "helper-start-fails-on-a-full-disk",
+ "guards": "^(stuck|lost|repeated|disagree|harness)",
+ "seed": 1140018,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 174,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 2000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [crew 1001 2 0 500] [say]"
+  },
+  {
+   "at": 2000,
+   "do": "full",
+   "chat": 1,
+   "n": 1,
+   "for": 20000,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "file": "delegates.jsonl",
+    "after": true,
+    "limit": 20000
+   }
+  }
+ ],
+ "uses": [
+  "tree"
+ ]
+}

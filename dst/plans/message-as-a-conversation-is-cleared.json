@@ -1,0 +1,6 @@
+{"guards": "^refused", "seed": 1, "slow": 200, "clients": [{"id": "ios-1", "kind": "ios"}], "uses": ["copies"], "steps": [
+  {"at": 100, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [say]"},
+  {"at": 6000, "do": "clear", "on": "ios-1", "chat": 1},
+  {"at": 6001, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [say]"},
+  {"at": 6002, "do": "send", "on": "ios-1", "chat": 1, "text": "m3 [say]"}
+]}

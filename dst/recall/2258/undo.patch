@@ -1,0 +1,12 @@
+diff --git a/cmd/evener-hub/app_retirement_resume.go b/cmd/evener-hub/app_retirement_resume.go
+index ffa60ea0d7..b8bb7581f5 100644
+--- a/cmd/evener-hub/app_retirement_resume.go
++++ b/cmd/evener-hub/app_retirement_resume.go
+@@ -88,7 +88,6 @@ func awaitRetiredOwner(ctx context.Context, cfg hubcore.WebConfig, entry rendezv
+ 		SessionID: sessionID,
+ 		StateDir:  entry.StateDir,
+ 		StartedAt: entry.StartedAt,
+-		Retiring:  true,
+ 	})
+ 	if err != nil && !errors.Is(err, daemonprocess.ErrExited) {
+ 		if ctx.Err() != nil {

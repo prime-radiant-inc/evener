@@ -1,0 +1,47 @@
+{
+ "guards": "^(lost|repeated|stuck|disagree|harness)",
+ "name": "web-form-left-while-its-start-has-no-answer",
+ "seed": 2660900,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 2000,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 8000,
+   "do": "cut",
+   "on": "web-1",
+   "mode": "silent",
+   "for": 30000
+  },
+  {
+   "at": 9000,
+   "do": "start",
+   "on": "web-1",
+   "chat": 2,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 15000,
+   "do": "open",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 20000,
+   "do": "start",
+   "on": "web-1",
+   "chat": 3,
+   "text": "m3 [say]"
+  }
+ ]
+}
