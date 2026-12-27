@@ -1,6 +1,8 @@
 import { act } from "@testing-library/react";
+import { useState } from "react";
 import { onTestFinished, vi } from "vitest";
-import type { MenuItem } from "./index";
+import { Textarea } from "../textarea";
+import { Menu, type MenuItem } from "./index";
 
 // jsdom's DOMRect derives the edges from the box, so a scenario states only the
 // four numbers it actually cares about and the arithmetic lives in one place.
@@ -15,6 +17,19 @@ export function items(overrides?: Partial<Record<string, Partial<MenuItem>>>): M
   ];
   if (!overrides) return base;
   return base.map((item) => (overrides[item.id] ? { ...item, ...overrides[item.id] } : item));
+}
+
+// The composer's own shape, reduced to what the keyboard case needs: a text
+// field the person is typing into (so the software keyboard is up) beside a
+// Menu trigger in the same control row.
+export function ComposerLikeSurface() {
+  const [draft, setDraft] = useState("");
+  return (
+    <div>
+      <Textarea aria-label="Message" value={draft} onChange={(event) => setDraft(event.target.value)} />
+      <Menu trigger="Actions" items={items()} />
+    </div>
+  );
 }
 
 type RectSource = DOMRect | (() => DOMRect);
