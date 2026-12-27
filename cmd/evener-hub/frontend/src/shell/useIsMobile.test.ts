@@ -503,94 +503,89 @@ test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change"
   expect(landscapeList.listenerCount).toBe(0);
 });
 
-test.each<{
-  name: string;
-  screen: { width: number; height: number };
-  matches: Record<string, boolean>;
-  wantCompact: boolean;
-}>([
-  {
-    name: "iPhone portrait 390x844",
-    screen: { width: 390, height: 844 },
-    matches: { [MOBILE_QUERY]: true, [COMPOSER_RESTING_CHROME_QUERY]: false, [SHORT_HEIGHT_QUERY]: false },
-    wantCompact: true,
-  },
-  {
-    name: "Duo cover 466x678",
-    screen: { width: 466, height: 678 },
-    matches: { [MOBILE_QUERY]: true, [COMPOSER_RESTING_CHROME_QUERY]: false, [SHORT_HEIGHT_QUERY]: false },
-    wantCompact: true,
-  },
-  {
-    name: "iPhone landscape 844x390",
-    screen: { width: 390, height: 844 },
-    matches: {
+test.each<[string, { width: number; height: number }, Record<string, boolean>, boolean]>([
+  [
+    "iPhone portrait 390x844",
+    { width: 390, height: 844 },
+    { [MOBILE_QUERY]: true, [COMPOSER_RESTING_CHROME_QUERY]: false, [SHORT_HEIGHT_QUERY]: false },
+    true,
+  ],
+  [
+    "Duo cover 466x678",
+    { width: 466, height: 678 },
+    { [MOBILE_QUERY]: true, [COMPOSER_RESTING_CHROME_QUERY]: false, [SHORT_HEIGHT_QUERY]: false },
+    true,
+  ],
+  [
+    "iPhone landscape 844x390",
+    { width: 390, height: 844 },
+    {
       [MOBILE_QUERY]: true,
       [LANDSCAPE_PHONE_QUERY]: true,
       [COMPOSER_RESTING_CHROME_QUERY]: true,
       [PRIMARY_TOUCH_QUERY]: true,
       [SHORT_HEIGHT_QUERY]: true,
     },
-    wantCompact: true,
-  },
-  {
-    name: "Duo inner portrait 669x951",
-    screen: { width: 669, height: 951 },
-    matches: {
+    true,
+  ],
+  [
+    "Duo inner portrait 669x951",
+    { width: 669, height: 951 },
+    {
       [MOBILE_QUERY]: true,
       [COMPOSER_RESTING_CHROME_QUERY]: true,
       [PRIMARY_TOUCH_QUERY]: true,
       [SHORT_HEIGHT_QUERY]: false,
     },
-    wantCompact: false,
-  },
-  {
-    name: "Duo inner portrait 669x951 with soft keyboard shrinking viewport height",
-    screen: { width: 669, height: 951 },
-    matches: {
+    false,
+  ],
+  [
+    "Duo inner portrait 669x951 with soft keyboard shrinking viewport height",
+    { width: 669, height: 951 },
+    {
       [MOBILE_QUERY]: true,
       [COMPOSER_RESTING_CHROME_QUERY]: true,
       [PRIMARY_TOUCH_QUERY]: true,
       [SHORT_HEIGHT_QUERY]: true,
     },
-    wantCompact: false,
-  },
-  {
-    name: "Duo inner landscape 951x669",
-    screen: { width: 951, height: 669 },
-    matches: {
+    false,
+  ],
+  [
+    "Duo inner landscape 951x669",
+    { width: 951, height: 669 },
+    {
       [MOBILE_QUERY]: false,
       [LANDSCAPE_PHONE_QUERY]: true,
       [COMPOSER_RESTING_CHROME_QUERY]: true,
       [PRIMARY_TOUCH_QUERY]: true,
       [SHORT_HEIGHT_QUERY]: false,
     },
-    wantCompact: false,
-  },
-  {
-    name: "tablet portrait 768x1024",
-    screen: { width: 768, height: 1024 },
-    matches: {
+    false,
+  ],
+  [
+    "tablet portrait 768x1024",
+    { width: 768, height: 1024 },
+    {
       [MOBILE_QUERY]: true,
       [TABLET_QUERY]: true,
       [COMPOSER_RESTING_CHROME_QUERY]: true,
       [PRIMARY_TOUCH_QUERY]: true,
       [SHORT_HEIGHT_QUERY]: false,
     },
-    wantCompact: false,
-  },
-  {
-    name: "desktop 1400x900",
-    screen: { width: 1400, height: 900 },
-    matches: {
+    false,
+  ],
+  [
+    "desktop 1400x900",
+    { width: 1400, height: 900 },
+    {
       [MOBILE_QUERY]: false,
       [LANDSCAPE_PHONE_QUERY]: false,
       [COMPOSER_RESTING_CHROME_QUERY]: true,
       [SHORT_HEIGHT_QUERY]: false,
     },
-    wantCompact: false,
-  },
-])("useCompactPhoneComposer returns $wantCompact for $name", ({ name, screen, matches, wantCompact }) => {
+    false,
+  ],
+])("%s", (name, screen, matches, wantCompact) => {
   const originalScreen = window.screen;
   try {
     Object.defineProperty(window, "screen", { configurable: true, value: screen });

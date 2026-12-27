@@ -20,186 +20,115 @@ afterEach(() => {
 
 // --- urlToPane: every deep link in the Global Constraints contract -------
 
-test.each<{ name: string; url: string; want: ReturnType<typeof urlToPane> }>([
-  {
-    name: "urlToPane resolves / to the welcome pane",
-    url: "/",
-    want: { type: "welcome", params: {} },
-  },
-  {
-    name: "urlToPane resolves /new to the spawn pane",
-    url: "/new",
-    want: { type: "spawn", params: {} },
-  },
-  {
-    name: "urlToPane resolves /s/{ref} to a session pane",
-    url: "/s/local:abc123",
-    want: { type: "session", params: { ref: "local:abc123" } },
-  },
-  {
-    name: "urlToPane resolves /settings to the settings pane with no section",
-    url: "/settings",
-    want: { type: "settings", params: {} },
-  },
-  {
-    name: "urlToPane resolves /settings/{section} to the settings pane with that section",
-    url: "/settings/appearance",
-    want: { type: "settings", params: { section: "appearance" } },
-  },
-  {
-    name: "urlToPane resolves /credentials to the settings pane's credentials section",
-    url: "/credentials",
-    want: { type: "settings", params: { section: "credentials" } },
-  },
-  {
-    name: "urlToPane resolves /settings/providers to the credentials section (old-bookmark redirect)",
-    url: "/settings/providers",
-    want: { type: "settings", params: { section: "credentials" } },
-  },
+test.each<[string, string, ReturnType<typeof urlToPane>]>([
+  ["urlToPane resolves / to the welcome pane", "/", { type: "welcome", params: {} }],
+  ["urlToPane resolves /new to the spawn pane", "/new", { type: "spawn", params: {} }],
+  [
+    "urlToPane resolves /s/{ref} to a session pane",
+    "/s/local:abc123",
+    { type: "session", params: { ref: "local:abc123" } },
+  ],
+  ["urlToPane resolves /settings to the settings pane with no section", "/settings", { type: "settings", params: {} }],
+  [
+    "urlToPane resolves /settings/{section} to the settings pane with that section",
+    "/settings/appearance",
+    { type: "settings", params: { section: "appearance" } },
+  ],
+  [
+    "urlToPane resolves /credentials to the settings pane's credentials section",
+    "/credentials",
+    { type: "settings", params: { section: "credentials" } },
+  ],
+  [
+    "urlToPane resolves /settings/providers to the credentials section (old-bookmark redirect)",
+    "/settings/providers",
+    { type: "settings", params: { section: "credentials" } },
+  ],
   // /thread/{ref} is the share-link target: it opens the SESSION pane, which
   // the shell then renders chrome-stripped (isSinglePaneRoute). It no longer
   // maps to the never-URL'd read-only transcript pane.
-  {
-    name: "urlToPane resolves /thread/{ref} to a session pane (single-pane share link)",
-    url: "/thread/local:abc123",
-    want: { type: "session", params: { ref: "local:abc123" } },
-  },
-  {
-    name: "urlToPane returns null for an unknown path",
-    url: "/not/a/real/route",
-    want: null,
-  },
-  {
-    name: "urlToPane returns null for a session path with an empty ref",
-    url: "/s/",
-    want: null,
-  },
+  [
+    "urlToPane resolves /thread/{ref} to a session pane (single-pane share link)",
+    "/thread/local:abc123",
+    { type: "session", params: { ref: "local:abc123" } },
+  ],
+  ["urlToPane returns null for an unknown path", "/not/a/real/route", null],
+  ["urlToPane returns null for a session path with an empty ref", "/s/", null],
   // One canonical ref form. hubapi.ParseRef (hubapi/refs.go) has always
   // required "<host>:<session>" - a bare session id is not a ref. The frontend
   // used to accept one anyway, which meant the SAME session could occupy two
   // panes at once: the rail opens "local:<id>", a bare-id deep link opens
   // "<id>", and sameParams sees two different panes. Observed in a browser.
-  {
-    name: "a bare session id is not a ref and /s/{id} does not resolve to a session pane",
-    url: "/s/033vPyFQqNrAhgoiyUvUEy",
-    want: null,
-  },
-  {
-    name: "a bare session id is not a ref and /thread/{id} does not resolve to a session pane",
-    url: "/thread/033vPyFQqNrAhgoiyUvUEy",
-    want: null,
-  },
-  {
-    name: "a ref with an empty local host is rejected",
-    url: "/s/local:",
-    want: null,
-  },
-  {
-    name: "a ref with an empty session id is rejected",
-    url: "/s/:abc123",
-    want: null,
-  },
-  {
-    name: "a non-local host ref still resolves",
-    url: "/s/laptop:abc123",
-    want: { type: "session", params: { ref: "laptop:abc123" } },
-  },
-  {
-    name: "urlToPane decodes a URI-encoded ref",
-    url: "/s/local%3Aref%20with%20space",
-    want: { type: "session", params: { ref: "local:ref with space" } },
-  },
-])("$name", ({ url, want }) => {
+  ["a bare session id is not a ref and /s/{id} does not resolve to a session pane", "/s/033vPyFQqNrAhgoiyUvUEy", null],
+  [
+    "a bare session id is not a ref and /thread/{id} does not resolve to a session pane",
+    "/thread/033vPyFQqNrAhgoiyUvUEy",
+    null,
+  ],
+  ["a ref with an empty local host is rejected", "/s/local:", null],
+  ["a ref with an empty session id is rejected", "/s/:abc123", null],
+  ["a non-local host ref still resolves", "/s/laptop:abc123", { type: "session", params: { ref: "laptop:abc123" } }],
+  [
+    "urlToPane decodes a URI-encoded ref",
+    "/s/local%3Aref%20with%20space",
+    { type: "session", params: { ref: "local:ref with space" } },
+  ],
+])("%s", (_name, url, want) => {
   expect(urlToPane(url)).toEqual(want);
 });
 
 // --- paneToURL: the reverse direction -------------------------------------
 
-test.each<{ name: string; type: PaneTypeId; params: unknown; want: string | null }>([
-  {
-    name: "paneToURL formats the welcome pane as /",
-    type: "welcome",
-    params: {},
-    want: "/",
-  },
-  {
-    name: "paneToURL formats the spawn pane as /new",
-    type: "spawn",
-    params: {},
-    want: "/new",
-  },
-  {
-    name: "paneToURL formats a session pane as /s/{ref}",
-    type: "session",
-    params: { ref: "local:abc123" },
-    want: "/s/local%3Aabc123",
-  },
+test.each<[string, PaneTypeId, unknown, string | null]>([
+  ["paneToURL formats the welcome pane as /", "welcome", {}, "/"],
+  ["paneToURL formats the spawn pane as /new", "spawn", {}, "/new"],
+  ["paneToURL formats a session pane as /s/{ref}", "session", { ref: "local:abc123" }, "/s/local%3Aabc123"],
   // The read-only transcript pane is reached via openBeside, not a URL - the
   // same as the doc pane. /thread/{ref} belongs to the session pane now.
-  {
-    name: "paneToURL returns null for a transcript pane (open-beside only, no deep link)",
-    type: "transcript",
-    params: { ref: "ref_abc123" },
-    want: null,
-  },
-  {
-    name: "paneToURL returns null for a contextual agent cascade",
-    type: "sessionZoom",
-    params: { ref: "child", source: { type: "session", params: { ref: "root" } }, edges: [] },
-    want: null,
-  },
-  {
-    name: "paneToURL formats settings with no section as /settings",
-    type: "settings",
-    params: {},
-    want: "/settings",
-  },
-  {
-    name: "paneToURL formats settings with a section as /settings/{section}",
-    type: "settings",
-    params: { section: "appearance" },
-    want: "/settings/appearance",
-  },
+  [
+    "paneToURL returns null for a transcript pane (open-beside only, no deep link)",
+    "transcript",
+    { ref: "ref_abc123" },
+    null,
+  ],
+  [
+    "paneToURL returns null for a contextual agent cascade",
+    "sessionZoom",
+    { ref: "child", source: { type: "session", params: { ref: "root" } }, edges: [] },
+    null,
+  ],
+  ["paneToURL formats settings with no section as /settings", "settings", {}, "/settings"],
+  [
+    "paneToURL formats settings with a section as /settings/{section}",
+    "settings",
+    { section: "appearance" },
+    "/settings/appearance",
+  ],
   // /credentials is an inbound-only alias urlToPane accepts for old
   // bookmarks/links; paneToURL always emits the canonical nested form so
   // there is exactly one URL the app itself ever constructs.
-  {
-    name: "paneToURL formats the credentials section as /settings/credentials, not the /credentials alias",
-    type: "settings",
-    params: { section: "credentials" },
-    want: "/settings/credentials",
-  },
-  {
-    name: "paneToURL returns null for a session pane with no ref",
-    type: "session",
-    params: {},
-    want: null,
-  },
-  {
-    name: "paneToURL returns null for a transcript pane with an empty ref",
-    type: "transcript",
-    params: { ref: "" },
-    want: null,
-  },
-  {
-    name: "paneToURL returns null for a transcript pane with a non-empty ref",
-    type: "transcript",
-    params: { ref: "ref_xyz" },
-    want: null,
-  },
-  {
-    name: "paneToURL returns null for a doc pane (no deep link defined yet)",
-    type: "doc",
-    params: { ref: "ref_abc123", path: "README.md" },
-    want: null,
-  },
-  {
-    name: "paneToURL encodes a ref that needs it",
-    type: "session",
-    params: { ref: "local:ref with space" },
-    want: "/s/local%3Aref%20with%20space",
-  },
-])("$name", ({ type, params, want }) => {
+  [
+    "paneToURL formats the credentials section as /settings/credentials, not the /credentials alias",
+    "settings",
+    { section: "credentials" },
+    "/settings/credentials",
+  ],
+  ["paneToURL returns null for a session pane with no ref", "session", {}, null],
+  ["paneToURL returns null for a transcript pane with an empty ref", "transcript", { ref: "" }, null],
+  ["paneToURL returns null for a transcript pane with a non-empty ref", "transcript", { ref: "ref_xyz" }, null],
+  [
+    "paneToURL returns null for a doc pane (no deep link defined yet)",
+    "doc",
+    { ref: "ref_abc123", path: "README.md" },
+    null,
+  ],
+  [
+    "paneToURL encodes a ref that needs it",
+    "session",
+    { ref: "local:ref with space" },
+    "/s/local%3Aref%20with%20space",
+  ],
+])("%s", (_name, type, params, want) => {
   expect(paneToURL(type, params)).toBe(want);
 });
 
@@ -347,99 +276,95 @@ test("navigate to /new?dir=... from /new updates the query and notifies", () => 
 // makes a hostless settings URL mean the local hub. The opt-out exists for the
 // one navigation whose point IS to remove the parameter.
 
-test.each<{
-  name: string;
-  from: string;
-  to: string;
-  options?: Parameters<typeof navigate>[1];
-  expectedPath: string;
-  expectedSearch: string;
-}>([
-  {
-    name: "navigate carries the current host onto a settings target",
-    from: "/settings/credentials?host=beta",
-    to: "/settings/theme",
-    expectedPath: "/settings/theme",
-    expectedSearch: "?host=beta",
-  },
-  {
-    name: "navigate carries the host onto the bare settings route",
-    from: "/settings/credentials?host=beta",
-    to: "/settings",
-    expectedPath: "/settings",
-    expectedSearch: "?host=beta",
-  },
-  {
-    name: "navigate leaves a settings target that already names a host alone",
-    from: "/settings/credentials?host=beta",
-    to: "/settings/credentials?host=gamma",
-    expectedPath: "/settings/credentials",
-    expectedSearch: "?host=gamma",
-  },
-  {
-    name: "carrySettingsHost: false leaves the target without a host",
-    from: "/settings/credentials?host=beta",
-    to: "/settings/credentials",
-    options: { carrySettingsHost: false },
-    expectedPath: "/settings/credentials",
-    expectedSearch: "",
-  },
-  {
-    name: "navigate carries a host alongside a settings target's other query parameters",
-    from: "/settings/credentials?host=beta",
-    to: "/settings/project?cwd=/x",
-    expectedPath: "/settings/project",
-    expectedSearch: "?cwd=%2Fx&host=beta",
-  },
-  {
-    name: "navigate does not touch a non-settings target",
-    from: "/settings/credentials?host=beta",
-    to: "/new",
-    expectedPath: "/new",
-    expectedSearch: "",
-  },
-  {
-    name: "navigate carries nothing when the current route names no host",
-    from: "/settings/credentials",
-    to: "/settings/theme",
-    expectedPath: "/settings/theme",
-    expectedSearch: "",
-  },
+test.each<[string, string, string, Parameters<typeof navigate>[1] | undefined, string, string]>([
+  [
+    "navigate carries the current host onto a settings target",
+    "/settings/credentials?host=beta",
+    "/settings/theme",
+    undefined,
+    "/settings/theme",
+    "?host=beta",
+  ],
+  [
+    "navigate carries the host onto the bare settings route",
+    "/settings/credentials?host=beta",
+    "/settings",
+    undefined,
+    "/settings",
+    "?host=beta",
+  ],
+  [
+    "navigate leaves a settings target that already names a host alone",
+    "/settings/credentials?host=beta",
+    "/settings/credentials?host=gamma",
+    undefined,
+    "/settings/credentials",
+    "?host=gamma",
+  ],
+  [
+    "carrySettingsHost: false leaves the target without a host",
+    "/settings/credentials?host=beta",
+    "/settings/credentials",
+    { carrySettingsHost: false },
+    "/settings/credentials",
+    "",
+  ],
+  [
+    "navigate carries a host alongside a settings target's other query parameters",
+    "/settings/credentials?host=beta",
+    "/settings/project?cwd=/x",
+    undefined,
+    "/settings/project",
+    "?cwd=%2Fx&host=beta",
+  ],
+  ["navigate does not touch a non-settings target", "/settings/credentials?host=beta", "/new", undefined, "/new", ""],
+  [
+    "navigate carries nothing when the current route names no host",
+    "/settings/credentials",
+    "/settings/theme",
+    undefined,
+    "/settings/theme",
+    "",
+  ],
   // M-4: the host belongs to the settings route, so only a settings route may
   // carry one out of itself. A non-settings URL that merely carries a `host`
   // parameter must not leak it onto a settings target.
-  {
-    name: "navigate does not carry a host out of a non-settings route",
-    from: "/new?host=ghost",
-    to: "/settings/theme",
-    expectedPath: "/settings/theme",
-    expectedSearch: "",
-  },
-  {
-    name: "navigate does not carry a host out of a session route",
-    from: "/s/local:abc?host=ghost",
-    to: "/settings",
-    expectedPath: "/settings",
-    expectedSearch: "",
-  },
+  [
+    "navigate does not carry a host out of a non-settings route",
+    "/new?host=ghost",
+    "/settings/theme",
+    undefined,
+    "/settings/theme",
+    "",
+  ],
+  [
+    "navigate does not carry a host out of a session route",
+    "/s/local:abc?host=ghost",
+    "/settings",
+    undefined,
+    "/settings",
+    "",
+  ],
   // L-2 (round 4): the carry check only looked for an ABSENT parameter, so a
   // current `?host=local` - or an empty `?host=` - was propagated onto a settings
   // target as a non-canonical URL instead of the canonical hostless local one.
-  {
-    name: "navigate does not carry a local host parameter",
-    from: "/settings/credentials?host=local",
-    to: "/settings/theme",
-    expectedPath: "/settings/theme",
-    expectedSearch: "",
-  },
-  {
-    name: "navigate does not carry an empty host parameter",
-    from: "/settings/credentials?host=",
-    to: "/settings/theme",
-    expectedPath: "/settings/theme",
-    expectedSearch: "",
-  },
-])("$name", ({ from, to, options, expectedPath, expectedSearch }) => {
+  [
+    "navigate does not carry a local host parameter",
+    "/settings/credentials?host=local",
+    "/settings/theme",
+    undefined,
+    "/settings/theme",
+    "",
+  ],
+  [
+    "navigate does not carry an empty host parameter",
+    "/settings/credentials?host=",
+    "/settings/theme",
+    undefined,
+    "/settings/theme",
+    "",
+  ],
+])("%s", (_name, from, to, options, expectedPath, expectedSearch) => {
   window.history.pushState({}, "", from);
   navigate(to, options);
   expect(window.location.pathname).toBe(expectedPath);
