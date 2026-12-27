@@ -205,6 +205,25 @@ Health says nothing about provider credentials. For a source build, check `"web_
 
 To confirm which build a session runs, match the PID in its rendezvous file against the process's start time and executable path. `evener --version` alone does not prove a running process was replaced.
 
+## A session stops updating
+
+Keep the session running. Save the draft and check for a waiting message
+or an accepted turn before retrying. Compare another session on the same
+host and the same conversation in a second tab. A working sidebar and
+a successful health check leave the session feed untested.
+
+With an authorized trace, match `evener/thread/resync` to the affected
+ref. Look for a new `evener/thread/history/read` or `thread/read` for
+that ref and match its response by request ID on the same connection.
+The hint alone cannot tell you whether the agent received a message.
+Record method names, times, and outcomes. Keep raw frames private.
+
+The hub can log a snapshot when a request waits for a read slot or
+a queue fills. A lone stalled read may leave none. Look for `targets`,
+`owners`, and counts for active phases such as `relay`, `daemon`, and
+`publish`. A count alone cannot identify the session. Report which
+reads completed and whether the second tab caught up.
+
 ## Updates from Settings
 
 **Settings → Hub**, **Updates**: **Update and restart** downloads the selected channel (Release or Snapshot), verifies the SHA-256 against the release's `checksums.txt`, installs into the prefix the hub was launched from, and restarts. The checksums are not signed. Published builds exist for linux/amd64 and darwin/arm64. A hub launched from outside a managed installation cannot be replaced this way.
