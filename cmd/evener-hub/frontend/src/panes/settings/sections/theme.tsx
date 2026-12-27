@@ -45,26 +45,8 @@ const SESSION_LIST_OPTIONS: RadioGroupOption[] = [
   { value: "compact", label: "Compact rows" },
 ];
 
-/**
- * Settings -> Appearance: browser-local
- * preferences, no wire access - every control here reads/writes prefs.ts
- * directly. A RadioGroup driven straight off usePrefsStore is always correct
- * on every render; there is no separate "reapply" step. (The former Sidebar
- * mode control was removed 2026-07-24 with collapsed mode itself — the
- * sidebar is always docked on desktop.)
- *
- * Only Color theme toasts on change ("Theme: {value}", matching the
- * legacy's own asymmetry: phone density/font size get no
- * toast at all in assets/settings-appearance.js either).
- *
- * "Both palettes ship; default follows your OS preference" (the Color
- * theme help copy below) is a real, live guarantee, not just carried-over
- * legacy copy: prefs.ts's own setTheme/applyTheme resolve "system" against
- * prefers-color-scheme and keep tracking it for as long as the tab stays
- * on "system" - see that file's own top comment for the mechanism (W7
- * close-fix round; before this, "system" always rendered dark regardless
- * of the OS, which this exact copy used to overclaim).
- */
+// Appearance reads and writes browser preferences. System follows OS
+// color changes. Only a color theme change shows a toast.
 export function ThemeSection() {
   const theme = usePrefsStore((s) => s.theme);
   const phoneDensity = usePrefsStore((s) => s.phoneDensity);

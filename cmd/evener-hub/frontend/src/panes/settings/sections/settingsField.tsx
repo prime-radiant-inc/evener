@@ -7,11 +7,7 @@ const CLASS = {
   code: requireClass(styles.code, "settingsField.module.css", "code"),
 };
 
-/** A dim trailing note within a settings PropertyList value (bearer-token age,
- * past-index size, hub version's commit, ...) - mirrors the legacy
- * templates' own `<span class="val-text"><span class="dim">...</span></span>`
- * wrapping, flattened to one span since nothing here needs the outer one's
- * own styling hook. */
+/** A secondary value, such as the index size or hub commit. */
 export function FieldDim({ children }: { children: ReactNode }) {
   return <span className={CLASS.dim}>{children}</span>;
 }

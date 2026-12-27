@@ -95,16 +95,8 @@ SOFTWARE.
 
 export { LUCIDE_LICENSE_TEXT };
 
-/**
- * Settings -> About: app identity plus the credits the design language's
- * borrowed terms require. Version/commit ride the same evener/settings/
- * overview fetch General already uses (settingsOverviewStore) rather than a
- * second request - hub.version/hub.commit are the same fields General's own
- * "Hub version" row shows. Unlike General, a failed or not-yet-connected
- * fetch isn't fatal here: the credits below don't depend on the hub at all,
- * so only the identity line degrades (to a bare "evener hub", with the
- * store's already-friendly error in the dim caption).
- */
+// About reads version and commit from the shared settings overview.
+// The credits stay available even when that read fails.
 export function AboutSection() {
   const data = useSettingsOverviewStore((s) => s.data);
   const error = useSettingsOverviewStore((s) => s.error);
