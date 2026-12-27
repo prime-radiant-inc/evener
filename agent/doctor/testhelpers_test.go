@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm/apilog"
 )
 
@@ -24,6 +25,18 @@ const (
 
 // sidC is a third session id, for sweeps that span two buckets.
 const sidC = "02wMz5TxvEMoJEDTDGOTin"
+
+// newSessionsTestSID mints a real, validator-passing session id — the fixed
+// consts (sidA, sidB, hash1, hash2) shared across doctor's tests cover only
+// two session ids, so a three-session fixture needs a generator.
+func newSessionsTestSID(t testing.TB) string {
+	t.Helper()
+	sid, err := identifier.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sid
+}
 
 // foldCopy returns a shallow copy of turn stamped as a compaction replay copy
 // of original ordinal ord.

@@ -20,21 +20,8 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
-
-// newSessionsTestSID mints a real, validator-passing session id — the fixed
-// consts (sidA, sidB, hash1, hash2) shared across doctor's tests cover only
-// two session ids, so a three-session fixture needs a generator.
-func newSessionsTestSID(t testing.TB) string {
-	t.Helper()
-	sid, err := identifier.NewSessionID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sid
-}
 
 // writeSessionsFixtureSession writes one session's transcript (with a real
 // header and entries), meta, and jobs.jsonl, then stamps the transcript
