@@ -31,28 +31,21 @@ struct PersonBubble: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill)
-                // Touch and hold belongs to the menu, whose Select text…
-                // opens a sheet to pick a range in.
-                .markdownSelectionDisabled()
-                .deliveredMessageBubble()
-                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
-                .messageMenu(text: message.text, fork: forkAction)
-            if message.steered {
-                Text("Sent while the agent worked", comment: "Under a message the person steered into a running turn.")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkTertiary)
-            }
-        }
-        .padding(.leading, BubbleMetrics.leadingRoom)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message."))
-        .accessibilityIdentifier("transcript.row.user")
-        .alert("Couldn’t fork this message", isPresented: Binding(
-            get: { forkError != nil }, set: { if !$0 { forkError = nil } })
-        ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
+        SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill)
+            // Touch and hold belongs to the menu, whose Select text…
+            // opens a sheet to pick a range in.
+            .markdownSelectionDisabled()
+            .deliveredMessageBubble()
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+            .messageMenu(text: message.text, fork: forkAction)
+            .padding(.leading, BubbleMetrics.leadingRoom)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message."))
+            .accessibilityIdentifier("transcript.row.user")
+            .alert("Couldn’t fork this message", isPresented: Binding(
+                get: { forkError != nil }, set: { if !$0 { forkError = nil } })
+            ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
     }
 
     private var forkAction: (() -> Void)? {
