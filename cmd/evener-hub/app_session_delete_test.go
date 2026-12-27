@@ -91,83 +91,97 @@ func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 				t.Fatal(err, stderr.String())
 			}
 			t.Cleanup(closeStores)
-			entry, ok := r.past.FindIndexed(id)
-			if kind == "literal-cwd" {
-				other, found := r.past.Find(siblingID)
-				if err := htmlapps.Collect(t.Context(), r.stateGlob); err != nil || found {
-					t.Fatalf("glob %q: indexed sibling=%q, collection error=%v", r.stateGlob, other.StateDir, err)
+			var (
+				entry hubcore.PastEntry
+				store *hubcore.DeletionStore
+				cfg   hubcore.WebConfig
+				web   *WebServer
+			)
+			t.Run("glob configuration and index match", func(t *testing.T) {
+				var ok bool
+				entry, ok = r.past.FindIndexed(id)
+				if kind == "literal-cwd" {
+					other, found := r.past.Find(siblingID)
+					if err := htmlapps.Collect(t.Context(), r.stateGlob); err != nil || found {
+						t.Fatalf("glob %q: indexed sibling=%q, collection error=%v", r.stateGlob, other.StateDir, err)
+					}
+					projects := filepath.Dir(stateDir)
+					if err := os.Chmod(projects, 0); err != nil {
+						t.Fatal(err)
+					}
+					_, readErr := os.ReadDir(projects)
+					absent := os.IsPermission(readErr) && r.past.ConfirmAbsent(id)
+					if err := os.Chmod(projects, 0o700); err != nil || absent {
+						t.Fatalf("unreadable projects: confirmed absent=%t, restore=%v", absent, err)
+					}
 				}
-				projects := filepath.Dir(stateDir)
-				if err := os.Chmod(projects, 0); err != nil {
+				if !ok || stderr.Len() != 0 {
+					t.Fatalf("indexed=%t, startup diagnostics=%q", ok, stderr.String())
+				}
+				if r.stateGlob != glob || r.past.StateGlob() != glob {
+					t.Errorf("collection glob=%q, index glob=%q, want %q", r.stateGlob, r.past.StateGlob(), glob)
+				}
+				if matched, err := filepath.Abs(entry.StateDir); err != nil || matched != stateDir {
+					t.Errorf("index matched=%q, err=%v, want %q", matched, err, stateDir)
+				}
+			})
+			t.Run("fork directory", func(t *testing.T) {
+				store, err = hubcore.NewDeletionStore(r.hubStateRoot)
+				if err != nil {
 					t.Fatal(err)
 				}
-				_, readErr := os.ReadDir(projects)
-				absent := os.IsPermission(readErr) && r.past.ConfirmAbsent(id)
-				if err := os.Chmod(projects, 0o700); err != nil || absent {
-					t.Fatalf("unreadable projects: confirmed absent=%t, restore=%v", absent, err)
+				cfg = hubcore.WebConfig{
+					StateDir: r.stateDir, RunDir: r.runDir, Past: r.past, Roster: r.roster,
+					Archive: r.archive, Favorite: r.favorite, DeletionStore: store,
 				}
-			}
-			if !ok || stderr.Len() != 0 {
-				t.Fatalf("indexed=%t, startup diagnostics=%q", ok, stderr.String())
-			}
-			if r.stateGlob != glob || r.past.StateGlob() != glob {
-				t.Errorf("collection glob=%q, index glob=%q, want %q", r.stateGlob, r.past.StateGlob(), glob)
-			}
-			if matched, err := filepath.Abs(entry.StateDir); err != nil || matched != stateDir {
-				t.Errorf("index matched=%q, err=%v, want %q", matched, err, stateDir)
-			}
-			store, err := hubcore.NewDeletionStore(r.hubStateRoot)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg := hubcore.WebConfig{
-				StateDir: r.stateDir, RunDir: r.runDir, Past: r.past, Roster: r.roster,
-				Archive: r.archive, Favorite: r.favorite, DeletionStore: store,
-			}
-			if fork, err := forkStateDir(cfg, entry); err != nil || fork != stateDir {
-				t.Errorf("fork dir=%q, err=%v, want %q", fork, err, stateDir)
-			}
-			if fallback, err := forkStateDir(cfg, hubcore.PastEntry{}); err != nil || fallback != root {
-				t.Errorf("fork fallback=%q, err=%v, want %q", fallback, err, root)
-			}
-			if _, err := os.Lstat(filepath.Join(stateDir, "html-apps.git")); !os.IsNotExist(err) {
-				t.Fatalf("expected absent HTML store: %v", err)
-			}
-			web := NewWebServer(cfg)
-			writeSession(t, root, siblingID, root)
-			missing := mustDeleteSession(t, web, siblingID)
-			if _, err := os.Stat(schema.SessionTranscriptPath(root, siblingID)); err != nil || len(missing.Deleted) != 0 || len(missing.Skipped) != 0 {
-				t.Fatalf("unindexed CWD transcript: %v, response=%+v", err, missing)
-			}
-			resp := mustDeleteSession(t, web, id)
-			for _, file := range []string{schema.SessionTranscriptPath(stateDir, id), schema.SessionMetaPath(stateDir, id)} {
-				if _, err := os.Stat(file); !os.IsNotExist(err) {
-					t.Fatalf("expected %q removed: %v, response=%+v", file, err, resp)
+				if fork, err := forkStateDir(cfg, entry); err != nil || fork != stateDir {
+					t.Errorf("fork dir=%q, err=%v, want %q", fork, err, stateDir)
 				}
-			}
-			state, ok := store.TargetState(localAppRef(id), id)
-			if !ok || state != hubcore.DeletionStateDeleted || len(resp.Deleted) != 1 || resp.Deleted[0] != id || len(resp.Skipped) != 0 {
-				t.Errorf("deleting %s: fence=%q deleted=%v skipped=%+v", id, state, resp.Deleted, resp.Skipped)
-			}
-
-			reader := projectDeleteCanonicalSessionIDs[2]
-			const source = "<p>preview</p>"
-			writeRelFile(t, root, "chart.html", source)
-			display, err := htmlapps.Publish(t.Context(), stateDir, reader, "chart", "chart.html", os.Open)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := json.Marshal(display)
-			if err != nil {
-				t.Fatal(err)
-			}
-			result := llm.ToolResultData{Name: "display_html", ToolCallID: "chart", ToolState: raw}
-			turn := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &result}}})
-			seedPastJournal(t, stateDir, reader, "", schema.SessionMeta{}, turn)
-			got, err := localHTMLDisplay(t.Context(), cfg, appwire.HTMLDisplayReadParams{SessionID: reader, DisplayID: display.DisplayID})
-			if err != nil || got.DisplayID != display.DisplayID || string(got.Data) != source {
-				t.Fatalf("read preview=%+v, err=%v", got, err)
-			}
+				if fallback, err := forkStateDir(cfg, hubcore.PastEntry{}); err != nil || fallback != root {
+					t.Errorf("fork fallback=%q, err=%v, want %q", fallback, err, root)
+				}
+				if _, err := os.Lstat(filepath.Join(stateDir, "html-apps.git")); !os.IsNotExist(err) {
+					t.Fatalf("expected absent HTML store: %v", err)
+				}
+			})
+			t.Run("delete without HTML store", func(t *testing.T) {
+				web = NewWebServer(cfg)
+				writeSession(t, root, siblingID, root)
+				missing := mustDeleteSession(t, web, siblingID)
+				if _, err := os.Stat(schema.SessionTranscriptPath(root, siblingID)); err != nil || len(missing.Deleted) != 0 || len(missing.Skipped) != 0 {
+					t.Fatalf("unindexed CWD transcript: %v, response=%+v", err, missing)
+				}
+				resp := mustDeleteSession(t, web, id)
+				for _, file := range []string{schema.SessionTranscriptPath(stateDir, id), schema.SessionMetaPath(stateDir, id)} {
+					if _, err := os.Stat(file); !os.IsNotExist(err) {
+						t.Fatalf("expected %q removed: %v, response=%+v", file, err, resp)
+					}
+				}
+				state, ok := store.TargetState(localAppRef(id), id)
+				if !ok || state != hubcore.DeletionStateDeleted || len(resp.Deleted) != 1 || resp.Deleted[0] != id || len(resp.Skipped) != 0 {
+					t.Errorf("deleting %s: fence=%q deleted=%v skipped=%+v", id, state, resp.Deleted, resp.Skipped)
+				}
+			})
+			t.Run("published preview read", func(t *testing.T) {
+				reader := projectDeleteCanonicalSessionIDs[2]
+				const source = "<p>preview</p>"
+				writeRelFile(t, root, "chart.html", source)
+				display, err := htmlapps.Publish(t.Context(), stateDir, reader, "chart", "chart.html", os.Open)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := json.Marshal(display)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := llm.ToolResultData{Name: "display_html", ToolCallID: "chart", ToolState: raw}
+				turn := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &result}}})
+				seedPastJournal(t, stateDir, reader, "", schema.SessionMeta{}, turn)
+				got, err := localHTMLDisplay(t.Context(), cfg, appwire.HTMLDisplayReadParams{SessionID: reader, DisplayID: display.DisplayID})
+				if err != nil || got.DisplayID != display.DisplayID || string(got.Data) != source {
+					t.Fatalf("read preview=%+v, err=%v", got, err)
+				}
+			})
 		})
 	}
 }
