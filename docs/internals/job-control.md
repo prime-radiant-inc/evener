@@ -1859,26 +1859,22 @@ Rules:
 - Attention renders only in its owner's turns. A parent drives an idle child so
   that child processes its own shell/watch attention; the parent renders only
   its own shells and direct delegates. There is no forwarded delegate JobRecord.
-- Every delegate, observer, watch and job notification is a message delivered
-  into the session it notifies, over one delivery path, and the target wakes on
-  it like any other notification. The frame's `kind` (report, update, watch
-  event) describes the payload; it never decides whether the target wakes.
-  There is no report-specific wake predicate and no drain-only delivery path.
-- A queued report wakes its owner. An inline result goes to the waiter
-  without a separate wake. The session can await a person after
-  `ask_user` or `communicate(next="send_and_await_answer", …)`.
-  A delegate's report by itself puts nobody in **Needs you**.
+- A queued notification reaches its owner as attention. An inline
+  result goes to its waiter without a separate wake. A delegate's
+  report by itself puts nobody in **Needs you**. The session can
+  await a person after `ask_user` or
+  `communicate(next="send_and_await_answer", …)`.
 - The terminal tool call can return `accepted` before the runtime prepares
   a durable packet. If the process dies in between, the run can end as
   `runtime_lost`. Only a journaled packet can reach the owner. See
   [acceptance and durability](../subagent-management/11-delegate-resource-model.md#acceptance-precedes-packet-durability).
-- A delegate whose turn has ended while its generation waits on its own
-  delegates is idle, and an update from one of them wakes it: the wait runs a
-  turn that presents the update and consumes it, so no further generation
-  starts for it. When parked at a quiet yield (`next="log_quietly_and_end_turn"` or automatic bare-text quiet park) before sending
-  its own report, a report from a nested delegate wakes it the same way; once
-  its own report is accepted, a later nested report waits for the generation's
-  end unless an update's turn presents it first.
+- A coordinator can finish its turn and still wait for its own
+  delegates. Before it reports, a nested update or report can
+  [start another turn](../../agent/session_state.go) in the same run.
+  After it reports, a nested update can still start a turn. A nested
+  report waits for the run to end unless another turn presents it
+  first. Once a settled model request presents the notification, it
+  earns no further wake.
 - Child-delegate pending attention is a durable queue in the delegate journal,
   keyed by exact private ID, and the queue is the only authority for what a
   child still owes: the queue and `NeedsAttention` move in the same `Apply`,
