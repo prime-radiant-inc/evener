@@ -116,14 +116,16 @@ Recording defaults to off. The process still locks `<SID>.api.jsonl`,
 which may be empty or hold earlier runs. Check `api_log` or `--api-log`
 for the run in question. A new recording cannot recover earlier calls.
 
-Use `doctor_evener` with `command: "apilog"` for attempt metadata and totals.
-To trace a particular turn, find the session with `find_session_transcripts`
-and use its ref with `read_transcript`. Start with `format: "outline"`,
-then request `format: "jsonl"` for a narrow range around the turn.
-Check `meta.truncated` and `meta.range_warning`. Look in `content` for
-`turn.attempt_group_id` on the entry, if present. Match that ID to
-`attempt_group_id` in the API report. Each attempted request in the group
-has its own `attempt_id` and one-based `attempt_index`.
+Use `doctor_evener` with `command: "apilog"` for attempt metadata and
+totals. Each recorded attempt has an `attempt_id` and a one-based
+`attempt_index` within its group.
+
+Doctor's `transcript` report omits group IDs, even with full text.
+If you need to trace a turn, ask the caller for `turn.attempt_group_id`
+from that transcript entry. Match the supplied ID to `attempt_group_id`
+in the API report for the same session. If either side is missing,
+report the available metadata and leave the turn unassigned. Timing
+alone cannot identify the request.
 
 An `attempt_group_settlement` gives the final count and, for a nonempty
 group, the final attempt ID. Check `forensic_incomplete` for a failed
@@ -131,7 +133,7 @@ append. Doctor marks a missing settlement `unsettled` at clean EOF and
 `unknown_outside_range` at an incomplete tail. Neither proves a crash or
 tells you whether the provider billed the call.
 
-Neither tool exposes the provider bodies or certifies complete capture.
+Doctor exposes no provider bodies and cannot certify complete capture.
 A request can fail without a response. The log may contain partial bytes
 or omit a body to protect credentials. Treat the file as private.
 
