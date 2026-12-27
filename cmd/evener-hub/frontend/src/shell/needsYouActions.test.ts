@@ -863,7 +863,7 @@ test("closing the source disposes its lifetime and held Next cannot recreate it"
   }
 });
 
-test.each(["push", "replace", "away-back", "same-path-back"] as const)(
+test.each(["push", "replace", "away-back", "same-path-back", "same-path-back-then-push-then-replace"] as const)(
   "an independent %s route transition cancels held Next while its source is still focused",
   async (transition) => {
     const page = await heldNeedsYouPage();
@@ -874,7 +874,20 @@ test.each(["push", "replace", "away-back", "same-path-back"] as const)(
     let traversedBack = false;
     try {
       const pending = controller.next();
-      if (transition === "same-path-back") {
+      if (transition === "same-path-back-then-push-then-replace") {
+        window.history.pushState({ samePathEntry: true }, "", "/s/local%3Aa");
+        const popped = new Promise<void>((resolve) =>
+          window.addEventListener("popstate", () => resolve(), { once: true }),
+        );
+        window.history.back();
+        await popped;
+        const acceptedPaths: string[] = [];
+        navigate("/s/local%3Ax");
+        acceptedPaths.push(window.location.pathname);
+        navigate("/s/local%3Aa", { replace: true });
+        acceptedPaths.push(window.location.pathname);
+        expect(acceptedPaths).toEqual(["/s/local%3Ax", "/s/local%3Aa"]);
+      } else if (transition === "same-path-back") {
         window.history.pushState({ entry: "second" }, "", "/s/local%3Aa");
         const popped = new Promise<void>((resolve) =>
           window.addEventListener("popstate", () => resolve(), { once: true }),
@@ -1318,6 +1331,9 @@ test.each([
       };
     },
   },
+  // A cascade can rebind its focused leaf to a different backing session behind
+  // identical params (a resume retypes it in place). A pending Next captured
+  // before that must not act for the reader that was replaced.
   {
     name: "the focused cascade rebinding its leaf",
     ref: "local:target",
@@ -1341,6 +1357,9 @@ test.each([
       };
     },
   },
+  // Clear replaces the focused thread's identity in place: same pane, ref,
+  // route and navigation generation. A pending Next captured before that must
+  // not take focus when its page finally arrives.
   {
     name: "the focused session cleared in place",
     ref: "local:target",
@@ -1353,10 +1372,12 @@ test.each([
       threadsStore.setState({ threads: new Map([["local:a", model]]) });
       return {
         sourceId,
-        cancel: () =>
+        cancel: () => {
+          // What a clear publishes: the same thread with a different fused identity.
           threadsStore.setState({
             threads: new Map([["local:a", { ...model, instanceId: "instance-after-clear" }]]),
-          }),
+          });
+        },
       };
     },
   },
