@@ -469,6 +469,71 @@ test("an all-targets refresh fails a tracked ref closed while its read is in fli
   }
 });
 
+// RoboRev Medium (PR 2862, round 11): loadedRefs kept a ref loaded once its
+// read resolved and never invalidated that state when a NEWER durable read
+// began. A blockedUnknown written after the last read therefore sat unseen
+// while the newer read was in flight, and the resume-only predicate read
+// "loaded, no uncertainty" from the stale projection - folding a resume ahead
+// of the row. Readiness must be invalidated when a refresh starts, and restored
+// only by the read that still owns the ref when it resolves.
+//
+// The all-targets branch of the same rule: a read that covers every tracked ref
+// must fail each of them closed while it is in flight, so a stale projection
+// cannot answer for any of them before the read publishes.
+test.each([
+  ["a ref refresh", "ref_a"],
+  ["an all-targets refresh", undefined],
+])("%s fails a tracked ref closed while its read is in flight", async (_refreshKind, refreshRef) => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const ref = "ref_a";
+  await connect();
+  await flushPendingTurnsProjectionForTests();
+  // Drain the runtime's one-shot startup discovery scan (an untracked
+  // all-targets refresh of its own) so it cannot supersede the read below.
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  // Load the ref: its durable outbox is empty, so it reads as loaded with no
+  // uncertainty.
+  await refreshPendingTurnsProjection(ref);
+  expect(hasBlockedUnknown(ref)).toBe(false);
+
+  // A durable blockedUnknown the loaded projection has not seen yet.
+  const record = await storage.enqueueIntent({
+    targetRef: ref,
+    method: "turn/start",
+    payload: { ref, input: [{ type: "text", text: "newly uncertain" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "newly uncertain" }] },
+  });
+  await storage.markUnknown(record.clientMutationId, "blockedUnknown");
+
+  // Hold the next durable read so the refresh stays in flight with its rows
+  // unpublished.
+  const reads = holdStoreReads("outbox", { first: true });
+  const refresh = refreshPendingTurnsProjection(refreshRef);
+  try {
+    await reads.reached;
+    // The read is in flight and its rows are not published yet: the ref must
+    // not read as loaded, so the predicate fails closed instead of trusting the
+    // stale "no uncertainty" answer.
+    expect(hasBlockedUnknown(ref)).toBe(true);
+    reads.release();
+    await refresh;
+    // The read owns the ref again: loaded, reflecting the newly written row.
+    expect(hasBlockedUnknown(ref)).toBe(true);
+    // Prove it is loaded rather than merely still failing closed: settling the
+    // row and re-reading clears the predicate.
+    await storage.settleApplied(record.clientMutationId);
+    await refreshPendingTurnsProjection(ref);
+    expect(hasBlockedUnknown(ref)).toBe(false);
+  } finally {
+    reads.restore();
+    reads.release();
+    await refresh;
+    await flushPendingTurnsProjectionForTests();
+  }
+});
+
 test("a local commit failure reports the exact error and never creates optimistic state", async () => {
   const failure = new Error("IndexedDB commit failed");
   const onFailure = vi.fn();
