@@ -383,6 +383,7 @@ describe("listing reads and writes", () => {
     restore.resolve(LISTING);
     await vi.waitFor(() => expect(store.getState().listingFromPreviousConnection).toBe(false));
     expect(await store.getState().setDefault("work")).toBe(true);
+    expect(replacement.calls.filter((call) => call.method === "evener/instance/setDefault")).toHaveLength(1);
   });
 
   test("a same-client state transition keeps the rows this client's", async () => {
