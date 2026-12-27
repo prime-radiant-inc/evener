@@ -24,6 +24,7 @@ import { emptyStateReasons } from "../../../../widgets/emptystate/emptyStateTest
 import { getToasts, resetToastStoreForTests } from "../../../../widgets/toast/store";
 import { shownReasons, statusReasons } from "../reasonTestUtils";
 import { CredentialsHostScope } from "./CredentialsHostScope";
+import { CONTROLLER_LIST, CONTROLLER_ROW, HOST_LIST, HOST_ROW } from "./credentialsHostScopeFixtures";
 import { instance } from "./credentialsTestUtils";
 
 // The surface's states, read from their markers rather than from the words it
@@ -44,11 +45,6 @@ const credentialStateOf = (name: HTMLElement): string | null | undefined => {
 // construction, so these tests pin that a remote selection never shows the
 // controller's rows (and vice versa), and that this hub is exactly the default.
 
-const CONTROLLER_ROW = instance({ name: "controller-only", providerId: "anthropic", authModes: ["apiKey"] });
-const HOST_ROW = instance({ name: "on-beta", providerId: "anthropic", authModes: ["apiKey"] });
-
-const CONTROLLER_LIST = { instances: [CONTROLLER_ROW], availableProviders: [] };
-const HOST_LIST = { instances: [HOST_ROW], availableProviders: [] };
 // The same host answering with a newer listing after a reconnect, and a
 // different host registered under the same name.
 const RELOADED_HOST_LIST = {

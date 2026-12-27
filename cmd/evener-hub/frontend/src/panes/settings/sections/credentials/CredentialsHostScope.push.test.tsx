@@ -21,6 +21,7 @@ import { resetToastStoreForTests } from "../../../../widgets/toast/store";
 import Settings from "../../Settings";
 import { shownReasons, statusReasons } from "../reasonTestUtils";
 import { CredentialsHostScope } from "./CredentialsHostScope";
+import { CONTROLLER_LIST, HOST_LIST } from "./credentialsHostScopeFixtures";
 import { instance } from "./credentialsTestUtils";
 
 // What the push action and the listing above it say, read by reason rather
@@ -36,11 +37,6 @@ const reasonShown = (reason: string): boolean => document.querySelector(`[data-r
 // an action string the four-value doc comment does not list renders exactly as
 // the host sent it rather than being mapped onto a known label.
 
-const CONTROLLER_ROW = instance({ name: "controller-only", providerId: "anthropic", authModes: ["apiKey"] });
-const HOST_ROW = instance({ name: "on-beta", providerId: "anthropic", authModes: ["apiKey"] });
-
-const CONTROLLER_LIST = { instances: [CONTROLLER_ROW], availableProviders: [] };
-const HOST_LIST = { instances: [HOST_ROW], availableProviders: [] };
 // A second remote host, so a switch moves the selection to a different host
 // (not this hub) and the push action for it is offered the same way beta's is.
 const GAMMA_LIST = {
