@@ -69,6 +69,7 @@ function needsYouClient(
   const client = new FakeClient("ready");
   const requests: Array<{ resource: string; offset?: number; limit?: number }> = [];
   const reads: Array<{ offset?: number; limit?: number }> = [];
+  const offsets: number[] = [];
   client.on("evener/navigation/read", (params) => {
     requests.push({ resource: params.resource, offset: params.offset, limit: params.limit });
     if (params.resource === "manifest") {
@@ -87,6 +88,7 @@ function needsYouClient(
       throw new Error(`Unexpected navigation resource ${params.resource}`);
     }
     const offset = params.offset ?? -1;
+    offsets.push(offset);
     reads.push({ offset: params.offset, limit: params.limit });
     const page = typeof pages === "function" ? pages(offset) : pages[offset];
     if (!page) throw new Error(`Unexpected needs-you offset ${offset}`);
@@ -102,7 +104,7 @@ function needsYouClient(
       generationId,
     );
   });
-  return { client, reads, offsets: reads.map(({ offset }) => offset ?? -1), requests };
+  return { client, reads, offsets, requests };
 }
 
 async function heldNeedsYouPage(ref = "local:b", generationId = "generation_test") {
@@ -170,36 +172,13 @@ afterEach(() => {
 });
 
 test("More requests one bounded real needs-you page and keeps its snapshot stable", async () => {
-  const client = new FakeClient("ready");
-  const reads: Array<{ resource: string; offset?: number; limit?: number }> = [];
-  client.on("evener/navigation/read", (params) => {
-    reads.push(params);
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "actions-test",
-          sections: { live: { count: 0 }, needs_you: { count: 2 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "actions-test",
-      );
-    }
-    if (params.resource === "section") {
-      return wireSnapshot(
-        params,
-        {
-          sessions: [{ ref: params.offset === 0 ? "local:first" : "local:second" }],
-          remaining: params.offset === 0 ? 1 : 0,
-        },
-        '"page"',
-        1,
-        "actions-test",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, requests: reads } = needsYouClient(
+    {
+      0: { sessions: ["local:first"], remaining: 1 },
+      1: { sessions: ["local:second"], remaining: 0 },
+    },
+    { generationId: "actions-test", count: 2 },
+  );
   const release = navigationStore.init(client, capability("actions-test"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   const controller = createNeedsYouController();
@@ -227,34 +206,11 @@ test("dispose releases the action owner's subscriptions", () => {
 });
 
 test("a deliberate retry recovers a failed boundary page", async () => {
-  const client = new FakeClient("ready");
-  const offsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "retry-generation",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "retry-generation",
-      );
-    }
-    if (params.resource === "section") {
-      offsets.push(params.offset ?? -1);
-      if (offsets.length === 1) throw new Error("transport failure");
-      return wireSnapshot(
-        params,
-        { sessions: [{ ref: "local:recovered" }], remaining: 0 },
-        '"recovered"',
-        1,
-        "retry-generation",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  let calls = 0;
+  const { client, offsets } = needsYouClient(
+    () => (++calls === 1 ? { error: new Error("transport failure") } : { sessions: ["local:recovered"], remaining: 0 }),
+    { generationId: "retry-generation", count: 1 },
+  );
   navigationStore.init(client, capability("retry-generation"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   const controller = createNeedsYouController();
@@ -269,34 +225,11 @@ test("a deliberate retry recovers a failed boundary page", async () => {
 });
 
 test("next retries a failed boundary page and opens its recovered row", async () => {
-  const client = new FakeClient("ready");
-  const reads: Array<{ offset?: number; limit?: number }> = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "next-retry-generation",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "next-retry-generation",
-      );
-    }
-    if (params.resource === "section") {
-      reads.push({ offset: params.offset, limit: params.limit });
-      if (reads.length === 1) throw new Error("transport failure");
-      return wireSnapshot(
-        params,
-        { sessions: [{ ref: "local:recovered" }], remaining: 0 },
-        '"recovered"',
-        1,
-        "next-retry-generation",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  let calls = 0;
+  const { client, reads } = needsYouClient(
+    () => (++calls === 1 ? { error: new Error("transport failure") } : { sessions: ["local:recovered"], remaining: 0 }),
+    { generationId: "next-retry-generation", count: 1 },
+  );
   navigationStore.init(client, capability("next-retry-generation"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   const controller = createNeedsYouController();
@@ -337,32 +270,16 @@ test("next retries a failed boundary page and opens its recovered row", async ()
 });
 
 test("demand retries a failed later page at its own offset before advancing", async () => {
-  const client = new FakeClient("ready");
-  const offsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "retry-later-generation",
-          sections: { live: { count: 0 }, needs_you: { count: 52 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "retry-later-generation",
-      );
-    }
-    if (params.resource === "section") {
-      const offset = params.offset ?? -1;
-      offsets.push(offset);
-      const sessions =
-        offset === 0
-          ? Array.from({ length: 50 }, (_, index) => ({ ref: `local:first-${index}` }))
-          : [{ ref: "local:later-a" }, { ref: "local:later-b" }];
-      return wireSnapshot(params, { sessions, remaining: offset === 0 ? 2 : 0 }, '"page"', 1, "retry-later-generation");
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets } = needsYouClient(
+    (offset) =>
+      offset === 0
+        ? {
+            sessions: Array.from({ length: 50 }, (_, index) => `local:first-${index}`),
+            remaining: 2,
+          }
+        : { sessions: ["local:later-a", "local:later-b"], remaining: 0 },
+    { generationId: "retry-later-generation", count: 52 },
+  );
   navigationStore.init(client, capability("retry-later-generation"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   const controller = createNeedsYouController();
@@ -416,46 +333,10 @@ test("demand retries a failed later page at its own offset before advancing", as
 });
 
 test("next and select navigate the exact server-ordered reader while More leaves history and focus unchanged", async () => {
-  const client = new FakeClient("ready");
-  const pageReads: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "outcome-generation",
-          sections: { live: { count: 0 }, needs_you: { count: 3 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "outcome-generation",
-      );
-    }
-    if (params.resource === "section") {
-      pageReads.push(params.offset ?? -1);
-      return wireSnapshot(
-        params,
-        {
-          sessions: ["local:a", "local:b", "local:c"].map((ref) => ({
-            ref,
-            host_id: "local",
-            session_id: ref,
-            title: ref,
-            project: "Proj",
-            state: "awaiting",
-            kind: "session",
-            live: true,
-            children: [],
-          })),
-          remaining: 0,
-        },
-        '"ordered-page"',
-        1,
-        "outcome-generation",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets: pageReads } = needsYouClient(
+    { 0: { sessions: ["local:a", "local:b", "local:c"], remaining: 0 } },
+    { generationId: "outcome-generation", count: 3 },
+  );
   navigationStore.init(client, capability("outcome-generation"));
   await whenSectionSettled();
 
@@ -510,34 +391,11 @@ test("next and select navigate the exact server-ordered reader while More leaves
 });
 
 test("an incomplete last-loaded row demands one page before any wrap", async () => {
-  const client = new FakeClient("ready");
-  const offsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "partial-wrap",
-          sections: { live: { count: 0 }, needs_you: { count: 3 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "partial-wrap",
-      );
-    }
-    if (params.resource === "section") {
-      offsets.push(params.offset ?? -1);
-      const sessions = (params.offset ?? 0) === 0 ? ["local:a", "local:b"] : ["local:c"];
-      return wireSnapshot(
-        params,
-        { sessions: sessions.map((ref) => ({ ref })), remaining: (params.offset ?? 0) === 0 ? 1 : 0 },
-        `"partial-${params.offset}"`,
-        1,
-        "partial-wrap",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets } = needsYouClient(
+    (offset) =>
+      offset === 0 ? { sessions: ["local:a", "local:b"], remaining: 1 } : { sessions: ["local:c"], remaining: 0 },
+    { generationId: "partial-wrap", count: 3 },
+  );
   navigationStore.init(client, capability("partial-wrap"));
   await whenNavigation(
     (state) =>
@@ -567,34 +425,10 @@ test("an incomplete last-loaded row demands one page before any wrap", async () 
 });
 
 test("self-only incomplete pages leave one deliberate demand available without recursive filling", async () => {
-  const client = new FakeClient("ready");
-  const offsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "self-incomplete",
-          sections: { live: { count: 0 }, needs_you: { count: 3 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "self-incomplete",
-      );
-    }
-    if (params.resource === "section") {
-      offsets.push(params.offset ?? -1);
-      const offset = params.offset ?? 0;
-      return wireSnapshot(
-        params,
-        { sessions: [{ ref: offset === 2 ? "local:b" : "local:a" }], remaining: offset === 2 ? 0 : 1 },
-        `"self-${offset}"`,
-        1,
-        "self-incomplete",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets } = needsYouClient(
+    (offset) => (offset === 2 ? { sessions: ["local:b"], remaining: 0 } : { sessions: ["local:a"], remaining: 1 }),
+    { generationId: "self-incomplete", count: 3 },
+  );
   navigationStore.init(client, capability("self-incomplete"));
   await whenNavigation(
     (state) =>
@@ -619,38 +453,16 @@ test("self-only incomplete pages leave one deliberate demand available without r
 });
 
 test("a failed later page keeps healthy choices selectable and retries the same boundary", async () => {
-  const client = new FakeClient("ready");
-  const offsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "healthy-retry",
-          sections: { live: { count: 0 }, needs_you: { count: 3 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "healthy-retry",
-      );
-    }
-    if (params.resource === "section") {
-      const offset = params.offset ?? -1;
-      offsets.push(offset);
-      if (offset === 2 && offsets.filter((value) => value === 2).length === 1) throw new Error("boundary failed");
-      return wireSnapshot(
-        params,
-        {
-          sessions: offset === 0 ? [{ ref: "local:a" }, { ref: "local:b" }] : [{ ref: "local:c" }],
-          remaining: offset === 0 ? 1 : 0,
-        },
-        `"retry-${offset}-${offsets.length}"`,
-        1,
-        "healthy-retry",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  let boundaryCalls = 0;
+  const { client, offsets } = needsYouClient(
+    (offset) => {
+      if (offset === 2 && boundaryCalls++ === 0) return { error: new Error("boundary failed") };
+      return offset === 0
+        ? { sessions: ["local:a", "local:b"], remaining: 1 }
+        : { sessions: ["local:c"], remaining: 0 };
+    },
+    { generationId: "healthy-retry", count: 3 },
+  );
   navigationStore.init(client, capability("healthy-retry"));
   await whenNavigation(
     (state) =>
@@ -815,40 +627,11 @@ test("a refresh-state change alone reaches the controller's subscribers", () => 
 });
 
 test("duplicate next activations share one held page read and make at most one history hop", async () => {
-  const client = new FakeClient("ready");
-  let releasePage!: () => void;
-  let entered!: () => void;
-  const pageEntered = new Promise<void>((resolve) => (entered = resolve));
-  const pageOffsets: number[] = [];
-  const pageLimits: Array<number | undefined> = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "held-next",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "held-next",
-      );
-    }
-    if (params.resource === "section") {
-      pageOffsets.push(params.offset ?? -1);
-      pageLimits.push(params.limit);
-      entered();
-      return new Promise((resolve) => {
-        releasePage = () =>
-          resolve(
-            wireSnapshot(params, { sessions: [{ ref: "local:b" }], remaining: 0 }, '"held-page"', 1, "held-next"),
-          );
-      });
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
-  navigationStore.init(client, capability("held-next"));
-  await pageEntered;
+  const {
+    release: releasePage,
+    offsets: pageOffsets,
+    limits: pageLimits,
+  } = await heldNeedsYouPage("local:b", "held-next");
   window.history.replaceState({}, "", "/s/local%3Aa");
   workspaceStore.getState().openPane("session", { ref: "local:a" });
   const controller = createNeedsYouController();
@@ -875,27 +658,10 @@ test("duplicate next activations share one held page read and make at most one h
 });
 
 test("complete empty and self-only resources hide unavailable navigation without extra reads", async () => {
-  const client = new FakeClient("ready");
-  const offsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "complete-empty",
-          sections: { live: { count: 0 }, needs_you: { count: 0 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "complete-empty",
-      );
-    }
-    if (params.resource === "section") {
-      offsets.push(params.offset ?? -1);
-      return wireSnapshot(params, { sessions: [], remaining: 0 }, '"empty"', 1, "complete-empty");
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets } = needsYouClient(
+    { 0: { sessions: [], remaining: 0 } },
+    { generationId: "complete-empty", count: 0 },
+  );
   navigationStore.init(client, capability("complete-empty"));
   const controller = createNeedsYouController();
   expect(controller.getSnapshot().canLoadMore).toBe(true);
@@ -908,27 +674,10 @@ test("complete empty and self-only resources hide unavailable navigation without
 });
 
 test("next on a complete empty page navigates nowhere and spends no page read", async () => {
-  const client = new FakeClient("ready");
-  const reads: Array<{ offset?: number; limit?: number }> = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "empty-next",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "empty-next",
-      );
-    }
-    if (params.resource === "section") {
-      reads.push({ offset: params.offset, limit: params.limit });
-      return wireSnapshot(params, { sessions: [], remaining: 0 }, '"empty"', 1, "empty-next");
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, reads } = needsYouClient(
+    { 0: { sessions: [], remaining: 0 } },
+    { generationId: "empty-next", count: 1 },
+  );
   navigationStore.init(client, capability("empty-next"));
   await whenNavigation((state) =>
     [...state.resources.values()].some(
@@ -960,37 +709,15 @@ test("next on a complete empty page navigates nowhere and spends no page read", 
 });
 
 test("more than eight overlapping pages retain server order, deduplicate, and wrap only at complete end", async () => {
-  const client = new FakeClient("ready");
-  const requests: Array<{ offset?: number; limit?: number }> = [];
   const firstPage = Array.from({ length: 50 }, (_, index) => `local:item-${index}`);
   const secondPage = ["local:item-49", ...Array.from({ length: 9 }, (_, index) => `local:item-${index + 50}`)];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "overlap-pages",
-          sections: { live: { count: 0 }, needs_you: { count: 59 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "overlap-pages",
-      );
-    }
-    if (params.resource === "section") {
-      requests.push({ offset: params.offset, limit: params.limit });
-      const offset = params.offset ?? 0;
-      const refs = offset === 0 ? firstPage : secondPage;
-      return wireSnapshot(
-        params,
-        { sessions: refs.map((ref) => ({ ref })), remaining: offset === 0 ? 9 : 0 },
-        `"overlap-${offset}"`,
-        1,
-        "overlap-pages",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, reads: requests } = needsYouClient(
+    {
+      0: { sessions: firstPage, remaining: 9 },
+      50: { sessions: secondPage, remaining: 0 },
+    },
+    { generationId: "overlap-pages", count: 59 },
+  );
   navigationStore.init(client, capability("overlap-pages"));
   await whenNavigation(
     (state) =>
@@ -1034,27 +761,10 @@ test("more than eight overlapping pages retain server order, deduplicate, and wr
 });
 
 test("a complete self-only page has no next target and is not mistaken for remaining data", async () => {
-  const client = new FakeClient("ready");
-  const sectionReads: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "self-complete",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "self-complete",
-      );
-    }
-    if (params.resource === "section") {
-      sectionReads.push(params.offset ?? -1);
-      return wireSnapshot(params, { sessions: [{ ref: "local:a" }], remaining: 0 }, '"self"', 1, "self-complete");
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets: sectionReads } = needsYouClient(
+    { 0: { sessions: ["local:a"], remaining: 0 } },
+    { generationId: "self-complete", count: 1 },
+  );
   navigationStore.init(client, capability("self-complete"));
   await whenNavigation(
     (state) =>
@@ -1078,36 +788,7 @@ test("a complete self-only page has no next target and is not mistaken for remai
 });
 
 test("disposing the controller while a page waits prevents its late navigation", async () => {
-  const client = new FakeClient("ready");
-  let releasePage!: () => void;
-  let entered!: () => void;
-  const pageEntered = new Promise<void>((resolve) => (entered = resolve));
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "dispose-pending",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "dispose-pending",
-      );
-    }
-    if (params.resource === "section") {
-      entered();
-      return new Promise((resolve) => {
-        releasePage = () =>
-          resolve(
-            wireSnapshot(params, { sessions: [{ ref: "local:b" }], remaining: 0 }, '"page"', 1, "dispose-pending"),
-          );
-      });
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
-  navigationStore.init(client, capability("dispose-pending"));
-  await pageEntered;
+  const page = await heldNeedsYouPage("local:b", "dispose-pending");
   const a = workspaceStore.getState().openPane("session", { ref: "local:a" });
   workspaceStore.getState().focusPane(a);
   window.history.replaceState({}, "", "/s/local%3Aa");
@@ -1116,7 +797,7 @@ test("disposing the controller while a page waits prevents its late navigation",
   const pending = controller.next();
   controller.dispose();
   controller.dispose();
-  releasePage();
+  page.release();
   await pending;
   expect(window.location.pathname).toBe(before.path);
   expect(window.history.length).toBe(before.history);
@@ -1729,46 +1410,10 @@ test.each([
 // flight. If demand went away then, the control would unmount and its visibility
 // effect would cancel the navigation that started the retry.
 test("a populated page's retry keeps demand available while it is in flight", async () => {
-  const client = new FakeClient("ready");
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "retrying-page",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "retrying-page",
-      );
-    }
-    if (params.resource === "section") {
-      return wireSnapshot(
-        params,
-        {
-          sessions: [
-            {
-              ref: "local:a",
-              host_id: "local",
-              session_id: "local:a",
-              title: "local:a",
-              project: "Proj",
-              state: "awaiting",
-              kind: "session",
-              live: true,
-              children: [],
-            },
-          ],
-          remaining: 0,
-        },
-        '"page"',
-        1,
-        "retrying-page",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client } = needsYouClient(
+    { 0: { sessions: [needsYouRow("local:a")], remaining: 0 } },
+    { generationId: "retrying-page", count: 1 },
+  );
   navigationStore.init(client, capability("retrying-page"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   const pageKey = { kind: "section", section: "needs_you", offset: 0, limit: 50 } as const;
@@ -1790,36 +1435,10 @@ test("a populated page's retry keeps demand available while it is in flight", as
 // alive offers Next and Load more over a finished queue, and pressing them
 // finds nothing.
 test("a settled needs-you page completes the queue despite a larger manifest count", async () => {
-  const client = new FakeClient("ready");
-  const sectionOffsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "settled-completion",
-          sections: { live: { count: 0 }, needs_you: { count: 3 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "settled-completion",
-      );
-    }
-    if (params.resource === "section") {
-      sectionOffsets.push(params.offset ?? -1);
-      return wireSnapshot(
-        params,
-        {
-          sessions: ["local:a", "local:b"].map((ref) => ({ ref })),
-          remaining: 0,
-        },
-        '"settled-page"',
-        1,
-        "settled-completion",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets: sectionOffsets } = needsYouClient(
+    { 0: { sessions: ["local:a", "local:b"], remaining: 0 } },
+    { generationId: "settled-completion", count: 3 },
+  );
   navigationStore.init(client, capability("settled-completion"));
   await whenNavigation(
     (state) =>
@@ -1848,36 +1467,10 @@ test("a settled needs-you page completes the queue despite a larger manifest cou
 // leaves Next no target, and the lagging manifest count must not send it
 // looking past the section's own end.
 test("next at the end of a settled one-row queue spends no page read", async () => {
-  const client = new FakeClient("ready");
-  const sectionOffsets: number[] = [];
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "settled-one-row",
-          sections: { live: { count: 0 }, needs_you: { count: 3 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "settled-one-row",
-      );
-    }
-    if (params.resource === "section") {
-      sectionOffsets.push(params.offset ?? -1);
-      return wireSnapshot(
-        params,
-        {
-          sessions: [{ ref: "local:only" }],
-          remaining: 0,
-        },
-        '"settled-one-row-page"',
-        1,
-        "settled-one-row",
-      );
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client, offsets: sectionOffsets } = needsYouClient(
+    { 0: { sessions: ["local:only"], remaining: 0 } },
+    { generationId: "settled-one-row", count: 3 },
+  );
   navigationStore.init(client, capability("settled-one-row"));
   await whenNavigation(
     (state) =>
@@ -1919,41 +1512,12 @@ test("an activation before navigation initializes neither rejects nor navigates"
 // waiting for a page has to block (and cancel) that action; watching only the
 // opener's document let the late page navigate away and dismiss the dialog.
 test("a modal in the focused reader's own document blocks a pending next", async () => {
-  const client = new FakeClient("ready");
-  let releasePage!: () => void;
-  let entered!: () => void;
-  const pageEntered = new Promise<void>((resolve) => (entered = resolve));
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "popout-modal",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "popout-modal",
-      );
-    }
-    if (params.resource === "section") {
-      entered();
-      return new Promise((resolve) => {
-        releasePage = () =>
-          resolve(
-            wireSnapshot(params, { sessions: [{ ref: "local:target" }], remaining: 0 }, '"page"', 1, "popout-modal"),
-          );
-      });
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
-  navigationStore.init(client, capability("popout-modal"));
+  const page = await heldNeedsYouPage("local:target", "popout-modal");
   const a = workspaceStore.getState().openPane("session", { ref: "local:a" });
   workspaceStore.getState().focusPane(a);
   const controller = createNeedsYouController();
   const before = { path: window.location.pathname, history: window.history.length };
   const pending = controller.next();
-  await pageEntered;
 
   // The reader is adopted into a popout, and a dialog opens there.
   const popout = document.implementation.createHTMLDocument("popout");
@@ -1964,7 +1528,7 @@ test("a modal in the focused reader's own document blocks a pending next", async
   await Promise.resolve();
   expect(controller.getSnapshot().blocked).toBe(true);
 
-  releasePage();
+  page.release();
   await pending;
   expect(workspaceStore.getState().focusedPaneId).toBe(a);
   expect(window.location.pathname).toBe(before.path);
@@ -1977,35 +1541,7 @@ test("a modal in the focused reader's own document blocks a pending next", async
 // An iframe is the only jsdom document with a distinct realm;
 // `createHTMLDocument` shares the opener's constructors and cannot catch this.
 test("a transient modal in a real popout window cancels a pending next", async () => {
-  const client = new FakeClient("ready");
-  let releasePage!: () => void;
-  let entered!: () => void;
-  const pageEntered = new Promise<void>((resolve) => (entered = resolve));
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "popout-realm",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "popout-realm",
-      );
-    }
-    if (params.resource === "section") {
-      entered();
-      return new Promise((resolve) => {
-        releasePage = () =>
-          resolve(
-            wireSnapshot(params, { sessions: [{ ref: "local:target" }], remaining: 0 }, '"page"', 1, "popout-realm"),
-          );
-      });
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
-  navigationStore.init(client, capability("popout-realm"));
+  const page = await heldNeedsYouPage("local:target", "popout-realm");
   const a = workspaceStore.getState().openPane("session", { ref: "local:a" });
   workspaceStore.getState().focusPane(a);
   const frame = document.createElement("iframe");
@@ -2017,7 +1553,6 @@ test("a transient modal in a real popout window cancels a pending next", async (
   const before = { path: window.location.pathname, history: window.history.length };
   try {
     const pending = controller.next();
-    await pageEntered;
     const countBefore = controller.getSnapshot().modalOpenCount;
 
     // Opened and closed before the observer's callback runs: only the records
@@ -2029,7 +1564,7 @@ test("a transient modal in a real popout window cancels a pending next", async (
     await Promise.resolve();
     expect(controller.getSnapshot().modalOpenCount).toBe(countBefore + 1);
 
-    releasePage();
+    page.release();
     await pending;
     expect(window.location.pathname).toBe(before.path);
     expect(window.history.length).toBe(before.history);
@@ -2043,35 +1578,7 @@ test("a transient modal in a real popout window cancels a pending next", async (
 // it later writes nothing new to chromeStore. The modal watch has to follow the
 // focus itself, or a dialog opened there cannot cancel a pending Next.
 test("focusing an already-published popout watches its modals", async () => {
-  const client = new FakeClient("ready");
-  let releasePage!: () => void;
-  let entered!: () => void;
-  const pageEntered = new Promise<void>((resolve) => (entered = resolve));
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "focus-popout",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "focus-popout",
-      );
-    }
-    if (params.resource === "section") {
-      entered();
-      return new Promise((resolve) => {
-        releasePage = () =>
-          resolve(
-            wireSnapshot(params, { sessions: [{ ref: "local:target" }], remaining: 0 }, '"page"', 1, "focus-popout"),
-          );
-      });
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
-  navigationStore.init(client, capability("focus-popout"));
+  const page = await heldNeedsYouPage("local:target", "focus-popout");
   const a = workspaceStore.getState().openPane("session", { ref: "ref_a" });
   const b = workspaceStore.getState().openPane("session", { ref: "ref_b" }, { slot: "secondary" });
   workspaceStore.getState().focusPane(a);
@@ -2084,7 +1591,6 @@ test("focusing an already-published popout watches its modals", async () => {
   const controller = createNeedsYouController();
   const before = { path: window.location.pathname, history: window.history.length };
   const pending = controller.next();
-  await pageEntered;
 
   workspaceStore.getState().focusPane(b);
   await Promise.resolve();
@@ -2094,7 +1600,7 @@ test("focusing an already-published popout watches its modals", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(controller.getSnapshot().blocked).toBe(true);
 
-  releasePage();
+  page.release();
   await pending;
   expect(window.location.pathname).toBe(before.path);
   expect(window.history.length).toBe(before.history);
@@ -2104,25 +1610,10 @@ test("focusing an already-published popout watches its modals", async () => {
 // A dialog in a popout the reader has left must not keep attention navigation
 // blocked in the window they came back to.
 test("a modal in an unfocused popout stops blocking after focus returns", async () => {
-  const client = new FakeClient("ready");
-  client.on("evener/navigation/read", (params) => {
-    if (params.resource === "manifest") {
-      return wireSnapshot(
-        params,
-        manifest({
-          generation_id: "unfocused-modal",
-          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
-        }),
-        '"manifest"',
-        1,
-        "unfocused-modal",
-      );
-    }
-    if (params.resource === "section") {
-      return wireSnapshot(params, { sessions: [{ ref: "local:a" }], remaining: 0 }, '"page"', 1, "unfocused-modal");
-    }
-    throw new Error(`unexpected resource ${params.resource}`);
-  });
+  const { client } = needsYouClient(
+    { 0: { sessions: ["local:a"], remaining: 0 } },
+    { generationId: "unfocused-modal", count: 1 },
+  );
   navigationStore.init(client, capability("unfocused-modal"));
   const a = workspaceStore.getState().openPane("session", { ref: "ref_a" });
   const b = workspaceStore.getState().openPane("session", { ref: "ref_b" }, { slot: "secondary" });
