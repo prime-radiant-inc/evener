@@ -67,6 +67,9 @@ public final class SystemNotifications: NSObject, SessionNotifications, UNUserNo
 
     public func withdraw(_ ids: [String]) {
         enqueue { [removals] center in
+            // The center is documented for use from any thread at any time but
+            // is not marked Sendable.
+            nonisolated(unsafe) let center = center
             await withCheckedContinuation { done in
                 removals.async {
                     center.removePendingNotificationRequests(withIdentifiers: ids)

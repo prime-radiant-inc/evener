@@ -26,15 +26,20 @@ import UserNotifications
         #expect(center.system.steps == [.removing, .removed, .cleared])
     }
 
+    /// A withdrawal that did not wait would run beside the answer to the
+    /// post, and sometimes after it. Enough rounds show it out of order.
     @Test func aWithdrawalWaitsForThePostItWithdraws() async {
-        let notifications = SystemNotifications(center: center)
-        center.system.answerRemovals()
-        notifications.post(event)
-        notifications.withdraw([event.id])
-        await center.system.reached(.adding)
-        center.system.answerAdd()
-        await notifications.flush()
-        #expect(center.system.steps == [.adding, .added, .removing, .removed, .cleared])
+        for _ in 0..<50 {
+            let center = StubCenter.make()
+            let notifications = SystemNotifications(center: center)
+            center.system.answerRemovals()
+            notifications.post(event)
+            notifications.withdraw([event.id])
+            await center.system.reached(.adding)
+            center.system.answerAdd()
+            await notifications.flush()
+            #expect(center.system.steps == [.adding, .added, .removing, .removed, .cleared])
+        }
     }
 
     @Test func aFlushWaitsForAWithdrawal() async {
@@ -127,8 +132,9 @@ private final class StubCenter: UNUserNotificationCenter, @unchecked Sendable {
     private(set) var system: StubSystem!
 
     /// The framework offers no initializer, so the instance is allocated
-    /// without one. Its memory starts zeroed, which leaves `system` nil, and
-    /// every member the app uses is overridden here.
+    /// without one. Its memory starts zeroed, which leaves `system` nil.
+    /// Nothing may reach the framework's own methods, which would find no
+    /// state: a test that needs another member overrides it here.
     static func make() -> StubCenter {
         let center = class_createInstance(StubCenter.self, 0) as! StubCenter
         center.system = StubSystem()
