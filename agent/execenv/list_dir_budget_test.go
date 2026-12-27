@@ -579,6 +579,41 @@ func TestListDirBudgetRootErrorMatchesTheLegacyWalk(t *testing.T) {
 	}
 }
 
+// TestListDirBudgetServesPagePastTheWalkEntriesCap pins the deep-offset half
+// of the window contract for both arms: the walk's entry cap bounds what is
+// RETAINED — the page window — not what is visited, so the offset prefix is
+// charged and discarded instead of clamping the walk short of the page. A flat
+// directory bigger than a shrunk cap must still answer a page from beyond the
+// cap.
+func TestListDirBudgetServesPagePastTheWalkEntriesCap(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			stubMaxListDirWalkEntries(t, 6)
+			env, root := arm.build(t)
+			writeListDirFlat(t, root, 20)
+			legacy, err := env.ListDirectory(root, 1)
+			if err != nil {
+				t.Fatalf("legacy ListDirectory: %v", err)
+			}
+
+			budget := NewDirListBudget(8, 1, 0) // offset past the shrunk cap of 6
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 1, budget)
+			if err != nil {
+				t.Fatalf("offset-past-the-cap page: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("offset-past-the-cap page collected %d entries, want the page entry plus its lookahead (the prefix is charged, not held)", len(got))
+			}
+			if !slices.Equal(got, legacy[8:10]) {
+				t.Fatalf("offset-past-the-cap page = %v, want the canonical listing's window %v", got, legacy[8:10])
+			}
+			if budget.TruncatedAt() != 10 {
+				t.Fatalf("offset-past-the-cap page reported truncatedAt=%d, want 10 (the visit position where the walk stopped: 8 skipped plus the 2-entry window)", budget.TruncatedAt())
+			}
+		})
+	}
+}
+
 // TestListDirBudgetReachesPagesPastTheWalkEntriesCap pins the deep-offset
 // half of the window contract: the walk's entry cap bounds what is RETAINED —
 // the page window — not what is visited, so the offset prefix is charged and
