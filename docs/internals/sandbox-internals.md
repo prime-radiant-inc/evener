@@ -636,6 +636,13 @@ can carry tokens. [Publication and migration](plugin-store.md) keep Git
 metadata out of new managed payloads and archive identifiable legacy
 metadata without moving published directories.
 
+These exceptions follow the config root, including an XDG relocation.
+An `evener serve --plugin-root` override leaves the sandbox paths
+alone. Check the session's access to the separate store. In
+`workspace-write` and `read-only`, unmasked registry files and staging
+can be readable even outside the workspace. An ordinary unsandboxed
+session has no config mask.
+
 At policy resolution, the probe samples the managed store's completed audit.
 When it records clean content, both backends grant `cache` and `bundled`
 without walking them at spawn. Publication is the authority for those roots.

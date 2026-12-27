@@ -115,9 +115,19 @@ change to an unrelated plugin's enabled flag.
 
 ## Move legacy Git metadata out of readable content
 
-The default sandbox makes `cache` and `bundled` readable subject to
-its [mask rules](sandbox-internals.md#the-denylist-secrets-and-pseudo-filesystems).
-Clones, credentials, and private staging stay under the config mask.
+Enable sandboxing to use its masks. With the default denylist,
+the config mask protects registry files, credentials, clones, and
+staging in the store under Evener's config root.
+It allows read access to `cache` and `bundled` subject to the
+[mask rules](sandbox-internals.md#the-denylist-secrets-and-pseudo-filesystems).
+[The sandbox probe](../../agent/sandbox/probe.go) derives both the
+mask location and the content directories from the config root.
+`evener serve --plugin-root` changes where the plugin manager looks.
+A store elsewhere follows the sandbox rules for its location.
+Verify that the policy protects its private files from both file
+tools and child processes. In `read-only` and `workspace-write`,
+reads can reach unmasked paths even outside the workspace.
+
 Update every hub and CLI that writes the store before relying on the
 audit. A later external edit or old writer can invalidate its assumptions.
 

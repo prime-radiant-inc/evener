@@ -126,7 +126,10 @@ an installation list look empty.
    Check which store supplied the session. For the default store use
    `evener plugin doctor --json`. If `evener serve` used `--plugin-root`,
    use `evener doctor plugins --store-root PATH --json` with that absolute
-   path. Both commands probe writability with a temporary file in an
+   path. With sandboxing enabled, the config mask stays at the config
+   root. Verify the session cannot read a custom store's private files.
+   Even `read-only` allows reads outside the workspace on unmasked paths.
+   Both commands probe writability with a temporary file in an
    existing store. Neither creates the store or runs its migrations.
    Read `level` and `check` on each finding.
    A successful command can return `FAIL` findings.
