@@ -46,6 +46,7 @@ import {
   acquireBackgroundThread,
   consumedQueueEntriesFor,
   installHydrationRetrySchedulerForTests,
+  type PromoteDisplayInput,
   readMutationPersistence,
   resetThreadsStoreForTests,
   retryBlockedMutation,
@@ -2417,6 +2418,141 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
       },
     ]);
     expect(JSON.stringify(record?.optimisticDisplay)).not.toContain("base64");
+  });
+
+  const promoteAttachmentCases: {
+    name: string;
+    createId: string;
+    display: PromoteDisplayInput;
+    expectedInput: unknown[];
+    attachmentIds: string[];
+  }[] = [
+    {
+      name: "promoteQueuedAsSteer keeps a daemon-supplied image preview in the optimistic input",
+      createId: "promote-preview",
+      // The queue row was staged on another client, so this one holds no outbox
+      // Blob to hydrate from: the daemon's preview bytes ride the promoted input.
+      display: { text: "", images: [{ src: "data:image/png;base64,AQID", name: "queued.png" }] },
+      expectedInput: [
+        { type: "image", mediaType: "image/png", name: "queued.png", data: "AQID", metadata: { marker: "1" } },
+      ],
+      attachmentIds: [],
+    },
+    {
+      name: "promoteQueuedAsSteer keeps a daemon-supplied file's attachment reference and content hash",
+      createId: "promote-file-identity",
+      display: {
+        text: "",
+        files: [
+          {
+            name: "notes.txt",
+            mediaType: "text/plain",
+            size: 5,
+            marker: 1,
+            path: "/scratch/uploads/notes.txt",
+            sha: "abc123",
+          },
+        ],
+      },
+      expectedInput: [
+        {
+          type: "file",
+          mediaType: "text/plain",
+          name: "notes.txt",
+          path: "/scratch/uploads/notes.txt",
+          metadata: { marker: "1", size: "5", sha: "abc123" },
+        },
+      ],
+      attachmentIds: [],
+    },
+    {
+      name: "promoteQueuedAsSteer keeps a durable file's projected path and content hash",
+      createId: "promote-durable-file-identity",
+      display: {
+        text: "",
+        files: [
+          {
+            name: "notes.txt",
+            mediaType: "text/plain",
+            size: 3,
+            marker: 1,
+            path: "/scratch/uploads/notes.txt",
+            sha: "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470",
+          },
+        ],
+        attachments: [
+          {
+            presentationId: "file-1",
+            marker: 1,
+            kind: "file",
+            name: "notes.txt",
+            mediaType: "text/plain",
+            size: 3,
+            contentSha: "sha-file",
+            blob: new Blob([new Uint8Array([4, 5, 6])], { type: "text/plain" }),
+          },
+        ],
+      },
+      expectedInput: [
+        {
+          type: "file",
+          mediaType: "text/plain",
+          name: "notes.txt",
+          path: "/scratch/uploads/notes.txt",
+          metadata: {
+            marker: "1",
+            attachmentRefId: "file-1",
+            contentSha: "sha-file",
+            size: "3",
+            sha: "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470",
+          },
+        },
+      ],
+      attachmentIds: ["file-1"],
+    },
+    {
+      name: "promoteQueuedAsSteer keeps inline bytes and a served preview side by side",
+      createId: "promote-mixed-preview",
+      // The queue row's thumbnail came from a served attachment URL this client
+      // holds no bytes for. The promoted row names that same attachment, so the
+      // projection resolves the preview the queue row already resolved instead
+      // of falling back to a bare placeholder.
+      display: {
+        text: "",
+        images: [
+          { src: "data:image/png;base64,AQID", name: "inline.png" },
+          { src: "blob:served", name: "served.png", attachmentRefId: "image-2", contentSha: "sha-served" },
+        ],
+      },
+      // Each preview keeps what its own shape carries, in the queue's order: the
+      // inline one its bytes, the served one the attachment identity.
+      expectedInput: [
+        { type: "image", mediaType: "image/png", name: "inline.png", data: "AQID", metadata: { marker: "1" } },
+        {
+          type: "image",
+          mediaType: "image/png",
+          name: "served.png",
+          metadata: { marker: "2", attachmentRefId: "image-2", contentSha: "sha-served" },
+        },
+      ],
+      attachmentIds: [],
+    },
+  ];
+
+  test.each(promoteAttachmentCases)("$name", async ({ createId, display, expectedInput, attachmentIds }) => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => createId });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    // Hold the dispatch so the promoted row stays readable in the outbox.
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", display);
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    expect(record?.attachments.map((attachment) => attachment.presentationId)).toEqual(attachmentIds);
+    expect(optimisticInput(record)).toEqual(expectedInput);
   });
 
   test("promoteQueuedAsSteer keeps a daemon-supplied image preview in the optimistic input", async () => {
