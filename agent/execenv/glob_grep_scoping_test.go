@@ -46,6 +46,47 @@ func writeScopingFixture(t *testing.T) string {
 	return dir
 }
 
+// TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths pins both arms' default
+// glob scoping: the tracked file survives while VCS internals, worktree
+// scratch dirs, gitignored dependency dirs and gitignored file patterns stay
+// out. The sandboxed arm routes through sandboxFS.glob (env.Sandbox set),
+// which duplicates rather than shares the off path's exclusion wiring in
+// securepath_browse.go — without it a divergence between the two
+// implementations would go undetected.
+func TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths(t *testing.T) {
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			env, dir := arm.build(t)
+			writeScopingFixtureAt(t, dir)
+
+			got, err := env.Glob(t.Context(), "**/*", dir)
+			if err != nil {
+				t.Fatalf("Glob: %v", err)
+			}
+
+			for _, want := range []string{"main.go"} {
+				found := false
+				for _, m := range got {
+					if strings.HasSuffix(m, want) {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected tracked file %q in default (scoped) glob results, got: %v", want, got)
+				}
+			}
+
+			for _, noise := range []string{".git", ".claude", "node_modules", "build.log"} {
+				for _, m := range got {
+					if strings.Contains(m, noise) {
+						t.Fatalf("expected %q to be excluded from default glob results, but found %q in: %v", noise, m, got)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestGlob_ExcludesDotDirsAndGitignoredByDefault(t *testing.T) {
 	dir := writeScopingFixture(t)
 	env := NewLocalExecutionEnvironment(dir)
