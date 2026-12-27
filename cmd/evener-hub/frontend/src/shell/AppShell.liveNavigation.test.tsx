@@ -621,7 +621,16 @@ test("live-previous wrapping with more pages on the server demand-loads to the t
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alive-b"));
 });
 
+// Round 9, medium 3: the inert early return must clear the in-flight key so
+// the set keeps tracking in-flight demands only. A same-key re-demand is not
+// reachable end-to-end (a page that resolves with data always advances the
+// next-demand offset past itself, and an error/abort resolves through the
+// already-deleting error path), so this pins the reachable lifecycle instead:
+// a palette-inert completion leaves nothing sticky - after the palette
+// closes, the same chord still navigates, here via the page the inert
+// completion loaded (roborev PR #1044 round-9 medium 3).
 test("an in-flight live demand-load goes inert while the palette is open", async () => {
+  let pageTwoLoads = 0;
   const deferred: { params: NavigationReadParams | null; resolve: ((r: NavigationReadResponse) => void) | null } = {
     params: null,
     resolve: null,
@@ -629,6 +638,7 @@ test("an in-flight live demand-load goes inert while the palette is open", async
   const client = navClientWithDeferredLivePageTwo({
     onPageTwo: (params) =>
       new Promise<NavigationReadResponse>((resolve) => {
+        pageTwoLoads++;
         deferred.params = params;
         deferred.resolve = resolve;
       }),
@@ -642,8 +652,11 @@ test("an in-flight live demand-load goes inert while the palette is open", async
     expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:live-a" });
   });
 
-  await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}"); // demand in flight
-  await waitFor(() => expect(deferred.params).not.toBeNull());
+  await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
+  await waitFor(() => {
+    expect(pageTwoLoads).toBe(1);
+    expect(deferred.params).not.toBeNull();
+  });
 
   act(() => {
     paletteStore.setState({ open: true, query: "" });
@@ -655,6 +668,14 @@ test("an in-flight live demand-load goes inert while the palette is open", async
     resolve(wireSnapshot(params, { sessions: [LIVE_CYCLE_B], remaining: 0, truncated: false }, '"test"'));
   });
   expect(window.location.pathname).toBe("/s/local%3Alive-a");
+  act(() => {
+    paletteStore.setState({ open: false, query: "" });
+  });
+
+  // After the palette closes, the same chord must still work - the demand's
+  // page is loaded, so this is the direct step to B.
+  await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alive-b"));
 });
 
 // Round 6: the demand dedupe keyed the page alone, so an opposite-direction
@@ -762,6 +783,86 @@ test("an in-flight live demand-load goes inert when the client generation change
   });
   // The stale-generation continuation must not navigate.
   expect(window.location.pathname).toBe("/s/local%3Alive-a");
+});
+
+test.each([
+  // Round 7: the demand-load continuation never re-checked the navigation
+  // client generation. A reconnect bumps clientGenerationID while the demanded
+  // page is in flight; the handler's press-time reset only covers NEW presses,
+  // so the old promise resolving with retained (provisional) rows navigated
+  // into the previous generation (roborev PR #1044 round-7 medium 2).
+  ["the client generation changes", false],
+  ["the route epoch changes after leaving and returning", true],
+] as const)("an in-flight live demand-load goes inert when %s", async (_name, leaveAndReturn) => {
+  let pageTwoLoads = 0;
+  const deferred: { params: NavigationReadParams | null; resolve: ((r: NavigationReadResponse) => void) | null } = {
+    params: null,
+    resolve: null,
+  };
+  const client = navClientWithDeferredLivePageTwo({
+    onPageTwo: (params) =>
+      new Promise<NavigationReadResponse>((resolve) => {
+        pageTwoLoads++;
+        deferred.params = params;
+        deferred.resolve = resolve;
+      }),
+  });
+  const user = userEvent.setup();
+  render(<AppShell client={client} />);
+  await rail().findByText("Live A");
+
+  await user.click(rail().getByText("Live A"));
+  await waitFor(() => {
+    expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:live-a" });
+  });
+  const paneAtPress = workspaceStore.getState().focusedPaneId;
+  if (leaveAndReturn) {
+    // The route-placement effect re-focuses the session pane on the return
+    // leg only when the location resource is present, so the test installs it
+    // exactly as the app's own location lookup would have.
+    act(() => installLocationForRoute("local:live-a"));
+  }
+
+  await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}"); // demand in flight
+  await waitFor(() => expect(pageTwoLoads).toBe(1));
+
+  if (leaveAndReturn) {
+    // Left and returned: the pane id, focused ref, and pathname all read
+    // identical to press time - only the route epoch knows the user left, so
+    // the recorded owner's guards are stale.
+    await act(async () => {
+      navigate("/");
+    });
+    await waitFor(() => expect(window.location.pathname).toBe("/"));
+    await act(async () => {
+      navigate("/s/local%3Alive-a");
+    });
+    await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alive-a"));
+    await waitFor(() => {
+      expect(workspaceStore.getState().focusedPaneId).toBe(paneAtPress);
+      expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:live-a" });
+    });
+  } else {
+    // A reconnect boots a new generation while the demand is still in flight.
+    act(() => {
+      navigationStore.setState({ clientGenerationID: "generation_reconnected" });
+    });
+  }
+  const params = deferred.params;
+  const resolve = deferred.resolve;
+  if (!params || !resolve) throw new Error("page-two request was not issued");
+  await act(async () => {
+    resolve(wireSnapshot(params, { sessions: [LIVE_CYCLE_B], remaining: 0, truncated: false }, '"test"'));
+  });
+  // The stale continuation must not navigate.
+  expect(window.location.pathname).toBe("/s/local%3Alive-a");
+
+  if (leaveAndReturn) {
+    // And the chord is not permanently bricked by the inert completion: page
+    // two is loaded now, so the same press takes the direct step to B.
+    await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
+    await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alive-b"));
+  }
 });
 
 // Round 8, medium 3: live navigation must FOCUS the target session even

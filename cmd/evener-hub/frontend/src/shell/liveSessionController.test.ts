@@ -259,3 +259,19 @@ test("next on an unloaded section demands the first page and opens its first row
   await settle();
   expect(world.opened).toEqual(["a"]);
 });
+
+test("an opposite-direction press on an unloaded section supersedes the earlier direction", async () => {
+  const { world, deps } = fakeWorld({ rows: [], focused: null });
+  world.canDemandUnloaded = true;
+  const controller = createLiveSessionController(deps);
+  controller.previous();
+  controller.next();
+  expect(world.loads).toHaveLength(2);
+  world.rows = ["a", "b"];
+  world.loads[0]?.resolve(true);
+  await settle();
+  expect(world.opened).toEqual([]);
+  world.loads[1]?.resolve(true);
+  await settle();
+  expect(world.opened).toEqual(["a"]);
+});
