@@ -225,6 +225,57 @@ describe("effective transcript display state", () => {
     expect(transcriptDisplayStore.getState().hub.desktop?.config).toEqual(preset("chat"));
   });
 
+  test("previews a draft immediately and commits the canonical PATCH response", async () => {
+    const client = new FakeClient("ready");
+    const confirmed = preset("tools");
+    const canonical = preset("activity");
+    client.on("evener/settings/transcriptDisplay/get", () => ({
+      desktop: { revision: 1, config: confirmed },
+      mobile: { revision: 1, config: shippedMobileConfig },
+    }));
+    client.on("evener/settings/transcriptDisplay/patch", () => ({
+      layout: "desktop",
+      revision: 2,
+      config: canonical,
+    }));
+    connectionStore.getState().connect(client);
+    connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
+    await transcriptDisplayStore.getState().refreshHubDefaults();
+    const patch = transcriptDisplayStore.getState().patchHubDefault("desktop", canonical);
+    expect(transcriptDisplayStore.getState().drafts.desktop).toEqual(canonical);
+    await patch;
+    expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
+    expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 2, config: canonical });
+    expect(transcriptDisplayStore.getState().effective("desktop")).toEqual(canonical);
+  });
+
+  test("reverts a failed or conflicting draft to the narrow canonical conflict response", async () => {
+    const client = new FakeClient("ready");
+    const current = preset("activity");
+    client.on("evener/settings/transcriptDisplay/get", () => ({
+      desktop: { revision: 3, config: current },
+      mobile: { revision: 0, config: shippedMobileConfig },
+    }));
+    client.on("evener/settings/transcriptDisplay/patch", () => {
+      throw new WireError("revision conflict", -32013, {
+        evenerErrorInfo: "conflict",
+        layout: "desktop",
+        current: { revision: 4, config: preset("full") },
+        ignored: "not part of the conflict contract",
+      });
+    });
+    connectionStore.getState().connect(client);
+    connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
+    await transcriptDisplayStore.getState().refreshHubDefaults();
+    await expect(transcriptDisplayStore.getState().patchHubDefault("desktop", preset("chat"))).rejects.toThrow(
+      "revision conflict",
+    );
+    expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
+    expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 4, config: preset("full") });
+    expect(transcriptDisplayStore.getState().hubErrors.desktop).toBe("revision conflict");
+    expect(transcriptDisplayStore.getState().hubError).toBeNull();
+  });
+
   test("ignores a stale post-apply reconciliation once a newer patch has committed", async () => {
     // A delayed post-apply response from a replaced PATCH must never
     // overwrite a newer PATCH's already-committed hub state - the same
@@ -272,15 +323,29 @@ describe("effective transcript display state", () => {
     expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
   });
 
-  test.each([
-    [
-      "an extra top-level key",
-      { layout: "desktop", revision: 2, config: toWireConfig(preset("activity")), extra: true },
-    ],
-    ["a wrong layout", { layout: "mobile", revision: 2, config: toWireConfig(preset("activity")) }],
-  ] as Array<[string, unknown]>)(
-    "rejects a malformed PATCH success with %s without changing hub state or clearing the draft",
-    async (_name, response) => {
+  describe("rejects every malformed PATCH success without changing hub state or clearing the draft", () => {
+    test.each([
+      ["a wrong layout", { layout: "mobile", revision: 2, config: toWireConfig(preset("activity")) }],
+      ["a negative revision", { layout: "desktop", revision: -1, config: toWireConfig(preset("activity")) }],
+      ["a fractional revision", { layout: "desktop", revision: 1.5, config: toWireConfig(preset("activity")) }],
+      [
+        "an unsafe integer revision",
+        { layout: "desktop", revision: Number.MAX_SAFE_INTEGER + 1, config: toWireConfig(preset("activity")) },
+      ],
+      ["revision 0", { layout: "desktop", revision: 0, config: toWireConfig(preset("activity")) }],
+      ["revision 3", { layout: "desktop", revision: 3, config: toWireConfig(preset("activity")) }],
+      [
+        "an extra top-level key",
+        { layout: "desktop", revision: 2, config: toWireConfig(preset("activity")), extra: true },
+      ],
+      ["a missing config", { layout: "desktop", revision: 2 }],
+      [
+        "an invalid preset",
+        { layout: "desktop", revision: 2, config: { version: 1, content: { kind: "preset", level: "wat" } } },
+      ],
+      ["null", null],
+      ["a string", "not an object"],
+    ] as Array<[string, unknown]>)("%s", async (_name, response) => {
       const client = new FakeClient("ready");
       const confirmed = preset("tools");
       const requested = preset("activity");
@@ -296,8 +361,8 @@ describe("effective transcript display state", () => {
       );
       expect(transcriptDisplayStore.getState().hub.desktop).toEqual({ revision: 1, config: confirmed });
       expect(transcriptDisplayStore.getState().drafts.desktop).toEqual(requested);
-    },
-  );
+    });
+  });
 
   test("recovers after a malformed PATCH success and commits the following canonical replies", async () => {
     const client = new FakeClient("ready");
