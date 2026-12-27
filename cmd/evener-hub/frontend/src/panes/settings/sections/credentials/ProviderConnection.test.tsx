@@ -483,6 +483,110 @@ test("redirect authorization interrupted by reconnect still completes automatica
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test.each(["device", "redirect"] as const)(
+  "%s authorization survives its own delayed listing refresh and proceeds to a real check",
+  async (flow) => {
+    const { user, client, connected } = setup();
+    await choose(user, "OpenAI Codex");
+    scriptOAuthFlow(client, flow);
+    client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
+    const pending = deferred<InstanceListResponse>();
+    if (flow === "device") {
+      vi.useFakeTimers();
+      await clickOAuthSignIn(user, flow);
+      client.on("evener/instance/list", () => pending.promise);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      client.on("evener/instance/list", () =>
+        savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true }),
+      );
+      await act(async () => {
+        pending.resolve(savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true }));
+        await pending.promise;
+      });
+      vi.useRealTimers();
+    } else {
+      let reads = 0;
+      client.on("evener/instance/list", () => {
+        reads += 1;
+        return reads === 1
+          ? pending.promise
+          : savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true, configRevision: "rev-oauth" });
+      });
+      await clickOAuthSignIn(user, flow);
+      await finishRedirectSignIn(user);
+      expect(reads).toBe(1);
+      await act(async () => {
+        pending.resolve(
+          savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true, configRevision: "rev-oauth" }),
+        );
+        await pending.promise;
+      });
+    }
+
+    await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(client.calls.filter((call) => call.method === "evener/auth/test")).toEqual([
+      {
+        method: "evener/auth/test",
+        params: { provider: "openai-codex", expectedEndpointFingerprint: "fp-openai-codex" },
+      },
+    ]);
+  },
+);
+
+test.each([
+  { flow: "device", completedCall: "evener/auth/device/start" },
+  { flow: "redirect", completedCall: "evener/auth/login/complete" },
+] as const)(
+  "$flow authorization interrupted by reconnect still completes automatically",
+  async ({ flow, completedCall }) => {
+    const { user, client, connected } = setup();
+    await choose(user, "OpenAI Codex");
+    scriptOAuthFlow(client, flow);
+    client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
+    const held = deferred<InstanceListResponse>();
+    if (flow === "device") {
+      vi.useFakeTimers();
+      await clickOAuthSignIn(user, flow);
+      // Hold the child's first post-authorization read: the authorization has
+      // already been confirmed when this read is out.
+      client.on("evener/instance/list", () => held.promise);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    } else {
+      await clickOAuthSignIn(user, flow);
+      client.on("evener/instance/list", () => held.promise);
+      await finishRedirectSignIn(user);
+      vi.useFakeTimers();
+    }
+
+    // Transport reconnects to the SAME destination, without cancelling.
+    await act(async () => {
+      client.emitStateChange("reconnecting");
+    });
+    await act(async () => {
+      client.emitStateChange("ready");
+    });
+    await act(async () => {
+      held.resolve(savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true }));
+      await held.promise;
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
+    expect(client.calls.filter((call) => call.method === completedCall)).toHaveLength(1);
+    expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
+    expect(reasonShown("changed")).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  },
+);
+
 test("a created connection's own provider drives the card rather than the chosen catalogue entry", async () => {
   const { user, client, connected } = setup();
   await choose(user, "Azure");
@@ -1319,6 +1423,11 @@ test("empty required key stays focused and does not mutate", async () => {
   expect(screen.getByRole("alert").id).toBe(screen.getByLabelText("API key").getAttribute("aria-describedby"));
   expect(client.calls.filter((c) => c.method !== "evener/instance/list")).toEqual([]);
 });
+// The probe must carry the destination this flow reviewed, so the hub can
+// compare it where the request lands. Without the fingerprint on the wire the
+// probe would only name the instance, and a name re-pointed between the refresh
+// above and the call could send the stored credential to an endpoint the user
+// never saw.
 test("saves directly to the real public ID then reloads and checks before completing with its name", async () => {
   const { user, client, connected } = setup();
   scriptSave(client);
@@ -2166,6 +2275,49 @@ test("manual retry after device sign-in keeps the OAuth source and does not revi
   expect(client.calls.filter((call) => call.method === "evener/auth/device/start")).toHaveLength(1);
 });
 
+test.each(["redirect", "device"] as const)(
+  "manual retry after %s sign-in keeps the OAuth source and does not review unchanged access",
+  async (flow) => {
+    const { user, client, connected } = setup();
+    await choose(user, "OpenAI Codex");
+    scriptOAuthFlow(client, flow);
+    client.on("evener/instance/list", () =>
+      savedList("openai-codex", { activeSource: "oauth", hasStoredOAuth: true, configRevision: "rev-oauth" }),
+    );
+    let probes = 0;
+    client.on("evener/auth/test", ({ provider }) => {
+      probes += 1;
+      return { provider, status: probes === 1 ? "endpoint_failure" : "success", message: "" };
+    });
+    if (flow === "device") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      await clickOAuthSignIn(user, flow);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(reasonShown("check-failed")).toBe(true);
+    } else {
+      await clickOAuthSignIn(user, flow);
+      await finishRedirectSignIn(user);
+      expect(await alertReason()).toBe("check-failed");
+    }
+    expect(screen.getByRole("button", { name: /^Close, access stays saved$/i })).toBeTruthy();
+    if (flow === "device") {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Test again" }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex");
+    } else {
+      await user.click(screen.getByRole("button", { name: "Test again" }));
+      await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("openai-codex"));
+    }
+    expect(screen.queryByTestId("access-review")).toBeNull();
+    expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(2);
+    expect(client.calls.filter((call) => call.method === "evener/auth/device/start")).toHaveLength(1);
+  },
+);
+
 test("cancelling OAuth drops a late authorization result", async () => {
   const { user, client, connected } = setup();
   await choose(user, "OpenAI Codex");
@@ -2479,7 +2631,7 @@ test("cancelling closes the owner and a late check cannot complete", async () =>
   await choose(user);
   await user.type(screen.getByLabelText("API key"), "draft");
   await user.click(screen.getByRole("button", { name: "Save and test" }));
-  await user.click(screen.getByRole("button", { name: /^(Cancel|Close, access stays saved)$/ }));
+  await user.click(screen.getByRole("button", { name: "Close, access stays saved" }));
   expect(close).toHaveBeenCalledTimes(1);
   await act(async () => {
     pending.resolve({ provider: "anthropic", status: "success", message: "" });
@@ -3004,12 +3156,18 @@ test("an unconfirmed editor create keeps the draft and reports the failure", asy
   expect(editCalls(client)).toHaveLength(0);
 });
 
+// A write whose confirming read fails is not confirmed, so the card keeps the
+// editor and its draft and reports the failure instead of closing optimistically.
+// While the confirmation is owed, no mutation control is offered: the only
+// action is a read-only reload.
 // The gated confirmation replaces the receipt: an unconfirmed create may not
 // issue a second create, and a read-only reload settles it against the row the
 // write authored.
 test("an unconfirmed create offers only Reload connection, never a second create", async () => {
   const { user, client } = setup();
   const { listing } = await unconfirmedEndpointCreate(client, "https://proxy.example/v1");
+  expect(screen.getByLabelText("Endpoint URL")).toHaveProperty("value", "https://proxy.example/v1");
+  expect(screen.getByRole("button", { name: "Reload connection" })).toBeTruthy();
   expect(createCalls(client)).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
   expect(screen.queryByRole("button", { name: "Save and test" })).toBeNull();
@@ -3926,6 +4084,16 @@ test("the flow's own recovery read carries its commitment and leaves the flow us
   expect(await screen.findByRole("button", { name: "Save and test" })).toHaveProperty("disabled", false);
 });
 
+// The read a flow performs as its own work has to be marked as this client's,
+// or the invalidation watch reads the transition it brings as someone else's
+// change and resets the operation that asked for it. The endpoint-refusal
+// recovery is that read at its most exposed: it runs while the flow is busy, and
+// the refusal it just reported is the outcome the user is owed. An unmarked read
+// there (credentialsStore.fetch(), as the flow used before) advances nothing and
+// lets the watch reset the flow; a marked one keeps the flow's own outcome. The
+// unmarked direction is pinned by "a notification refresh invalidates a pending
+// check and a completed result", which ends with a plain fetch() clearing a
+// completed result.
 test("the hub's endpoint refusal re-anchors the flow instead of saving to the moved destination", async () => {
   const { user, client } = setup(fingerprintList("fp-2024"));
   await choose(user, "Anthropic");
@@ -3953,6 +4121,9 @@ test("the hub's endpoint refusal re-anchors the flow instead of saving to the mo
   // said so, rather than left as a save that silently went somewhere else.
   expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
   expect(await alertReason()).toBe("endpoint-changed");
+  expect(credentialsStore.getState().selfRefresh).toBeGreaterThan(before);
+  // Nothing is left mid-flight by the read that no longer resets the flow.
+  expect(await screen.findByRole("button", { name: "Save and test" })).toHaveProperty("disabled", false);
 });
 
 // The probe must carry the destination this flow reviewed, so the hub can
@@ -4499,6 +4670,34 @@ test("starting a settings save drops the previous unsupported result", async () 
     await save.promise;
   });
 });
+
+test.each(["endpoint", "settings"] as const)(
+  "starting a %s save drops the previous unsupported result",
+  async (kind) => {
+    const { user, client } = setup(savedList());
+    client.on("evener/auth/test", ({ provider }) => ({ provider, status: "unsupported", message: "" }));
+    await choose(user);
+    await user.click(screen.getByRole("button", { name: "Test again" }));
+    expect(await screen.findByRole("button", { name: "Continue without verification" })).toBeTruthy();
+    const save = deferred<InstanceListResponse>();
+    client.on("evener/instance/edit", () => save.promise);
+    if (kind === "endpoint") {
+      await user.click(screen.getByRole("button", { name: "Edit" }));
+      const field = screen.getByLabelText("Endpoint URL");
+      await user.clear(field);
+      await enterText(user, field, "https://moved.example/v1");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+    } else {
+      await user.click(screen.getByText("All connection settings"));
+      await user.click(screen.getByRole("button", { name: "Save settings" }));
+    }
+    expect(screen.queryByRole("button", { name: "Continue without verification" })).toBeNull();
+    await act(async () => {
+      save.resolve(kind === "endpoint" ? savedList("anthropic", { baseUrl: "https://moved.example/v1" }) : savedList());
+      await save.promise;
+    });
+  },
+);
 
 test("canceling a replacement restores the saved key row", async () => {
   const { user } = setup(savedList());
