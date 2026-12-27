@@ -13,7 +13,7 @@ private enum BubbleMetrics {
     static let leadingRoom: CGFloat = 44
 }
 
-/// A message the person sent, as the thread recorded it.
+/// A message the person sent or a task another agent assigned.
 struct PersonBubble: View, Equatable {
     let message: UserMessage
     /// The words Find looks for, marked where they stand; "" for none.
@@ -48,11 +48,18 @@ struct PersonBubble: View, Equatable {
         .padding(.leading, BubbleMetrics.leadingRoom)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message."))
+        .accessibilityLabel(Text(voiceOverLabel))
         .accessibilityIdentifier("transcript.row.user")
         .alert("Couldn’t fork this message", isPresented: Binding(
             get: { forkError != nil }, set: { if !$0 { forkError = nil } })
         ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
+    }
+
+    var voiceOverLabel: LocalizedStringResource {
+        if let actor = message.actor, actor.kind == "agent" {
+            return LocalizedStringResource("Agent \(actor.agentRef): \(message.text)", comment: "VoiceOver label of an assigned task. The placeholders are the assigning agent’s reference and the task.")
+        }
+        return LocalizedStringResource("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message.")
     }
 
     private var forkAction: (() -> Void)? {
