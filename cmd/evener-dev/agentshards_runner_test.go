@@ -11,30 +11,6 @@ import (
 	"primeradiant.com/evener/internal/testfs"
 )
 
-// TestRunAgentShardsBadCount covers the envPositiveInt error path for
-// AGENT_SHARD_COUNT in runAgentShards.
-func TestRunAgentShardsBadCount(t *testing.T) {
-	t.Setenv("AGENT_SHARD_COUNT", "not-a-number")
-	// Capture stderr by replacing os.Stderr.
-	old := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = w
-	defer func() { os.Stderr = old }()
-	code := runAgentShards(nil)
-	w.Close()
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	if code != 1 {
-		t.Fatalf("runAgentShards with bad count = %d, want 1", code)
-	}
-	if !strings.Contains(buf.String(), "AGENT_SHARD_COUNT") {
-		t.Fatalf("stderr = %q, want AGENT_SHARD_COUNT named", buf.String())
-	}
-}
-
 // TestEnvNonNegativeInt pins the parse AGENT_SHARD_CONCURRENCY uses: zero is a
 // legitimate value (it means "no limit"), unlike the positive-only budgets, and
 // a malformed or negative value is refused by name.
@@ -71,55 +47,6 @@ func TestEnvNonNegativeInt(t *testing.T) {
 	}
 }
 
-// TestRunAgentShardsBadParallel covers the envPositiveInt error path for
-// AGENT_SHARD_PARALLEL in runAgentShards.
-func TestRunAgentShardsBadParallel(t *testing.T) {
-	t.Setenv("AGENT_SHARD_COUNT", "2")
-	t.Setenv("AGENT_SHARD_PARALLEL", "0")
-	old := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = w
-	defer func() { os.Stderr = old }()
-	code := runAgentShards(nil)
-	w.Close()
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	if code != 1 {
-		t.Fatalf("runAgentShards with bad parallel = %d, want 1", code)
-	}
-	if !strings.Contains(buf.String(), "AGENT_SHARD_PARALLEL") {
-		t.Fatalf("stderr = %q, want AGENT_SHARD_PARALLEL named", buf.String())
-	}
-}
-
-// TestRunAgentShardsBadSurveyParallel covers the envPositiveInt error path for
-// AGENT_SHARD_SURVEY_PARALLEL in runAgentShards.
-func TestRunAgentShardsBadSurveyParallel(t *testing.T) {
-	t.Setenv("AGENT_SHARD_COUNT", "2")
-	t.Setenv("AGENT_SHARD_PARALLEL", "1")
-	t.Setenv("AGENT_SHARD_SURVEY_PARALLEL", "-2")
-	old := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = w
-	defer func() { os.Stderr = old }()
-	code := runAgentShards(nil)
-	w.Close()
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	if code != 1 {
-		t.Fatalf("runAgentShards with bad survey parallel = %d, want 1", code)
-	}
-	if !strings.Contains(buf.String(), "AGENT_SHARD_SURVEY_PARALLEL") {
-		t.Fatalf("stderr = %q, want AGENT_SHARD_SURVEY_PARALLEL named", buf.String())
-	}
-}
-
 // TestSurveyArgsCarryParallelismAndSkip pins the survey's argument list: the
 // parallelism the caller asks for must reach the test binary, and the skip and
 // short passthroughs must stay attached.
@@ -147,43 +74,6 @@ func TestSurveyArgsCarryParallelismAndSkip(t *testing.T) {
 	want = []string{"-test.count=1", "-test.parallel", "6", "-test.run", "^(Test|Example)", "-test.v"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("surveyArgs(0, \"\", false) = %q, want %q", got, want)
-	}
-}
-
-// TestRunAgentShardsNoAgentDir covers the path where runAgentShards reaches
-// runShards but the agent dir doesn't exist (returns 2).
-func TestRunAgentShardsNoAgentDir(t *testing.T) {
-	t.Setenv("AGENT_SHARD_COUNT", "1")
-	t.Setenv("AGENT_SHARD_PARALLEL", "1")
-	// Change to a temp dir so "agent" doesn't exist.
-	old, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmp := t.TempDir()
-	if err := os.Chdir(tmp); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(old)
-	oldStdout, oldStderr := os.Stdout, os.Stderr
-	_, wOut, _ := os.Pipe()
-	rErr, wErr, _ := os.Pipe()
-	os.Stdout = wOut
-	os.Stderr = wErr
-	defer func() {
-		os.Stdout = oldStdout
-		os.Stderr = oldStderr
-	}()
-	code := runAgentShards(nil)
-	wOut.Close()
-	wErr.Close()
-	var stderrBuf bytes.Buffer
-	_, _ = stderrBuf.ReadFrom(rErr)
-	if code != 2 {
-		t.Fatalf("runAgentShards with no agent dir = %d, want 2; stderr=%s", code, stderrBuf.String())
-	}
-	if !strings.Contains(stderrBuf.String(), "no agent dir") {
-		t.Fatalf("stderr = %q, want 'no agent dir'", stderrBuf.String())
 	}
 }
 

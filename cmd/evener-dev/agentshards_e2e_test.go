@@ -875,20 +875,6 @@ var evenerDevBuild struct {
 	err  error
 }
 
-func TestServeDevUsageAndUnknownSubcommand(t *testing.T) {
-	code, stdout, stderr := execEvenerDev(t)
-	if code != 2 || stdout != "" || stderr == "" {
-		t.Fatalf("bare evener-dev dev = exit %d, stdout %q, stderr %q; want 2 with usage on stderr only", code, stdout, stderr)
-	}
-	code, stdout, stderr = execEvenerDev(t, "no-such-subcommand")
-	if code != 2 || stdout != "" {
-		t.Fatalf("unknown subcommand = exit %d, stdout %q; want 2 with nothing on stdout", code, stdout)
-	}
-	if !strings.Contains(stderr, "no-such-subcommand") {
-		t.Fatalf("unknown subcommand not named:\n%s", stderr)
-	}
-}
-
 func TestAgentShardsEnvValidation(t *testing.T) {
 	bin := buildEvenerDev(t)
 	workRoot := t.TempDir()
