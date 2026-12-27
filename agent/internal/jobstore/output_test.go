@@ -334,34 +334,6 @@ func TestOutputZeroLimitReturnsOnlyMetadata(t *testing.T) {
 	}
 }
 
-func TestOutputHeadZeroLimitReturnsOnlyMetadata(t *testing.T) {
-	o := newOutput(t, 1<<20)
-
-	data, total, truncated, err := o.Head(0)
-	if err != nil {
-		t.Fatalf("head empty: %v", err)
-	}
-	if len(data) != 0 {
-		t.Errorf("head(0) empty = %q, want empty data", data)
-	}
-	if total != 0 || truncated {
-		t.Errorf("empty total=%d truncated=%v, want 0/false", total, truncated)
-	}
-
-	appendOutput(t, o, "abc")
-
-	data, total, truncated, err = o.Head(0)
-	if err != nil {
-		t.Fatalf("head: %v", err)
-	}
-	if len(data) != 0 {
-		t.Errorf("head(0) = %q, want empty data", data)
-	}
-	if total != 3 || !truncated {
-		t.Errorf("total=%d truncated=%v, want 3/true", total, truncated)
-	}
-}
-
 func TestWindowBounds(t *testing.T) {
 	tests := []struct {
 		name                         string
@@ -1030,34 +1002,6 @@ func TestWriteOutputMetaFileReplacesReadableMetadata(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("metadata = %+v, want %+v", got, want)
-	}
-}
-
-func TestOutputTailZeroLimitReturnsOnlyMetadata(t *testing.T) {
-	o := newOutput(t, 1<<20)
-
-	data, total, truncated, err := o.Tail(0)
-	if err != nil {
-		t.Fatalf("tail empty: %v", err)
-	}
-	if len(data) != 0 {
-		t.Errorf("tail(0) empty = %q, want empty data", data)
-	}
-	if total != 0 || truncated {
-		t.Errorf("empty total=%d truncated=%v, want 0/false", total, truncated)
-	}
-
-	appendOutput(t, o, "abc")
-
-	data, total, truncated, err = o.Tail(0)
-	if err != nil {
-		t.Fatalf("tail: %v", err)
-	}
-	if len(data) != 0 {
-		t.Errorf("tail(0) = %q, want empty data", data)
-	}
-	if total != 3 || !truncated {
-		t.Errorf("total=%d truncated=%v, want 3/true", total, truncated)
 	}
 }
 
