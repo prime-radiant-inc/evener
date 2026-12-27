@@ -1346,8 +1346,9 @@ func TestDrainEventsHuman_PluginEvents(t *testing.T) {
 
 // TestRunArgsAndContextStrategy checks that a one-shot run answers its prompt
 // and that --context-strategy reaches the new session's config on both launch
-// paths. The session-log row is non-default so a dropped assignment cannot
-// pass by falling back to the default strategy.
+// paths. The run rows parse the flag through mainWithDeps with its run
+// dependency wired to run, and the session-log row is non-default so a dropped
+// assignment cannot pass by falling back to the default strategy.
 func TestRunArgsAndContextStrategy(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -1398,16 +1399,25 @@ func TestRunArgsAndContextStrategy(t *testing.T) {
 				return oldNewSession(client, profile, env, cfg)
 			}
 			var stdout, stderr bytes.Buffer
-			err := run(context.Background(), runConfig{
-				prompt:          "Reply with exactly the word PONG and nothing else.",
-				model:           "openai/gpt-test",
-				workDir:         t.TempDir(),
-				contextStrategy: tc.contextStrategy,
-				stdout:          &stdout,
-				stderr:          &stderr,
-			})
-			if err != nil {
-				t.Fatalf("run: %v\nstderr: %s", err, stderr.String())
+			var exitCode int
+			args := []string{
+				"--model", "openai/gpt-test",
+				"--dir", t.TempDir(),
+				"--state-dir", t.TempDir(),
+				"--context-strategy", tc.contextStrategy,
+				"Reply with exactly the word PONG and nothing else.",
+			}
+			deps := defaultMainDeps()
+			deps.args = args
+			deps.stdin = strings.NewReader("")
+			deps.stdout = &stdout
+			deps.stderr = &stderr
+			deps.stdinMode = func() (os.FileMode, error) { return os.ModeCharDevice, nil }
+			deps.exit = func(code int) { exitCode = code }
+			deps.run = run
+			mainWithDeps(deps)
+			if exitCode != 0 {
+				t.Fatalf("run exited %d; stderr: %s", exitCode, stderr.String())
 			}
 			if !strings.Contains(strings.ToUpper(stdout.String()), "PONG") {
 				t.Fatalf("expected stdout to contain PONG, got: %q", stdout.String())
