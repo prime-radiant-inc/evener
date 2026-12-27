@@ -460,6 +460,45 @@ func TestDisposeAncestryMergedLane_Collected(t *testing.T) {
 	}
 }
 
+// gitLogRepoShim installs a git shim that appends every invocation's argv to a
+// log file and execs real git, so a test can assert which subcommands ran.
+func gitLogRepoShim(t *testing.T, repoRoot string) string {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+	logPath := filepath.Join(t.TempDir(), "gitcalls.log")
+	script := "#!/bin/sh\n" +
+		"echo \"$*\" >> '" + logPath + "'\n" +
+		"exec '" + realGit + "' \"$@\"\n"
+	writeRepoGitShim(t, repoRoot, script)
+	return logPath
+}
+
+func assertNoGitCherry(t *testing.T, logPath string) {
+	t.Helper()
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("git call log %s missing; the git shim intercepted no calls, so the no-cherry assertion is vacuous: %v", logPath, err)
+	}
+	safePrefix := strings.Join(safeWorktreeGitArgs, " ") + " "
+	sawCall := false
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		sawCall = true
+		trimmed := strings.TrimPrefix(line, safePrefix)
+		if trimmed == "cherry" || strings.HasPrefix(trimmed, "cherry ") {
+			t.Fatalf("git cherry must never run at close; call log:\n%s", string(b))
+		}
+	}
+	if !sawCall {
+		t.Fatalf("git call log %s is empty; the git shim intercepted no calls, so the no-cherry assertion is vacuous", logPath)
+	}
+}
+
 // TestDisposeCherryOnlyMergedLane_KeptNoCherry: a lane whose commit is
 // patch-equivalent to a commit on main but NOT an ancestor of it (a
 // cherry-pick / squash) is NOT auto-collectible (spec §D0-auto: ancestry arm
@@ -485,7 +524,7 @@ func TestDisposeCherryOnlyMergedLane_KeptNoCherry(t *testing.T) {
 	wtGit(t, r.mainRoot, "commit", "-m", "diverge main")
 	wtGit(t, r.mainRoot, "cherry-pick", laneTip)
 
-	gitCalls := recordWorktreeGitCalls(t, r.s)
+	logPath := gitLogRepoShim(t, r.mainRoot)
 	r.s.disposeDelegateLanesAtClose(context.Background())
 
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
@@ -497,7 +536,7 @@ func TestDisposeCherryOnlyMergedLane_KeptNoCherry(t *testing.T) {
 	if r.stableDisposalClosurePresent(t, delegateID) {
 		t.Error("cherry-only-merged lane wrongly marked disposed")
 	}
-	requireNoGitCherryCalls(t, gitCalls())
+	assertNoGitCherry(t, logPath)
 }
 
 // TestDisposeRemoteTrackingOnlyMergeTarget_Kept: a lane whose merge_target
@@ -528,7 +567,7 @@ func TestDisposeRemoteTrackingOnlyMergeTarget_Kept(t *testing.T) {
 		t.Fatalf("update sidecar merge_target: %v", err)
 	}
 
-	gitCalls := recordWorktreeGitCalls(t, r.s)
+	logPath := gitLogRepoShim(t, r.mainRoot)
 	r.s.disposeDelegateLanesAtClose(context.Background())
 
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
@@ -540,7 +579,7 @@ func TestDisposeRemoteTrackingOnlyMergeTarget_Kept(t *testing.T) {
 	if r.stableDisposalClosurePresent(t, delegateID) {
 		t.Error("remote-tracking-only lane wrongly marked disposed")
 	}
-	requireNoGitCherryCalls(t, gitCalls())
+	assertNoGitCherry(t, logPath)
 }
 
 // TestKeepWarningCopy_LumpedWording: the close-time KEEP warning uses the
@@ -777,15 +816,11 @@ func TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
-	withScriptedGitRunner(t, r.s, func(args []string) (string, error, bool) {
-		if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" {
-			return "", errors.New("git list unavailable"), true
-		}
-		return "", nil, false
-	})
+	restore := hideGitInRepo(t, r.mainRoot)
 
 	r.s.disposeDelegateLanesAtClose(context.Background())
 
+	restore()
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		t.Errorf("lane wrongly removed when the lock state could not be verified: %v", err)
 	}

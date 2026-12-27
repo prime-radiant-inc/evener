@@ -2,9 +2,7 @@ package agent
 
 import (
 	"context"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -67,57 +65,6 @@ func withScriptedGitRunner(t *testing.T, s *Session, script func(args []string) 
 	withWorktreeGitRunner(t, s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
 		return script(args)
 	})
-}
-
-// recordWorktreeGitCalls installs a runner seam that records each command's
-// argv and passes the command through to real git. The returned function
-// returns a copy of the calls recorded so far.
-func recordWorktreeGitCalls(t *testing.T, s *Session) func() [][]string {
-	t.Helper()
-	var mu sync.Mutex
-	var calls [][]string
-	withWorktreeGitRunner(t, s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
-		mu.Lock()
-		calls = append(calls, slices.Clone(args))
-		mu.Unlock()
-		return "", nil, false
-	})
-	return func() [][]string {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(calls)
-	}
-}
-
-// requireNoGitCherryCalls checks that at least one git command was recorded
-// and none of them was git cherry.
-func requireNoGitCherryCalls(t *testing.T, calls [][]string) {
-	t.Helper()
-	if len(calls) == 0 {
-		t.Fatal("no git calls recorded; the no-cherry assertion is vacuous")
-	}
-	for _, args := range calls {
-		if len(args) > 0 && args[0] == "cherry" {
-			t.Fatalf("git cherry must never run at close; recorded calls: %v", calls)
-		}
-	}
-}
-
-// requireNoGitBranchLowercaseDCalls checks that at least one git command was
-// recorded and none was git branch -d.
-func requireNoGitBranchLowercaseDCalls(t *testing.T, calls [][]string) {
-	t.Helper()
-	if len(calls) == 0 {
-		t.Fatal("no git calls recorded; the branch-delete assertion is vacuous")
-	}
-	for _, args := range calls {
-		if len(args) == 0 || args[0] != "branch" {
-			continue
-		}
-		if slices.Contains(args[1:], "-d") {
-			t.Fatalf("git branch -d must never run on this path; recorded calls: %v", calls)
-		}
-	}
 }
 
 // failNthPorcelainRead returns a script that fails the nth (1-based)

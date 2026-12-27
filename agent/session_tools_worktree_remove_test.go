@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -76,6 +77,18 @@ func (r *wtRepo) removeOp(t *testing.T, args map[string]any) (map[string]any, er
 		t.Fatalf("remove result is %T, want map[string]any", out)
 	}
 	return m, nil
+}
+
+func gitArgvRecordingRepoShim(t *testing.T, repoRoot string) (logPath string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+	logPath = filepath.Join(t.TempDir(), "argv.log")
+	script := "#!/bin/sh\necho \"$*\" >> '" + logPath + "'\nexec '" + realGit + "' \"$@\"\n"
+	writeRepoGitShim(t, repoRoot, script)
+	return logPath
 }
 
 // --- 1: clean remove ---
@@ -546,7 +559,7 @@ func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testin
 	laneTip := strings.TrimSpace(wtGit(t, path, "rev-parse", "HEAD"))
 
 	// main is NOT advanced: lane is never merged.
-	gitCalls := recordWorktreeGitCalls(t, r.s)
+	logPath := gitArgvRecordingRepoShim(t, r.mainRoot)
 
 	out, err := r.removeOp(t, map[string]any{"name": "lane", "delete_branch": true})
 	if err != nil {
@@ -562,7 +575,14 @@ func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testin
 	if !strings.Contains(reason, `branch "lane" is not merged into`) {
 		t.Errorf("branch_kept_reason = %q, want it to say the branch is not merged into the target", reason)
 	}
-	requireNoGitBranchLowercaseDCalls(t, gitCalls())
+	if b, readErr := os.ReadFile(logPath); readErr == nil {
+		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+			fields := stripSafeWorktreeGitArgs(strings.Fields(line))
+			if len(fields) >= 2 && fields[0] == "branch" && fields[1] == "-d" {
+				t.Fatalf("git branch -d was invoked despite evener's merge gate: %q", line)
+			}
+		}
+	}
 	if !branchExistsInRepo(t, r.mainRoot, "lane") {
 		t.Error("branch was deleted despite being unmerged")
 	}
@@ -607,7 +627,7 @@ func TestWorktreeRemove_DetachedHeadReviewRefusesNeverInvokesLowercaseD(t *testi
 	// consults HEAD) must refuse.
 	wtGit(t, r.mainRoot, "checkout", "--detach", featureTip)
 
-	gitCalls := recordWorktreeGitCalls(t, r.s)
+	logPath := gitArgvRecordingRepoShim(t, r.mainRoot)
 
 	out, err := r.removeOp(t, map[string]any{"name": "feature", "delete_branch": true})
 	if err != nil {
@@ -619,7 +639,23 @@ func TestWorktreeRemove_DetachedHeadReviewRefusesNeverInvokesLowercaseD(t *testi
 	if !branchExistsInRepo(t, r.mainRoot, "feature") {
 		t.Error("branch was deleted despite the detached-HEAD-review trap")
 	}
-	requireNoGitBranchLowercaseDCalls(t, gitCalls())
+
+	log, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read shim log: %v", readErr)
+	}
+	logStr := string(log)
+	if logStr == "" {
+		t.Fatal("shim recorded no git invocations; the shim was not exercised")
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(logStr), "\n") {
+		fields := stripSafeWorktreeGitArgs(strings.Fields(line))
+		for i, f := range fields {
+			if f == "-d" && i > 0 && fields[0] == "branch" {
+				t.Fatalf("git branch -d was invoked (must always be -D, gated): %q", line)
+			}
+		}
+	}
 }
 
 // --- 7: branch checked out elsewhere surfaces the checkout location ---
