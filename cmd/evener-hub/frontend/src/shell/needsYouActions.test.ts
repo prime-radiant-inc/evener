@@ -34,6 +34,16 @@ function whenNavigation(predicate: (state: ReturnType<typeof navigationStore.get
   });
 }
 
+async function whenSectionSettled(): Promise<void> {
+  await whenNavigation(
+    (state) =>
+      !!state.manifest?.data &&
+      [...state.resources.values()].some(
+        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
+      ),
+  );
+}
+
 const seedSectionPage = (offset: number, refs: string[], patch: Partial<ResourceState<unknown>> = {}) =>
   installNeedsYouPage(
     offset,
@@ -41,29 +51,93 @@ const seedSectionPage = (offset: number, refs: string[], patch: Partial<Resource
     patch,
   );
 
-async function heldNeedsYouPage() {
+type NeedsYouPageSpec = {
+  sessions?: Array<string | Record<string, unknown>>;
+  remaining?: number;
+  error?: Error;
+};
+
+type NeedsYouClientOptions = {
+  generationId: string;
+  count: number;
+};
+
+function needsYouClient(
+  pages: Record<number, NeedsYouPageSpec> | ((offset: number) => NeedsYouPageSpec),
+  { generationId, count }: NeedsYouClientOptions,
+) {
+  const client = new FakeClient("ready");
+  const requests: Array<{ resource: string; offset?: number; limit?: number }> = [];
+  const reads: Array<{ offset?: number; limit?: number }> = [];
+  client.on("evener/navigation/read", (params) => {
+    requests.push({ resource: params.resource, offset: params.offset, limit: params.limit });
+    if (params.resource === "manifest") {
+      return wireSnapshot(
+        params,
+        manifest({
+          generation_id: generationId,
+          sections: { live: { count: 0 }, needs_you: { count }, pin_sections: { count: 0 } },
+        }),
+        '"manifest"',
+        1,
+        generationId,
+      );
+    }
+    if (params.resource !== "section" || params.section !== "needs_you") {
+      throw new Error(`Unexpected navigation resource ${params.resource}`);
+    }
+    const offset = params.offset ?? -1;
+    reads.push({ offset: params.offset, limit: params.limit });
+    const page = typeof pages === "function" ? pages(offset) : pages[offset];
+    if (!page) throw new Error(`Unexpected needs-you offset ${offset}`);
+    if (page.error) throw page.error;
+    return wireSnapshot(
+      params,
+      {
+        sessions: (page.sessions ?? []).map((session) => (typeof session === "string" ? { ref: session } : session)),
+        remaining: page.remaining ?? 0,
+      },
+      '"page"',
+      1,
+      generationId,
+    );
+  });
+  return { client, reads, offsets: reads.map(({ offset }) => offset ?? -1), requests };
+}
+
+async function heldNeedsYouPage(ref = "local:b", generationId = "generation_test") {
   const client = new FakeClient("ready");
   const entered = deferred<void>();
   const response = deferred<void>();
   const offsets: number[] = [];
+  const limits: Array<number | undefined> = [];
+  const reads: Array<{ offset?: number; limit?: number }> = [];
   client.on("evener/navigation/read", async (params) => {
     if (params.resource === "manifest") {
       return wireSnapshot(
         params,
-        manifest({ sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } } }),
+        manifest({
+          generation_id: generationId,
+          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
+        }),
+        '"one"',
+        1,
+        generationId,
       );
     }
     if (params.resource !== "section" || params.section !== "needs_you") {
       throw new Error(`Unexpected navigation resource ${params.resource}`);
     }
     offsets.push(params.offset ?? -1);
+    limits.push(params.limit);
+    reads.push({ offset: params.offset, limit: params.limit });
     entered.resolve();
     await response.promise;
-    return wireSnapshot(params, { sessions: [{ ref: "local:b" }], remaining: 0 });
+    return wireSnapshot(params, { sessions: [{ ref }], remaining: 0 }, '"one"', 1, generationId);
   });
-  navigationStore.init(client, capability());
+  navigationStore.init(client, capability(generationId));
   await entered.promise;
-  return { release: () => response.resolve(), offsets };
+  return { release: () => response.resolve(), offsets, limits, reads };
 }
 
 function pane(id: string) {
@@ -383,13 +457,7 @@ test("next and select navigate the exact server-ordered reader while More leaves
     throw new Error(`unexpected resource ${params.resource}`);
   });
   navigationStore.init(client, capability("outcome-generation"));
-  await whenNavigation(
-    (state) =>
-      !!state.manifest?.data &&
-      [...state.resources.values()].some(
-        (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
-      ),
-  );
+  await whenSectionSettled();
 
   window.history.replaceState({}, "", "/s/local%3Aa");
   const sourceId = workspaceStore.getState().openPane("session", { ref: "local:a" });
@@ -1381,7 +1449,10 @@ test.each(["push", "replace", "away-back", "same-path-back"] as const)(
       } else {
         navigate("/s/local%3Ax", { replace: transition === "replace" });
         expect(window.location.pathname).toBe("/s/local%3Ax");
-        if (transition === "away-back") navigate("/s/local%3Aa", { replace: true });
+        if (transition === "away-back") {
+          navigate("/s/local%3Aa", { replace: true });
+          expect(window.location.pathname).toBe("/s/local%3Aa");
+        }
       }
       expect(workspaceStore.getState().focusedPaneId).toBe(sourceId);
       const accepted = routePosition();
@@ -1404,7 +1475,7 @@ test.each(["push", "replace", "away-back", "same-path-back"] as const)(
   },
 );
 
-test.each(["settled-modal", "batched-attribute", "palette"] as const)(
+test.each(["settled-modal", "batched-attribute", "palette", "append-remove"] as const)(
   "%s closure keeps old Next cancelled but permits a new deliberate action",
   async (transition) => {
     const page = await heldNeedsYouPage();
@@ -1420,6 +1491,11 @@ test.each(["settled-modal", "batched-attribute", "palette"] as const)(
         openPalette();
         expect(controller.getSnapshot().blocked).toBe(true);
         closePalette();
+      } else if (transition === "append-remove") {
+        const transient = document.createElement("div");
+        transient.setAttribute("aria-modal", "true");
+        document.body.append(transient);
+        transient.remove();
       } else {
         modal.setAttribute("aria-modal", "true");
         if (transition === "settled-modal") await whenBlocked(controller, true);
@@ -1880,6 +1956,107 @@ test("a held next response does not act after the focused session is cleared in 
   expect(window.location.pathname).toBe(before.path);
   expect(window.history.length).toBe(before.history);
   controller.dispose();
+});
+
+test.each([
+  {
+    name: "the focused pane cycling A to X to A",
+    ref: "local:b",
+    generation: "source-roundtrip",
+    expectedGeneration: "source-roundtrip",
+    setup: () => {
+      const focus = workspaceStore.getState().openPane("session", { ref: "local:a" });
+      const other = workspaceStore.getState().openPane("session", { ref: "local:x" });
+      workspaceStore.getState().focusPane(focus);
+      return {
+        sourceId: focus,
+        cancel: () => {
+          workspaceStore.getState().focusPane(other);
+          workspaceStore.getState().focusPane(focus);
+        },
+      };
+    },
+  },
+  {
+    name: "a client generation replacement",
+    ref: "local:b",
+    generation: "old-generation",
+    expectedGeneration: "new-generation",
+    setup: () => {
+      const focus = workspaceStore.getState().openPane("session", { ref: "local:a" });
+      workspaceStore.getState().focusPane(focus);
+      window.history.replaceState({}, "", "/s/local%3Aa");
+      return {
+        sourceId: focus,
+        cancel: () => {
+          const { client: replacement } = needsYouClient(
+            { 0: { sessions: [], remaining: 0 } },
+            { generationId: "new-generation", count: 0 },
+          );
+          navigationStore.init(replacement, capability("new-generation"));
+        },
+      };
+    },
+  },
+  {
+    name: "the focused cascade rebinding its leaf",
+    ref: "local:target",
+    generation: "cascade-rebind",
+    expectedGeneration: "cascade-rebind",
+    setup: () => {
+      const sourceId = workspaceStore
+        .getState()
+        .openPane(
+          "sessionZoom",
+          { ref: "local:leaf", source: { type: "session", params: { ref: "local:leaf" } }, edges: [] },
+          { slot: "main" },
+        );
+      workspaceStore.getState().focusPane(sourceId);
+      const record = pane(sourceId);
+      const lifetime = conversationPaneLifetime(record);
+      lifetime.resolvedSessions.set("local:leaf", "session-before");
+      return {
+        sourceId,
+        cancel: () => reconcileCascadeBinding(record, "local:leaf", "session-after"),
+      };
+    },
+  },
+  {
+    name: "the focused session cleared in place",
+    ref: "local:target",
+    generation: "cleared-source",
+    expectedGeneration: "cleared-source",
+    setup: () => {
+      const sourceId = workspaceStore.getState().openPane("session", { ref: "local:a" });
+      workspaceStore.getState().focusPane(sourceId);
+      const model = { threadId: "thread-a", instanceId: "instance-before-clear" } as unknown as ThreadModel;
+      threadsStore.setState({ threads: new Map([["local:a", model]]) });
+      return {
+        sourceId,
+        cancel: () =>
+          threadsStore.setState({
+            threads: new Map([["local:a", { ...model, instanceId: "instance-after-clear" }]]),
+          }),
+      };
+    },
+  },
+])("a held Next is cancelled by $name", async (row) => {
+  const page = await heldNeedsYouPage(row.ref, row.generation);
+  const { sourceId, cancel } = row.setup();
+  const controller = createNeedsYouController();
+  try {
+    const before = routePosition();
+    const pending = controller.next();
+    cancel();
+    page.release();
+    await pending;
+    expect(navigationStore.getState().clientGenerationID).toBe(row.expectedGeneration);
+    expect(routePosition()).toEqual(before);
+    expect(workspaceStore.getState().focusedPaneId).toBe(sourceId);
+    expect(page.reads).toEqual([{ offset: 0, limit: 50 }]);
+  } finally {
+    controller.dispose();
+  }
 });
 
 // A retry of a populated page keeps its rows and clears the error while it is in
