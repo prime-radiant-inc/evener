@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/gittest"
-	"primeradiant.com/evener/identifier"
 )
 
 // Helpers that run commands through a real backend, whichever this host has.
@@ -93,12 +92,7 @@ func grantWrapper(t *testing.T, facts HostFacts, policy SandboxPolicy, cwd strin
 // with a private tmpfs.
 func varTmpDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/var/tmp", "sbxgrant-")
-	if err != nil {
-		t.Skipf("create non-/tmp sandbox fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return identifier.ResolveClean(dir)
+	return overlayFixtureDir(t)
 }
 
 // treeOf returns every path under root with the content of each file, so two

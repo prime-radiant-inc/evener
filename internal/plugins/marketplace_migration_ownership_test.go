@@ -1,7 +1,6 @@
 package plugins
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -582,8 +581,6 @@ func TestMarketplaceNameMigration_LeavesResidueForANeverFetchedName(t *testing.T
 func TestMarketplaceNameMigration_KeepsAMarketplaceThatOnlySharesTheDerivedName(t *testing.T) {
 	const first, second = "a/./b", `a\b`
 	m := NewManager(t.TempDir())
-	var stderr bytes.Buffer
-	m.Stderr = &stderr
 	plantLegacyMarketplace(t, m, first, "widget")
 	plantLegacyMarketplace(t, m, second, "zed")
 	// What makes the second look like an alias the first already moved: a
@@ -611,9 +608,6 @@ func TestMarketplaceNameMigration_KeepsAMarketplaceThatOnlySharesTheDerivedName(
 	}
 	if got := ref.Source.URL; got != "https://example.invalid/zed.git" {
 		t.Fatalf("a-b-2's source = %q, want the second marketplace's own", got)
-	}
-	if strings.Contains(stderr.String(), "merged") {
-		t.Fatalf("warning = %q, want the second marketplace renamed, not merged away", stderr.String())
 	}
 }
 

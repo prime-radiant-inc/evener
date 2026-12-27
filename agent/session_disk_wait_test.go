@@ -164,7 +164,7 @@ func TestInputTheTranscriptRefusesWaitsForTheDisk(t *testing.T) {
 			if calls != 2 {
 				t.Errorf("%d model calls once the disk worked, want one for each message", calls)
 			}
-			served.settle(s)
+			served.settle(t, s)
 			if order := messageTurns(t, s, "first", "second"); !slices.Equal(order, []string{"first", "second"}) {
 				t.Errorf("messages ran in the order %v, want first and second once each", order)
 			}
@@ -238,7 +238,7 @@ func TestInputTheStoreCannotSaveRunsOnce(t *testing.T) {
 				if calls != 1 {
 					t.Errorf("%d model calls, want the message's one", calls)
 				}
-				served.settle(s)
+				served.settle(t, s)
 				if ran := messageTurns(t, s, "message"); !slices.Equal(ran, []string{"message"}) {
 					t.Errorf("messages that ran = %v, want the one once", ran)
 				}
@@ -337,7 +337,7 @@ func TestARetryOfASlowDiskRunsAlone(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("%d model calls, want the message's one", calls)
 	}
-	served.settle(s)
+	served.settle(t, s)
 	if ran := messageTurns(t, s, "message"); !slices.Equal(ran, []string{"message"}) {
 		t.Errorf("messages that ran = %v, want the one once", ran)
 	}
@@ -388,7 +388,7 @@ func TestAMessageIsTriedOnceOnTheWakeOfARetry(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("%d model calls, want the message's one", calls)
 	}
-	served.settle(s)
+	served.settle(t, s)
 	if ran := messageTurns(t, s, "message"); !slices.Equal(ran, []string{"message"}) {
 		t.Errorf("messages that ran = %v, want the one once", ran)
 	}

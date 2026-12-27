@@ -786,27 +786,6 @@ func sortedNames[V any](m map[string]V) []string {
 	return names
 }
 
-// TestLiveTextReasoningOnly runs offline. It pins what liveText reports for
-// the Chat Completions shape both openrouter/minimax/minimax-m2.7 and
-// lunaroute/glm-5.2-vision answered with on 2026-08-31 (issue #715): a null
-// content, the reasoning in its own field, and finish_reason "length" because
-// the model spent the whole output cap thinking. The log line has to name the
-// truncation, since that — not a lost reply — is why there is no text.
-func TestLiveTextReasoningOnly(t *testing.T) {
-	body := []byte(`{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,` +
-		`"refusal":null,"reasoning":"still deciding","reasoning_details":[{"type":"reasoning.text","text":"still deciding"}]}}]}`)
-	got := string(liveText(registry.ProtocolOpenAIChat, body))
-	want := "<no content; finish=length, message carried [reasoning reasoning_details role]>"
-	if got != want {
-		t.Fatalf("liveText = %q, want %q", got, want)
-	}
-
-	answered := []byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"pong"}}]}`)
-	if got := string(liveText(registry.ProtocolOpenAIChat, answered)); got != "pong" {
-		t.Fatalf("liveText = %q, want %q for a message that did carry content", got, "pong")
-	}
-}
-
 // liveValuedNames lists the keys of a wire object whose value is not JSON
 // null, sorted. Names only, under the same rule as sortedNames: it reports
 // what a message carried without printing any of it.

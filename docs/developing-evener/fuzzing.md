@@ -134,6 +134,8 @@ make fuzz-bisect FUZZ_ARGS="--target llm:FuzzParseSSE \
 
 `--crasher` must be the Go fuzz corpus file (it begins `go test fuzz v1`) — the
 file the toolchain saved when it found the crash. `--bad` defaults to `HEAD`.
+The script copies the input to a temporary directory before switching commits,
+so you can use a tracked file even if it does not exist at `--good`.
 
 ## When the gap gate fails on your PR
 

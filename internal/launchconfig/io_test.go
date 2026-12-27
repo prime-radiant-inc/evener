@@ -1,10 +1,15 @@
 package launchconfig
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func TestLoadLayer_Missing(t *testing.T) {
@@ -135,7 +140,8 @@ func TestLoadLayer_ReadError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when path is a directory, got nil")
 	}
-	if !strings.Contains(err.Error(), "launchconfig: read "+path) {
+	var pathErr *fs.PathError
+	if !errors.Is(err, syscall.EISDIR) || !errors.As(err, &pathErr) || pathErr.Path != path {
 		t.Fatalf("expected a launchconfig read error for %s, got %v", path, err)
 	}
 }
@@ -150,7 +156,8 @@ func TestLoadLayer_ParseError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for malformed TOML")
 	}
-	if !strings.Contains(err.Error(), "launchconfig: parse "+path) {
+	var parseErr toml.ParseError
+	if !errors.As(err, &parseErr) || !strings.Contains(err.Error(), path) {
 		t.Fatalf("expected a launchconfig parse error for %s, got %v", path, err)
 	}
 }
@@ -167,7 +174,8 @@ func TestLoadMeta_ReadError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when path is a directory, got nil")
 	}
-	if !strings.Contains(err.Error(), "launchconfig: read "+path) {
+	var pathErr *fs.PathError
+	if !errors.Is(err, syscall.EISDIR) || !errors.As(err, &pathErr) || pathErr.Path != path {
 		t.Fatalf("expected a launchconfig read error for %s, got %v", path, err)
 	}
 }
@@ -182,7 +190,8 @@ func TestLoadMeta_ParseError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for malformed TOML")
 	}
-	if !strings.Contains(err.Error(), "launchconfig: parse "+path) {
+	var parseErr toml.ParseError
+	if !errors.As(err, &parseErr) || !strings.Contains(err.Error(), path) {
 		t.Fatalf("expected a launchconfig parse error for %s, got %v", path, err)
 	}
 }

@@ -194,6 +194,74 @@ test("a deliberate retry recovers a failed boundary page", async () => {
   controller.dispose();
 });
 
+test("next retries a failed boundary page and opens its recovered row", async () => {
+  const client = new FakeClient("ready");
+  const reads: Array<{ offset?: number; limit?: number }> = [];
+  client.on("evener/navigation/read", (params) => {
+    if (params.resource === "manifest") {
+      return wireSnapshot(
+        params,
+        manifest({
+          generation_id: "next-retry-generation",
+          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
+        }),
+        '"manifest"',
+        1,
+        "next-retry-generation",
+      );
+    }
+    if (params.resource === "section") {
+      reads.push({ offset: params.offset, limit: params.limit });
+      if (reads.length === 1) throw new Error("transport failure");
+      return wireSnapshot(
+        params,
+        { sessions: [{ ref: "local:recovered" }], remaining: 0 },
+        '"recovered"',
+        1,
+        "next-retry-generation",
+      );
+    }
+    throw new Error(`unexpected resource ${params.resource}`);
+  });
+  navigationStore.init(client, capability("next-retry-generation"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const controller = createNeedsYouController();
+  expect(reads).toEqual([{ offset: 0, limit: 50 }]);
+  expect(
+    [...navigationStore.getState().resources.values()].some(
+      (resource) =>
+        resource.key.kind === "section" &&
+        resource.key.section === "needs_you" &&
+        !resource.loading &&
+        resource.error !== null,
+    ),
+  ).toBe(true);
+  // Failure is contained: the shell stays put with no session opened.
+  expect(window.location.pathname).toBe("/");
+  expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
+
+  await controller.next();
+
+  expect(
+    [...navigationStore.getState().resources.values()].some(
+      (resource) =>
+        resource.key.kind === "section" &&
+        resource.key.section === "needs_you" &&
+        !resource.loading &&
+        resource.error === null &&
+        resource.data !== null,
+    ),
+  ).toBe(true);
+  expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:recovered" });
+  expect(reads).toEqual([
+    { offset: 0, limit: 50 },
+    { offset: 0, limit: 50 },
+  ]);
+  expect(window.location.pathname).toBe("/s/local%3Arecovered");
+  expect(focusedSessionRef()).toBe("local:recovered");
+  controller.dispose();
+});
+
 test("demand retries a failed later page at its own offset before advancing", async () => {
   const client = new FakeClient("ready");
   const offsets: number[] = [];
@@ -684,6 +752,7 @@ test("duplicate next activations share one held page read and make at most one h
   let entered!: () => void;
   const pageEntered = new Promise<void>((resolve) => (entered = resolve));
   const pageOffsets: number[] = [];
+  const pageLimits: Array<number | undefined> = [];
   client.on("evener/navigation/read", (params) => {
     if (params.resource === "manifest") {
       return wireSnapshot(
@@ -699,6 +768,7 @@ test("duplicate next activations share one held page read and make at most one h
     }
     if (params.resource === "section") {
       pageOffsets.push(params.offset ?? -1);
+      pageLimits.push(params.limit);
       entered();
       return new Promise((resolve) => {
         releasePage = () =>
@@ -720,11 +790,18 @@ test("duplicate next activations share one held page read and make at most one h
   releasePage();
   await Promise.all([first, second]);
   expect(pageOffsets).toEqual([0]);
+  expect(pageLimits).toEqual([50]);
+  expect(
+    [...navigationStore.getState().resources.values()]
+      .filter((resource) => resource.key.kind === "section" && resource.key.section === "needs_you")
+      .every((resource) => !resource.loading && resource.error === null && resource.data !== null),
+  ).toBe(true);
   expect(window.location.pathname).toBe("/s/local%3Ab");
   const b = workspaceStore
     .getState()
     .panes.find((pane) => (pane.params as { ref?: string } | undefined)?.ref === "local:b");
   expect(workspaceStore.getState().focusedPaneId).toBe(b?.id);
+  expect(focusedSessionRef()).toBe("local:b");
   expect(window.history.length).toBe(before + 1);
   controller.dispose();
 });
@@ -759,6 +836,58 @@ test("complete empty and self-only resources hide unavailable navigation without
   expect(controller.getSnapshot().choices).toEqual([]);
   expect(controller.getSnapshot().nextRef).toBeNull();
   expect(controller.getSnapshot().canLoadMore).toBe(false);
+  controller.dispose();
+});
+
+test("next on a complete empty page navigates nowhere and spends no page read", async () => {
+  const client = new FakeClient("ready");
+  const reads: Array<{ offset?: number; limit?: number }> = [];
+  client.on("evener/navigation/read", (params) => {
+    if (params.resource === "manifest") {
+      return wireSnapshot(
+        params,
+        manifest({
+          generation_id: "empty-next",
+          sections: { live: { count: 0 }, needs_you: { count: 1 }, pin_sections: { count: 0 } },
+        }),
+        '"manifest"',
+        1,
+        "empty-next",
+      );
+    }
+    if (params.resource === "section") {
+      reads.push({ offset: params.offset, limit: params.limit });
+      return wireSnapshot(params, { sessions: [], remaining: 0 }, '"empty"', 1, "empty-next");
+    }
+    throw new Error(`unexpected resource ${params.resource}`);
+  });
+  navigationStore.init(client, capability("empty-next"));
+  await whenNavigation((state) =>
+    [...state.resources.values()].some(
+      (resource) => resource.key.kind === "section" && !resource.loading && !!resource.data,
+    ),
+  );
+  const controller = createNeedsYouController();
+  expect(controller.getSnapshot().choices).toEqual([]);
+  expect(controller.getSnapshot().nextRef).toBeNull();
+  expect(controller.getSnapshot().canLoadMore).toBe(false);
+
+  await controller.next();
+  await controller.next();
+
+  expect(reads).toEqual([{ offset: 0, limit: 50 }]);
+  expect(
+    [...navigationStore.getState().resources.values()].some(
+      (resource) =>
+        resource.key.kind === "section" &&
+        resource.key.section === "needs_you" &&
+        resource.key.offset === 0 &&
+        resource.data !== null &&
+        !resource.loading,
+    ),
+  ).toBe(true);
+  expect(window.location.pathname).toBe("/");
+  expect(workspaceStore.getState().mainPane()?.type).not.toBe("session");
   controller.dispose();
 });
 
@@ -882,6 +1011,7 @@ test("a complete self-only page has no next target and is not mistaken for remai
 
 test("a held next response cannot override focus A to X to A", async () => {
   const client = new FakeClient("ready");
+  const reads: Array<{ offset?: number; limit?: number }> = [];
   let releasePage!: () => void;
   let entered!: () => void;
   const pageEntered = new Promise<void>((resolve) => (entered = resolve));
@@ -899,6 +1029,7 @@ test("a held next response cannot override focus A to X to A", async () => {
       );
     }
     if (params.resource === "section") {
+      reads.push({ offset: params.offset, limit: params.limit });
       entered();
       return new Promise((resolve) => {
         releasePage = () =>
@@ -921,6 +1052,7 @@ test("a held next response cannot override focus A to X to A", async () => {
   workspaceStore.getState().focusPane(a);
   releasePage();
   await pending;
+  expect(reads).toEqual([{ offset: 0, limit: 50 }]);
   expect(workspaceStore.getState().focusedPaneId).toBe(a);
   expect(window.location.pathname).toBe(before.path);
   expect(window.history.length).toBe(before.history);
@@ -1609,6 +1741,29 @@ test("dispose releases each real store, route, window and modal observer subscri
     controller.dispose();
     modal.remove();
     closePalette();
+    vi.restoreAllMocks();
+  }
+});
+
+test("creating a controller without subscribing registers no observer or subscription", () => {
+  const navigationSubscribe = vi.spyOn(navigationStore, "subscribe");
+  const workspaceSubscribe = vi.spyOn(workspaceStore, "subscribe");
+  const paletteSubscribe = vi.spyOn(paletteStore, "subscribe");
+  const observeRoute = vi.spyOn(routing, "observeRouteHistory");
+  const addListener = vi.spyOn(window, "addEventListener");
+  const observe = vi.spyOn(MutationObserver.prototype, "observe");
+  const controller = createNeedsYouController({ observeOnSubscribe: true });
+  try {
+    expect(navigationSubscribe).not.toHaveBeenCalled();
+    expect(workspaceSubscribe).not.toHaveBeenCalled();
+    expect(paletteSubscribe).not.toHaveBeenCalled();
+    expect(observeRoute).not.toHaveBeenCalled();
+    expect(addListener.mock.calls.filter(([type]) => type === "popstate")).toEqual([]);
+    expect(observe).not.toHaveBeenCalled();
+    controller.dispose();
+    expect(controller.disposed).toBe(true);
+  } finally {
+    controller.dispose();
     vi.restoreAllMocks();
   }
 });

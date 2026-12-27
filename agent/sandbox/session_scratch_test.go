@@ -98,6 +98,24 @@ func TestSessionScratchRetainReleasesLeaseWithoutRemovingDirectory(t *testing.T)
 	}
 }
 
+// TestAcquireScratchLeaseRefusesSymlink: O_NOFOLLOW refuses a symlink lease
+// path, returning an open error.
+func TestAcquireScratchLeaseRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.lock")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := acquireScratchLease(link)
+	if err == nil {
+		t.Fatal("expected error for symlink")
+	}
+}
+
 func TestSessionScratchCleanupRefusesUnownedPath(t *testing.T) {
 	base := t.TempDir()
 	unrelated := filepath.Join(base, "ordinary-temp")
