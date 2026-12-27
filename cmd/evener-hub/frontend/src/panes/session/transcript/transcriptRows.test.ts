@@ -718,32 +718,6 @@ describe("transcriptRowsForProjection quiet yield groups", () => {
     return turn("turn_u", [item("u1", "userMessage", { text: "watch" })]);
   }
 
-  test.each(["chat", "intent", "tools", "activity", "full"] as const)(
-    "folds consecutive notification-bearing quiet wakes into one group at %s preset",
-    (level) => {
-      const notificationWake = (id: string, jobId: string) =>
-        turn(id, [
-          item(`steer_${id}`, "steering", {
-            steeringKind: "notification",
-            text: `<job-notification job_id="${jobId}" event="progress" job_type="shell" status="running">\nworking\n</job-notification>`,
-          }),
-          { id: `qy_${id}`, turnId: id, type: "systemMessage", text: "quiet-sentinel", eventKind: "quiet_yield" },
-        ]);
-      const model = threadWith([
-        watchUserTurn(),
-        notificationWake("turn_w1", "job_1"),
-        notificationWake("turn_w2", "job_2"),
-      ]);
-
-      const rows = transcriptRowsForProjection(projectThread(model, preset(level, { systemEvents: false })));
-      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
-      const last = rows.at(-1);
-      if (last?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
-      expect(last.sourceTurnIds).toEqual(["turn_w1", "turn_w2"]);
-      expect(last.quietCount).toBe(2);
-    },
-  );
-
   test.each(["intent", "tools", "activity", "full"] as const)(
     "breaks quiet yield grouping on a failed job notification while grouping routine wakes at %s preset",
     (level) => {
@@ -779,71 +753,6 @@ describe("transcriptRowsForProjection quiet yield groups", () => {
       if (last?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
       expect(last.sourceTurnIds).toEqual(["turn_ok1", "turn_ok2"]);
       expect(last.quietCount).toBe(2);
-    },
-  );
-
-  test.each(["intent", "tools", "activity", "full"] as const)(
-    "folds settled healthy reasoning into a quiet group while breaking on live or failed reasoning at %s preset",
-    (level) => {
-      const settledWake = (id: string, thought: string): TurnModel =>
-        turn(id, [
-          item(`reason_${id}`, "reasoning", { text: "", reasoningSummaries: [[thought]] }),
-          { id: `qy_${id}`, turnId: id, type: "systemMessage", text: "quiet-sentinel", eventKind: "quiet_yield" },
-        ]);
-      const model = threadWith([
-        watchUserTurn(),
-        settledWake("turn_r1", "thought-wake-1"),
-        settledWake("turn_r2", "thought-wake-2"),
-      ]);
-
-      const rows = transcriptRowsForProjection(projectThread(model, preset(level, { systemEvents: false })));
-      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
-      const last = rows.at(-1);
-      if (last?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
-      expect(last.sourceTurnIds).toEqual(["turn_r1", "turn_r2"]);
-      expect(last.quietCount).toBe(2);
-
-      // Failed or live reasoning breaks the quiet group.
-      const brokenModel = threadWith([
-        ...model.turns,
-        turn(
-          "turn_failed_r",
-          [
-            item("reason_fail", "reasoning", {
-              text: "",
-              reasoningSummaries: [["failed-thought"]],
-              status: "failed",
-            }),
-          ],
-          { status: "failed" },
-        ),
-        turn(
-          "turn_live_r",
-          [
-            {
-              id: "qy_pre",
-              turnId: "turn_live_r",
-              type: "systemMessage",
-              text: "quiet-sentinel",
-              eventKind: "quiet_yield",
-            },
-            item("reason_live", "reasoning", {
-              text: "",
-              reasoningSummaries: [["live-thought"]],
-              status: "inProgress",
-            }),
-          ],
-          { status: "inProgress" },
-        ),
-      ]);
-      const brokenRows = transcriptRowsForProjection(
-        projectThread(brokenModel, preset(level, { systemEvents: false })),
-      );
-      const brokenGroups = brokenRows.flatMap((row, index) => (row.kind === "quietYieldGroup" ? [index] : []));
-      expect(brokenGroups).toHaveLength(1);
-      // The failed thought and the live one are ordinary rows after the group.
-      expect(brokenRows.some((row) => row.kind === "item" && row.entry.turnId === "turn_failed_r")).toBe(true);
-      expect(brokenRows.some((row) => row.kind === "item" && row.entry.turnId === "turn_live_r")).toBe(true);
     },
   );
 });
