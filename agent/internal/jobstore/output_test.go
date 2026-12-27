@@ -1034,37 +1034,6 @@ func TestOutputGrepReportsMatchLinesAndByteOffsets(t *testing.T) {
 	}
 }
 
-func TestOutputGrepReturnsMatchesWithOffsets(t *testing.T) {
-	o := newOutput(t, 1<<20, "starting\nserver ready\ndone\n")
-	re := regexp.MustCompile(`(?i)ready`)
-	matches, err := o.Grep(re, 1<<16)
-	if err != nil {
-		t.Fatalf("grep: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != "server ready" {
-		t.Fatalf("matches = %+v", matches)
-	}
-	if matches[0].ByteOffset != int64(len("starting\n")) {
-		t.Errorf("byte offset = %d, want %d", matches[0].ByteOffset, len("starting\n"))
-	}
-}
-
-func TestOutputGrepReturnsCRLFByteOffsets(t *testing.T) {
-	o := newOutput(t, 1<<20, "a\r\nready\r\n")
-	re := regexp.MustCompile(`ready`)
-
-	matches, err := o.Grep(re, 1<<16)
-	if err != nil {
-		t.Fatalf("grep: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != "ready" {
-		t.Fatalf("matches = %+v", matches)
-	}
-	if matches[0].ByteOffset != 3 {
-		t.Errorf("byte offset = %d, want 3", matches[0].ByteOffset)
-	}
-}
-
 func TestOutputGrepLimitValidationAndBudget(t *testing.T) {
 	o := newOutput(t, 1<<20, "prefix\nready-one\nready-two\n")
 	re := regexp.MustCompile(`ready`)
@@ -1116,22 +1085,6 @@ func TestOutputGrepLimitCapsZeroLengthMatches(t *testing.T) {
 	}
 	if len(matches) != 5 {
 		t.Fatalf("matches = %d, want cap of 5", len(matches))
-	}
-}
-
-func TestOutputGrepFinalLineWithoutNewlineOffset(t *testing.T) {
-	o := newOutput(t, 1<<20, "starting\nalmost ready\nready")
-	re := regexp.MustCompile(`^ready$`)
-
-	matches, err := o.Grep(re, 1<<16)
-	if err != nil {
-		t.Fatalf("grep: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != "ready" {
-		t.Fatalf("matches = %+v", matches)
-	}
-	if matches[0].ByteOffset != int64(len("starting\nalmost ready\n")) {
-		t.Errorf("byte offset = %d, want %d", matches[0].ByteOffset, len("starting\nalmost ready\n"))
 	}
 }
 
