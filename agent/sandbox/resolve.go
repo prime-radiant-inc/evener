@@ -1,9 +1,7 @@
 package sandbox
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1739,18 +1737,15 @@ func (reads *pathReads) sameFile(a, b string) bool {
 }
 
 // identity returns the stat of p as identityStat gives it, reading it once.
-// A path that does not exist is remembered as absent for the whole judgment.
-// Any other read failure is returned as not read and not remembered: the
-// next judgment reads the path again, rather than judge absent a mask whose
-// read failed for a moment.
+// A path that cannot be read, whether missing or refused, is remembered as
+// not read for the whole judgment, so one failed read is not repeated by
+// every judgment that names the path. A mask that cannot be compared by
+// identity is still held by the spelling checks.
 func (reads *pathReads) identity(p string) (os.FileInfo, bool) {
 	if info, read := reads.identities[p]; read {
 		return info, info != nil
 	}
 	info, err := identityStat(p)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, false
-	}
 	if reads.identities == nil {
 		reads.identities = map[string]os.FileInfo{}
 	}
