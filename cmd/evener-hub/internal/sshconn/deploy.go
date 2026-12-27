@@ -174,10 +174,6 @@ var ErrBuildSourceCmdEvenerNotDir = errors.New("has a non-directory cmd/evener")
 // controller itself was built from a dirty tree.
 var ErrBuildSourceControllerDirty = errors.New("this controller was built from a dirty tree")
 
-// ErrBuildSourceHeadUnreadable marks a build source refusal because the
-// checkout's HEAD could not be read.
-var ErrBuildSourceHeadUnreadable = errors.New("cannot read HEAD to check it against this controller's build")
-
 // ErrBuildSourceMissingBuildCommit marks a build source refusal because the
 // checkout does not contain the controller's build commit.
 var ErrBuildSourceMissingBuildCommit = errors.New("does not contain this controller's build commit")
@@ -185,14 +181,6 @@ var ErrBuildSourceMissingBuildCommit = errors.New("does not contain this control
 // ErrBuildSourceDifferentCommit marks a build source refusal because the
 // checkout's HEAD is at a different commit from the controller's build.
 var ErrBuildSourceDifferentCommit = errors.New("is at commit")
-
-// ErrBuildSourceStatusUnreadable marks a build source refusal because the
-// checkout's working-tree status could not be read.
-var ErrBuildSourceStatusUnreadable = errors.New("cannot read its working-tree status to check it against this controller's build")
-
-// ErrBuildSourceIgnoredFilesUnreadable marks a build source refusal because
-// the checkout's ignored files could not be read.
-var ErrBuildSourceIgnoredFilesUnreadable = errors.New("cannot read its ignored files to check it against this controller's build")
 
 // ErrBuildSourceUncommitted marks a build refused because the source checkout
 // has uncommitted or untracked changes.
@@ -272,7 +260,7 @@ func verifyBuildRevision(root string) error {
 	}
 	head, err := gitCommit(root, "HEAD")
 	if err != nil {
-		return fmt.Errorf("build source %q: %w %q: %w", root, ErrBuildSourceHeadUnreadable, want, err)
+		return fmt.Errorf("build source %q: cannot read HEAD to check it against this controller's build %q: %w", root, want, err)
 	}
 	got, err := gitCommit(root, want)
 	if err != nil {
@@ -287,7 +275,7 @@ func verifyBuildRevision(root string) error {
 	// deployment identity checks. Require a clean worktree.
 	status, err := gitStatus(root)
 	if err != nil {
-		return fmt.Errorf("build source %q: %w %q: %w", root, ErrBuildSourceStatusUnreadable, want, err)
+		return fmt.Errorf("build source %q: cannot read its working-tree status to check it against this controller's build %q: %w", root, want, err)
 	}
 	if changes := strings.TrimSpace(status); changes != "" {
 		return fmt.Errorf("build source %q %w (%s); refusing to deploy code other than the controller's own", root, ErrBuildSourceUncommitted, firstLine(changes))
@@ -298,7 +286,7 @@ func verifyBuildRevision(root string) error {
 	// embedded frontend dist does not count as a change.
 	ignored, err := ignoredGoFiles(root)
 	if err != nil {
-		return fmt.Errorf("build source %q: %w %q: %w", root, ErrBuildSourceIgnoredFilesUnreadable, want, err)
+		return fmt.Errorf("build source %q: cannot read its ignored files to check it against this controller's build %q: %w", root, want, err)
 	}
 	if files := strings.TrimSpace(ignored); files != "" {
 		return fmt.Errorf("build source %q %w (%s); refusing to deploy code other than the controller's own", root, ErrBuildSourceIgnoredGo, firstLine(files))
