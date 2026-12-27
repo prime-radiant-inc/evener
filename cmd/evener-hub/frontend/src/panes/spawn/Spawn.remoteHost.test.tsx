@@ -195,7 +195,15 @@ test.each([
     // Switching to a remote host retires it: it is the controller's model, not
     // the selected host's.
     await chooseHost("buildbox");
-    await settled();
+    await waitFor(() =>
+      expect(
+        fake.calls.some(
+          (call) =>
+            call.method === "evener/host/request" &&
+            (call.params as HostRequestParams).method === "evener/launch/resolve",
+        ),
+      ).toBe(true),
+    );
     // Outlast the catalog settle window so a fallback that survives the switch
     // would install before the retirement assertions run.
     await act(async () => {
