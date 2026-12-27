@@ -2,7 +2,7 @@ import type { SessionActivityContext, ThreadReadResponse } from "@evener/appwire
 import { WireError } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -41,7 +41,7 @@ import { holdReaderFrames, installTranscriptGeometry } from "../session/transcri
 import { retainedTranscriptReadView } from "../session/transcript/transcriptReadView";
 import { resetTranscriptPagingForTests } from "../session/transcript/useTranscript";
 import { enterAgentCascade, popAgentCascade, returnFromAgentCascade } from "./actions";
-import { cascadeScope } from "./cascadeTestUtils";
+import { cascadeClient, cascadeScope } from "./cascadeTestUtils";
 import { recordCascadeOrigin } from "./inspectionOrigin";
 import type { SessionZoomParams } from "./intent";
 import Zoom from "./Zoom";
@@ -87,7 +87,6 @@ function CommittedZoom() {
 }
 
 function fixture(ancestryKnown = true, leafRef = "child") {
-  const fake = new FakeClient("ready");
   const statuses = new Map<string, string>();
   const askPending = new Map<string, boolean>();
   const identities = new Map([
@@ -161,22 +160,12 @@ function fixture(ancestryKnown = true, leafRef = "child") {
       },
     };
   };
+  const fake = cascadeClient(context);
   fake.on("thread/read", ({ ref, requestGeneration, includeTurns }) => {
     if (!ref) throw new Error("thread/read requires ref");
     const read = response(ref);
     return { ...read, requestGeneration, thread: includeTurns === false ? { ...read.thread, turns: [] } : read.thread };
   });
-  fake.on("thread/unsubscribe", () => ({}));
-  fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
-    ...activitySummary(ref, scope),
-    context: context(ref),
-  }));
-  fake.on("evener/thread/delegates/list", ({ ref, scope }) => ({
-    context: context(ref),
-    scope: scope ?? "session",
-    delegates: [],
-    page: { complete: true, issues: [] },
-  }));
   connectionStore.getState().connect(fake);
   const params: SessionZoomParams = {
     ref: leafRef,
