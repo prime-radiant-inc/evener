@@ -1369,9 +1369,6 @@ func TestParseReadSessionTranscriptArgs(t *testing.T) {
 		if parsed.Format != "markdown" {
 			t.Fatalf("format = %q, want markdown", parsed.Format)
 		}
-		if parsed.Source != "transcript" {
-			t.Fatalf("source = %q, want transcript", parsed.Source)
-		}
 	})
 	t.Run("format outline", func(t *testing.T) {
 		parsed, err := parseReadSessionTranscriptArgs(map[string]any{"transcript_ref": "local:abc", "format": "outline"})
@@ -1397,63 +1394,6 @@ func TestParseReadSessionTranscriptArgs(t *testing.T) {
 			t.Fatalf("expected format error, got %v", err)
 		}
 	})
-	t.Run("unknown source", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"transcript_ref": "local:abc", "source": "unknown"})
-		if err == nil || !strings.Contains(err.Error(), "source") {
-			t.Fatalf("expected source error, got %v", err)
-		}
-	})
-	t.Run("source api_log with format", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "format": "markdown"})
-		if err == nil || !strings.Contains(err.Error(), "format applies only to source=transcript") {
-			t.Fatalf("expected format error for api_log, got %v", err)
-		}
-	})
-	t.Run("source api_log with expand_turn", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "expand_turn": float64(1)})
-		if err == nil || !strings.Contains(err.Error(), "expand_turn applies only to transcript markdown") {
-			t.Fatalf("expected expand_turn error, got %v", err)
-		}
-	})
-	t.Run("source api_log with range and attempt_id", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "attempt_id": "att_1", "range": "1-5"})
-		if err == nil || !strings.Contains(err.Error(), "range cannot be combined with attempt_id") {
-			t.Fatalf("expected range+attempt_id error, got %v", err)
-		}
-	})
-	t.Run("attempt_id with explicit source=transcript", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"source": "transcript", "attempt_id": "att_1"})
-		if err == nil || !strings.Contains(err.Error(), "attempt_id cannot be combined with source=transcript") {
-			t.Fatalf("expected error, got %v", err)
-		}
-	})
-	t.Run("attempt_id without source", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"attempt_id": "att_1"})
-		if err == nil || !strings.Contains(err.Error(), "attempt_id requires source=api_log") {
-			t.Fatalf("expected error, got %v", err)
-		}
-	})
-	t.Run("body without attempt_id", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"body": "request"})
-		if err == nil || !strings.Contains(err.Error(), "body requires attempt_id") {
-			t.Fatalf("expected error, got %v", err)
-		}
-	})
-	t.Run("body invalid value", func(t *testing.T) {
-		_, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "attempt_id": "att_1", "body": "invalid"})
-		if err == nil || !strings.Contains(err.Error(), "body \"invalid\" is not supported") {
-			t.Fatalf("expected body error, got %v", err)
-		}
-	})
-	t.Run("body valid", func(t *testing.T) {
-		parsed, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "attempt_id": "att_1", "body": "request"})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if parsed.Body != "request" {
-			t.Fatalf("body = %q", parsed.Body)
-		}
-	})
 	t.Run("expand_turn negative", func(t *testing.T) {
 		_, err := parseReadSessionTranscriptArgs(map[string]any{"expand_turn": float64(-1)})
 		if err == nil || !strings.Contains(err.Error(), "expand_turn must be non-negative") {
@@ -1468,7 +1408,7 @@ func TestParseReadSessionTranscriptArgs(t *testing.T) {
 	})
 	t.Run("offset_bytes without expanding", func(t *testing.T) {
 		_, err := parseReadSessionTranscriptArgs(map[string]any{"offset_bytes": float64(10)})
-		if err == nil || !strings.Contains(err.Error(), "offset_bytes requires expand_turn or an explicit API body") {
+		if err == nil || !strings.Contains(err.Error(), "offset_bytes requires expand_turn") {
 			t.Fatalf("expected error, got %v", err)
 		}
 	})
@@ -1480,7 +1420,7 @@ func TestParseReadSessionTranscriptArgs(t *testing.T) {
 	})
 	t.Run("max_bytes without expanding", func(t *testing.T) {
 		_, err := parseReadSessionTranscriptArgs(map[string]any{"max_bytes": float64(100)})
-		if err == nil || !strings.Contains(err.Error(), "max_bytes requires expand_turn or an explicit API body") {
+		if err == nil || !strings.Contains(err.Error(), "max_bytes requires expand_turn") {
 			t.Fatalf("expected error, got %v", err)
 		}
 	})
@@ -1518,24 +1458,6 @@ func TestParseReadSessionTranscriptArgs(t *testing.T) {
 		}
 		if parsed.OffsetBytes != 100 {
 			t.Fatalf("offset_bytes = %d", parsed.OffsetBytes)
-		}
-	})
-	t.Run("offset_bytes valid with body", func(t *testing.T) {
-		parsed, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "attempt_id": "att_1", "body": "request", "offset_bytes": float64(100)})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if parsed.OffsetBytes != 100 {
-			t.Fatalf("offset_bytes = %d", parsed.OffsetBytes)
-		}
-	})
-	t.Run("body request_headers valid", func(t *testing.T) {
-		parsed, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "attempt_id": "att_1", "body": "request_headers"})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if parsed.Body != "request_headers" {
-			t.Fatalf("body = %q", parsed.Body)
 		}
 	})
 }
@@ -2142,11 +2064,8 @@ func TestReadSessionTranscriptArgs(t *testing.T) {
 	t.Parallel()
 	args := readSessionTranscriptArgs{
 		TranscriptRef: "local:abc",
-		Source:        "transcript",
 		Format:        "markdown",
 		Range:         "1-5",
-		AttemptID:     "att_1",
-		Body:          "request",
 		OffsetBytes:   100,
 		MaxBytes:      1024,
 	}
@@ -2719,43 +2638,6 @@ func TestParseReadSessionTranscriptArgsExpandTurnValid(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// parseReadSessionTranscriptArgs source api_log valid
-// ---------------------------------------------------------------------------
-
-func TestParseReadSessionTranscriptArgsSourceAPILog(t *testing.T) {
-	t.Parallel()
-	parsed, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.Source != "api_log" {
-		t.Fatalf("source = %q", parsed.Source)
-	}
-}
-
-func TestParseReadSessionTranscriptArgsSourceAPILogWithAttemptID(t *testing.T) {
-	t.Parallel()
-	parsed, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "attempt_id": "att_1"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.AttemptID != "att_1" {
-		t.Fatalf("attempt_id = %q", parsed.AttemptID)
-	}
-}
-
-func TestParseReadSessionTranscriptArgsSourceAPILogWithAttemptIDAndBody(t *testing.T) {
-	t.Parallel()
-	parsed, err := parseReadSessionTranscriptArgs(map[string]any{"source": "api_log", "attempt_id": "att_1", "body": "response"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.Body != "response" {
-		t.Fatalf("body = %q", parsed.Body)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // retainedPage structure - continuation field
 // ---------------------------------------------------------------------------
 
@@ -2833,7 +2715,7 @@ func TestPageArtifactTranscriptOffsetExactEOF(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// apiLogPathForTranscript / apiLogTranscriptReadHandle usage
+// apiLogTranscriptReadHandle usage
 // ---------------------------------------------------------------------------
 
 func TestAPILogTranscriptReadHandleWithBody(t *testing.T) {
@@ -3165,35 +3047,6 @@ func TestFmtSprintfInRenderDelegateJobTranscript(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// parseReadSessionTranscriptArgs: whitespace trimming
-// ---------------------------------------------------------------------------
-
-func TestParseReadSessionTranscriptArgsWhitespaceTrimming(t *testing.T) {
-	t.Parallel()
-	parsed, err := parseReadSessionTranscriptArgs(map[string]any{
-		"transcript_ref": "  local:abc  ",
-		"source":         "  api_log  ",
-		"attempt_id":     "  att_1  ",
-		"body":           "  request  ",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.TranscriptRef != "local:abc" {
-		t.Fatalf("ref = %q", parsed.TranscriptRef)
-	}
-	if parsed.Source != "api_log" {
-		t.Fatalf("source = %q", parsed.Source)
-	}
-	if parsed.AttemptID != "att_1" {
-		t.Fatalf("attempt_id = %q", parsed.AttemptID)
-	}
-	if parsed.Body != "request" {
-		t.Fatalf("body = %q", parsed.Body)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // parseReadSessionTranscriptArgs: whitespace trimming (transcript source with format)
 // ---------------------------------------------------------------------------
 
@@ -3367,46 +3220,6 @@ func TestTranscriptEnvelopeWithExpansionBytesExactBoundary(t *testing.T) {
 	result := transcriptEnvelopeWithExpansionBytes(env, data)
 	if result.Continuation != nil {
 		t.Fatalf("expected nil continuation when offset+data == total")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// parseReadSessionTranscriptArgs: offset_bytes with body=valid
-// ---------------------------------------------------------------------------
-
-func TestParseReadSessionTranscriptArgsOffsetWithBody(t *testing.T) {
-	t.Parallel()
-	parsed, err := parseReadSessionTranscriptArgs(map[string]any{
-		"source":       "api_log",
-		"attempt_id":   "att_1",
-		"body":         "response",
-		"offset_bytes": float64(50),
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.OffsetBytes != 50 {
-		t.Fatalf("offset_bytes = %d", parsed.OffsetBytes)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// parseReadSessionTranscriptArgs: max_bytes with body=valid
-// ---------------------------------------------------------------------------
-
-func TestParseReadSessionTranscriptArgsMaxBytesWithBody(t *testing.T) {
-	t.Parallel()
-	parsed, err := parseReadSessionTranscriptArgs(map[string]any{
-		"source":     "api_log",
-		"attempt_id": "att_1",
-		"body":       "response",
-		"max_bytes":  float64(1024),
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if parsed.MaxBytes != 1024 {
-		t.Fatalf("max_bytes = %d", parsed.MaxBytes)
 	}
 }
 

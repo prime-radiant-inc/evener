@@ -107,9 +107,9 @@ type readMarkdownMeta struct {
 const formatMarkdown = "markdown"
 
 const (
-	transcriptSource                    = "transcript"
 	apiLogSource                        = "api_log"
 	apiLogTranscriptPlaceholderMaxBytes = 1024
+	defaultExpansionBytes               = 16 << 10
 	maxExpansionBytes                   = 64 << 10
 	transcriptExpansionReadHint         = "use expand_turn and its continuation for exact bytes"
 	jobTranscriptTruncationNotice       = "additional output is not available from this transcript view"
@@ -143,6 +143,12 @@ type apiLogTranscriptResultIdentity struct {
 		OffsetBytes int    `json:"offset_bytes"`
 	} `json:"body"`
 	Continuation *apiLogBodyContinuation `json:"continuation"`
+}
+
+type apiLogBodyContinuation struct {
+	AttemptID   string `json:"attempt_id"`
+	Body        string `json:"body"`
+	OffsetBytes int    `json:"offset_bytes"`
 }
 
 // projectToolResultsForTranscript replaces only explicit private API-log reads
@@ -264,12 +270,9 @@ func apiLogResultTranscriptPlaceholder(call llm.ToolCallData, result tool.ExecRe
 
 type readSessionTranscriptArgs struct {
 	TranscriptRef string
-	Source        string
 	Format        string
 	Range         string
 	ExpandTurn    *int
-	AttemptID     string
-	Body          string
 	OffsetBytes   int
 	MaxBytes      int
 }
@@ -841,35 +844,13 @@ func boundedRetainedSearchResult(args retainedReadArgs, jobStatus string, result
 	return response, nil
 }
 
-// execReadSessionTranscript validates the source-specific arguments before it
-// resolves or opens either transcript artifact.
+// execReadSessionTranscript validates the arguments before it resolves or opens
+// the transcript.
 func execReadSessionTranscript(ctx context.Context, deps *toolDeps, args map[string]any) (any, error) {
 	parsed, err := parseReadSessionTranscriptArgs(args)
 	if err != nil {
 		return nil, err
 	}
-	if parsed.Source == apiLogSource {
-		path, ref, err := resolveTranscript(parsed.TranscriptRef, deps.stateDir, deps.sessionID)
-		if err != nil {
-			return nil, err
-		}
-		// Reject a symlinked api-log sidecar before opening — it is a
-		// different file from the validated transcript and can itself be a
-		// symlink pointing outside the state root. Root the guard at the
-		// bucket dir (parent of sessions/) so a symlinked sessions/ dir is
-		// caught, not just the sidecar file itself. symlinkErrorDeep returns
-		// nil for missing sidecars (legitimate), rejecting only real symlinks.
-		sidecar := apiLogPathForTranscript(path)
-		bucketDir := filepath.Dir(filepath.Dir(path))
-		if err := symlinkErrorDeep(sidecar, bucketDir); err != nil {
-			return nil, fmt.Errorf("api-log sidecar: %w", err)
-		}
-		if parsed.AttemptID != "" {
-			return readAPILogAttempt(ctx, sidecar, bucketDir, ref, parsed.AttemptID, parsed.Body, parsed.OffsetBytes, parsed.MaxBytes)
-		}
-		return readAPILogSummary(ctx, sidecar, bucketDir, ref, parsed.Range)
-	}
-
 	path, ref, err := resolveTranscript(parsed.TranscriptRef, deps.stateDir, deps.sessionID)
 	if err != nil {
 		return nil, err
@@ -891,12 +872,9 @@ func execReadSessionTranscript(ctx context.Context, deps *toolDeps, args map[str
 func parseReadSessionTranscriptArgs(args map[string]any) (readSessionTranscriptArgs, error) {
 	parsed := readSessionTranscriptArgs{
 		TranscriptRef: strings.TrimSpace(stringArg(args, "transcript_ref")),
-		Source:        strings.TrimSpace(stringArg(args, "source")),
 		Format:        strings.TrimSpace(stringArg(args, "format")),
 		Range:         strings.TrimSpace(stringArg(args, "range")),
 		ExpandTurn:    optionalIntArg(args, "expand_turn"),
-		AttemptID:     strings.TrimSpace(stringArg(args, "attempt_id")),
-		Body:          strings.TrimSpace(stringArg(args, "body")),
 	}
 	if value := optionalIntArg(args, "offset_bytes"); value != nil {
 		parsed.OffsetBytes = *value
@@ -905,67 +883,31 @@ func parseReadSessionTranscriptArgs(args map[string]any) (readSessionTranscriptA
 		parsed.MaxBytes = *value
 	}
 
-	explicitSource := parsed.Source != ""
-	if parsed.Source == "" {
-		parsed.Source = transcriptSource
-	}
-	if parsed.Source != transcriptSource && parsed.Source != apiLogSource {
-		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: source %q is not supported: use transcript or api_log", parsed.Source)
-	}
 	if parsed.ExpandTurn != nil && *parsed.ExpandTurn < 0 {
 		return readSessionTranscriptArgs{}, errors.New("invalid_request: expand_turn must be non-negative")
 	}
 
-	if parsed.Source == apiLogSource {
-		if parsed.Format != "" {
-			return readSessionTranscriptArgs{}, errors.New("invalid_request: format applies only to source=transcript")
-		}
-		if parsed.ExpandTurn != nil {
-			return readSessionTranscriptArgs{}, errors.New("invalid_request: expand_turn applies only to transcript markdown")
-		}
-		if parsed.AttemptID != "" && parsed.Range != "" {
-			return readSessionTranscriptArgs{}, errors.New("invalid_request: range cannot be combined with attempt_id")
-		}
-	} else {
-		if parsed.Format == "" {
-			parsed.Format = formatMarkdown
-		}
-		switch parsed.Format {
-		case formatMarkdown, formatOutline, formatJSONL:
-		default:
-			return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: unknown format %q: use markdown, outline, or jsonl", parsed.Format)
-		}
-		if parsed.AttemptID != "" {
-			if explicitSource {
-				return readSessionTranscriptArgs{}, errors.New("invalid_request: attempt_id cannot be combined with source=transcript")
-			}
-			return readSessionTranscriptArgs{}, errors.New("invalid_request: attempt_id requires source=api_log")
-		}
-		if parsed.Body != "" {
-			return readSessionTranscriptArgs{}, errors.New("invalid_request: body requires attempt_id")
-		}
-		if parsed.ExpandTurn != nil && parsed.Format != formatMarkdown {
-			return readSessionTranscriptArgs{}, errors.New("invalid_request: expand_turn applies only to transcript markdown")
-		}
+	if parsed.Format == "" {
+		parsed.Format = formatMarkdown
+	}
+	switch parsed.Format {
+	case formatMarkdown, formatOutline, formatJSONL:
+	default:
+		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: unknown format %q: use markdown, outline, or jsonl", parsed.Format)
+	}
+	if parsed.ExpandTurn != nil && parsed.Format != formatMarkdown {
+		return readSessionTranscriptArgs{}, errors.New("invalid_request: expand_turn applies only to transcript markdown")
 	}
 
-	if parsed.Body != "" {
-		if parsed.AttemptID == "" {
-			return readSessionTranscriptArgs{}, errors.New("invalid_request: body requires attempt_id")
-		}
-		if parsed.Body != "request" && parsed.Body != "response" && parsed.Body != "request_headers" {
-			return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: body %q is not supported: use request, response, or request_headers", parsed.Body)
-		}
-	}
-	expanding := parsed.ExpandTurn != nil || parsed.Body != ""
+	expanding := parsed.ExpandTurn != nil
 	if _, present := args["offset_bytes"]; present && !expanding {
-		return readSessionTranscriptArgs{}, errors.New("invalid_request: offset_bytes requires expand_turn or an explicit API body")
+		return readSessionTranscriptArgs{}, errors.New("invalid_request: offset_bytes requires expand_turn")
 	}
 	if parsed.OffsetBytes < 0 {
 		return readSessionTranscriptArgs{}, errors.New("invalid_request: offset_bytes must be non-negative")
 	}
 	if _, present := args["max_bytes"]; present && !expanding {
-		return readSessionTranscriptArgs{}, errors.New("invalid_request: max_bytes requires expand_turn or an explicit API body")
+		return readSessionTranscriptArgs{}, errors.New("invalid_request: max_bytes requires expand_turn")
 	}
 	if parsed.MaxBytes < 0 || parsed.MaxBytes > maxExpansionBytes {
 		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: max_bytes must be between 1 and %d", maxExpansionBytes)

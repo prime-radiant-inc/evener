@@ -346,7 +346,7 @@ owner; a presentation classifier is not another transaction owner.
 | Session deletion | `deleting`, `deleted` | [`hubcore/deletion_store.go`](../../cmd/evener-hub/internal/hubcore/deletion_store.go) |
 | Favorite authority classification | `complete`, `incomplete`, `ambiguous`; decision `valid`, `confirmed-invalid`, `dormant` | [`hubcore/favorite_authority.go`](../../cmd/evener-hub/internal/hubcore/favorite_authority.go), a pure read-time classifier that leaves stored decisions intact |
 | Model availability | `success`, `empty-success`, `failure`, `timeout`, `limited` | [`agent/internal/modelavailability`](../../agent/internal/modelavailability) |
-| API log settlement | `settled`, `unsettled`, `unknown_outside_range` | [`agent/apilog_read.go`](../../agent/apilog_read.go) |
+| API log settlement | `settled`, `unsettled`, `unknown_outside_range` | [`agent/doctor/apilog.go`](../../agent/doctor/apilog.go) |
 | Thread clear journal | `reserved`, `applied` | [`server/thread_clear_journal.go`](../../server/thread_clear_journal.go) |
 | Client connection | `idle`, `connecting`, `ready`, `reconnecting`, `closed` | [`appwire-client`](../../appwire-client/typescript/client.ts) |
 | Provider sign-in (phone) | `device`, `redirect`, `authorized`, `expired` | [`ProviderSignIn.swift`](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/ProviderSignIn.swift) |
