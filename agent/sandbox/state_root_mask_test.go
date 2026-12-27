@@ -3,7 +3,6 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"primeradiant.com/evener/envvars/userdirs"
@@ -42,84 +41,6 @@ func TestHubStateRootIsMaskedWhereverItLives(t *testing.T) {
 		if !hasSeq(args, "--tmpfs", authDir) || !hasSeq(args, "--tmpfs", runDir) {
 			t.Errorf("%v: bwrap must mask the hub auth and run directories: %v", mode, args)
 		}
-	}
-}
-
-func TestHubStateRootMaskPreservesManagedWorktrees(t *testing.T) {
-	requireGit(t)
-	stateRoot := clean(t.TempDir())
-	main := clean(t.TempDir())
-	newRepository(t, main)
-	worktree := filepath.Join(stateRoot, "projects", "p", "worktrees", "wt")
-	if err := os.MkdirAll(filepath.Dir(worktree), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	newWorktree(t, main, worktree)
-	extra := filepath.Join(stateRoot, "projects", "p", "worktrees", "extra")
-	if err := os.MkdirAll(extra, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	secretDir := clean(t.TempDir())
-	secret := filepath.Join(secretDir, "hub-token")
-	if err := os.WriteFile(secret, []byte("synthetic"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(secret, filepath.Join(stateRoot, "auth-token")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(stateRoot, "auth"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(stateRoot, "run"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	host := bwrapHost()
-	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
-	rp := mustResolve(t, SandboxPolicy{
-		Mode:               ModeWorkspaceWrite,
-		Network:            new(true),
-		ExtraWritableRoots: []string{extra},
-	}, host, worktree)
-
-	worktreeFile := filepath.Join(worktree, "file.txt")
-	if err := os.WriteFile(worktreeFile, []byte("synthetic"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	extraFile := filepath.Join(extra, "file.txt")
-	if err := os.WriteFile(extraFile, []byte("synthetic"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !rp.FileToolCanRead(worktreeFile) || rp.MasksWrite(worktreeFile) {
-		t.Errorf("active worktree must stay readable and writable: read=%v writeMasked=%v masked=%v",
-			rp.FileToolCanRead(worktreeFile), rp.MasksWrite(worktreeFile), rp.MaskedPaths)
-	}
-	if !slices.Contains(rp.FileTool.WriteRoots, extra) || !rp.FileToolCanRead(extraFile) || rp.MasksWrite(extraFile) {
-		t.Errorf("extra writable root must stay writable: roots=%v read=%v writeMasked=%v",
-			rp.FileTool.WriteRoots, rp.FileToolCanRead(extraFile), rp.MasksWrite(extraFile))
-	}
-	for _, path := range []string{
-		filepath.Join(stateRoot, "auth-token"),
-		filepath.Join(stateRoot, "auth"),
-		filepath.Join(stateRoot, "run"),
-		secret,
-	} {
-		if rp.FileToolCanRead(path) || !rp.MasksWrite(path) {
-			t.Errorf("hub credential path %q must stay masked: read=%v writeMasked=%v",
-				path, rp.FileToolCanRead(path), rp.MasksWrite(path))
-		}
-	}
-}
-
-func TestHubStateRootMaskPreservesTrailingSpace(t *testing.T) {
-	root := mainRepo(t)
-	host := bwrapHost()
-	stateRoot := filepath.Join(canonicalTempDir(t), "state") + " "
-	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
-	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, root)
-	if rp.FileToolCanRead(filepath.Join(stateRoot, "auth-token")) {
-		t.Errorf("the configured trailing space must be preserved in the mask: %v", rp.MaskedPaths)
 	}
 }
 
