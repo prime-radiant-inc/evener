@@ -33,6 +33,18 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 		t.Fatalf("lint-shellcheck accepted a script with an unassigned-variable warning:\n%s", out)
 	}
 
+	// A developer's own shellcheck configuration does not loosen the gate.
+	home := filepath.Join(fixture, "home")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(home, ".shellcheckrc"), []byte("disable=SC2154\n"), 0o644)
+	cmd := target("lint-shellcheck")
+	cmd.Env = append(cmd.Env, "HOME="+home)
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("lint-shellcheck accepted the warning under a home .shellcheckrc that disables it:\n%s", out)
+	}
+
 	// A tracked script with no extension is held to the same rule through its
 	// shebang; a script for another interpreter is not a shell script.
 	gittest.Run(t, fixture, "rm", "-q", "--cached", "--", "scripts/bad.sh")

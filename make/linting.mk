@@ -395,11 +395,16 @@ lint-shellcheck: SHELL := /bin/bash
 # cannot read it; the shebang match follows env and its options to the
 # interpreter (env -S bash -e).
 #
+# shellcheck runs with --norc, so a developer's .shellcheckrc cannot disable
+# a check the gate holds; the repository's inline directives still apply.
+# xargs gets a sh -c wrapper rather than GNU's -r, which BSD xargs lacks:
+# with no files the wrapper exits without running shellcheck.
+#
 # The gate runs whichever shellcheck is first on PATH, after checking that
 # it is the version .tool-versions pins: another version reports another
 # set of warnings than CI's.
 lint-shellcheck:
-	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); have=$$(shellcheck --version | awk '$$1=="version:" {print $$2; exit}'); if [ "$$have" != "$$pin" ]; then echo "lint-shellcheck: shellcheck $$have is on PATH but .tool-versions pins $$pin; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -z -- '*.sh' || exit 1; git grep -I -l -z -E '^#! */(([^ ]*/)?(ba|da|k)?sh|usr/bin/env( +[^ ]+)* +([^ ]*/)?(ba|da|k)?sh)( |$$)' -- ':(exclude,glob)**/*.*' || [ $$? -eq 1 ]; } | while IFS= read -r -d '' f; do if [ -f "$$f" ]; then printf '%s\0' "$$f"; fi; done | xargs -0 -r shellcheck -x -P SCRIPTDIR --severity=warning)
+	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); have=$$(shellcheck --version | awk '$$1=="version:" {print $$2; exit}'); if [ "$$have" != "$$pin" ]; then echo "lint-shellcheck: shellcheck $$have is on PATH but .tool-versions pins $$pin; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -z -- '*.sh' || exit 1; git grep -I -l -z -E '^#! */(([^ ]*/)?(ba|da|k)?sh|usr/bin/env( +[^ ]+)* +([^ ]*/)?(ba|da|k)?sh)( |$$)' -- ':(exclude,glob)**/*.*' || [ $$? -eq 1 ]; } | while IFS= read -r -d '' f; do if [ -f "$$f" ]; then printf '%s\0' "$$f"; fi; done | xargs -0 sh -c '[ "$$#" -gt 0 ] || exit 0; exec shellcheck --norc -x -P SCRIPTDIR --severity=warning "$$@"' sh)
 
 # lint-repo-audit holds the repository's own source, scripts and Makefile to
 # the rules that fail on what a change writes rather than on what the code
