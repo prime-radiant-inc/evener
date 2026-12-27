@@ -1146,7 +1146,9 @@ func TestAPIHealthVerdict(t *testing.T) {
 	if strings.Count(human, "\n") != 2 {
 		t.Fatalf("verdict must be a summary line plus one footnote line, got:\n%s", human)
 	}
+}
 
+func TestAPIHealthCountsExplicitQuotaExceeded(t *testing.T) {
 	// An explicit error_class=="quota_exceeded" overrides the 429 or 402
 	// status that would otherwise read as retryable. That is the value the
 	// transport layer records for a quota-exhausted 429
@@ -1322,6 +1324,33 @@ func TestRenderAPIHealth_OmitsUnrecordedOnZeroValuedStructWithAttempts(t *testin
 	}
 }
 
+func TestAPIHealth_MissingAPILogFileHandledAsUnrecorded(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("hello")}}),
+		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{assistantText("hi")}}),
+	}
+	// No .api.jsonl file created
+	writeRichSession(t, bucket, sidA, turns, nil, schema.SessionMeta{TurnCount: 1})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatalf("APIHealth failed on missing api log: %v", err)
+	}
+	if res.Attempts != 0 {
+		t.Fatalf("attempts = %d, want 0", res.Attempts)
+	}
+	if res.APILogEnabled || !res.Unrecorded || res.Status != "not_recorded" {
+		t.Errorf("got api_log_enabled=%t unrecorded=%t status=%q, want false/true/not_recorded",
+			res.APILogEnabled, res.Unrecorded, res.Status)
+	}
+	human := RenderAPIHealth(res)
+	if !strings.Contains(human, "api_log=not_recorded") {
+		t.Errorf("RenderAPIHealth missing api_log=not_recorded:\n%s", human)
+	}
+}
+
 // writeEmptyAPILogFile writes the 0-byte API log file created by
 // NewSessionOwnershipAPILogger when discardRecords is true.
 func writeEmptyAPILogFile(t *testing.T, bucket string) {
@@ -1347,7 +1376,6 @@ func TestAPIHealth_Status(t *testing.T) {
 		name              string
 		turns             []schema.Turn
 		metaTurnCount     int
-		writeAPILog       func(*testing.T, string)
 		wantAPILogEnabled bool
 		wantUnrecorded    bool
 		wantStatus        string
@@ -1357,18 +1385,6 @@ func TestAPIHealth_Status(t *testing.T) {
 			name:              "zero attempts with turns ran",
 			turns:             userAndAssistant,
 			metaTurnCount:     1,
-			writeAPILog:       writeEmptyAPILogFile,
-			wantAPILogEnabled: false,
-			wantUnrecorded:    true,
-			wantStatus:        "not_recorded",
-			wantHuman:         "api_log=not_recorded",
-		},
-		{
-			name:          "missing api log file",
-			turns:         userAndAssistant,
-			metaTurnCount: 1,
-			// No .api.jsonl file exists.
-			writeAPILog:       func(*testing.T, string) {},
 			wantAPILogEnabled: false,
 			wantUnrecorded:    true,
 			wantStatus:        "not_recorded",
@@ -1378,7 +1394,6 @@ func TestAPIHealth_Status(t *testing.T) {
 			name:              "zero attempts and no turns ran",
 			turns:             nil,
 			metaTurnCount:     0,
-			writeAPILog:       writeEmptyAPILogFile,
 			wantAPILogEnabled: true,
 			wantUnrecorded:    false,
 			wantStatus:        "recorded",
@@ -1389,7 +1404,6 @@ func TestAPIHealth_Status(t *testing.T) {
 			name:              "assistant turn in transcript",
 			turns:             userAndAssistant,
 			metaTurnCount:     0,
-			writeAPILog:       writeEmptyAPILogFile,
 			wantAPILogEnabled: false,
 			wantUnrecorded:    true,
 			wantStatus:        "not_recorded",
@@ -1401,7 +1415,6 @@ func TestAPIHealth_Status(t *testing.T) {
 			name:              "failure turn in transcript",
 			turns:             userAndTurnFailure,
 			metaTurnCount:     0,
-			writeAPILog:       writeEmptyAPILogFile,
 			wantAPILogEnabled: false,
 			wantUnrecorded:    true,
 			wantStatus:        "not_recorded",
@@ -1412,7 +1425,7 @@ func TestAPIHealth_Status(t *testing.T) {
 			base := t.TempDir()
 			bucket := stateHomeBucket(base, hash1)
 			writeRichSession(t, bucket, sidA, tc.turns, nil, schema.SessionMeta{TurnCount: tc.metaTurnCount})
-			tc.writeAPILog(t, bucket)
+			writeEmptyAPILogFile(t, bucket)
 
 			res, err := APIHealth(context.Background(), base, sidA)
 			if err != nil {
