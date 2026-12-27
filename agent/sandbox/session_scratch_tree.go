@@ -243,7 +243,7 @@ func (rp *ResolvedPolicy) ScratchBase(requested, recorded, rootID, sessionID str
 			base, err = resolveScratchBase(base)
 		}
 		if err == nil {
-			err = ensureOwnedDir(UserTempDir(base), userTempDirMode)
+			err = ensureUserTempDir(base)
 		}
 		if err == nil {
 			return base, nil

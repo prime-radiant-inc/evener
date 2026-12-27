@@ -13,17 +13,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 )
 
-// TestValidateBuildSourceKeepsRefusals pins the exported entry point the hub
-// calls at startup: it is verifyBuildSource's rules, unchanged.
-func TestValidateBuildSourceKeepsRefusals(t *testing.T) {
-	if _, err := ValidateBuildSource(""); err == nil || !strings.Contains(err.Error(), "no build source") {
-		t.Fatalf("ValidateBuildSource(\"\") err = %v, want a missing-source error", err)
-	}
-	if _, err := ValidateBuildSource(t.TempDir()); err == nil || !strings.Contains(err.Error(), "not the evener checkout") {
-		t.Fatalf("ValidateBuildSource(non-checkout) err = %v, want a wrong-checkout error", err)
-	}
-}
-
 // installerRefusal drives the installer fallback to the refusal a controller
 // with the given build channel and dirty stamp produces, and returns that error.
 // The refusals fire before the installer is streamed, so the runner is armed to

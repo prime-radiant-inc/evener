@@ -49,14 +49,6 @@ func TestBuildBwrapArgvOverlaysACacheRootFromItsRecordedLocation(t *testing.T) {
 	}
 }
 
-func relink(t *testing.T, target, link string) {
-	t.Helper()
-	if err := os.Remove(link); err != nil {
-		t.Fatal(err)
-	}
-	symlink(t, target, link)
-}
-
 // A cache root is served by whether its recorded location can be an overlay
 // lower, wherever its link points by now. One that is not served leaves the go
 // cache in the session's own directory.

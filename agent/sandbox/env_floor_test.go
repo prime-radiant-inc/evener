@@ -1670,6 +1670,16 @@ func TestEnvFloorTurnsRegistryCleanupOffWithAReadOnlyRegistry(t *testing.T) {
 		t.Errorf("entries = %v, want registry cleanup off", entries)
 	}
 	own := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=me", "GIT_CONFIG_PARAMETERS='a.b'='c'"}
+	floored := ApplyEnvFloor(own, writable, SessionDirs{}, "")
+	countEntries := 0
+	for _, kv := range floored {
+		if strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") {
+			countEntries++
+		}
+	}
+	if countEntries != 1 {
+		t.Errorf("GIT_CONFIG_COUNT appears %d times in %v, want 1", countEntries, floored)
+	}
 	if entries, off := cleanupOff(t, writable, own...); !off || len(entries) != 4 || entries[0] != "user.name=me" {
 		t.Errorf("entries = %v, want the caller's first and registry cleanup off", entries)
 	}

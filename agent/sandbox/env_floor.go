@@ -162,11 +162,18 @@ func withoutRegistryCleanup(env []string) []string {
 		}
 		count = n
 	}
+	out := make([]string, 0, len(env)+7)
+	for _, kv := range env {
+		if name, _, ok := strings.Cut(kv, "="); ok && name == gitConfigCountEnv {
+			continue
+		}
+		out = append(out, kv)
+	}
 	for _, key := range []string{"gc.reflogExpire", "gc.reflogExpireUnreachable", "gc.worktreePruneExpire"} {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=never", count))
+		out = append(out, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=never", count))
 		count++
 	}
-	return append(env, fmt.Sprintf("%s=%d", gitConfigCountEnv, count))
+	return append(out, fmt.Sprintf("%s=%d", gitConfigCountEnv, count))
 }
 
 const goRootEnv = "GOROOT"

@@ -266,6 +266,19 @@ func TestInjectLocalVenvPath_PrependsBin(t *testing.T) {
 	}
 }
 
+// A command run from the environment's own root names that root twice.
+func TestInjectLocalVenvPath_PrependsARepeatedRootOnce(t *testing.T) {
+	root := t.TempDir()
+	venvBin := filepath.Join(root, ".venv", "bin")
+	if err := os.MkdirAll(venvBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := envToMap(injectLocalVenvPath([]string{"PATH=/usr/bin"}, []string{root, root}))
+	if want := venvBin + string(os.PathListSeparator) + "/usr/bin"; env["PATH"] != want {
+		t.Fatalf("PATH = %q, want %q", env["PATH"], want)
+	}
+}
+
 func TestInjectLocalVenvPath_AppendsWhenNoExistingPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bin dir name differs on windows")

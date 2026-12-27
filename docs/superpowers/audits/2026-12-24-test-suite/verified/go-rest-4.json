@@ -1,0 +1,525 @@
+[
+ {
+  "id": "go-rest-4-1",
+  "title": "The timing comparer's verdicts are tested twice, the second time through bash",
+  "category": "duplicate-tests",
+  "severity": "high",
+  "cross_cutting": false,
+  "locations": [
+   "timingbudget_test.go:1",
+   "cmd/evener-dev/timingcompare_test.go:143",
+   "scripts/gate/test-timing-budget.sh:269"
+  ],
+  "evidence": "`cmd/evener-dev/timingcompare.go` holds every verdict. The script only assembles flags and runs `evener-dev dev timing-compare`. `cmd/evener-dev/timingcompare_test.go` (426 lines) covers the verdicts in process: CPU over budget (39), stale units (57), wall backstop (71), uniform slowdown (94), ceilings (119), a malformed-budget table (143), bless layout (187), `--bless-full` (236), no baseline (262), broken measurement (272), duplicate keys (281).\n\n`timingbudget_test.go` (1,402 lines, 62 tests, one `t.Parallel`) repeats most of that with a subprocess per case.\n\n- Strict and \"InEveryMode\" twins: 563/595, 701/844, 724/745, 807/829, 1067/1097, 1113/1137, 1154/1168.\n- Malformed file, three tests: 886, 905, 919. Ceiling breach, four: 421, 487, 651, 681. Keeps exit 0, four: 860, 936, 951, 962.\n- Slowdown and backstop scaling: 1232, 1245, 1254, 1264, 1276, 1308, 1317, 1326, 1374, 1390.\n- Oracles that cannot trip: 762 looks for \"Traceback\", a leftover from the Python version (the Go test repeats it at 176). 1340 checks `strings.Contains(out, \"e\")`.\n- 979, 1195 and `timingbudget_classes_test.go`'s `TestTimingBudgetRunnerBoundTestsStayUnnamed` pin entries of the checked-in budget file, so a deliberate re-bless needs a test edit.",
+  "fix_plan": "list each shell case against the Go table, add missing rows there, then keep 8 to 10 script tests: one pass and one fail, forwarding of `--strict`, `--bless` and `--bless-full`, CI implying strict, missing measured file (376), a path with a space (288), the TSV parser (152, 1210), the check that the checked-in budget is still armed (1178) and bless refusing `--measured`. This keeps the ratchet and its gate, as DECISIONS.md requires.\nProof: mutate each verdict branch in `timingcompare.go`; the Go table must fail. Drop each flag from the script; the smoke tests must fail.",
+  "net_loc": -900,
+  "original_severity": "high",
+  "verdict": "partial",
+  "note": "Core confirmed: 62 tests, all seven strict/InEveryMode twins, the three malformed-file and four ceiling-breach tests are as cited. Corrections: no test calls t.Parallel (the hit at 1003 is a comment). The plan understates what the Go table lacks: malformed budgets under bare/warn-only/bless with the file left untouched; string, null, list, NaN and 1e309 ceilings; scalar and string packages values; a finite 1e300 ceiling; the web row 1.6x/1.3x rule; CPU and wall median scaling. I found no existing test that --bless refuses --measured; that smoke test is new. The binary is built once per process, so the runtime gain is likely but unmeasured.",
+  "revised_fix_plan": "First add the missing rows to timingcompare_test.go: malformed budgets without --strict and with --bless (bytes unchanged), unusable ceilings (string, null, list, object, 1e309, huge int, NaN), packages scalars, top-level scalars, 1e300 passes, a recorded-zero package row, web row 1.6x/1.3x, CPU and wall median scaling, four-package lane, stale ratios leaving ceilings alone, narrowed bless keeping marker and ceiling map. Then delete the shell twins. Keep script tests for: one pass, one fail, --strict/--bless/--bless-full forwarding, CI implies strict (651), missing measured file (376), path with a space (288), TSV parser (152, 1210), armed checked-in budget (1178), producer bless (270/279); add --bless refusing --measured.",
+  "revised_net_loc": -700
+ },
+ {
+  "id": "go-rest-4-2",
+  "title": "FuzzFluencyCoverage asserts nothing",
+  "category": "weak-oracle",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "tools/tool-fluency/cmd/evener-fluency/coverage_program_fuzz_test.go:1",
+   "scripts/fuzz/fuzz-targets.txt:509"
+  ],
+  "evidence": "`tools/tool-fluency/cmd/evener-fluency/coverage_program_fuzz_test.go` (446 lines) takes `_ uint8`, ignores it, and makes hundreds of calls whose results go to `_`. It also builds the evener binary twice. It is registered at `scripts/fuzz/fuzz-targets.txt:509`, although `scripts/coverage/fuzzcov-ignore.txt:20` excludes the package as \"dev/eval tool, not shipped runtime\".\n\nProduction variables that only this file swaps: `exitProcess` (main.go:42), `runnerMarshalEvent` (1191), `resultAppendFile` (1978), `runnerMarshalProbeResult` (1983), `runnerOpenResultAppend` (1987), `runnerMarshalSummary` (2010).",
+  "fix_plan": "delete the file and row 509, and inline those seams. Survivors: `offline_coverage_test.go`, `issue187_test.go`, `sandbox_live_test.go`, `FuzzFluencyParsers` (row 489). The only thing lost is panic detection on error paths. If one matters, write a test that asserts it.",
+  "net_loc": -470,
+  "original_severity": "high",
+  "verdict": "confirmed",
+  "note": "Confirmed by reading: the target takes `_ uint8`, discards results and builds evener twice; the six seams are swapped only by this file; row 509 and the ignore entry exist. Severity medium because the file is behind the evenerfuzz tag, so the default gate never pays for it. It is the only direct driver of runLiveKickLoop/liveKickSubmitter, for panics only, so the PR should name that. Its shared helper mustWrite lives in offline_coverage_test.go, so deletion is self-contained.",
+  "revised_net_loc": -470
+ },
+ {
+  "id": "go-rest-4-3",
+  "title": "selfupdate: concurrency, atomicity and cancellation tests do not prove their names",
+  "category": "weak-oracle",
+  "severity": "high",
+  "cross_cutting": false,
+  "locations": [
+   "internal/selfupdate/install_lock_test.go:33",
+   "internal/selfupdate/install_lock_test.go:79",
+   "internal/selfupdate/upgrade_bounds_test.go:100",
+   "internal/selfupdate/update_test.go:376"
+  ],
+  "evidence": "- `install_lock_test.go:33` runs four concurrent upgrades of the same archive and checks only the final links. By inspection it would probably still pass with the `acquireInstallLockCtx` call at `update.go:637` removed, because staging plus rename converges on the same bytes. A grep for the lock functions found no other test that holds the lock and then calls `Upgrade`. The hub tests (`cmd/evener-hub/app_restart_test.go:572`, 693) cover the restart side.\n- `install_lock_test.go:79` `TestSymlinkSwapIsAtomic` would pass with Remove followed by Symlink.\n- `upgrade_bounds_test.go:100` \"CancellationDuringInstall\" cancels before the call, so it never reaches install. 171 and `install_rollback_test.go:172` cover real cancellation.\n- `update_test.go:376` \"ConcurrentStages\" stages one after the other.",
+  "fix_plan": "hold the lock with `AcquireInstallLockForVerify`, call `Upgrade` with a context that ends, assert the context error and an untouched install. That replaces 33. Fail the rename in the swap and assert the old link survives, or rename that test. Delete 100. Make 376 concurrent or rename it.\nProof: remove the lock call at `update.go:637`; the new test must fail.",
+  "net_loc": 20,
+  "original_severity": "high",
+  "verdict": "partial",
+  "note": "Confirmed that 33 checks only converged links and would pass without the lock at update.go:637, that 100 cancels before the call, and that 376 stages in sequence. Correction: the atomic swap is already pinned indirectly. Replacing rename with Remove+Symlink would bypass the renameFile seam and fail install_rollback 287, so 79 needs only deletion or a rename. The proposed Upgrade-with-deadline test can pass vacuously if the context ends during download.",
+  "revised_fix_plan": "Replace 33 with a test that holds AcquireInstallLockForVerify, calls installExtractedBinaries on an installFixture, cancels the context from the openInstallLockFile seam, and asserts context.Canceled plus an untouched install. Removing the lock call at update.go:637 must fail it. Delete 79 (survivors: install_rollback 287, TestSwapSymlinkRefusesUnusableLinkPaths) and 100 (survivors: TestExtractHonorsCancellationBeforeTheFirstEntry, TestInstallStopsForACallerThatLeft). Rename 376 for what it proves, unique staging names.",
+  "revised_net_loc": -20
+ },
+ {
+  "id": "go-rest-4-4",
+  "title": "selfupdate: release server and happy path copied",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/selfupdate/update_test.go:94",
+   "internal/selfupdate/update_test.go:171",
+   "internal/selfupdate/upgrade_checksum_test.go:18",
+   "internal/selfupdate/tempdir_test.go:43"
+  ],
+  "evidence": "The archive-plus-checksums handler is written by hand seven times: `update_test.go` 94, 173, 196, 221; `cov_rhub_selfupdate_test.go` 254, 269; `tempdir_test.go` 43. `checksumTestServer` (`upgrade_checksum_test.go:18`) and `upgradeForChecksumTest` (37) already exist. Options literals repeat at `install_lock_test.go:40`, `install_rollback_test.go:402`, `upgrade_timeout_test.go:40`.\n\nDuplicates: `update_test.go:171` repeats 91, since `releaseArchive` already builds an evener-only archive; `upgrade_checksum_test.go:51` is the same happy path; `install_rollback_test.go:138` is contained in 429; `cov_rhub` 148 overlaps 323.",
+  "fix_plan": "use the existing helpers and delete the repeats. Survivors: `update_test.go:91` (install) and 194 (legacy archive), `upgrade_checksum_test.go:72` (tampered archive).",
+  "net_loc": -200,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "All seven handler copies exist, and the repeats are real: 171 equals 91, upgrade_checksum 51 is the same happy path, install_rollback 138 is contained in 429. Correction: 91 and 221 also assert the requested download path, which checksumTestServer does not record, so the shared server needs a path hook. Savings are smaller than claimed.",
+  "revised_fix_plan": "Give checksumTestServer an optional requested-path recorder, move the seven handlers to it, delete 171, upgrade_checksum 51 and install_rollback 138. Keep 91, 194 (legacy archive), 221 and upgrade_checksum 72.",
+  "revised_net_loc": -130
+ },
+ {
+  "id": "go-rest-4-5",
+  "title": "selfupdate: coverage-named file, with one subtest that can reach the network",
+  "category": "organization",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/selfupdate/cov_rhub_selfupdate_test.go:241",
+   "internal/selfupdate/cov_rhub_selfupdate_test.go:63"
+  ],
+  "evidence": "`cov_rhub_selfupdate_test.go` (437 lines) breaks the naming rule, and its tests belong with download, extract and install. The \"temp\" subtest (241-250) calls `Upgrade` with no `RepoURL`. If the temp-dir failure it expects ever stopped happening, the test would contact the default GitHub repository. `tempdir_test.go:26` covers the same refusal. `TestFirstNonEmpty` (63) tests `envvars.FirstNonEmpty` from the wrong package. Many cases assert only `err == nil`.",
+  "fix_plan": "move the tests to topic files, delete the \"temp\" subtest, move the `FirstNonEmpty` case into a plain `envvars` test (today `envvars` covers it only in a fuzz helper), and tighten oracles with `errors.Is`.",
+  "net_loc": -100,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The file is 437 lines and coverage-named. The network reach is wider than stated: the target and prefix subtests also call Upgrade with no RepoURL. But tempdir_test.go:26 only tests upgradeTempDir(), not that Upgrade returns its error, so deleting the temp subtest loses that branch. Moving FirstNonEmpty is right: the gate runs only ^(Test|Example), so the envvars fuzz helper does not cover it there.",
+  "revised_fix_plan": "Move the tests to topic files. Keep the temp subtest, and give temp, target and prefix a closed local server as RepoURL so none can reach GitHub. Move the FirstNonEmpty case to a plain envvars test. Use errors.Is where a sentinel exists.",
+  "revised_net_loc": -20
+ },
+ {
+  "id": "go-rest-4-6",
+  "title": "selfupdate: ten InstallDirs tests in three files are one table",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/selfupdate/installdirs_test.go:28",
+   "internal/selfupdate/installdirs_symlink_test.go:18",
+   "internal/selfupdate/installdirs_custom_test.go:18"
+  ],
+  "evidence": "`installdirs_test.go` 28, 44, 63; `installdirs_symlink_test.go` 18, 52, 82; `installdirs_custom_test.go` 18, 56, 88, 165. Each builds a layout, calls `InstallDirsFromExecutable`, and compares two directories.",
+  "fix_plan": "one `installdirs_test.go` table with a row per layout. Move `installdirs_custom_test.go:129` (commit failure) to `install_rollback_test.go`. No case is dropped.",
+  "net_loc": -180,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "All ten tests build a layout, call InstallDirsFromExecutable and compare two directories. custom 129 is a commit-failure test and belongs in the rollback file, as the plan says.",
+  "revised_net_loc": -170
+ },
+ {
+  "id": "go-rest-4-7",
+  "title": "selfupdate: production code that only tests call",
+  "category": "dead-code",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/selfupdate/update.go:431",
+   "internal/selfupdate/install_lock_unix.go:29",
+   "internal/selfupdate/install_lock_other.go:11"
+  ],
+  "evidence": "`verifyChecksumFile` (`update.go:431`) parses a checksums file when `want == \"\"`. Its own comment says \"(tests)\", and the one production caller (423) always passes a digest. `upgrade_checksum_test.go:150` and `upgrade_bounds_test.go:73` use the branch. `acquireInstallLock` (`install_lock_unix.go:29`, `install_lock_other.go:11`) is called only from `install_rollback_test.go` 21 and 431.",
+  "fix_plan": "remove the branch, the `checksumsPath` parameter and the wrapper. Keep the missing-archive and digest-mismatch checks with an explicit digest. Missing and ambiguous entries stay covered through `Upgrade` at `upgrade_checksum_test.go` 93 and 110.",
+  "net_loc": -80,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "Confirmed: the only production caller (update.go:423) always passes a digest, so the want==\"\" branch is test-only, and acquireInstallLock is called only from install_rollback 21 and 431. The Upgrade-level survivors at upgrade_checksum 93 and 110 use errors.Is.",
+  "revised_net_loc": -70
+ },
+ {
+  "id": "go-rest-4-8",
+  "title": "selfupdate: check and rollback tables",
+  "category": "duplicate-tests",
+  "severity": "low",
+  "cross_cutting": false,
+  "locations": [
+   "internal/selfupdate/check_test.go:54",
+   "internal/selfupdate/install_rollback_test.go:307"
+  ],
+  "evidence": "`check_test.go` 54, 75, 104, 142, 223 differ only in SHA and channel. The rollback tests at `install_rollback_test.go` 49, 94, 287, 307, 324, 348, 366 repeat the same installed-pair setup, and 307 looks like a subset of 324. String oracles: `check_test.go` 121, 134, 158, 166; `update_test.go` 128, 269; `upgrade_checksum_test.go:84`; `upgrade_bounds_test.go:92`. There is no digest-mismatch sentinel.",
+  "fix_plan": "a check table, an `installedPair(t)` fixture, and one `errChecksumMismatch` sentinel.",
+  "net_loc": -100,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "307 is a subset of 324, the check cases differ in inputs, and there is no digest-mismatch sentinel. Row 104 also sets the release channel, an APIURL and a path-list assertion, so the check table needs optional fields.",
+  "revised_net_loc": -90
+ },
+ {
+  "id": "go-rest-4-9",
+  "title": "FuzzPackageUnion replays ordinary tests",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "cross_cutting": true,
+  "locations": [
+   "internal/plugins/package_union_fuzz_test.go:1",
+   "internal/selfupdate/package_union_fuzz_test.go:1",
+   "scripts/fuzz/fuzz-targets.txt:505"
+  ],
+  "evidence": "`internal/plugins/package_union_fuzz_test.go` (112) and `internal/selfupdate/package_union_fuzz_test.go` (38) ignore the fuzz input and call the package's `Test*` functions as subtests. Registry rows are `scripts/fuzz/fuzz-targets.txt` 505 and 506. The section at 501-506 and the plugins rows 554-559 look like the same pattern in files owned by other slices.",
+  "fix_plan": "delete both files and their rows. The ordinary tests are the survivors. Expect fuzz-lane coverage to fall; the floor is not a protected gate.",
+  "net_loc": -152,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "Both files ignore the input and call ordinary Test functions; rows 505 and 506 exist. Both are behind the evenerfuzz tag, and the tests they replay run in the gate, so nothing asserted is lost.",
+  "revised_net_loc": -152
+ },
+ {
+  "id": "go-rest-4-10",
+  "title": "Permission skips are hand-written where testperm would serve",
+  "category": "duplicate-helpers",
+  "severity": "low",
+  "cross_cutting": true,
+  "locations": [
+   "internal/plugins/resolve_test.go:2032",
+   "internal/plugins/resolve_unix_test.go:25",
+   "internal/selfupdate/update_test.go:342"
+  ],
+  "evidence": "`testing.md` requires `testperm`, but it lives at `cmd/evener-hub/internal/testperm` and these packages cannot import it. There are 16 `Geteuid` skips: `resolve_test.go` 2032, 2061, 2113, 2178, 2219, 2233, 2253; `resolve_unix_test.go` 25, 157, 262, 646; `update_test.go` 342; `install_rollback_test.go` 95, 147; `install_lock_readonly_unix_test.go` 19, 38.",
+  "fix_plan": "adopt it after the move to `internal/testperm` that `agent-mcp-1.md` already proposes.",
+  "net_loc": -10,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "All 16 Geteuid sites are present, and testperm sits under cmd/evener-hub/internal, so these packages cannot import it. internal/plugins has eight more sites outside the list (managed_publication_test.go has six, plus doctor_unix_test.go:16 and atomic_test.go:38). Low because it is a consistency fix that depends on the testperm move.",
+  "revised_net_loc": -10
+ },
+ {
+  "id": "go-rest-4-11",
+  "title": "The bundled-plugin store tests need a split and shared setup",
+  "category": "organization",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/plugins/resolve_test.go:706",
+   "internal/plugins/resolve_test.go:1192",
+   "internal/plugins/resolve_unix_test.go:67",
+   "internal/plugins/resolve_unix_test.go:431"
+  ],
+  "evidence": "`internal/plugins/resolve_test.go` is 2,555 lines, over the 2,500-line guide, and mixes selection with the bundled store. `resolve_unix_test.go` adds 790.\n\n- The preview-or-launch resolver table is copied at 706, 781, 1193, 1512 and `resolve_unix_test.go:348`.\n- Near clones: 1699/1736 (2060 is close), 1594/1620, 442/508, 1653/2427, 1511/2163; 551, 1192 and 669 overlap; so do 648, 846 and 1989.\n- Abandoned-staging setup repeats in `resolve_unix_test.go` at 431, 509, 603, with a variant at 570. The hold-the-lock block repeats at 369, 441, 474, 519, 613.\n- Seam save-and-restore is written out about 14 times, for example 1563, 1708, 1745, 1899, 1974, 2002, 2037, 2077, 2373, and keeps those tests serial.\n- `resolve_unix_test.go:67` calls `os.Rename` itself at 128, so its main assertion is about the kernel. The only production call is `classifyBundledDestination` at 145, which `resolve_test.go:846` also reaches.",
+  "fix_plan": "move the store tests to `bundled_store_test.go`. Add package-local helpers for the resolver table, abandoned staging and holding the lock. Fold the clone pairs. Before removing `resolve_unix_test.go:67`, move its foreign-file and symlink rows into 846.\nProof: skip the digest check, skip the set-aside restore, and sweep without the lock; each must fail a named survivor.",
+  "net_loc": -450,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The size, the five resolver-table copies, the clone pairs, the staging blocks and the lock-hold block are confirmed. Two survivor claims are wrong. 1192 has only cases that adopt the published copy, so it would not fail if the digest check were skipped; 1245 and 1653 would. unix 67 has a regular-file and a non-empty-directory row, no symlink row, and 846 already covers regular file and symlink. 1653/2427 and 1511/2163 use different entry points or pin different facts, so they are not plain folds.",
+  "revised_fix_plan": "Move the store tests to bundled_store_test.go as a pure move. Then add package-local helpers for the resolver table, abandoned staging and holding the lock, and fold 1699/1736, 1594/1620 and 442/508. Keep 1653, 2427, 1511 and 2163. Either delete unix 67 (survivors 846, 1245, 1989) or repoint it to plant the foreign entry inside the copyBundledPayload seam so it drives production.",
+  "revised_net_loc": -320
+ },
+ {
+  "id": "go-rest-4-12",
+  "title": "updates and migration clones, and a row that tests its own select",
+  "category": "duplicate-tests",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/plugins/updates_test.go:937",
+   "internal/plugins/updates_test.go:575",
+   "internal/plugins/metadata_migration_test.go:525"
+  ],
+  "evidence": "In `updates_test.go`, five tests built on `duringCheckFetch` (937, 950, 963, 1031, 1046) have one shape, and each waits a 300 ms negative window. The \"delayed select\" row (575-580) sleeps 700 ms before the test's own `select`; its comment says it guards a race in the fake, so no production change can fail it. The ghost-plugin tests at 516 and 534 share setup. The relative-source marketplace setup repeats at 268, 312, 341, and the two-marketplace setup at 815, 859. In `metadata_migration_test.go`, 525 and 557 differ only in a numbered payload directory.",
+  "fix_plan": "one table with parallel rows if the git seam allows it, delete the delayed row, and make the migration pair two rows. All migration coverage stays.",
+  "net_loc": -160,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The five duringCheckFetch tests, their 300 ms windows, the delayed row, the ghost pair, the setup copies and the migration pair are as described. Correction: the rows cannot run in parallel because marketplaceGitFetch is a package-level seam, so the fold saves lines and no time.",
+  "revised_fix_plan": "Fold the five duringCheckFetch tests into one serial table and keep all five operations. Delete the delayed-select row (saves its 700 ms sleep). Share the ghost, relative-source and two-marketplace setups. Make the migration pair two rows.",
+  "revised_net_loc": -150
+ },
+ {
+  "id": "go-rest-4-13",
+  "title": "Upper-bound wall-clock assertions",
+  "category": "flaky-risk",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/schedule/cron_test.go:461",
+   "internal/plugins/resolve_unix_test.go:386",
+   "internal/plugins/resolve_unix_test.go:493",
+   "internal/plugins/resolve_unix_test.go:531",
+   "internal/plugins/updates_test.go:749"
+  ],
+  "evidence": "- `internal/schedule/cron_test.go:461`: 200 ms, in a parallel test.\n- `internal/plugins/resolve_unix_test.go`: 386 (5 s), 493 (1 s), 531 (2 s).\n- `internal/plugins/updates_test.go:749`: 5 s.\n\nA loaded runner can break these without a code change, and 200 ms and 1 s are the tightest. `updates_test.go:565` already says a bound on elapsed time \"measures the machine\".",
+  "fix_plan": "drop the timer where the return value already proves the point (386 asserts `context.Canceled`; 493 holds the lock while adopting). For cron, bound the work: count slot evaluations or run the scan under a generous context.",
+  "net_loc": -15,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "All five upper bounds exist, and testing.md bans elapsed time as an oracle. 386 and updates 749 already have an independent oracle. 531 is different: its 2 s bound is the only check that the sweep's lock wait is short, so it needs a replacement. install_rollback_test.go has two more elapsed checks (30 s).",
+  "revised_fix_plan": "Drop the timers at 386 and updates 749. At 493 rely on adoption while the lock is held. At 531 replace the timer before removing it, for example by asserting the wait the sweep passes to acquireBundledLock. For cron 461, bound the scan by work or run it under a generous context.",
+  "revised_net_loc": -10
+ },
+ {
+  "id": "go-rest-4-14",
+  "title": "schedule: repeated edits, folds and a sleep poll",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "internal/schedule/loop_test.go:579",
+   "internal/schedule/loop_test.go:1544",
+   "internal/schedule/loop_test.go:1676",
+   "internal/schedule/service_test.go:217"
+  ],
+  "evidence": "\"Rewrite the definition, then Chtimes\" appears at `loop_test.go` 579, 620, 917, 977, 1061. `stateFor` (1544) duplicates `harness.state` (174). Table candidates: 246/278/1152; 1219/1234/1250/1262; 788/852/899/1039. Healthy-job seeding repeats at 1450 and 1777, and the 25-run history at 1490 and 1697. 1676 polls with a sleep although the log handler could signal. 1508 only asserts that the change count is not zero.\nIn `service_test.go`, the state-entry subtest of 362 overlaps 217, and 239 overlaps 254. `cron_test.go` has about 20 parse-and-check blocks.",
+  "fix_plan": "`h.editDefinition`, `mustCron`, the tables above, and a channel at 1676.",
+  "net_loc": -230,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The five edit blocks, the stateFor duplicate, the sleep poll at 1676 and the weak check at 1508 are confirmed. Corrections: 788/852/899/1039 pin different branches (interrupt avoidance, sticky target, definition edit, preserved binding) with different setup, so a table would hide them. 254 also covers a bad ID, which 239 does not. cron_test.go is already mostly table-driven.",
+  "revised_fix_plan": "Add h.editDefinition for the five edit sites, delete stateFor in favor of harness.state, use testwait.Until at 1676, make 1508 assert an exact count, and table 246/278/1152 and 1219/1234/1250/1262. Give the four retry tests a shared setup helper but keep them separate. Drop only the missing case from 254 and the state-entry subtest of 362.",
+  "revised_net_loc": -120
+ },
+ {
+  "id": "go-rest-4-15",
+  "title": "Coverage-named tests of the e2e fakes",
+  "category": "over-testing",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "test/e2e/fakellm/fakellm_coverage_test.go:1",
+   "test/e2e/fakellm/fakellm_covtest_test.go:1",
+   "test/e2e/fakellm/cmd/run_coverage_test.go:1",
+   "test/e2e/fake429/main_coverage_test.go:1"
+  ],
+  "evidence": "`fakellm_coverage_test.go` (176), `fakellm_covtest_test.go` (174), `cmd/run_coverage_test.go` (53) and `fake429/main_coverage_test.go` (85) are 488 lines whose subject is test-only code. `TestCovNew` and `TestHandleModels` overlap. The accessors are exercised by every e2e test that uses the fake.",
+  "fix_plan": "keep the tests that protect consumers from a misleading fake (`TestNextOnClosedServer`, `TestNextWithDoneChannel`, `TestCovRespondOnce`, `TestFake429Smoke`), move them to topic files, and delete the rest. This follows the settled ruling on coverage-wave files.",
+  "net_loc": -350,
+  "original_severity": "medium",
+  "verdict": "confirmed",
+  "note": "All 488 lines read. Most assert a field accessor or handler of the fakes. TestFake429Smoke covers models and the configured 429; fakellm/cmd/main_test.go drives New, RespondText, RespondToolCall and session naming in the gate. One addition to the keep list: TestCallContains checks the false case, and e2e tests branch on Contains. The kept tests come to about 70 lines, so the saving is larger than claimed.",
+  "revised_fix_plan": "Keep TestNextOnClosedServer, TestNextWithDoneChannel, TestCovRespondOnce (renamed) and TestCallContains in fakellm_handler_test.go, plus TestFake429Smoke where it is. Delete the four coverage-named files.",
+  "revised_net_loc": -410
+ },
+ {
+  "id": "go-rest-4-16",
+  "title": "fakellm driver boilerplate",
+  "category": "duplicate-helpers",
+  "severity": "low",
+  "cross_cutting": false,
+  "locations": [
+   "test/e2e/fakellm/cmd/main_test.go:260",
+   "test/e2e/fakellm/cmd/main_test.go:642",
+   "test/e2e/fakellm/cmd/main_test.go:788",
+   "test/e2e/fakellm/cmd/main_test.go:808"
+  ],
+  "evidence": "In `test/e2e/fakellm/cmd/main_test.go`, log capture is copied seven times (260, 330, 375, 456, 764, 809, 845) and context plus `startDriver` thirteen times. 642 and 788 poll with sleeps. 808 and 844 are two rows of one test.",
+  "fix_plan": "`startLoggedDriver(t, opts)` returning driver and log, and `testwait` for the polls.",
+  "net_loc": -120,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "Counts confirmed: seven log captures, thirteen startDriver calls, polls at 642 and 788, and 808/844 differ only in how the name is chosen. One hazard: the poll at 788 allows 5 s against a 30 s hold, and testwait's ceiling is 30 s. Swapping in testwait as is would let a serial driver log its second hold and pass. The saving is smaller than claimed.",
+  "revised_fix_plan": "Add startLoggedDriver, make 808/844 two rows, and use testwait.Until inside waitForLog. At 788 raise the hold well above testwait's 30 s ceiling before switching, or keep the short deadline.",
+  "revised_net_loc": -85
+ },
+ {
+  "id": "go-rest-4-17",
+  "title": "issue187_test.go",
+  "category": "organization",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "tools/tool-fluency/cmd/evener-fluency/issue187_test.go:38",
+   "tools/tool-fluency/cmd/evener-fluency/issue187_test.go:109",
+   "tools/tool-fluency/cmd/evener-fluency/issue187_test.go:688",
+   "tools/tool-fluency/cmd/evener-fluency/sandbox_live_test.go:68"
+  ],
+  "evidence": "An 855-line file named after an issue. The root id, metadata, transcript and `computeProbeMetrics` scaffold repeats in about ten tests (109, 169, 247, 316, 346, 394, 437, 471, 577, 599). Flag tests at 688, 711, 773, 789, 805 build a FlagSet by hand though `parseRunFlags` exists (`sandbox_live_test.go:68`). The comment at 38-43 describes the test at 109 but sits on the one at 49.",
+  "fix_plan": "split into `probe_metrics_test.go`, with a `{turns, model, want}` table, and `run_flags_test.go`.",
+  "net_loc": -280,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The scaffold copies, the flag tests and the misplaced comment are confirmed. Corrections: 773 calls runSuite, so it does not hand-build a FlagSet; only 688, 711, 789 and 805 can use parseRunFlags. 577 writes a corrupt transcript and 599 needs no transcript, so neither fits the turns table.",
+  "revised_fix_plan": "Split into probe_metrics_test.go and run_flags_test.go. Add a metricsFor(t, model, turns...) helper for 109, 169, 247, 316, 346, 394 and 437, and use parseRunFlags in 688, 711, 789 and 805. Move the comment at 38-43 to the test at 109.",
+  "revised_net_loc": -230
+ },
+ {
+  "id": "go-rest-4-18",
+  "title": "Other tool-fluency scaffolds",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "tools/tool-fluency/cmd/evener-fluency/offline_coverage_test.go:220",
+   "tools/tool-fluency/cmd/evener-fluency/sandbox_live_test.go:282",
+   "tools/tool-fluency/cmd/evener-fluency/sandbox_live_test.go:420",
+   "tools/tool-fluency/cmd/evener-fluency/review_test.go:172",
+   "tools/tool-fluency/cmd/evener-fluency/matrix_test.go:80"
+  ],
+  "evidence": "- A fake evener script plus chmod is written by hand at `offline_coverage_test.go` 220, 247, 278, 290, 315, 332 and in five other files, though `fakeEvenerWithHelp` exists (`hermetic_plugins_test.go:14`).\n- The live-probe seam block repeats at `sandbox_live_test.go` 420, 479, 531. The bwrap fixture repeats at 122, 212 and `person_test.go:246`.\n- `review_test.go` repeats the packet scaffold at 172, 194, 221, 270, 294, 377.\n- One table each: `ask_log_test.go` (eight tests), `person_test.go` 308/328/367, `hermetic_memory_test.go:95` with `hermetic_plugins_test.go:27`.\n- `sandbox_live_test.go` 282 and 325 call only `cmdutil` functions and belong there.\n- `offline_coverage_test.go` carries a coverage label over real behavior tests. Split by topic and keep them.\n- `matrix_test.go`'s concurrency-bound test checks only that the peak is at most 2, so a serial implementation passes.",
+  "fix_plan": "",
+  "net_loc": -350,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "Confirmed: six fake-evener blocks in offline_coverage_test.go and others elsewhere, three live-probe seam blocks, six packet scaffolds, 282/325 calling cmdutil only, and a matrix bound that a serial run would pass. Corrections: fakeEvenerWithHelp only prints fixed help, so the scripts need a helper that takes a body. The eight ask_log tests assert different things and gain little from a table. The bwrap fixtures build different trees; only the host probe and base directory are shared.",
+  "revised_fix_plan": "Add writeFakeEvener(t, script) and build fakeEvenerWithHelp on it; add stubLiveProbe(t) for the seams and packetFor(t, turns...) for review_test.go. Fold person_test.go 308/328/367 and the two help-flag tables. Move 282/325 to cmdutil. Rename offline_coverage_test.go by topic. Make the matrix test require a peak of exactly 2 using a barrier. Leave ask_log_test.go as separate tests.",
+  "revised_net_loc": -190
+ },
+ {
+  "id": "go-rest-4-19",
+  "title": "A parallel test swaps os.Stdout",
+  "category": "flaky-risk",
+  "severity": "low",
+  "cross_cutting": false,
+  "locations": [
+   "tools/tool-fluency/cmd/evener-fluency/rank_test.go:342",
+   "tools/tool-fluency/cmd/evener-fluency/rank_test.go:357",
+   "tools/tool-fluency/cmd/evener-fluency/prose_stats_test.go:318"
+  ],
+  "evidence": "`rank_test.go:342` calls `t.Parallel()` and then `captureStdout` (357), which replaces the global `os.Stdout`. The sibling at `prose_stats_test.go:318-320` says such a test \"cannot run in parallel\". I found no other parallel test in the package that prints today, so this is latent.",
+  "fix_plan": "remove the `t.Parallel()`.",
+  "net_loc": -1,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "rank_test.go:342 calls t.Parallel and then swaps os.Stdout through captureStdout, which its sibling says cannot run in parallel. The other captureStdout callers are serial, so I also found no current collision.",
+  "revised_net_loc": -1
+ },
+ {
+  "id": "go-rest-4-20",
+  "title": "merge-enqueue: hand-written polls and a redundant build",
+  "category": "duplicate-helpers",
+  "severity": "medium",
+  "cross_cutting": false,
+  "locations": [
+   "scripts_merge_enqueue_unix_test.go:367",
+   "scripts_merge_enqueue_unix_test.go:674",
+   "scripts_merge_enqueue_unix_test.go:222"
+  ],
+  "evidence": "Five polling loops in `scripts_merge_enqueue_unix_test.go` (367, 392, 406, 444, 465) do what `testwait.Until` does. 626, 674 and 696 each build evener-dev; the assertions in 674 (scratch removed) are a subset of what the other two make. 222 and 795 both prove a missing helper exits 2; 795 adds the absent TMPDIR.",
+  "fix_plan": "adopt `testwait`, drop 674 and fold 222 into 795.\nProof: skip the scratch cleanup in the script; 626 must fail.",
+  "net_loc": -80,
+  "original_severity": "medium",
+  "verdict": "partial",
+  "note": "The five polls are confirmed, and 674's assertions are a subset of 626 and 696, which take the same build path. Correction: 222 also checks that stderr names EVENER_DEV_BIN, while 795 checks only exit 2, which the script also uses for other failures. The fold must carry that check. Two of the polls return a parsed pid, so the saving is smaller.",
+  "revised_fix_plan": "Rewrite the five waits on testwait, delete 674, and fold 222 into 795 while keeping a check that the refusal names EVENER_DEV_BIN. Skipping scratch cleanup in the script must fail 626.",
+  "revised_net_loc": -65
+ },
+ {
+  "id": "go-rest-4-21",
+  "title": "Cgroup tests in loadawareworkers are one table written several times",
+  "category": "duplicate-tests",
+  "severity": "low",
+  "cross_cutting": false,
+  "locations": [
+   "loadawareworkers_test.go:199",
+   "loadawareworkers_test.go:284",
+   "loadawareworkers_test.go:321",
+   "loadawareworkers_test.go:379",
+   "loadawareworkers_test.go:476"
+  ],
+  "evidence": "`loadawareworkers_test.go` 199, 284, 321, 379 and 476 build the same mount, membership and mountinfo files and call `load_aware_cgroup_cores_from`. The loop bodies at 352-371, 422-443 and 514-535 match apart from escaping.",
+  "fix_plan": "one table `{name, dir, root, member, files, want}` that always uses `mountinfoEscaped`. Keep the v1 (235), hybrid (257) and decode (450) tests. Every row survives.",
+  "net_loc": -110,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "All five build one cgroup v2 mount and call load_aware_cgroup_cores_from. The three loop bodies match apart from escaping, and mountinfoEscaped leaves ordinary paths unchanged. Keep each case's explanatory comment on its row.",
+  "revised_net_loc": -100
+ },
+ {
+  "id": "go-rest-4-22",
+  "title": "remoteinstall and relay fixtures",
+  "category": "duplicate-helpers",
+  "severity": "low",
+  "cross_cutting": false,
+  "locations": [
+   "internal/remoteinstall/remoteinstall_test.go:111",
+   "internal/remoteinstall/remoteinstall_test.go:270",
+   "internal/reviewmcp/relay_test.go:22",
+   "internal/reviewmcp/relay_progress_test.go:29"
+  ],
+  "evidence": "`remoteinstall_test.go` 111-243 and 270-389 repeat the platform skip, tool probe, archive build, curl shim and environment; 63 repeats the platform skip and script staging. `reviewmcp` builds the same unix-socket HTTP server at `relay_test.go:22`, `relay_progress_test.go` 29 and 180, and `relay_test.go:57` is a 2 s sleep poll that `testwait` replaces.",
+  "fix_plan": "one `newInstallScriptRun(t)` and one `serveWorker(t, handler)`, both package-local.",
+  "net_loc": -110,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "The two end-to-end install tests repeat the platform skip, tool probe, archive build, curl shim and environment; three relay tests build the same socket server; relay_test.go:57 is a sleep poll in a package that already imports testwait. Only two callers need the full install fixture, so keep it a plain function.",
+  "revised_net_loc": -90
+ },
+ {
+  "id": "go-rest-4-23",
+  "title": "Tests of git's own behavior",
+  "category": "over-testing",
+  "severity": "low",
+  "cross_cutting": false,
+  "locations": [
+   "tools/commit-provenance/git_behavior_test.go:55",
+   "tools/commit-provenance/git_behavior_test.go:153"
+  ],
+  "evidence": "`tools/commit-provenance/git_behavior_test.go` 55 (six rows) and 153 record how git treats extra headers on rewrite. 153 calls no production code. The package hand-rolls git isolation that `gittest` provides.",
+  "fix_plan": "keep the conclusions in the tool's README, delete both, and adopt `gittest`. Survivors for the tool: 23, 120 and `main_test.go`. If the experiment is meant to catch a future git change, keep 55 and say so.",
+  "net_loc": -100,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "153 calls no production code, and 55 uses stamp only to set up. But the README already records both results and says the tests pin the actual operation, so the matrix was kept on purpose. gittest is importable from the root module. Deleting 55 is Jesse's call; 153 is the clear cut.",
+  "revised_fix_plan": "Delete 153, since the README table already has its result. Ask whether 55 should keep watching for git changes; delete it only if not. Adopt gittest's isolation if it covers the identity and date settings testRepo needs.",
+  "revised_net_loc": -40
+ },
+ {
+  "id": "go-rest-4-24",
+  "title": "Copy oracles outside the findings above",
+  "category": "weak-oracle",
+  "severity": "low",
+  "cross_cutting": true,
+  "locations": [
+   "scripts_merge_enqueue_unix_test.go:202",
+   "internal/plugins/updates_test.go:547",
+   "internal/plugins/resolve_test.go:322",
+   "tools/tool-fluency/cmd/evener-fluency/prose_stats_test.go:302",
+   "timingbudget_test.go:362"
+  ],
+  "evidence": "`testing.md` forbids matching human-readable phrasing. Sites: `scripts_merge_enqueue_unix_test.go` 202-207, 230, 583, 649, 686, 715, 718; `updates_test.go:547`; `resolve_test.go:322`; `remoteinstall_test.go` \"must be absolute\" and \"Installed Evener binaries to\"; `tools_gitleaks_retry_test.go` \"after 4 attempts\"; `prose_stats_test.go:302-315`; about 15 `Contains` checks in `rank_test.go`; `review_test.go` 406, 420, 435, 542; `timingbudget_test.go:362`.",
+  "fix_plan": "exit status, files, counters or sentinels. Fix each file when another PR touches it.",
+  "net_loc": -10,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "Spot-checked sites all match human text: merge-enqueue 202, 230, 583; updates 547; resolve 322; gitleaks retry 41; prose_stats 302; review 406 and 420; timingbudget 362. rank_test.go has 15 Contains calls, though some look for data such as labels, which is allowed.",
+  "revised_net_loc": -10
+ },
+ {
+  "id": "go-rest-4-25",
+  "title": "History in comments",
+  "category": "docs",
+  "severity": "low",
+  "cross_cutting": true,
+  "locations": [
+   "internal/selfupdate/install_lock_test.go:31",
+   "internal/selfupdate/installdirs_custom_test.go:16",
+   "timingbudget_test.go:320",
+   "makelint_test.go:74"
+  ],
+  "evidence": "AGENTS.md puts history in commit messages. \"Fails today\" text: `install_rollback_test.go` 17, 45; `upgrade_bounds_test.go` 28, 153; `upgrade_timeout_test.go` 14; `installdirs_test.go` 27; `installdirs_symlink_test.go` 15; `installdirs_custom_test.go` 17, 55, 87, 126, 163; `install_lock_test.go` 31, 78. Those claims are now false. Issue, PR and review references run through `timingbudget_test.go`, `timingbudget_classes_test.go`, `makelint_test.go`, `issue187_test.go`, `store_changed_test.go`, `store_changed_rename_rollback_test.go` and `remoteinstall_test.go:40`. In `makelint_test.go` the long comment for `makeTargetsDryRun` sits on `cleanMakeEnv`.",
+  "fix_plan": "keep the invariant, drop the history, in the same PRs that touch each file.",
+  "net_loc": -60,
+  "original_severity": "low",
+  "verdict": "confirmed",
+  "note": "The Fails today text is present in the selfupdate files and is false now that the fixes are in. Issue and PR references and the misplaced makeTargetsDryRun comment above cleanMakeEnv are confirmed. Cited lines are off by one in a few places.",
+  "revised_net_loc": -60
+ },
+ {
+  "id": "go-rest-4-26",
+  "title": "rendezvous leftovers",
+  "category": "organization",
+  "severity": "low",
+  "cross_cutting": false,
+  "locations": [
+   "rendezvous/ownership_test.go:13",
+   "rendezvous/identity_test.go:12",
+   "rendezvous/ownership_flock_race_unix_test.go:1",
+   "rendezvous/rendezvous_persistence_fuzz_test.go:84"
+  ],
+  "evidence": "`ownership_test.go:13` and `identity_test.go:12` each define a full Entry fixture. `ownership_flock_race_unix_test.go` (39 lines) tests the atomicity of a test seam. The `removeFS` and `listFS` fault checks run only inside `FuzzRendezvousPersistence` under the `evenerfuzz` tag, so `go test` never runs them.",
+  "fix_plan": "share one fixture, delete the seam test, and move the fault checks into ordinary tests with structured oracles.",
+  "net_loc": -50,
+  "original_severity": "low",
+  "verdict": "partial",
+  "note": "The two fixtures and the 39-line seam test are confirmed; the seam setter has no production caller. Correction: rendezvous_persistence_fuzz_test.go has no build tag, so plain go test does run the fault checks. The gate skips them because it runs only ^(Test|Example). The fixtures also differ on purpose: ownershipTestEntry uses time.Now() to keep a monotonic reading.",
+  "revised_fix_plan": "Delete ownership_flock_race_unix_test.go. Turn exerciseRendezvousBranches into an ordinary Test that uses errors.Is(err, os.ErrPermission) (removeFS and listFSMode both wrap with %w). Build ownershipTestEntry from ownershipFixture, overriding PID and StartedAt.",
+  "revised_net_loc": -45
+ }
+]

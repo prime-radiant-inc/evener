@@ -73,15 +73,20 @@ func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
 
 func stableJobListCandidates(s *Session, jm *jobManager, filter listFilter, now time.Time) ([]jobListEntry, error) {
 	shellFilter := filter
-	shellFilter.Status = ""
-	shellFilter.Statuses = nil
-	shellFilter.Type = ""
-	shellFilter.Types = nil
+	if shellFilter.Type == "" {
+		shellFilter.Type = jobstore.JobShell
+	} else if shellFilter.Type != jobstore.JobShell {
+		shellFilter.Types = []jobstore.JobType{jobstore.JobShell}
+	}
 	shellFilter.Offset = 0
 	shellFilter.Limit = 0
 
 	var shellItems []jobListEntry
 	if filter.IncludeDescendants {
+		// Descendant dedupe needs every status so a live child's owner row still
+		// suppresses an ancestor's forwarded copy before status filtering.
+		shellFilter.Status = ""
+		shellFilter.Statuses = nil
 		rows, _, err := s.walkDescendantJobs(shellFilter)
 		if err != nil {
 			return nil, err

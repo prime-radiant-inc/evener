@@ -406,17 +406,28 @@ private struct WatchDetailRows: View {
     }
 
     private func condition(_ cadence: EvenerWatchCadence) -> Text {
-        let period = Duration.seconds(cadence.seconds).shortly
-        switch cadence.kind {
-        case "after": return Text("After \(period)")
-        case "every", "progress": return Text("Every \(period)")
-        case "output": return Text("On output")
-        case "events":
-            let events = row.watch.watch.events.joined(separator: ", ")
-            let trigger = cadence.every > 1 ? Text("Every \(cadence.every) matching events") : Text("On matching events")
-            return events.isEmpty ? trigger : Text("\(trigger) · \(events)")
-        default: return Text(verbatim: cadence.kind)
-        }
+        watchCadenceText(cadence, events: row.watch.watch.events)
+    }
+}
+
+func watchCadenceText(_ cadence: EvenerWatchCadence, events: [String] = []) -> Text {
+    func safePeriod(_ seconds: Double) -> Text? {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) else { return nil }
+        return Duration.seconds(seconds).shortly
+    }
+    switch cadence.kind {
+    case "after":
+        guard let period = safePeriod(cadence.seconds) else { return Text(verbatim: cadence.kind) }
+        return Text("After \(period)")
+    case "every", "progress":
+        guard let period = safePeriod(cadence.seconds) else { return Text(verbatim: cadence.kind) }
+        return Text("Every \(period)")
+    case "output": return Text("On output")
+    case "events":
+        let eventList = events.joined(separator: ", ")
+        let trigger = cadence.every > 1 ? Text("Every \(cadence.every) matching events") : Text("On matching events")
+        return eventList.isEmpty ? trigger : Text("\(trigger) · \(eventList)")
+    default: return Text(verbatim: cadence.kind)
     }
 }
 

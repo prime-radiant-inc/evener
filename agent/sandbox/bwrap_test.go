@@ -334,9 +334,14 @@ func TestBuildBwrapArgvMasksDaemonSockets(t *testing.T) {
 	if !pathExists("/run/docker.sock") {
 		t.Skip("no /run/docker.sock on this host to mask")
 	}
+	// A socket reached through a symlink is masked at the mount target.
+	target, err := filepath.EvalSymlinks("/run/docker.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
 	args := buildBwrapArgv(rp, SessionDirs{}, cwd)
-	if !hasSeq(args, "--ro-bind", "/dev/null", "/run/docker.sock") {
+	if !hasSeq(args, "--ro-bind", "/dev/null", target) {
 		t.Errorf("the docker daemon socket must be masked (connect() escape vector): %v", args)
 	}
 }

@@ -196,184 +196,6 @@ func armPartialWriteFailure(t *testing.T, transferBytes int) (*Writer, *partialW
 	return w, fs
 }
 
-// A write that stopped mid-line and could not be rolled back leaves bytes that
-// are not a record. Appending after them would weld the next entry onto the
-// remains of this one, so the writer has to refuse rather than hand a reader a
-// file it will reject whole.
-func TestAppendDurable_PartialLineRollbackFailurePoisonsWriter(t *testing.T) {
-	w, fs := armPartialWriteFailure(t, 12)
-
-	_, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("interrupted")), RecordOptions{Door: DoorDurable})
-	if !errors.Is(err, ErrRollbackFailed) {
-		t.Fatalf("append error = %v, want a rollback failure over the partial line", err)
-	}
-	if seq := tailNextSeq(w); seq != 1 {
-		t.Fatalf("next sequence = %d, want 1: an append consumes its sequence even when it records nothing", seq)
-	}
-	if w.tail.nextOrdinal != 0 {
-		t.Fatalf("next ordinal = %d, want 0: a partial line is no entry", w.tail.nextOrdinal)
-	}
-
-	before, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("would weld onto the partial line")), RecordOptions{Door: DoorDurable}); !errors.Is(err, ErrWriterPoisoned) {
-		t.Fatalf("append after an unresolved partial write = %v, want ErrWriterPoisoned", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("the buffered door too")), RecordOptions{Door: DoorBuffered}); !errors.Is(err, ErrWriterPoisoned) {
-		t.Fatalf("buffered append after an unresolved partial write = %v, want ErrWriterPoisoned", err)
-	}
-	after, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back after refusals: %v", err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatalf("refused appends changed the file: %q then %q", before, after)
-	}
-}
-
-// A write that transferred the whole line before failing leaves a record a
-// reader will see, so the append returns nil and the failure surfaces as a
-// warning. Its sequence number is spent and the failure it settles is counted,
-// exactly as the retained-entry path does — and the writer stays USABLE: a
-// whole line is dirty debt the next fsync settles, not a partial-line poison.
-func TestAppendDurable_WholeLineWriteFailureSpendsSequence(t *testing.T) {
-	w, fs := armPartialWriteFailure(t, math.MaxInt32)
-
-	retained := toolResultTurn(llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", IsError: true})
-	if _, err := w.Record(retained, RecordOptions{Door: DoorDurable}); err != nil {
-		t.Fatalf("append error = %v, want nil: the whole line is a record", err)
-	}
-	if len(w.DrainWarnings()) != 1 {
-		t.Fatal("the retained write surfaced no warning")
-	}
-	if seq := tailNextSeq(w); seq != 1 {
-		t.Fatalf("next sequence = %d, want 1: a whole line a reader sees spends its sequence", seq)
-	}
-	if count, ok := w.FailedToolCalls(); !ok || count != 1 {
-		t.Fatalf("failure count = %d (counted=%v), want the 1 a reader of the transcript counts", count, ok)
-	}
-	// A whole line that landed is a record, not a partial-line poison: the
-	// writer stays usable and the next fsync settles the debt.
-	if w.Poisoned() {
-		t.Fatal("a retained whole line poisoned the writer; only a partial line does")
-	}
-
-	data, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
-	if len(lines) != 2 {
-		t.Fatalf("lines = %d, want the header and the retained entry", len(lines))
-	}
-	entry, err := DecodeEntry(lines[1])
-	if err != nil {
-		t.Fatalf("decode retained entry: %v", err)
-	}
-	if entry.Seq != 0 {
-		t.Fatalf("retained entry seq = %d, want the 0 the next append must not reuse", entry.Seq)
-	}
-}
-
-// The buffered door attempts no rollback, so whatever a failed write left at
-// the tail simply stays. That is harmless only while nothing follows it: the
-// next append would run its record onto the remains of this one and make the
-// file unreadable whole, so the writer has to stop here too.
-func TestAppend_PartialLineFailurePoisonsWriter(t *testing.T) {
-	w, fs := armPartialWriteFailure(t, 12)
-
-	_, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("interrupted")), RecordOptions{Door: DoorBuffered})
-	if err == nil || errors.Is(err, ErrWriterPoisoned) {
-		t.Fatalf("buffered append error = %v, want the write failure itself", err)
-	}
-	if seq := tailNextSeq(w); seq != 1 {
-		t.Fatalf("next sequence = %d, want 1: an append consumes its sequence even when it records nothing", seq)
-	}
-	if w.tail.nextOrdinal != 0 {
-		t.Fatalf("next ordinal = %d, want 0: a partial line is no entry", w.tail.nextOrdinal)
-	}
-
-	before, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("would weld onto the partial line")), RecordOptions{Door: DoorBuffered}); !errors.Is(err, ErrWriterPoisoned) {
-		t.Fatalf("buffered append after an unresolved partial write = %v, want ErrWriterPoisoned", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("the durable door too")), RecordOptions{Door: DoorDurable}); !errors.Is(err, ErrWriterPoisoned) {
-		t.Fatalf("durable append after an unresolved partial write = %v, want ErrWriterPoisoned", err)
-	}
-	after, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back after refusals: %v", err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatalf("refused appends changed the file: %q then %q", before, after)
-	}
-}
-
-// A buffered write that transferred the whole line before failing left a record
-// a reader will see, so the append returns nil and the failure surfaces as a
-// warning; it spends its sequence number and counts the failures it settles —
-// the same accounting the durable door does for a retained line.
-func TestAppend_WholeLineFailureSpendsSequence(t *testing.T) {
-	w, _ := armPartialWriteFailure(t, math.MaxInt32)
-
-	retained := toolResultTurn(llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", IsError: true})
-	if _, err := w.Record(retained, RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("buffered append error = %v, want nil: the whole line is a record", err)
-	}
-	if len(w.DrainWarnings()) != 1 {
-		t.Fatal("the retained buffered write surfaced no warning")
-	}
-	if seq := tailNextSeq(w); seq != 1 {
-		t.Fatalf("next sequence = %d, want 1: a whole line a reader sees spends its sequence", seq)
-	}
-	if count, ok := w.FailedToolCalls(); !ok || count != 1 {
-		t.Fatalf("failure count = %d (counted=%v), want the 1 a reader of the transcript counts", count, ok)
-	}
-	// The whole line is a record, so the writer stays usable — a partial line
-	// is the only thing that poisons it.
-	if w.Poisoned() {
-		t.Fatal("a retained whole line poisoned the buffered writer; only a partial line does")
-	}
-}
-
-// A write that transferred nothing is the shape every pre-existing
-// write-failure fixture produces, and it leaves the file and the writer's
-// position exactly as they were. There is nothing at the tail to guard, so the
-// writer stays usable and a retry still lands.
-func TestAppend_NoBytesWrittenLeavesWriterUsable(t *testing.T) {
-	w, fs := armPartialWriteFailure(t, 0)
-
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("never left the caller")), RecordOptions{Door: DoorBuffered}); err == nil {
-		t.Fatal("buffered append reported success over an injected write failure")
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("retry")), RecordOptions{Door: DoorBuffered}); err != nil {
-		t.Fatalf("retry after a write that transferred nothing: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	data, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
-	if len(lines) != 2 {
-		t.Fatalf("lines = %d, want the header and the landed retry", len(lines))
-	}
-	entry, err := DecodeEntry(lines[1])
-	if err != nil {
-		t.Fatalf("decode retry entry: %v", err)
-	}
-	if entry.Seq != 1 {
-		t.Fatalf("retry entry seq = %d, want 1: the failed append consumed 0", entry.Seq)
-	}
-}
-
 // faultedOsWriter builds a writer over a real filesystem under a fault plan, so
 // a write past the file's end behaves the way a filesystem really behaves
 // rather than the way a memory map chooses to.
@@ -489,5 +311,162 @@ func TestAppend_WholeLineFailureLeavesTheWriterDirtyForClose(t *testing.T) {
 	}
 	if got := fs.file.syncs - before; got != 1 {
 		t.Fatalf("Close made %d syncs, want the one that flushes the line the failed append left in the file", got)
+	}
+}
+
+// A write that stopped mid-line and could not be rolled back leaves bytes that
+// are not a record. Both doors poison the writer so no later append welds onto
+// the remains; the durable door reports its failed rollback, the buffered door
+// reports the write failure itself.
+func TestAppend_PartialLinePoisonsWriter(t *testing.T) {
+	cases := []struct {
+		name             string
+		door, otherDoor  Door
+		wantRollbackFail bool
+	}{
+		{"durable", DoorDurable, DoorBuffered, true},
+		{"buffered", DoorBuffered, DoorDurable, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, fs := armPartialWriteFailure(t, 12)
+
+			_, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("interrupted")), RecordOptions{Door: tc.door})
+			if err == nil {
+				t.Fatal("append over an injected write failure reported success")
+			}
+			if tc.wantRollbackFail {
+				if !errors.Is(err, ErrRollbackFailed) {
+					t.Fatalf("append error = %v, want a rollback failure over the partial line", err)
+				}
+			} else if errors.Is(err, ErrWriterPoisoned) {
+				t.Fatalf("buffered append error = %v, want the write failure itself", err)
+			}
+			if seq := tailNextSeq(w); seq != 1 {
+				t.Fatalf("next sequence = %d, want 1: an append consumes its sequence even when it records nothing", seq)
+			}
+			if w.tail.nextOrdinal != 0 {
+				t.Fatalf("next ordinal = %d, want 0: a partial line is no entry", w.tail.nextOrdinal)
+			}
+
+			before, err := afero.ReadFile(fs, faultTranscriptPath)
+			if err != nil {
+				t.Fatalf("read back: %v", err)
+			}
+			if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("would weld onto the partial line")), RecordOptions{Door: tc.door}); !errors.Is(err, ErrWriterPoisoned) {
+				t.Fatalf("append after an unresolved partial write = %v, want ErrWriterPoisoned", err)
+			}
+			if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("the other door too")), RecordOptions{Door: tc.otherDoor}); !errors.Is(err, ErrWriterPoisoned) {
+				t.Fatalf("append through the other door after an unresolved partial write = %v, want ErrWriterPoisoned", err)
+			}
+			after, err := afero.ReadFile(fs, faultTranscriptPath)
+			if err != nil {
+				t.Fatalf("read back after refusals: %v", err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("refused appends changed the file: %q then %q", before, after)
+			}
+		})
+	}
+}
+
+// A write that transferred the whole line before failing leaves a record a
+// reader sees, so both doors return nil and surface the failure as a warning.
+// Its sequence number is spent, the failure is counted, and the writer stays
+// usable: a whole line is dirty debt the next fsync settles, not a poison.
+func TestAppend_WholeLineFailureSpendsSequenceAcrossDoors(t *testing.T) {
+	cases := []struct {
+		name string
+		door Door
+	}{
+		{"durable", DoorDurable},
+		{"buffered", DoorBuffered},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, fs := armPartialWriteFailure(t, math.MaxInt32)
+
+			retained := toolResultTurn(llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", IsError: true})
+			if _, err := w.Record(retained, RecordOptions{Door: tc.door}); err != nil {
+				t.Fatalf("append error = %v, want nil: the whole line is a record", err)
+			}
+			if len(w.DrainWarnings()) != 1 {
+				t.Fatal("the retained write surfaced no warning")
+			}
+			if seq := tailNextSeq(w); seq != 1 {
+				t.Fatalf("next sequence = %d, want 1: a whole line a reader sees spends its sequence", seq)
+			}
+			if count, ok := w.FailedToolCalls(); !ok || count != 1 {
+				t.Fatalf("failure count = %d (counted=%v), want the 1 a reader of the transcript counts", count, ok)
+			}
+			if w.Poisoned() {
+				t.Fatal("a retained whole line poisoned the writer; only a partial line does")
+			}
+
+			data, err := afero.ReadFile(fs, faultTranscriptPath)
+			if err != nil {
+				t.Fatalf("read back: %v", err)
+			}
+			lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
+			if len(lines) != 2 {
+				t.Fatalf("lines = %d, want the header and the retained entry", len(lines))
+			}
+			entry, err := DecodeEntry(lines[1])
+			if err != nil {
+				t.Fatalf("decode retained entry: %v", err)
+			}
+			if entry.Seq != 0 {
+				t.Fatalf("retained entry seq = %d, want the 0 the next append must not reuse", entry.Seq)
+			}
+		})
+	}
+}
+
+// A write that transferred nothing leaves the file and the writer's position
+// exactly as they were. There is nothing at the tail to guard, so the writer
+// stays usable and a retry still lands through either door.
+func TestAppend_WriteTransferredNothingLeavesWriterUsable(t *testing.T) {
+	cases := []struct {
+		name             string
+		door             Door
+		wantRollbackFail bool
+		retryText        string
+	}{
+		{"durable", DoorDurable, true, "lands"},
+		{"buffered", DoorBuffered, false, "retry"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, fs := armPartialWriteFailure(t, 0)
+
+			_, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("never left the caller")), RecordOptions{Door: tc.door})
+			if err == nil {
+				t.Fatal("append reported success over an injected write failure")
+			}
+			if tc.wantRollbackFail {
+				if !errors.Is(err, ErrRollbackFailed) {
+					t.Fatalf("append error = %v, want the rollback failure over a write that transferred nothing", err)
+				}
+			} else if errors.Is(err, ErrRollbackFailed) {
+				t.Fatalf("buffered append error = %v, want the write failure itself, not a rollback failure", err)
+			}
+			if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant(tc.retryText)), RecordOptions{Door: tc.door}); err != nil {
+				t.Fatalf("append after a write that transferred nothing: %v", err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			entries := faultTestEntries(t, fs)
+			if len(entries) != 1 {
+				t.Fatalf("entries a reader sees = %d, want only the append that landed", len(entries))
+			}
+			if got := entries[0].Turn.Message.Text(); got != tc.retryText {
+				t.Fatalf("entry text = %q, want the append that landed", got)
+			}
+			if entries[0].Seq != 1 {
+				t.Fatalf("entry seq = %d, want 1: the failed append consumed 0", entries[0].Seq)
+			}
+		})
 	}
 }

@@ -43,7 +43,7 @@ type isolationLane struct {
 // delete branch+sidecar for an unchanged one. A late dirty write racing the
 // clean check makes the non-force remove refuse, which downgrades the lane back
 // to KEEP and re-locks it. Every step is best-effort: a lane it cannot cleanly
-// dispose is left for `prune` / the crash net (step 5's WorkingDir stat), never
+// dispose is left for `sweep` / the crash net (step 5's WorkingDir stat), never
 // force-removed. The kept lanes are surfaced as a close-time notice.
 func (s *Session) disposeDelegateLanesAtClose(ctx context.Context) {
 	if s.delegateController == nil {
@@ -101,7 +101,7 @@ func (s *Session) disposeDelegateLanesAtClose(ctx context.Context) {
 	}
 	if len(tail) > 0 {
 		s.emit(events.WarningData{
-			Message: "close budget exhausted; " + strconv.Itoa(len(tail)) + " isolation worktree lane(s) touched+unlocked without disposal (evaluation skipped, left resumable for prune): " + strings.Join(tail, "; "),
+			Message: "close budget exhausted; " + strconv.Itoa(len(tail)) + " isolation worktree lane(s) touched+unlocked without disposal (evaluation skipped, left resumable for sweep): " + strings.Join(tail, "; "),
 		})
 		if len(tail) > laneTailWarnThreshold {
 			s.emit(events.WarningData{
@@ -157,7 +157,9 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	if locked {
 		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
 	}
-	collectible, evalErr := laneAutoCollectible(run, lanePath, lane.branch, sc.BaseSHA, sc.MergeTarget)
+	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, controlEnv, metaDir, lanePath, sc)
+	defer doneRead()
+	collectible, evalErr := laneAutoCollectible(laneRun, lanePath, lane.branch, sc.BaseSHA, sc.MergeTarget)
 	if evalErr != nil || !collectible {
 		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
 			return "", false
@@ -166,17 +168,19 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 			return lane.delegateID + " at " + lanePath + " (state unverifiable)", true
 		}
 		dirty := "dirty unknown"
-		if clean, _, cleanErr := worktree.CleanTree(run, lanePath); cleanErr == nil {
+		if clean, _, cleanErr := worktree.CleanTree(laneRun, lanePath); cleanErr == nil {
 			dirty = fmt.Sprintf("dirty=%t", !clean)
 		}
 		ahead := "ahead unknown"
-		if count, _, ok := laneAheadCount(run, lanePath, sc.BaseSHA, lane.branch); ok {
+		if count, _, ok := laneAheadCount(laneRun, lanePath, sc.BaseSHA, lane.branch); ok {
 			ahead = fmt.Sprintf("%d ahead", count)
 		}
 		return fmt.Sprintf("%s at %s (branch %s, %s, %s)", lane.delegateID, lanePath, lane.branch, ahead, dirty), true
 	}
 
-	if err := requireRemovableLane(run, controlEnv, lanePath); err != nil {
+	removalControl, doneRemoval := s.worktreeRemovalControl(controlEnv, metaDir, lanePath, sc)
+	defer doneRemoval()
+	if err := requireRemovableLane(run, removalControl, lanePath); err != nil {
 		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
 			return "", false
 		}
@@ -189,7 +193,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 		return lane.delegateID + " at " + lanePath + " (resumability closure failed; retained intact)", true
 	}
 	s.delegateController.emitDelegateUpdates(plans)
-	outcome, cleanupNote := s.disposeUnchangedLaneMechanics(run, controlEnv, st, lane, metaDir, downgradeUnlockKeep, false)
+	outcome, cleanupNote := s.disposeUnchangedLaneMechanics(laneRun, removalControl, st, lane, metaDir, downgradeUnlockKeep, false)
 	if outcome == laneKept {
 		return cleanupNote + " (resumability closed; retained residue)", true
 	}
@@ -285,7 +289,7 @@ type closeCascadePublicationKey struct{}
 // and several children publishing to a full root stream halved the remainder
 // again and again. Eight such waits took the default 30-second cascade under 120
 // milliseconds before any Git work ran, and the root's collectible lanes were
-// left on disk for a later prune.
+// left on disk for a later sweep.
 //
 // One cutoff per cascade makes the reservation what it was meant to be: a single
 // slice, shared by every publisher in the pass, so the time the removals need
@@ -382,7 +386,7 @@ var ObserveCloseStopJoinBudget func(stopDeadline, cascadeDeadline time.Time, cas
 // uses a non-expiring background git runner precisely because the budget is
 // already spent. The lock is kept when an admission is in flight in the lane's
 // subtree, because unlocking would expose the installing runtime to a later
-// prune; the retention is reported in the tail warning. Returns a
+// sweep; the retention is reported in the tail warning. Returns a
 // human-readable note for the aggregated tail warning, or "" for a lane not
 // ours to touch.
 func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, lane isolationLane) string {
@@ -395,7 +399,7 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 			// Closing or an ancestor's handoff already fences this lane.
 		default:
 			// An admission is in flight in this lane's subtree. Unlocking here
-			// would expose the lane to a later prune while its runtime is still
+			// would expose the lane to a later sweep while its runtime is still
 			// installing; keep the lock and report the retention.
 			return lane.delegateID + " at " + lanePath + " (descendant admission in flight; lock retained)"
 		}
@@ -505,7 +509,7 @@ const (
 // the remove — either way the descriptor is marked Disposed and remnants are
 // cleaned. laneKept is a lane whose removal failed, whatever stopped it (KEEP).
 // laneDeclined is a lane the mechanics would not touch (foreign/session lock, or
-// its own unlock failed) — left for prune, never marked.
+// its own unlock failed) — left for sweep, never marked.
 type laneDisposalOutcome int
 
 const (
@@ -545,7 +549,7 @@ func (s *Session) disposeUnchangedLaneMechanics(run worktree.GitRunner, control 
 		// on the common success path the sidecar is deleted anyway.
 		touchSidecar(metaDir, lane.delegateID)
 		if _, err := run("worktree", "unlock", lanePath); err != nil {
-			return laneDeclined, "" // cannot release our lock; leave the lane for prune
+			return laneDeclined, "" // cannot release our lock; leave the lane for sweep
 		}
 	case worktree.ActNone:
 		// Crash residue: already unlocked. The unlock is vacuous (running it on
@@ -588,7 +592,7 @@ func (s *Session) disposeUnchangedLaneMechanics(run worktree.GitRunner, control 
 }
 
 // recordKeptLaneBranch leaves a removed lane's branch in place with the same
-// removal record `remove` writes, so prune deletes the branch only once it
+// removal record `remove` writes, so sweep deletes the branch only once it
 // merges.
 func (s *Session) recordKeptLaneBranch(run worktree.GitRunner, lane isolationLane, metaDir string) {
 	if err := s.recordRemovedLane(run, metaDir, lane.delegateID, lane.branch, false); err != nil {

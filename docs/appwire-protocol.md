@@ -5516,6 +5516,9 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `hubId` | string |  |  |
+| `peerKey` | string | yes |  |
+| `challenge` | string | yes |  |
+| `proof` | string | yes |  |
 
 
 ### `SessionToolsPeerResponse`
@@ -5523,6 +5526,9 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `hubId` | string |  |  |
+| `peerKey` | string | yes |  |
+| `challenge` | string | yes |  |
+| `proof` | string | yes |  |
 
 
 ### `SessionURL`

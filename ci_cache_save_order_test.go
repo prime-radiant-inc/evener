@@ -292,7 +292,7 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		fills []string
 	}{
 		"race-root-hub":  {8, []string{"go test -exec true ./cmd/evener", "go test -race -exec true ./server"}},
-		"race-root-rest": {5, []string{"go test -race -exec true", "CGO_ENABLED=0 go build", "go test -trimpath"}},
+		"race-root-rest": {6, []string{"go test -race -exec true", "CGO_ENABLED=0 go build", "go test -trimpath"}},
 		"race-agent":     {7, []string{"go test -race -exec true ./...", "go build ."}},
 		"tests-root":     {7, []string{"go test -exec true ./...", "CGO_ENABLED=0 go build", "go test -trimpath"}},
 		"tests-nonroot":  {3, []string{"cd agent && go test -exec true ./... && go build .", "CGO_ENABLED=0 go build"}},
@@ -618,15 +618,6 @@ func readWorkflowGrants(t *testing.T, path string) map[string]string {
 	return workflow.Permissions
 }
 
-// grantOf is the scope's permission at job level, or the workflow's when the
-// job declares no block of its own.
-func grantOf(job cacheWorkflowJob, workflow map[string]string, scope string) string {
-	if value, ok := job.Permissions[scope]; ok {
-		return value
-	}
-	return workflow[scope]
-}
-
 // Every job that saves through go-cache-save deletes the entry its save
 // supersedes first, so a main push holds one generation per kind instead of
 // two: at this fleet's size that is the difference between ~8.9GB and the
@@ -648,17 +639,20 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 	for _, path := range goCacheWorkflows {
 		workflowGrants := readWorkflowGrants(t, path)
 		for name, job := range readCacheWorkflow(t, path) {
+			// An explicit job permissions block, even {}, replaces every scope.
+			grants := job.Permissions
+			if grants == nil {
+				grants = workflowGrants
+			}
 			for _, step := range job.Steps {
 				if step.Uses != "./.github/actions/go-cache-save" {
 					continue
 				}
 				saving++
-				if got := grantOf(job, workflowGrants, "actions"); got != "write" {
+				if got := grants["actions"]; got != "write" {
 					t.Errorf("%s %s: go-cache-save deletes a predecessor, actions %q, want write", path, name, got)
 				}
-				// A job-level permissions block replaces every scope, so the
-				// grant must keep the checkout's contents access too.
-				if got := grantOf(job, workflowGrants, "contents"); got != "read" && got != "write" {
+				if got := grants["contents"]; got != "read" && got != "write" {
 					t.Errorf("%s %s: go-cache-save job needs contents to check out, contents %q", path, name, got)
 				}
 			}
@@ -822,5 +816,114 @@ func TestActionsWriteStaysOnSavingJobs(t *testing.T) {
 	}
 	if checkouts == 0 {
 		t.Fatal("no checkout under an actions write grant was checked")
+	}
+}
+
+// A golangci-lint prefix hit whose archive lacks the binary (or carries a stale
+// binary) must trigger make tools-golangci instead of leaving the lane with no
+// linter, and actions/cache/save must run only when the install step confirmed
+// the binary is executable so a failed install never poisons the cache prefix.
+func TestGolangciCacheVerifiesBinaryAndNeverSavesFailedInstall(t *testing.T) {
+	pinned := ""
+	versions, err := os.ReadFile(".tool-versions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(versions)) {
+		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "golangci-lint" {
+			pinned = fields[1]
+		}
+	}
+	if pinned == "" {
+		t.Fatal("no golangci-lint version in .tool-versions")
+	}
+
+	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
+	for _, jobName := range []string{"lint-golangci", "lint-tagged"} {
+		job := jobs[jobName]
+		cacheIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-cache" })
+		restoreIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-restore" })
+		installIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return s.ID == "golangci-install" })
+		saveIdx := slices.IndexFunc(job.Steps, func(s cacheWorkflowStep) bool { return strings.HasPrefix(s.Uses, "actions/cache/save@") })
+		if cacheIdx < 0 || restoreIdx < 0 || installIdx < 0 || saveIdx < 0 {
+			t.Fatalf("%s: cache=%d restore=%d install=%d save=%d", jobName, cacheIdx, restoreIdx, installIdx, saveIdx)
+		}
+		if !strings.Contains(job.Steps[cacheIdx].Run, `bin=$(go env GOPATH)/bin/golangci-lint`) {
+			t.Errorf("%s: golangci-cache run = %q does not export $(go env GOPATH)/bin/golangci-lint", jobName, job.Steps[cacheIdx].Run)
+		}
+		for label, step := range map[string]cacheWorkflowStep{"restore": job.Steps[restoreIdx], "save": job.Steps[saveIdx]} {
+			if !strings.Contains(step.With["path"], "${{ steps.golangci-cache.outputs.bin }}") {
+				t.Errorf("%s %s: cache path = %q lacks steps.golangci-cache.outputs.bin", jobName, label, step.With["path"])
+			}
+		}
+		if !strings.Contains(job.Steps[saveIdx].If, "steps.golangci-install.outputs.ready == 'true'") {
+			t.Errorf("%s: cache save if = %q lacks steps.golangci-install.outputs.ready == 'true'", jobName, job.Steps[saveIdx].If)
+		}
+
+		for _, tc := range []struct {
+			name        string
+			preVer      string
+			preMode     os.FileMode
+			installFail bool
+			omitBinary  bool
+			wantMake    bool
+			wantOK      bool
+		}{
+			{"poisoned cache missing binary triggers install", "", 0, false, false, true, true},
+			{"non-executable cached file triggers install", pinned, 0o644, false, false, true, true},
+			{"stale binary version triggers install", "0.0.1", 0o755, false, false, true, true},
+			{"matching cached binary skips install", pinned, 0o755, false, false, false, true},
+			{"failed install leaves ready unset", "", 0, true, false, true, false},
+			{"install exiting zero without binary leaves ready unset", "", 0, false, true, true, false},
+		} {
+			t.Run(jobName+"/"+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				gopath := filepath.Join(dir, "gopath")
+				shim := filepath.Join(dir, "shim")
+				if err := os.MkdirAll(filepath.Join(gopath, "bin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(shim, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				binPath := filepath.Join(gopath, "bin", "golangci-lint")
+				if tc.preVer != "" {
+					writeTestFile(t, binPath, []byte(fmt.Sprintf("#!/bin/sh\necho 'golangci-lint has version %s built with go'\n", tc.preVer)), tc.preMode)
+				}
+				makeCalls := filepath.Join(dir, "make-calls")
+				makeScript := fmt.Sprintf("#!/bin/sh\necho \"$*\" >>%q\n", makeCalls)
+				switch {
+				case tc.installFail:
+					makeScript += "exit 1\n"
+				case tc.omitBinary:
+					makeScript += "exit 0\n"
+				default:
+					makeScript += fmt.Sprintf("printf '#!/bin/sh\\necho \"golangci-lint has version %s built with go\"\\n' >%q\nchmod 0755 %q\n", pinned, binPath, binPath)
+				}
+				writeTestFile(t, filepath.Join(shim, "make"), []byte(makeScript), 0o755)
+
+				ghPath := filepath.Join(dir, "github-path")
+				ghOut := filepath.Join(dir, "github-output")
+				cmd := exec.Command("bash", "-e", "-c", job.Steps[installIdx].Run)
+				cmd.Env = append(os.Environ(),
+					"GOPATH="+gopath,
+					"PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+					"GITHUB_PATH="+ghPath,
+					"GITHUB_OUTPUT="+ghOut,
+				)
+				out, runErr := cmd.CombinedOutput()
+				if (runErr == nil) != tc.wantOK {
+					t.Fatalf("install exit = %v, wantOK = %t\n%s", runErr, tc.wantOK, out)
+				}
+				calledRaw, _ := os.ReadFile(makeCalls)
+				if gotMake := strings.Contains(string(calledRaw), "tools-golangci"); gotMake != tc.wantMake {
+					t.Errorf("make tools-golangci called = %t (%q), want %t", gotMake, string(calledRaw), tc.wantMake)
+				}
+				outRaw, _ := os.ReadFile(ghOut)
+				if gotReady := strings.Contains(string(outRaw), "ready=true"); gotReady != tc.wantOK {
+					t.Errorf("ready=true output = %t (%q), want %t", gotReady, string(outRaw), tc.wantOK)
+				}
+			})
+		}
 	}
 }

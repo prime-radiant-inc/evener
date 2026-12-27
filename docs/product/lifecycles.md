@@ -384,8 +384,10 @@ While it runs, the thread is `active` for every client, which offers Stop. The
 status tells that the compaction runs and when it is over, so a client does not
 call it finished on an answer without an error. A daemon of an older version
 answers only when the compaction ends. A client that gets no answer within its
-request's time takes that request for accepted and shows no failure. A refusal,
-or a connection lost before the answer, is shown.
+request's time rereads the thread and takes the request for accepted when the
+session is compacting or has recorded a newer compaction; if the reread fails or
+shows neither, the client reports the timeout and keeps the typed command. A
+refusal, or a connection lost before the answer, is shown.
 Messages and Clear are taken all the same: a message starts its turn at once,
 and the entries it adds stay behind the summary. Automatic compaction in such a
 turn keeps its own rules: of two that finish, the later one folds again on what

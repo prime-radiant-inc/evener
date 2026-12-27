@@ -2636,10 +2636,20 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		// user turn to record, count or announce.
 		return s.acceptSteeringCarrierInput(ctx, queuedIdentity)
 	}
-	// A new top-level input starts a fresh causal context: replace active
-	// provenance with the input's provenance, or empty provenance for ordinary
-	// external user input.
-	s.replaceActiveProvenance(inputProvenance)
+	// A new top-level input starts a fresh watch causal context. Only genuine
+	// human user input renews an active peer-message exchange; internal,
+	// delegate, and Manager-authored turns retain accumulated session messages.
+	humanTurn := false
+	if queuedIdentity.ClientMutationID == "" {
+		humanTurn = directInputIsFromUser(ctx) && inputProvenance == nil
+	} else {
+		humanTurn = s.clientMutationActor(queuedIdentity.ClientMutationID).Kind != "manager"
+	}
+	if humanTurn {
+		s.replaceActiveProvenance(inputProvenance)
+	} else {
+		s.replaceActiveProvenanceKeepingSessionMessages(inputProvenance)
+	}
 	goesOn := s.goesOnFromReply()
 	if !goesOn { // the calls of such a reply have yet to run
 		s.repairOrphanedToolResults(context.Background(), "before accepting new input")
@@ -2903,9 +2913,9 @@ const goalContinuationMarker = "Continuing toward the goal."
 // It returns false when an inline drive lost eligibility; a silent resumption
 // of the same delivered goal skips the record and marker.
 func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID string) bool {
-	// A goal continuation is a fresh top-level input: reset active provenance so
-	// the continuation turn's events do not inherit a prior watch origin.
-	s.replaceActiveProvenance(nil)
+	// A goal continuation is an autonomous turn: clear watch provenance while
+	// retaining any unrenewed peer-message exchange depth.
+	s.replaceActiveProvenanceKeepingSessionMessages(nil)
 	s.repairOrphanedToolResults(context.Background(), "before accepting goal continuation")
 	if s.envContextDue() { // the driving prompt below must stay the last message
 		_ = s.maybeAppendEnvironmentContext()
@@ -2974,7 +2984,7 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 }
 
 func (s *Session) acceptDelegateAttentionInput() {
-	s.replaceActiveProvenance(nil)
+	s.replaceActiveProvenanceKeepingSessionMessages(nil)
 	s.repairOrphanedToolResults(context.Background(), "before accepting delegate attention")
 }
 
@@ -2982,7 +2992,7 @@ func (s *Session) acceptDelegateAttentionInput() {
 // turn of its own: the steering already queued for this turn carries the
 // runtime reminder, and draining it is what gives the model its prompt.
 func (s *Session) acceptRuntimeInput(p *provenance.Causal) {
-	s.replaceActiveProvenance(p)
+	s.replaceActiveProvenanceKeepingSessionMessages(p)
 	s.repairOrphanedToolResults(context.Background(), "before accepting runtime input")
 	s.captureTurnBaseline()
 	s.injectDrainedSteering()
@@ -3020,7 +3030,7 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 	// leave a stale completed set for subagent.followUpProvenance to read
 	// (issue #185 item 2). The drain below re-unions the carried steer's own
 	// provenance, so nothing legitimate is erased.
-	s.replaceActiveProvenance(nil)
+	s.replaceActiveProvenanceKeepingSessionMessages(nil)
 	if !s.hasPendingUserSteering() {
 		s.finishNotificationNoop()
 		return errSteeringCarrierStoodDown

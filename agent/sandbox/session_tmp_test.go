@@ -409,6 +409,44 @@ func TestSweepSessionTmpRefusesAnUnlinkedLock(t *testing.T) {
 	assertExists(t, dir)
 }
 
+// A directory replaced by a non-directory file before the sweep takes its lock
+// is no longer a session temp directory, even when the replacement carries an
+// old timestamp.
+func TestSweepSessionTmpSkipsDirectoryReplacedByFile(t *testing.T) {
+	worldBase(t)
+	isolateScratchBases(t)
+	dir := retainedSessionTmp(t, "replaced")
+	ageForSweep(t, dir)
+
+	previous := acquireSessionTmpLockFile
+	swapped := false
+	acquireSessionTmpLockFile = func(p string) (scratchLease, bool, error) {
+		if p == dir+".lock" && !swapped {
+			swapped = true
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dir, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ageForSweep(t, dir)
+		}
+		return previous(p)
+	}
+	t.Cleanup(func() { acquireSessionTmpLockFile = previous })
+
+	if err := SweepCrashedSessionScratch(); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatalf("%s was removed: %v", dir, err)
+	}
+	if info.IsDir() {
+		t.Fatalf("%s is a directory, want the replacement file", dir)
+	}
+}
+
 // A directory the owner cannot remove — as with a foreign uid's nested 0700
 // subtree — is reported and kept with its lock, and the rest are still
 // reclaimed.

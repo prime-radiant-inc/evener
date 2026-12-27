@@ -332,11 +332,12 @@ journal holds and the transcript does not.
 ## A session that crashed with messages to run
 
 The sender of an accepted message holds a receipt and does not send it again.
-When the session's daemon dies first, the hub therefore
+When the session's daemon dies with waiting messages and no interrupted turn, the hub
 [starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
-acting, and the new daemon runs the messages in their order, each once. A turn
-the crash cut off counts as such a message, and is finished as after any resume.
-It can therefore repeat a command whose effect had already happened.
+acting, and the new daemon runs the messages in their order, each once. A session
+with a turn cut off mid-run is re-executed unattended only when
+`resume_killed_sessions_on_boot = true`, because continuing an interrupted turn
+can repeat a command whose external effect had already happened.
 
 - Only a crash counts: the daemon's process is gone and its rendezvous file is
   still there. A daemon that shuts down removes the file, whatever made it shut
@@ -561,9 +562,10 @@ offers it again, in order with the messages behind it, until the session starts.
 - Messages that come while a resume runs for another one share its outcome. They
   start no daemon of their own when it fails.
 - Every client that has the session open is asked to read it again once a daemon
-  serves it. After a forced stop that read also gives a client its controls back
-  that stayed connected all along. What it sent before the stop is still refused:
-  the hub first [waits for the client to answer a ping](../../cmd/evener-hub/app_sources.go),
+  serves it. After a forced stop, reading that session gives a client that stayed
+  connected all along its controls back for that session alone; reads of other
+  sessions neither send a ping nor lift the fence. What the client sent before
+  the stop is still refused: the hub first [waits for the client to answer a ping](../../cmd/evener-hub/app_sources.go),
   and only what comes after the answer counts as sent since.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser

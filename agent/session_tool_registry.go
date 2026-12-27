@@ -404,7 +404,7 @@ func newToolDeps(s *Session) *toolDeps {
 			exitOp:        s.worktreeExit,
 			removeOp:      s.worktreeRemove,
 			listOp:        s.worktreeList,
-			pruneOp:       s.worktreePrune,
+			sweepOp:       s.worktreeSweep,
 			disposeOp:     s.worktreeDispose,
 			unlockOp:      s.worktreeUnlock,
 			disposeOnly:   s.worktreeDisposeOnlySurface,

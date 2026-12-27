@@ -60,10 +60,12 @@ type threadEnvelope struct {
 	// queue/pending sample was read at from one snapshot. Older samples are
 	// dropped so a delayed refresh cannot restore a retired pending mutation.
 	queueSampleRevision uint64
-	// pendingMutationsUnannounced is set when PendingMutations moves and
-	// cleared by the frame that tells subscribers.
-	pendingMutationsUnannounced bool
-	Tasks                       *appwire.TaskAggregate
+	// pendingMutationsGeneration counts the moves of PendingMutations.
+	pendingMutationsGeneration uint64
+	// pendingMutationsAnnouncedGeneration is the last one subscribers were
+	// told of.
+	pendingMutationsAnnouncedGeneration uint64
+	Tasks                               *appwire.TaskAggregate
 	// TaskStoreOwnerSessionID is projection routing state. It never enters
 	// EvenerThread or any other public AppWire shape.
 	TaskStoreOwnerSessionID string
@@ -698,31 +700,36 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		urlsStale := s.appEnvelope.urlsCarrierGeneration != urlsCarrierGeneration
 		s.appEnvelope.assign(assignFacets, next, cwdStale, notesStale, urlsStale)
 	}
-	announcePending := s.appEnvelope.pendingMutationsUnannounced
+	generation := s.appEnvelope.pendingMutationsGeneration
+	announced := s.appEnvelope.pendingMutationsAnnouncedGeneration
 	s.mu.Unlock()
 	s.commitConversationProvenance(threadID, sourceID, ref, sourceGeneration, next.ConversationProvenance)
-	if !announcePending {
+	if generation == announced {
 		return
 	}
 	// An input that left the set because a turn took it is in the transcript.
 	// Tell clients once history shows it there, so it is never in neither.
-	announce := func() { s.announcePendingMutations(threadID, sourceID, ref) }
+	announce := func() { s.announcePendingMutations(threadID, sourceID, ref, generation) }
 	if history := s.appHistories.get(threadID); history == nil || !history.publishAfterRecorded(announce) {
 		announce()
 	}
 }
 
-// announcePendingMutations tells subscribers which accepted inputs wait, once
-// per move of the installed set. The set is read inside the commit, so a frame
-// never carries an older one than a read answered before it.
-func (s *Server) announcePendingMutations(threadID, sourceID, ref string) {
+// announcePendingMutations tells subscribers which accepted inputs wait, at
+// most once per generation of the installed set. The set is read inside the
+// commit, so a frame never carries an older one than a read answered before it.
+// A generation that a later one overtook is not announced: the later set can
+// lack an input that history does not show yet, and its own announcement waits
+// for that.
+func (s *Server) announcePendingMutations(threadID, sourceID, ref string, generation uint64) {
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.appThreadID != threadID || s.appSourceID != sourceID || !s.appEnvelope.pendingMutationsUnannounced {
+		if s.appThreadID != threadID || s.appSourceID != sourceID ||
+			s.appEnvelope.pendingMutationsGeneration != generation || s.appEnvelope.pendingMutationsAnnouncedGeneration == generation {
 			return nil
 		}
-		s.appEnvelope.pendingMutationsUnannounced = false
+		s.appEnvelope.pendingMutationsAnnouncedGeneration = generation
 		return []appserver.SequencedNotification{s.appNotifier.Record(ref, appwire.NotifyPendingMutationsChanged, appwire.PendingMutationsChangedParams{
 			ThreadID: threadID, Ref: ref, PendingMutations: withoutImageBytes(s.appEnvelope.PendingMutations),
 		})}
@@ -775,7 +782,7 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		if next.queueSampleRevision >= e.queueSampleRevision {
 			e.Queue = next.Queue
 			if !slices.EqualFunc(e.PendingMutations, next.PendingMutations, func(a, b appwire.PendingMutation) bool { return reflect.DeepEqual(a, b) }) {
-				e.pendingMutationsUnannounced = true
+				e.pendingMutationsGeneration++
 			}
 			e.PendingMutations = next.PendingMutations
 			e.queueSampleRevision = next.queueSampleRevision

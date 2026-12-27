@@ -75,14 +75,20 @@ A final verifier infrastructure error stops before another stage or pair.
 The shared terminal error also refuses further admission, with no retry.
 Stage deadline exhaustion remains a planned budget limitation, not a pass.
 
+The expensive checker, verifier and scripted episode self-tests require the
+`eval` build tag. Session and child isolation, cancellation, credential
+privacy, source discovery, route/model admission, redaction and spending
+controls remain in the default suite. The tag does not enable live requests;
+the live evaluation still requires its explicit opt-in.
+
 Run offline with the repository's Go toolchain. Host-dependent isolation and
 episode cases skip without working Linux bwrap, while source, route and pure
 admission checks remain active. Opted-in live evaluation refuses an unsupported
 host before source discovery or paid work, with no isolation fallback:
 
 ```sh
-env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -p 2 ./agent -run '^TestMemoryEval' -count=1 -v
-env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -race -p 2 ./agent -run '^TestMemoryEval' -count=1
+env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -tags eval -p 2 ./agent -run '^TestMemoryEval' -count=1 -v
+env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -tags eval -race -p 2 ./agent -run '^TestMemoryEval' -count=1
 env -u EVENER_LIVE_TESTS GOPROXY=off GOMAXPROCS=4 go test -p 2 ./agent -run '^TestMemoryEvalLivePairs$' -count=1 -v
 ```
 
@@ -943,13 +949,14 @@ Five forensics facts that have each closed an investigation:
   self-description.** A batch of "JSON escaping" tool failures was
   actually `stop_reason: max_tokens` truncation at an output cap; the
   malformed JSON was the symptom of the cut, not the cause.
-- **The client-mutation journal proves delivery.** The daemon writes
+- **The client-mutation journal records durable receipts.** The daemon writes
   `<state-dir>/mutations/<SID>.json` recording every accepted AND
-  rejected client mutation, and drops one only after it has been
-  settled for 30 days and 1,000 newer ones have settled. A recent
-  mutation absent from that journal never reached the daemon — which
-  localizes a "queued reply never sent" bug to the client (e.g. the web
-  outbox) without reading a line of client code.
+  rejected client mutation that reached its first durable write, and
+  retains every recorded receipt for the lifetime of the session
+  (it cannot recover entries already dropped by older versions).
+  Absence from that journal means no durable receipt was found —
+  either the request never reached the daemon, it failed before its
+  first durable write, or an older version evicted it.
 - **An `ASSISTANT` turn is not proof the user was answered.** When a
   provider grinds through failing attempts and evener stops early, the
   round settles whatever the model had already streamed as a normal

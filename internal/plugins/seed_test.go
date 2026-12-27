@@ -189,7 +189,7 @@ func TestSeedDefaultMarketplaces_SaveFailureNamesNoPath(t *testing.T) {
 func TestBrowse_LazyFetchesSeededPointer(t *testing.T) {
 	skipWithoutGit(t)
 	// a real local git marketplace, registered as an unfetched pointer
-	mktRepo := makeMarketplaceRepo(t, "acme") // helper in marketplaces_test.go: builds a git repo with marketplace.json name "acme"
+	mktRepo := makeMarketplaceRepo(t, "acme") // helper in marketplaces_helpers_test.go: builds a git repo with marketplace.json name "acme"
 	m := NewManager(t.TempDir())
 	// seed a pointer (empty InstallLocation) directly
 	if err := m.saveMarketplaces(Marketplaces{"acme": {Source: Source{Kind: SourceURL, URL: mktRepo}}}); err != nil {

@@ -35,12 +35,8 @@ function notif(notifications: ParsedNotification[], i: number): ParsedNotificati
   return n;
 }
 
-// steeringNotifications.ts now parses only STRUCTURED notification payloads -
-// <job-notification> markup and the historic "Observer callback:\n" header
-// (no longer emitted -- see the steeringNotifications.ts header; these cases pin
-// how a transcript recorded while it WAS emitted must still replay). The prose classifier that used to
-// guess a steering "kind" from wording is gone (SteeringItem.tsx routes on
-// ItemModel.steeringKind instead); this pins that its exports stay gone.
+// Older transcripts with the "Observer callback:\n" header must still replay
+// alongside structured notification markup.
 
 test("real producer corpus preserves literal sender entities", () => {
   const sender = `& < &lt; &amp; &amp;lt; " > ' &quot; &gt; &#39;`;
@@ -90,12 +86,6 @@ test("full-escaped notification attributes still decode", () => {
   );
   expect(job?.intent).toBe(`a < b & c > d "q" 's'`);
   expect(update?.name).toBe(`a < b & c > d "q" 's'`);
-});
-
-test("no longer exports a prose classifier", async () => {
-  const mod = await import("./steeringNotifications");
-  expect("classifySteering" in mod).toBe(false);
-  expect("steeringTreatment" in mod).toBe(false);
 });
 
 // --- notification parsing --------------------------------

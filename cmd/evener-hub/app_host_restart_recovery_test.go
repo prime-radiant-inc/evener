@@ -633,17 +633,46 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 				restartSupported:      true,
 				dropBeforeInPlaceExec: true,
 				crashOnInPlaceDrop:    tc.crashOnDrop,
+				// Exceeds the short probe window below: the initial Plan runs
+				// with the production deadline, so a loaded host's slow probe
+				// response must not fail it.
+				delayFirstRunningProbe: 50 * time.Millisecond,
+				// Deploy admission probes through the same seam; the
+				// production deadline must absorb a slow probe there too.
+				delaySecondRunningProbe: 50 * time.Millisecond,
 			}
 			m, manager, store, host := newEndpointHub(t, runner, buildinfo.Version)
-			m.cfg.probeTimeout = 20 * time.Millisecond
-			m.cfg.restartDropTimeout = 50 * time.Millisecond
 
 			if _, err := manager.Ensure(t.Context(), host.Name); err != nil {
 				t.Fatalf("initial Ensure: %v", err)
 			}
 			plan, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name})
 			if err != nil || plan.HostPlanPlanned == nil {
-				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+				t.Fatalf("Plan no-token = %+v, err = %v, want planned", plan.HostPlanNoToken, err)
+			}
+			// The short probe timeout exists only so the in-flight drop's
+			// post-restart reattach window (refreshWindow = 4*probeTimeout)
+			// expires quickly, and it arms inside the dispatch hook: Deploy
+			// admission probes through the same planProbe seam as Plan, so
+			// shortening before Deploy would let a loaded host's slow probe
+			// fail admission (the delay pins above) instead of exercising
+			// the drop. Production calls the hook after the in-place request
+			// drops the channel and before the verify flow reads the window.
+			// The wrap keeps the manager's dispatch marker recording, so the
+			// failed verification retains a genuinely dispatched intent and the
+			// reconnect below exercises its conversion back to startup
+			// recovery. The initial Plan ran with the production deadline; the
+			// reconnect and explicit restart restore it below. ProbeFailed
+			// is the only timing-dependent no-token arm reachable from this
+			// fixture; every other arm is deterministic.
+			m.cfg.restartDropTimeout = 50 * time.Millisecond
+			productionDispatchHook := m.cfg.markInPlaceDispatched
+			m.cfg.markInPlaceDispatched = func(name string, holder hostops.Holder) error {
+				if err := productionDispatchHook(name, holder); err != nil {
+					return err
+				}
+				m.cfg.probeTimeout = 20 * time.Millisecond
+				return nil
 			}
 			deploy, err := m.Deploy(t.Context(), appwire.HostDeployParams{
 				Name: host.Name, Token: plan.Token, OperationID: "inflight-drop-" + tc.name,
@@ -654,6 +683,13 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 			m.cfg.opsWG.Wait()
 			assertOpState(t, store, deploy.ID, hostops.StateFailed)
 			waitHostDetachedAndQuiescent(t, m, manager, host.Name)
+
+			// The failed deploy's reattach window has expired; restore the
+			// production deadlines and the dispatch hook before the
+			// reconnect and explicit restart.
+			m.cfg.probeTimeout = 0
+			m.cfg.restartDropTimeout = 0
+			m.cfg.markInPlaceDispatched = productionDispatchHook
 
 			// SSH returns after the reattach window expired.
 			runner.mu.Lock()
@@ -1492,13 +1528,21 @@ type endpointRemoteRunner struct {
 	blockBridge           bool
 	omitLaunchPathOnProbe bool
 	restartSupported      bool
-	builds                int
-	writes                int
-	installs              int
-	starts                int
-	inPlaceRestarts       int
-	startTick             int
-	streams               []*probeFakeStdio
+	// delayFirstRunningProbe stalls the first evener/host/running response once,
+	// simulating a slow probe round trip on a loaded host.
+	delayFirstRunningProbe time.Duration
+	// delaySecondRunningProbe stalls the second evener/host/running
+	// response once; this test uses it to pin the production probe
+	// deadline at Deploy admission, whose under-gate probe shares the
+	// planProbe seam with Plan.
+	delaySecondRunningProbe time.Duration
+	builds                  int
+	writes                  int
+	installs                int
+	starts                  int
+	inPlaceRestarts         int
+	startTick               int
+	streams                 []*probeFakeStdio
 }
 
 func (r *endpointRemoteRunner) nextStartLocked() string {
@@ -1746,6 +1790,12 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 				})
 			case appwire.MethodEvenerHostRunning:
 				r.mu.Lock()
+				delay := r.delayFirstRunningProbe
+				r.delayFirstRunningProbe = 0
+				if delay == 0 {
+					delay = r.delaySecondRunningProbe
+					r.delaySecondRunningProbe = 0
+				}
 				lp := r.launchPath
 				if lp == "" && !r.omitLaunchPathOnProbe {
 					lp = "/opt/evener/bin/evener"
@@ -1773,6 +1823,9 @@ func (r *endpointRemoteRunner) Start(context.Context, []string, io.Writer) (sshc
 					RestartSupported:   r.restartSupported,
 				}
 				r.mu.Unlock()
+				if delay > 0 {
+					time.Sleep(delay)
+				}
 				response = appwire.ResponseMessage(msg.Request.ID, resp)
 			case appwire.MethodEvenerHubRestart:
 				r.mu.Lock()

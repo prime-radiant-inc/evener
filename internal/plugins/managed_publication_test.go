@@ -496,6 +496,12 @@ func TestCopyTreeExactRestoresReadOnlyDirectoryModes(t *testing.T) {
 	nested := filepath.Join(src, "nested")
 	writeTestFile(t, filepath.Join(src, "root.txt"), "root bytes")
 	writeTestFile(t, filepath.Join(nested, "nested.txt"), "nested bytes")
+	if err := os.Chmod(filepath.Join(src, "root.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(nested, "nested.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(nested, 0o555); err != nil {
 		t.Fatal(err)
 	}
@@ -583,6 +589,12 @@ func TestPublishStagedCrossDeviceRestoresReadOnlyDirectoryModes(t *testing.T) {
 	nested := filepath.Join(staging, "nested")
 	writeTestFile(t, filepath.Join(staging, "root.txt"), "root bytes")
 	writeTestFile(t, filepath.Join(nested, "nested.txt"), "nested bytes")
+	if err := os.Chmod(filepath.Join(staging, "root.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(nested, "nested.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(nested, 0o555); err != nil {
 		t.Fatal(err)
 	}
@@ -603,6 +615,9 @@ func TestPublishStagedCrossDeviceRestoresReadOnlyDirectoryModes(t *testing.T) {
 		return oldRename(from, to)
 	}
 
+	// The destination must retain the staged 0644 modes even if creation
+	// would strip all group and other permissions.
+	pinUmask(t, 0o077)
 	if err := publishStaged(staging, final, installRename); err != nil {
 		t.Fatal(err)
 	}

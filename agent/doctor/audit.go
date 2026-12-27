@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"primeradiant.com/evener/agent/internal/tool/wirenames"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm/apilog"
 )
 
@@ -935,6 +936,9 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		}
 		health, err := transcriptHealth(ctx, paths)
 		if err != nil {
+			if _, denied := sandbox.AsDenied(err); denied {
+				return AuditResult{}, err
+			}
 			res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
 			continue
 		}
@@ -942,6 +946,9 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		if needsAPILog {
 			apiRes, err := apiLogForPaths(ctx, paths, APILogOpts{SummaryOnly: true}, apilog.DecodeMetadataOnly)
 			if err != nil {
+				if _, denied := sandbox.AsDenied(err); denied {
+					return AuditResult{}, err
+				}
 				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
 				continue
 			}
@@ -951,6 +958,9 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		if needsAPIHealth {
 			apiHealthRes, err := apiHealthForPaths(ctx, paths)
 			if err != nil {
+				if _, denied := sandbox.AsDenied(err); denied {
+					return AuditResult{}, err
+				}
 				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
 				continue
 			}

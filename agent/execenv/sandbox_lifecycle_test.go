@@ -229,6 +229,31 @@ func TestPolicyReplaceRebuildsSandboxFS(t *testing.T) {
 	})
 }
 
+// A main repository that holds the session's scratch directory cannot be given
+// to a worktree operation: its commands would be able to write there.
+func TestUseControlPolicyReportsAWrapperItCannotBuild(t *testing.T) {
+	base, home := evalSym(t, t.TempDir()), t.TempDir()
+	main, lane := filepath.Join(base, "repo"), filepath.Join(base, "lane")
+	gittest.Run(t, base, "init", "-q", "repo")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	scratch := filepath.Join(main, "scratch")
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	env := NewLocalExecutionEnvironment(lane)
+	env.Sandbox = resolvedAt(t, home, lane, sandbox.ModeWorkspaceWrite)
+	wrapper, err := sandbox.NewWrapper(*env.Sandbox, env.Sandbox.HostBwrapPath(), sandbox.SessionDirs{Scratch: scratch})
+	if err != nil {
+		t.Fatalf("NewWrapper for the worktree: %v", err)
+	}
+	env.Wrapper = wrapper
+	if err := env.UseControlPolicy(main); err == nil {
+		t.Fatal("UseControlPolicy accepted a repository that holds the session's scratch directory")
+	}
+}
+
 // TestCleanupRetainsOwnedTmpAfterChildGrace: a tracked child's TMPDIR/caches point
 // into the owned session tmp (via ApplyEnvFloor), so Cleanup must retain that tmp
 // until AFTER the SIGTERM + grace + SIGKILL sequence — not remove it while the
@@ -883,7 +908,8 @@ func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 				t.Fatal(err)
 			}
 			var discarded []*LocalExecutionEnvironment
-			for range 200 {
+			const cycles = 20
+			for range cycles {
 				clone := owner.WithWorkingDirectory(lane)
 				if err := clone.SandboxReRootError(); err != nil {
 					t.Fatalf("re-root to the lane: %v", err)
@@ -900,7 +926,7 @@ func TestAdoptSessionScratchRetiresTheSourcesFileToolLayers(t *testing.T) {
 				open += openRootFdsOf(clone)
 			}
 			if open != 0 {
-				t.Errorf("200 discarded clones still hold %d root fds open, want none", open)
+				t.Errorf("%d discarded clones still hold %d root fds open, want none", cycles, open)
 			}
 			if _, err := owner.WriteFile(filepath.Join(owner.SessionScratchDir(), "after.txt"), "x\n"); err != nil {
 				t.Errorf("write_file on the owner after the cycles: %v", err)

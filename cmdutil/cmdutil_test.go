@@ -214,12 +214,13 @@ func TestParseAllowedDecisions(t *testing.T) {
 	}{
 		{name: "comma separated", raw: "approved,changes_requested", want: []string{"approved", "changes_requested"}},
 		{name: "json array", raw: `["pass","fail"]`, want: []string{"pass", "fail"}},
+		{name: "empty JSON array", raw: "[]", want: []string{}},
 		{name: "empty", raw: "", want: nil},
 		{name: "whitespace", raw: " approved , changes_requested ", want: []string{"approved", "changes_requested"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseAllowedDecisions(tt.raw)
+			got := ParseAllowedDecisions(tt.raw)
 			if tt.want == nil {
 				if got != nil {
 					t.Fatalf("got %v, want nil", got)

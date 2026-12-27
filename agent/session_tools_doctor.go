@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -123,9 +125,17 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.Execution
 	// session state root.
 	stateBase := ""
 	if !doctorNoStateRootCommands[command] {
+		override := strings.TrimSpace(stringArg(args, "state_dir"))
 		var err error
-		if stateBase, err = doctorStateBase(deps, env, stringArg(args, "state_dir")); err != nil {
+		if stateBase, err = doctorStateBase(deps, env, override); err != nil {
 			return nil, err
+		}
+		if override != "" && (deps == nil || override != deps.stateDir) {
+			if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && local.Sandbox != nil && local.Sandbox.FileToolConfined() {
+				ctx = filecheck.With(ctx, func(path string, f *os.File) error {
+					return local.CheckReadableFile("doctor_evener", path, f)
+				})
+			}
 		}
 	}
 	selector := stringArg(args, "selector")
@@ -191,7 +201,7 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 
 	case "apilog":
 		if shellBoolArg(args, "validate") {
-			return doctor.ValidateAPILog(stateBase, selector)
+			return doctor.ValidateAPILogContext(ctx, stateBase, selector)
 		}
 		if shellBoolArg(args, "health") {
 			return doctor.APIHealth(ctx, stateBase, selector)

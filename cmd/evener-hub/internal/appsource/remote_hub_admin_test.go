@@ -166,51 +166,6 @@ func TestRemoteHubSourceAdminMutationCallReturnsRemoteResultVerbatim(t *testing.
 	}
 }
 
-// TestRemoteHubSourceAdminMutationCallMapsResponseLossToOutcomeUnknown pins the
-// round-three retry-safety contract: a non-idempotent forwarded admin mutation
-// whose response is lost must NOT reach the proxy as SessionUnavailable (which
-// invites a blind retry), but as an explicit outcome-unknown error that says
-// the change may or may not have been applied. The read path keeps the
-// SessionUnavailable mapping pinned by
-// TestRemoteHubSourceAdminCallTransportFailureBecomesSessionUnavailable.
-func TestRemoteHubSourceAdminMutationCallMapsResponseLossToOutcomeUnknown(t *testing.T) {
-	source, _ := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
-		return scriptedReply{closeConn: true}
-	})
-
-	var out json.RawMessage
-	err := source.AdminMutationCall(context.Background(), appwire.MethodEvenerPluginInstall, nil, &out)
-	if err == nil {
-		t.Fatal("AdminMutationCall succeeded after the remote closed the pipe")
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("error = %T %v, want appwire.WireError", err, err)
-	}
-	if wire.Code != appwire.CodeInternalError {
-		t.Fatalf("code = %d, want %d", wire.Code, appwire.CodeInternalError)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok {
-		t.Fatalf("Data = %T %v, want appwire.ErrorData", wire.Data, wire.Data)
-	}
-	if data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown {
-		t.Fatalf("evenerErrorInfo = %q, want %q", data.EvenerErrorInfo, appwire.ErrorMutationOutcomeUnknown)
-	}
-	if data.MutationOutcome != appwire.MutationOutcomeUnknown {
-		t.Fatalf("mutationOutcome = %q, want %q", data.MutationOutcome, appwire.MutationOutcomeUnknown)
-	}
-	// Blocked, not Automatic: unlike a forwarded thread mutation, an admin
-	// forward carries no clientMutationId (HostRequestParams has none) and no
-	// admin method dedups, so the caller must not retry automatically.
-	if data.RetryDisposition != appwire.RetryDispositionBlocked {
-		t.Fatalf("retryDisposition = %q, want %q", data.RetryDisposition, appwire.RetryDispositionBlocked)
-	}
-	if !strings.Contains(wire.Message, "host") {
-		t.Fatalf("message = %q, want it to name the host", wire.Message)
-	}
-}
-
 // closedPipeTransport is a client transport whose send path fails the way a
 // partially-written stream does: the write side is already gone, so the frame
 // write is refused. Nothing reaches the peer, so the response the caller waits
@@ -225,88 +180,6 @@ func (t closedPipeTransport) Recv(ctx context.Context) (appwire.Message, error) 
 }
 
 func (t closedPipeTransport) Close() error { return nil }
-
-// TestRemoteHubSourceAdminMutationCallMapsClosedPipeWriteToOutcomeUnknown pins
-// round eight's medium finding: io.ErrClosedPipe is the transport loss the send
-// path reports when a write is refused on a connection that is already gone,
-// and transportUnavailable must recognize it so the mutation path can re-label
-// it. Unrecognized, the failure escaped as a raw error — which reads as
-// "nothing happened, retry" for a forwarded instance/create or plugin/install
-// that may well have been applied before the write side closed. Both the bare
-// error and a wrapped one are covered, because a real transport reports it
-// through its own message.
-func TestRemoteHubSourceAdminMutationCallMapsClosedPipeWriteToOutcomeUnknown(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "bare", err: io.ErrClosedPipe},
-		{name: "wrapped", err: fmt.Errorf("appwire send: %w", io.ErrClosedPipe)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-				return appwire.NewClient(closedPipeTransport{err: tc.err}), nil
-			})
-
-			var out json.RawMessage
-			err := source.AdminMutationCall(context.Background(), appwire.MethodEvenerPluginInstall, nil, &out)
-			if err == nil {
-				t.Fatal("AdminMutationCall succeeded after the write side closed")
-			}
-			var wire appwire.WireError
-			if !errors.As(err, &wire) {
-				t.Fatalf("error = %T %v, want appwire.WireError", err, err)
-			}
-			if wire.Code != appwire.CodeInternalError {
-				t.Fatalf("code = %d, want %d", wire.Code, appwire.CodeInternalError)
-			}
-			data, ok := wire.Data.(appwire.ErrorData)
-			if !ok {
-				t.Fatalf("Data = %T %v, want appwire.ErrorData", wire.Data, wire.Data)
-			}
-			if data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown {
-				t.Fatalf("evenerErrorInfo = %q, want %q", data.EvenerErrorInfo, appwire.ErrorMutationOutcomeUnknown)
-			}
-			if data.MutationOutcome != appwire.MutationOutcomeUnknown {
-				t.Fatalf("mutationOutcome = %q, want %q", data.MutationOutcome, appwire.MutationOutcomeUnknown)
-			}
-			// Blocked, not Automatic: the admin forward carries no idempotency
-			// key, exactly as TestRemoteHubSourceAdminMutationCallMapsResponseLossToOutcomeUnknown pins.
-			if data.RetryDisposition != appwire.RetryDispositionBlocked {
-				t.Fatalf("retryDisposition = %q, want %q", data.RetryDisposition, appwire.RetryDispositionBlocked)
-			}
-			if !strings.Contains(wire.Message, "host") {
-				t.Fatalf("message = %q, want it to name the host", wire.Message)
-			}
-		})
-	}
-}
-
-// TestRemoteHubSourceAdminCallClosedPipeWriteStaysSessionUnavailable pins that
-// the read path keeps AdminCall's mapping for the same write-side loss: a read
-// is idempotent, so SessionUnavailable — a safe retry — is correct there, and
-// the blocked disposition stays scoped to mutations.
-func TestRemoteHubSourceAdminCallClosedPipeWriteStaysSessionUnavailable(t *testing.T) {
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return appwire.NewClient(closedPipeTransport{err: io.ErrClosedPipe}), nil
-	})
-
-	var out json.RawMessage
-	err := source.AdminCall(context.Background(), appwire.MethodEvenerInstanceList, nil, &out)
-	if err == nil {
-		t.Fatal("AdminCall succeeded after the write side closed")
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("error = %T %v, want appwire.WireError", err, err)
-	}
-	if wire.Code != appwire.CodeUnavailable {
-		t.Fatalf("code = %d, want %d", wire.Code, appwire.CodeUnavailable)
-	}
-	if info := wireErrorInfo(wire); info != string(appwire.ErrorSessionUnavailable) {
-		t.Fatalf("evenerErrorInfo = %q, want %q", info, appwire.ErrorSessionUnavailable)
-	}
-}
 
 // TestRemoteHubSourceAdminMutationCallPreservesSemanticWireError pins that the
 // mutating twin launders nothing: a refusal the remote itself sends keeps its
@@ -1105,63 +978,103 @@ func TestRemoteHubSourceAdminMutationCallPreSendCancellationStaysRetryable(t *te
 	}
 }
 
-// TestRemoteHubSourceClosedFileWriteIsTransportLoss pins the second round-eight
-// medium finding. io.ErrClosedPipe was recognized, but the closed-write errors
-// the SSH stdio path actually produces were not: os.ErrClosed is what a write
-// to an already-closed stdio pipe reports, net.ErrClosed is its network-conn
-// twin, and both can arrive wrapped. Unrecognized, they escaped the mutation
-// path as raw errors — read as "nothing happened, retry" for a forwarded
-// instance/create or plugin/install that may have been applied.
-//
-// The last case is the real shape rather than a stand-in: an
-// appwire.StreamTransport whose pipe was closed the way the SSH manager closes
-// a host's channel, so the classifier is fed the error the SSH stdio path
-// itself produces.
-func TestRemoteHubSourceClosedFileWriteIsTransportLoss(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		transport func(t *testing.T) appwire.Transport
+// opaqueClosedPipeError reports a write failure whose message carries no
+// transport-loss token, so only the errors.Is sentinel classifies it.
+type opaqueClosedPipeError struct{}
+
+func (opaqueClosedPipeError) Error() string { return "stream write rejected" }
+
+func (opaqueClosedPipeError) Unwrap() error { return io.ErrClosedPipe }
+
+func remoteHubSourceWithTransport(transport appwire.Transport) *RemoteHubSource {
+	return NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
+		return appwire.NewClient(transport), nil
+	})
+}
+
+// TestRemoteHubSourceAdminTransportLossOutcomes keeps every lost forwarded-admin
+// response shape as one table. The closed-file write rows (direct, wrapped, and
+// detected only through errors.Is) assert both halves: a mutation whose reply can
+// never arrive reports an unknown outcome with retries blocked, while the
+// idempotent read path reports SessionUnavailable. The dropped-response row runs
+// on a live scripted remote and asserts only the mutation outcome that its old
+// response-loss test covered; the read path's dropped-response behavior stays
+// covered by TestRemoteHubSourceAdminCallTransportFailureBecomesSessionUnavailable.
+func TestRemoteHubSourceAdminTransportLossOutcomes(t *testing.T) {
+	cases := []struct {
+		name         string
+		newSource    func(*testing.T) *RemoteHubSource
+		mutationOnly bool
 	}{
 		{
-			name:      "os.ErrClosed",
-			transport: func(*testing.T) appwire.Transport { return closedPipeTransport{err: os.ErrClosed} },
+			name: "os.ErrClosed",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: os.ErrClosed})
+			},
 		},
 		{
 			name: "wrapped os.ErrClosed",
-			transport: func(*testing.T) appwire.Transport {
-				return closedPipeTransport{err: fmt.Errorf("appwire send: %w", os.ErrClosed)}
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: fmt.Errorf("appwire send: %w", os.ErrClosed)})
 			},
 		},
 		{
-			name:      "net.ErrClosed",
-			transport: func(*testing.T) appwire.Transport { return closedPipeTransport{err: net.ErrClosed} },
+			name: "net.ErrClosed",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: net.ErrClosed})
+			},
 		},
 		{
 			name: "wrapped net.ErrClosed",
-			transport: func(*testing.T) appwire.Transport {
-				return closedPipeTransport{err: fmt.Errorf("appwire send: %w", net.ErrClosed)}
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: fmt.Errorf("appwire send: %w", net.ErrClosed)})
 			},
 		},
 		{
-			name:      "ssh stdio write end closed",
-			transport: closedStdioTransport,
+			name: "ssh stdio write end closed",
+			newSource: func(t *testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedStdioTransport(t))
+			},
 		},
-	} {
+		{
+			name: "io.ErrClosedPipe",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: io.ErrClosedPipe})
+			},
+		},
+		{
+			name: "wrapped io.ErrClosedPipe",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: fmt.Errorf("appwire send: %w", io.ErrClosedPipe)})
+			},
+		},
+		{
+			name: "opaque io.ErrClosedPipe",
+			newSource: func(*testing.T) *RemoteHubSource {
+				return remoteHubSourceWithTransport(closedPipeTransport{err: opaqueClosedPipeError{}})
+			},
+		},
+		{
+			name:         "dropped response",
+			mutationOnly: true,
+			newSource: func(t *testing.T) *RemoteHubSource {
+				source, _ := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
+					return scriptedReply{closeConn: true}
+				})
+				return source
+			},
+		},
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			transport := tc.transport(t)
-			source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-				return appwire.NewClient(transport), nil
-			})
-
-			// A mutation is what a blind retry can double-apply, so the closed
-			// write must be reported as an unknown outcome with retries blocked.
+			source := tc.newSource(t)
 			var out json.RawMessage
-			mutationErr := source.AdminMutationCall(context.Background(), appwire.MethodEvenerPluginInstall, nil, &out)
+			mutationErr := source.AdminMutationCall(t.Context(), appwire.MethodEvenerPluginInstall, nil, &out)
 			assertMutationOutcomeBlocked(t, mutationErr, "forwarded mutation")
-
-			// The read path stays SessionUnavailable: an idempotent read is safe
-			// to retry, and the blocked disposition must stay scoped to mutations.
-			readErr := source.AdminCall(context.Background(), appwire.MethodEvenerInstanceList, nil, &out)
+			if tc.mutationOnly {
+				return
+			}
+			readErr := source.AdminCall(t.Context(), appwire.MethodEvenerInstanceList, nil, &out)
 			assertSessionUnavailable(t, readErr, "forwarded read")
 		})
 	}

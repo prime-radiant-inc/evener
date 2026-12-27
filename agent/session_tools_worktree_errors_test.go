@@ -21,7 +21,7 @@ import (
 // matches §8's bullet order top to bottom (docs/superpowers/specs/
 // 2026-07-02-native-worktree-tools-design.md). Behavioral side effects
 // (locks, sidecars, env mutation) for these same scenarios are already
-// covered in depth by session_tools_worktree_{create,switch,remove,prune}_test.go
+// covered in depth by session_tools_worktree_{create,switch,remove,sweep}_test.go
 // (Tasks 13-16); this file exists to make the error-TEXT contract explicit
 // and exhaustive against the spec table.
 //
@@ -511,8 +511,8 @@ func TestWorktreeErrors_NonLocalExecutionEnvironment(t *testing.T) {
 	if _, err := r.s.worktreeList(ctx); err == nil || !strings.Contains(err.Error(), wantElem) {
 		t.Errorf("list: err = %v, want it to contain %q", err, wantElem)
 	}
-	if _, err := r.s.worktreePrune(ctx, 0); err == nil || !strings.Contains(err.Error(), wantElem) {
-		t.Errorf("prune: err = %v, want it to contain %q", err, wantElem)
+	if _, err := r.s.worktreeSweep(ctx, 0); err == nil || !strings.Contains(err.Error(), wantElem) {
+		t.Errorf("sweep: err = %v, want it to contain %q", err, wantElem)
 	}
 	// exit is intentionally not asserted here: its own "not in a worktree"
 	// check (spec §4 exit step 1) fires first regardless of env type, since
@@ -522,25 +522,25 @@ func TestWorktreeErrors_NonLocalExecutionEnvironment(t *testing.T) {
 	// the full discussion.
 }
 
-// TestWorktreeErrors_PruneDispatchPropagatesNonLocalEnvError covers the
+// TestWorktreeErrors_SweepDispatchPropagatesNonLocalEnvError covers the
 // manage_worktree tool DISPATCH layer's own `if err != nil { return nil, err
-// }` for the "prune" operation specifically (registerWorktreeTool's switch,
-// distinct from calling s.worktreePrune directly as
-// TestWorktreeErrors_NonLocalExecutionEnvironment above does): prune is
+// }` for the "sweep" operation specifically (registerWorktreeTool's switch,
+// distinct from calling s.worktreeSweep directly as
+// TestWorktreeErrors_NonLocalExecutionEnvironment above does): sweep is
 // documented as "never errors" for every scenario reachable through real git
 // state, so the ONLY way to observe this dispatch-level error-propagation
 // branch at all is the non-local-execution-environment guard, driven through
 // rt.Exec exactly as the model would invoke it.
-func TestWorktreeErrors_PruneDispatchPropagatesNonLocalEnvError(t *testing.T) {
+func TestWorktreeErrors_SweepDispatchPropagatesNonLocalEnvError(t *testing.T) {
 	t.Parallel()
 	r := newScriptedLaneRepo(t).wt()
 	r.s.mu.Lock()
 	r.s.env = &timeoutEnv{wd: r.mainRoot}
 	r.s.mu.Unlock()
 
-	_, err := r.pruneOp(t)
+	_, err := r.sweepOp(t)
 	if !errors.Is(err, errWorktreeLocalEnvRequired) {
-		t.Fatalf("prune via dispatch: err = %v, want the shared local-execution-environment refusal", err)
+		t.Fatalf("sweep via dispatch: err = %v, want the shared local-execution-environment refusal", err)
 	}
 }
 

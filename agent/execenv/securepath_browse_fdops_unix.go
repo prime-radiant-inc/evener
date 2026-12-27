@@ -21,8 +21,7 @@ import (
 // the operations on platforms without a supported enforcement primitive.
 
 var (
-	secureBrowseWalkDir  = fs.WalkDir
-	secureBrowseReadFile = grepReadFileCapped
+	secureBrowseWalkDir = fs.WalkDir
 )
 
 // secureDirFS is an fs.FS rooted at a base directory fd that refuses symlink
@@ -249,7 +248,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		ignoreCache: cache,
 		budget:      budget,
 		walk:        func(fn fs.WalkDirFunc) error { return secureBrowseWalkDir(fsys, ".", fn) },
-		read:        func(rel string) ([]byte, error) { return secureBrowseReadFile(fsys, rel) },
+		read:        func(rel string) ([]byte, error) { return grepReadFileCapped(fsys, rel) },
 		masked:      s.underMasked,
 	}.run()
 	res := a.structured(out)

@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/devtool/repoaudit"
 )
 
@@ -101,23 +102,18 @@ var lintGateCommands = map[string]string{
 // and a child make would take them for its own.
 func fromParentMake(name string) bool {
 	switch name {
-	case "MFLAGS", "GNUMAKEFLAGS", "WEB_PART", "NATIVE_SHARD", "LINT_GOLANGCI_PASS", "FUZZ_PART", "TEST_SCOPE", "TEST_ROOT_PART", "TEST_AGENT_PART", "RACE_SCOPE", "RACE_ROOT_PART", "RACE_AGENT_PART":
+	case "MFLAGS", "GNUMAKEFLAGS", "WEB_PART", "LINT_GOLANGCI_PASS", "FUZZ_PART", "TEST_SCOPE", "TEST_ROOT_PART", "TEST_AGENT_PART", "RACE_SCOPE", "RACE_ROOT_PART", "RACE_AGENT_PART":
 		return true
 	}
 	return strings.HasPrefix(name, "MAKE")
 }
 
-// cleanMakeEnv is the process environment without what a parent make put there.
+// Isolate nested make and git commands from the caller's flags and repository.
 func cleanMakeEnv() []string {
-	env := make([]string, 0, len(os.Environ()))
-	for _, entry := range os.Environ() {
+	return slices.DeleteFunc(gittest.Env(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
-		if fromParentMake(name) {
-			continue
-		}
-		env = append(env, entry)
-	}
-	return env
+		return fromParentMake(name)
+	})
 }
 
 func makeTargetsDryRun(t *testing.T, makePath string, targets ...string) string {
@@ -545,42 +541,67 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 	}
 }
 
-// TestLintGeneratedRejectsOutputDeletedFromHEAD exercises the real Make recipe
-// with real git. A generated path deleted in HEAD is recreated as untracked;
-// `git diff HEAD -- <path>` alone does not report that file, so the gate must
-// also require every expected output to remain tracked.
-func TestLintGeneratedRejectsOutputDeletedFromHEAD(t *testing.T) {
+func lintFixture(t *testing.T) (string, func(string) *exec.Cmd) {
+	t.Helper()
 	makePath, err := exec.LookPath("make")
 	if err != nil {
 		t.Skipf("make is not on PATH: %v", err)
 	}
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Skipf("git is not on PATH: %v", err)
-	}
-
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	fixture := t.TempDir()
-	copyRepositoryFile(t, repoRoot, fixture, "Makefile", 0o644)
-	copyRepositoryFile(t, repoRoot, fixture, "make/linting.mk", 0o644)
+	copyRepositoryFile(t, ".", fixture, "Makefile", 0o644)
+	copyRepositoryFile(t, ".", fixture, "make/linting.mk", 0o644)
+	gittest.Run(t, fixture, "init", "-q")
+	return fixture, func(target string) *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), makePath, target)
+		cmd.Dir = fixture
+		cmd.Env = cleanMakeEnv()
+		return cmd
+	}
+}
 
+func TestLintGofmt(t *testing.T) {
+	fixture, target := lintFixture(t)
+	file := filepath.Join(fixture, "tracked file.go")
+	writeTestFile(t, file, []byte("package p\n"), 0o644)
+	gittest.Run(t, fixture, "add", "--", "tracked file.go")
+	if out, err := target("lint-gofmt").CombinedOutput(); err != nil {
+		t.Fatalf("clean file: %v\n%s", err, out)
+	}
+
+	cmd := target("lint-gofmt")
+	cmd.Env = append(cmd.Env, "GIT_DIR="+filepath.Join(fixture, "missing"))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("lint-gofmt accepted a failed git ls-files:\n%s", out)
+	}
+	for _, source := range []string{"package   p\n", "package\n"} {
+		writeTestFile(t, file, []byte(source), 0o644)
+		if out, err := target("lint-gofmt").CombinedOutput(); err == nil {
+			t.Errorf("lint-gofmt accepted %q:\n%s", source, out)
+		}
+	}
+}
+
+// A generated path deleted in HEAD is recreated as untracked. git diff HEAD
+// alone cannot see it, so the gate must also check that outputs are tracked.
+func TestLintGeneratedRejectsOutputDeletedFromHEAD(t *testing.T) {
+	fixture, target := lintFixture(t)
 	generated := []string{
 		"docs/appwire-protocol.md",
 		"appwire-client/typescript/types.gen.ts",
+		"ios/Packages/EvenerKit/Sources/AppWireTypes/Generated/WireEnums.swift",
+		"ios/Packages/EvenerKit/Tests/AppWireTypesTests/Generated/WireConformanceCodecs.swift",
+		"ios/Packages/EvenerKit/Tests/AppWireTypesTests/Fixtures/conformance.json",
+		"appwire-client/typescript/reasoningEffort.gen.ts",
 		"docs/developing-evener/README.md",
 		"docs/developing-evener/building.md",
 		"docs/developing-evener/testing.md",
 		"docs/developing-evener/linting.md",
 		"docs/developing-evener/fuzzing.md",
 		"docs/developing-evener/coverage.md",
+		"docs/developing-evener/config-knobs.md",
 	}
 	for _, path := range generated {
-		if err := os.MkdirAll(filepath.Join(fixture, filepath.Dir(path)), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeTestFile(t, filepath.Join(fixture, path), nil, 0o644)
 	}
 	makefile := filepath.Join(fixture, "Makefile")
 	raw, err := os.ReadFile(makefile)
@@ -592,33 +613,16 @@ func TestLintGeneratedRejectsOutputDeletedFromHEAD(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run := func(path string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command(path, args...)
-		cmd.Dir = fixture
-		out, runErr := cmd.CombinedOutput()
-		if runErr != nil {
-			t.Fatalf("%s %v: %v\n%s", path, args, runErr, out)
-		}
-		return string(out)
+	gittest.Run(t, fixture, "add", ".")
+	gittest.Run(t, fixture, "commit", "-qm", "baseline")
+	if out, err := target("lint-generated").CombinedOutput(); err != nil {
+		t.Fatalf("tracked outputs: %v\n%s", err, out)
 	}
-	run(makePath, "generate")
-	run(gitPath, "init", "-q")
-	run(gitPath, "add", "--", "Makefile", "make/linting.mk")
-	gitAddGenerated := append([]string{"add", "--"}, generated...)
-	run(gitPath, gitAddGenerated...)
-	run(gitPath, "-c", "user.name=Evener Test", "-c", "user.email=test@evener.invalid", "commit", "-qm", "baseline")
 
 	deleted := generated[0]
-	if err := os.Remove(filepath.Join(fixture, deleted)); err != nil {
-		t.Fatal(err)
-	}
-	run(gitPath, "add", "-u", "--", deleted)
-	run(gitPath, "-c", "user.name=Evener Test", "-c", "user.email=test@evener.invalid", "commit", "-qm", "delete generated output")
-
-	cmd := exec.Command(makePath, "lint-generated")
-	cmd.Dir = fixture
-	out, runErr := cmd.CombinedOutput()
+	gittest.Run(t, fixture, "rm", "--", deleted)
+	gittest.Run(t, fixture, "commit", "-qm", "delete generated output")
+	out, runErr := target("lint-generated").CombinedOutput()
 	if runErr == nil {
 		t.Fatalf("lint-generated accepted %s after the generator recreated it untracked:\n%s", deleted, out)
 	}

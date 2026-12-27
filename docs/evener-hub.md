@@ -77,11 +77,11 @@ evener hub restart
 
 It restarts in place, and running sessions keep going. Pass the same `--config` and environment the service uses. The web app has **Restart hub** under **Settings → Hub**.
 
-A session whose process crashes while it still has your messages to run starts again by itself, even when the hub was down at the time. The turn that the crash cut off runs on first, so a command in it can run twice.
+A session whose process crashes with waiting messages and no interrupted turn starts again by itself, even when the hub was down at the time. A session whose turn was cut off mid-run stays stopped unless `resume_killed_sessions_on_boot = true`, because re-running an interrupted turn unattended can repeat a command whose external effect already happened.
 
-If the session can't start, the hub goes on trying. If it does start and crashes seven times before it finishes a message, the hub gives up. The messages that hadn't begun stay waiting, and the cut-off turn stays unfinished in the transcript. Send another message or resume the session to run them.
+If the session can't start, the hub goes on trying. If it does start and crashes seven times before it finishes a message, the hub gives up. The messages that hadn't begun stay waiting, and any cut-off turn stays unfinished in the transcript. Send another message or resume the session to run them.
 
-If a restart stops your other sessions, send a message to resume each one. With `resume_killed_sessions_on_boot = true`, the hub resumes them when it starts. That adds the sessions that were told to end (`SIGTERM`, which is what `systemctl restart` sends without `KillMode=process`), and those that had no message to run.
+If a restart stops your other sessions, send a message to resume each one. With `resume_killed_sessions_on_boot = true`, the hub also resumes mid-turn crashes, sessions that were told to end (`SIGTERM`, which is what `systemctl restart` sends without `KillMode=process`), and sessions that died with the previous hub without waiting messages.
 
 ## Idle sessions
 

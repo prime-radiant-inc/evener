@@ -33,13 +33,21 @@ const (
 
 // SessionToolsPeerParams names the cooperating hub over an authenticated
 // bridge connection. A hub token authenticates access to the host, not the
-// peer's particular identity; HubID itself is nonsecret.
+// peer's particular identity; HubID itself is nonsecret. PeerKey, Challenge,
+// and Proof optionally prove that two bridges in opposite directions belong to
+// the same running hub instance.
 type SessionToolsPeerParams struct {
-	HubID string `json:"hubId"`
+	HubID     string `json:"hubId"`
+	PeerKey   string `json:"peerKey,omitempty"`
+	Challenge string `json:"challenge,omitempty"`
+	Proof     string `json:"proof,omitempty"`
 }
 
 type SessionToolsPeerResponse struct {
-	HubID string `json:"hubId"`
+	HubID     string `json:"hubId"`
+	PeerKey   string `json:"peerKey,omitempty"`
+	Challenge string `json:"challenge,omitempty"`
+	Proof     string `json:"proof,omitempty"`
 }
 
 // SessionToolsInput carries one qualified mutation on the identified bridge.
@@ -50,6 +58,14 @@ type SessionToolsInput struct {
 	CallerRef string          `json:"callerRef"`
 	Method    string          `json:"method"`
 	Params    json.RawMessage `json:"params"`
+}
+
+// SessionPeerSigner proves that two bridges in opposite directions belong to
+// the same running hub instance.
+type SessionPeerSigner interface {
+	PeerPublicKey() string
+	SignPeerChallenge(challenge, peerHubID, peerPublicKey, selfHubID string) string
+	VerifyPeerProof(challenge, selfHubID, selfPublicKey, peerHubID, peerPublicKey, proof string) bool
 }
 
 // SessionHubClient is private runtime transport, never a launch option.

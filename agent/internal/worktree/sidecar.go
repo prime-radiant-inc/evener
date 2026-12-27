@@ -34,7 +34,7 @@ type Sidecar struct {
 
 // BranchOrName is the single resolution rule for a lane's git branch: the
 // recorded Branch when set, the Name otherwise. Every branch-acting consumer
-// (dispose, close-time disposal, remove, prune) resolves a lane's branch
+// (dispose, close-time disposal, remove, sweep) resolves a lane's branch
 // through this method and never through the name, so a lane whose branch
 // differs from its directory name (a delegate lane created with an explicit
 // branch) is judged and deleted by the branch git actually holds. The fallback
@@ -57,7 +57,7 @@ func (sc Sidecar) LanePath(recordsDir string) string {
 
 // ReconcileGrace is the minimum sidecar file age (spec §5 sweep 2, judged by
 // the file's mtime on the shared filesystem, never the recorded CreatedAt
-// wall-clock string) before prune's reconciliation sweep will act on a
+// wall-clock string) before the sweep op's reconciliation pass will act on a
 // sidecar with no matching registered worktree. It exists because a
 // concurrent create writes its sidecar moments before `git worktree add`
 // registers the worktree; without the grace, reconciliation could eat a
@@ -110,7 +110,7 @@ func WriteSidecarExcl(metaDir, name string, sc Sidecar) error {
 // reservation and recreated or replaced the path before cleanup ran, the path
 // either cannot be trusted or names someone else's sidecar, and removing it
 // would destroy a file this call does not own. Unremoved residue is not lost:
-// it is an undecodable reservation that prune sweep 2 surfaces for repair, and
+// it is an undecodable reservation that sweep pass 2 surfaces for repair, and
 // its own name stays reserved. If the removal itself fails the reservation
 // really does persist, so cause is wrapped with that failure rather than
 // dropped; the wrap preserves cause for errors.Is/As.

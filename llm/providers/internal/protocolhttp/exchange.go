@@ -14,11 +14,10 @@ import (
 )
 
 // maxResponseBodyBytes bounds a buffered body after decompression: a
-// non-streaming reply, a model listing or an error. The largest real ones are a
-// reply carrying images and an error that echoes the request it rejects, a few
-// tens of MiB. Decoded JSON takes far more memory than its bytes, so the bound
-// stays close above them.
-const maxResponseBodyBytes = 64 << 20
+// non-streaming reply, a model listing or an error. It sits well above real
+// multi-image replies and echoed error bodies while stopping a response that
+// inflates without end.
+const maxResponseBodyBytes = 256 << 20
 
 // readResponseBody buffers resp's body up to [maxResponseBodyBytes]. A longer
 // body returns the bytes read so far with an error wrapping
@@ -91,7 +90,7 @@ func Do(parentCtx context.Context, c *Call, finish func(r *Result) (*llm.Respons
 	responseBody = rawBytes
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 && errors.Is(readErr, transport.ErrResponseTooLarge) {
 		decodeErr = readErr
-		return llm.NewStreamError(c.Res.Instance, readErr.Error(), readErr)
+		return llm.NewPermanentStreamError(c.Res.Instance, readErr.Error(), readErr)
 	}
 	var raw map[string]any
 	jsonErr := json.Unmarshal(rawBytes, &raw)

@@ -751,7 +751,7 @@ func TestClientMutation_SteerPublicPathUsesDurableAuthority(t *testing.T) {
 	}
 }
 
-func TestClientMutation_DrainOfAMovedQueueTakesWhatWaits(t *testing.T) {
+func TestClientMutation_DrainRejectsStaleQueueRevisionDurably(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
@@ -759,19 +759,17 @@ func TestClientMutation_DrainOfAMovedQueueTakesWhatWaits(t *testing.T) {
 		t.Fatalf("Enqueue: %v", err)
 	}
 
-	// The client saw the queue before the message reached it.
-	if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
-		ClientMutationID:      "drain-moved",
+	_, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "drain-stale",
 		ExpectedQueueRevision: 0,
-	}); err != nil {
-		t.Fatalf("drain: %v", err)
-	}
+	})
+	assertClientMutationConflict(t, err)
 	snapshot := sess.clientMutations.snapshot()
-	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
-		t.Fatalf("queue after the drain: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
+	if len(snapshot.InputQueue) != 1 || snapshot.QueueRevision != 1 {
+		t.Fatalf("stale drain changed queue: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
-	if input := snapshot.PendingExecutions["drain-moved"].Input; len(input) != 1 || input[0].Text != "queued" {
-		t.Fatalf("steering input = %#v, want the queued message", input)
+	if snapshot.Journal["drain-stale"].OperationState != clientMutationOperationRejected {
+		t.Fatalf("stale drain state = %q, want rejected", snapshot.Journal["drain-stale"].OperationState)
 	}
 }
 
@@ -1857,7 +1855,7 @@ func TestClientMutation_QueueRecoveryUsesFullTranscriptIdentityAfterCompaction(t
 	}
 }
 
-func TestClientMutation_DrainFromBeforeARestartTakesTheQueue(t *testing.T) {
+func TestClientMutation_QueueRestoreFencesPreRestartRevision(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
@@ -1875,15 +1873,13 @@ func TestClientMutation_DrainFromBeforeARestartTakesTheQueue(t *testing.T) {
 		t.Fatalf("restored queue revision = %d, want %d", snapshot.QueueRevision, preRestartRevision+1)
 	}
 	setTestClientMutationActiveTurn(t, restored, "turn-1")
-	drained, err := restored.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
-		ClientMutationID:      "pre-restart-drain",
+	_, err := restored.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "stale-pre-restart-drain",
 		ExpectedQueueRevision: preRestartRevision,
 	})
-	if err != nil {
-		t.Fatalf("drain: %v", err)
-	}
-	if got := restored.QueueTexts(); len(got) != 0 || len(drained.Receipt.ConsumedClientMutationIDs) != 1 {
-		t.Fatalf("queue after the drain = %#v, receipt = %+v, want the waiting message steered", got, drained.Receipt)
+	assertClientMutationConflict(t, err)
+	if got := restored.QueueTexts(); len(got) != 1 || got[0] != "accepted" {
+		t.Fatalf("stale pre-restart drain changed queue: %#v", got)
 	}
 }
 

@@ -36,6 +36,13 @@ extension HubCredential {
     /// must already be in the exact form a browser would keep, so nothing in
     /// it is silently repaired.
     public init(pairingLink text: String) throws(PairingLinkError) {
+        let parsed = try Self.parseCanonicalAuthPath(text, prefix: "/auth/")
+        self.init(origin: parsed.origin, token: parsed.token)
+    }
+
+    fileprivate static func parseCanonicalAuthPath(
+        _ text: String, prefix: String
+    ) throws(PairingLinkError) -> (origin: HubOrigin, token: String) {
         if text.isEmpty || text.unicodeScalars.contains(where: \.isPairingControl) || text.contains("\\") {
             throw PairingLinkError()
         }
@@ -55,14 +62,14 @@ extension HubCredential {
         if authority.isEmpty || authority.contains("@") || path.contains("?") || path.contains("#") {
             throw PairingLinkError()
         }
-        guard Self.isKeptVerbatimByBrowsers(path), path.hasPrefix("/auth/") else { throw PairingLinkError() }
-        let escapedToken = path.dropFirst("/auth/".count)
+        guard Self.isKeptVerbatimByBrowsers(path), path.hasPrefix(prefix) else { throw PairingLinkError() }
+        let escapedToken = path.dropFirst(prefix.count)
         guard !escapedToken.isEmpty, !escapedToken.contains("/"),
               let token = String(escapedToken).removingPercentEncoding,
               !token.isEmpty, !token.unicodeScalars.contains(where: \.isPairingControl)
         else { throw PairingLinkError() }
         do {
-            self.init(origin: try HubOrigin("\(scheme)://\(authority)"), token: token)
+            return (origin: try HubOrigin("\(scheme)://\(authority)"), token: token)
         } catch {
             throw PairingLinkError()
         }
@@ -80,6 +87,32 @@ extension HubCredential {
         return !path.split(separator: "/", omittingEmptySubsequences: false)
             .contains { dotSegments.contains($0.lowercased()) }
     }
+}
+
+/// A hub's single-use sign-in link, `<origin>/auth/code/<code>`, as printed by
+/// `evener hub` and `evener hub login-url` or created in Settings. Unlike a
+/// direct pairing link, its code works once within ten minutes and is exchanged
+/// for a revocable bearer credential before saving the hub.
+public struct SignInLink: Sendable, Equatable {
+    public let origin: HubOrigin
+    public let code: String
+
+    public init(pairingLink text: String) throws(PairingLinkError) {
+        let parsed = try HubCredential.parseCanonicalAuthPath(text, prefix: "/auth/code/")
+        self.origin = parsed.origin
+        self.code = parsed.token
+    }
+
+    var exchangeURL: URL {
+        let escaped = URLComponentEscaping.escape(code)
+        return URL(string: "\(origin.serialized)/auth/code/\(escaped)") ?? origin.root
+    }
+}
+
+extension SignInLink: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "SignInLink(\(origin.serialized))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["origin": origin]) }
 }
 
 /// Why a hand-typed hub was refused.

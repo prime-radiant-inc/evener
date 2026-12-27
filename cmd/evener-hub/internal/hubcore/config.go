@@ -277,6 +277,10 @@ type WebConfig struct {
 	// agent.ReapSessionBackgroundJobs). Nil when not wired.
 	ReapSessionJobs func(stateDir, sessionID string, skip func(sessionID string) bool) int
 
+	// ResumeKilledSessionsOnBoot opts into unattended re-execution of turns
+	// interrupted mid-flight when a daemon died (hub.toml resume_killed_sessions_on_boot).
+	ResumeKilledSessionsOnBoot bool
+
 	// RestartCrashed starts the session of a daemon that has left for good
 	// again when it crashed with accepted input still to run, off the caller's
 	// path. The web server sets it; nil in a config that never met one.

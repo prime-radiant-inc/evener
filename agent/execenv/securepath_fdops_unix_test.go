@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -142,4 +143,132 @@ func TestFileToolsJudgeTheOpenedCarveOutRoot(t *testing.T) {
 	}
 	_, err := sbTestEnv(t, policy, host, worktree).ReadFile(content, nil, nil)
 	mustDenied(t, err, "read_file through a content root that opened as another directory")
+}
+
+// A write the system interrupts before any byte lands starts again.
+func TestWriteFileRetriesAnInterruptedWrite(t *testing.T) {
+	// Not parallel: it swaps the package's secureWrite.
+	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+	orig := secureWrite
+	t.Cleanup(func() { secureWrite = orig })
+	interrupted := false
+	secureWrite = func(fd int, data []byte) (int, error) {
+		if !interrupted {
+			interrupted = true
+			return 0, unix.EINTR
+		}
+		return orig(fd, data)
+	}
+	target := filepath.Join(worktree, "target")
+	if _, err := env.WriteFile(target, "new"); err != nil {
+		t.Fatalf("WriteFile after an interrupted write = %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "new" {
+		t.Fatalf("target = %q (%v), want the whole content", got, err)
+	}
+	if !interrupted {
+		t.Fatal("the write was never interrupted")
+	}
+}
+
+// Some filesystems report a failed write only when the file closes. The target
+// then keeps its old content and no temporary file stays behind.
+func TestWriteFileReportsAFailedClose(t *testing.T) {
+	// Not parallel: it swaps the package's secureClose.
+	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+	target := filepath.Join(worktree, "target")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadDir(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := secureClose
+	t.Cleanup(func() { secureClose = orig })
+	secureClose = func(fd int) error {
+		if err := orig(fd); err != nil {
+			return err
+		}
+		return unix.EDQUOT
+	}
+	if _, err := env.WriteFile(target, "new"); !errors.Is(err, unix.EDQUOT) {
+		t.Fatalf("WriteFile = %v, want %v", err, unix.EDQUOT)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "old" {
+		t.Fatalf("target = %q (%v), want it unchanged", got, err)
+	}
+	after, err := os.ReadDir(worktree)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("workspace holds %v (%v), want only what it held before", after, err)
+	}
+}
+
+// A folder that stops reading partway through a listing fails the listing, so
+// a partial tree never looks complete.
+func TestListDirectoryReportsAFolderThatStopsReading(t *testing.T) {
+	// Not parallel: it swaps the package's secureReadDirEntries.
+	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+	listed := filepath.Join(worktree, "listed")
+	if err := os.MkdirAll(filepath.Join(listed, "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := secureReadDirEntries
+	t.Cleanup(func() { secureReadDirEntries = orig })
+	for name, failing := range map[string]int{"the listed folder": 1, "a folder inside it": 2} {
+		t.Run(name, func(t *testing.T) {
+			reads := 0
+			secureReadDirEntries = func(fd int) ([]os.DirEntry, error) {
+				if reads++; reads == failing {
+					return nil, unix.EIO
+				}
+				return orig(fd)
+			}
+			if entries, err := env.ListDirectory(listed, 2); !errors.Is(err, unix.EIO) {
+				t.Fatalf("ListDirectory = %v, %v, want %v", entries, err, unix.EIO)
+			}
+		})
+	}
+}
+
+// A folder the user may not open is listed by name, and the rest of the
+// listing continues.
+func TestListDirectoryContinuesPastAFolderItCannotOpen(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every folder")
+	}
+	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+	listed := filepath.Join(worktree, "listed")
+	closed := filepath.Join(listed, "closed")
+	if err := os.MkdirAll(closed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(listed, "later"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	entries, err := env.ListDirectory(listed, 2)
+	if err != nil {
+		t.Fatalf("ListDirectory = %v", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name)
+	}
+	if want := []string{"closed", "later"}; !slices.Equal(names, want) {
+		t.Fatalf("listed %v, want %v", names, want)
+	}
+}
+
+// Nothing exists beneath a folder that does not.
+func TestFileExistsIsFalseBeneathAMissingFolder(t *testing.T) {
+	t.Parallel()
+	env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+	if env.FileExists(filepath.Join(worktree, "missing", "file")) {
+		t.Fatal("a file beneath a missing folder exists")
+	}
 }

@@ -57,6 +57,11 @@ func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
 			t.Setenv("HOME", filepath.Dir(cwd))
 			writeInclude(t, filepath.Join(cwd, ".git", "config"), "~/"+filepath.Base(cwd)+"/included.cfg")
 		}, []string{"included.cfg"}},
+		"a parent directory link outside the workspace": {func(t *testing.T, cwd, outside string) {
+			alias := filepath.Join(outside, "parent")
+			symlink(t, filepath.Dir(cwd), alias)
+			writeInclude(t, filepath.Join(cwd, ".git", "config"), filepath.Join(alias, filepath.Base(cwd), "included.cfg"))
+		}, []string{"included.cfg"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cwd, outside := materializeWorkspace(t, MainCheckout), clean(t.TempDir())
@@ -72,10 +77,56 @@ func TestConfigIncludesAreProtectedThroughLinks(t *testing.T) {
 							t.Errorf("%v: %s is not protected: %v", mode, p, rp.Git.ProtectedPaths)
 						}
 					}
+					if name == "a parent directory link outside the workspace" {
+						alias := filepath.Join(outside, "parent")
+						if slices.Contains(rp.Git.ProtectedPaths, alias) {
+							t.Errorf("%v: parent symlink %s was added to ProtectedPaths: %v", mode, alias, rp.Git.ProtectedPaths)
+						}
+						if facts.OS == "darwin" {
+							text, params := SeatbeltPolicy(rp, SessionDirs{}, nil)
+							if writeDenied(text, params, alias) {
+								t.Errorf("%v: Seatbelt write-denied parent symlink %s", mode, alias)
+							}
+						}
+					}
 				}
 			})
 		})
 	}
+}
+
+// An include symlink inside an extra writable root is protected alongside its
+// target file, while a symlinked parent directory outside every writable root
+// stays unprotected.
+func TestIncludeSymlinkInExtraWritableRootIsProtected(t *testing.T) {
+	requireGit(t)
+	cwd, extra, outside := materializeWorkspace(t, MainCheckout), clean(t.TempDir()), clean(t.TempDir())
+	link := filepath.Join(extra, "link.cfg")
+	target := filepath.Join(outside, "real.cfg")
+	appendFile(t, target, "[user]\n\tname = one\n")
+	symlink(t, target, link)
+	writeInclude(t, filepath.Join(cwd, ".git", "config"), link)
+	forEachSystem(t, HostFacts{Home: clean(t.TempDir())}, func(t *testing.T, facts HostFacts) {
+		for _, mode := range []Mode{ModeRestricted, ModeWorkspaceWrite} {
+			rp, err := Resolve(SandboxPolicy{Mode: mode, ExtraWritableRoots: []string{extra}}, facts, cwd)
+			if err != nil {
+				t.Fatalf("Resolve %v: %v", mode, err)
+			}
+			for _, p := range []string{link, target} {
+				if !slices.Contains(rp.Git.ProtectedPaths, p) {
+					t.Errorf("%v: %s is not protected: %v", mode, p, rp.Git.ProtectedPaths)
+				}
+			}
+			if facts.OS == "darwin" {
+				text, params := SeatbeltPolicy(rp, SessionDirs{}, nil)
+				for _, p := range []string{link, target} {
+					if !writeDenied(text, params, p) {
+						t.Errorf("%v: Seatbelt did not write-deny %s", mode, p)
+					}
+				}
+			}
+		}
+	})
 }
 
 // A linked config larger than the reader's bound is not read.
@@ -108,8 +159,8 @@ func writeInclude(t *testing.T, file, path string) {
 	appendFile(t, file, "[include]\n\tpath = "+path+"\n")
 }
 
-// A .git that is a link to a pointer file is read as git reads it, without
-// grants outside the worktree, and the pointer file is protected in its place.
+// A .git that is a link to a pointer file is read as git reads it, and the pointer
+// file is protected in its place.
 func TestALinkedGitPointerFileIsFollowed(t *testing.T) {
 	requireGit(t)
 	cwd := materializeWorkspace(t, LinkedWorktree)
@@ -119,8 +170,8 @@ func TestALinkedGitPointerFileIsFollowed(t *testing.T) {
 	}
 	symlink(t, "pointer", filepath.Join(cwd, ".git"))
 	l := classify(t, cwd)
-	if l.Kind != LinkedWorktree || !l.OutsideRefused {
-		t.Errorf("classified as %v with outside grants refused %v, want %v and true", l.Kind, l.OutsideRefused, LinkedWorktree)
+	if l.Kind != LinkedWorktree || l.OutsideRefused {
+		t.Errorf("classified as %v with outside grants refused %v, want %v and false", l.Kind, l.OutsideRefused, LinkedWorktree)
 	}
 	for _, p := range []string{filepath.Join(cwd, ".git"), pointer} {
 		if !slices.Contains(l.ProtectedPaths, p) {

@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -159,6 +162,68 @@ func peerMessageProvenance(record clientMutationRecord) *provenance.Causal {
 		return nil
 	}
 	return payload.Provenance
+}
+
+// peerMessagePayloadsMatch reports whether two recorded peer-message payloads
+// for id represent the same send across a remote sender's source-prefix change
+// (<hub-id>:<thread> versus <host-name>:<thread>).
+func peerMessagePayloadsMatch(id string, leftRaw, rightRaw json.RawMessage) bool {
+	left, ok := canonicalizePeerMessagePayload(id, leftRaw)
+	if !ok {
+		return false
+	}
+	right, ok := canonicalizePeerMessagePayload(id, rightRaw)
+	return ok && bytes.Equal(left, right)
+}
+
+func canonicalPeerMessagePayloadHash(id string, raw json.RawMessage) (string, bool) {
+	out, ok := canonicalizePeerMessagePayload(id, raw)
+	if !ok {
+		return "", false
+	}
+	sum := sha256.Sum256(out)
+	return hex.EncodeToString(sum[:]), true
+}
+
+func settlePeerMessagePayloadHash(record *clientMutationRecord) {
+	if record.Method != clientMutationMethodSessionMessage || len(record.Payload) == 0 {
+		return
+	}
+	if hash, ok := canonicalPeerMessagePayloadHash(record.ClientMutationID, record.Payload); ok {
+		record.PayloadHash = hash
+	}
+}
+
+func canonicalizePeerMessagePayload(id string, raw json.RawMessage) ([]byte, bool) {
+	var p peerMessagePayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, false
+	}
+	p.FromRef = canonicalPeerSenderRef(p.FromRef)
+	p.Provenance = canonicalPeerProvenance(id, p.Provenance)
+	out, err := json.Marshal(p)
+	return out, err == nil
+}
+
+func canonicalPeerSenderRef(raw string) string {
+	ref, err := appwire.ParseRef(raw)
+	if err != nil || ref.SourceID == appwire.LocalSourceID {
+		return raw
+	}
+	return "remote:" + ref.ThreadID
+}
+
+func canonicalPeerProvenance(id string, p *provenance.Causal) *provenance.Causal {
+	cloned := provenance.Clone(p)
+	if cloned == nil {
+		return nil
+	}
+	for i := range cloned.Chain {
+		if cloned.Chain[i].Kind == provenance.EntryKindSessionMessage && cloned.Chain[i].DeliveryID == id {
+			cloned.Chain[i].SessionID = canonicalPeerSenderRef(cloned.Chain[i].SessionID)
+		}
+	}
+	return cloned
 }
 
 func peerMessageFrame(m PeerMessage) string {

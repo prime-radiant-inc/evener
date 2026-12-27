@@ -61,8 +61,8 @@ func TestALaneHoldingAnotherWorktreeIsKept(t *testing.T) {
 		{"remove by force", named, remove(true), true},
 		{"dispose", delegate, dispose(false), true},
 		{"dispose by force", delegate, dispose(true), true},
-		{"prune", named, func(r *wtRepo, _ string) error {
-			_, err := r.s.worktreePrune(ctx, 0)
+		{"sweep", named, func(r *wtRepo, _ string) error {
+			_, err := r.s.worktreeSweep(ctx, 0)
 			return err
 		}, false},
 		{"close", delegate, func(r *wtRepo, _ string) error {

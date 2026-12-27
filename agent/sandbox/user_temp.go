@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"primeradiant.com/evener/execsupport/fsatomic"
@@ -36,6 +37,12 @@ func UserTempDir(base string) string {
 	return filepath.Join(base, userTempDirPrefix+strconv.Itoa(os.Getuid()))
 }
 
+// InUserTempDir reports whether path is beneath this user's directory in some
+// temp base.
+func InUserTempDir(path string) bool {
+	return slices.Contains(RelComponents(filepath.Dir(filepath.Clean(path))), UserTempDir(""))
+}
+
 // isUserTempTree reports whether dir is the named tree of a per-user directory.
 func isUserTempTree(dir, tree string) bool {
 	return filepath.Base(dir) == tree && isUserTempDirName(filepath.Base(filepath.Dir(dir)))
@@ -45,15 +52,33 @@ func isUserTempTree(dir, tree string) bool {
 // named tree inside it, and returns the tree. It runs on every open, so a
 // deleted directory comes back.
 func ensureUserTempTree(base, tree string, mode os.FileMode) (string, error) {
-	user := UserTempDir(base)
-	if err := ensureOwnedDir(user, userTempDirMode); err != nil {
+	if err := ensureUserTempDir(base); err != nil {
 		return "", err
 	}
-	dir := filepath.Join(user, tree)
+	dir := filepath.Join(UserTempDir(base), tree)
 	if err := ensureOwnedDir(dir, mode); err != nil {
 		return "", err
 	}
 	return dir, nil
+}
+
+// ensureUserTempDir creates, or accepts, this user's directory in base. In a base
+// inside a git checkout the directory ignores itself, so that git never lists or
+// stages what sessions keep in it. It runs no command: a caller can hold a lock
+// that a spawn would take.
+func ensureUserTempDir(base string) error {
+	user := UserTempDir(base)
+	if err := ensureOwnedDir(user, userTempDirMode); err != nil {
+		return err
+	}
+	if _, _, inCheckout := findGitEntry(base, nil); !inCheckout {
+		return nil
+	}
+	ignore := filepath.Join(user, ".gitignore")
+	if _, err := os.Lstat(ignore); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return fsatomic.Write(ignore, []byte("*\n"), 0o644)
 }
 
 // ensureOwnedDir creates dir with its name on the disk, or accepts an existing

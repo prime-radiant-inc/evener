@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool/wirenames"
 	"primeradiant.com/evener/agent/internal/turnwindow"
@@ -32,6 +33,20 @@ var sessionRowTranscriptTailBytes int64 = 1 << 20
 
 var openDoctorTranscriptFile = func(path string) (io.ReadSeekCloser, error) {
 	return os.Open(path)
+}
+
+func openTranscriptFile(ctx context.Context, path string) (io.ReadSeekCloser, error) {
+	file, err := openDoctorTranscriptFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if f, ok := file.(*os.File); ok {
+		if err := filecheck.Check(ctx, path, f); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
+	return file, nil
 }
 
 // decodeDoctorTranscriptEntry decodes one entry line a transcript window
@@ -71,7 +86,7 @@ func loadRecordedTranscriptContext(ctx context.Context, path string) (transcript
 // corrupt complete line inside the window still fails the read, so the
 // unreadable-session contract holds within the window.
 func loadSessionRowTranscript(ctx context.Context, path, resultTool string) (transcriptDoc, error) {
-	file, err := openDoctorTranscriptFile(path)
+	file, err := openTranscriptFile(ctx, path)
 	if err != nil {
 		return transcriptDoc{}, fmt.Errorf("read transcript %s: %w", path, err)
 	}
@@ -161,7 +176,7 @@ func loadSessionRowTranscript(ctx context.Context, path, resultTool string) (tra
 }
 
 func scanTranscriptContext(ctx context.Context, path string, skipFoldCopies bool) (transcriptDoc, error) {
-	file, err := openDoctorTranscriptFile(path)
+	file, err := openTranscriptFile(ctx, path)
 	if err != nil {
 		return transcriptDoc{}, fmt.Errorf("read transcript %s: %w", path, err)
 	}

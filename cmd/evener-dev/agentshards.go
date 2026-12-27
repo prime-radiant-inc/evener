@@ -164,6 +164,12 @@ func runCLIShards(args []string) int {
 	return runPackageShards("cli", ".", filepath.Join("cmd", "evener"), "CLI", noPrebuild, args)
 }
 
+// runIndexShards splits the transcript index package, whose -race cost is
+// large enough to benefit from its own CI runners.
+func runIndexShards(args []string) int {
+	return runPackageShards("index", ".", filepath.Join("internal", "transcriptindex"), "INDEX", noPrebuild, args)
+}
+
 // runPackageShards shards the package in pkgDir, building it from moduleDir
 // (its module's root; both relative to the repository root), naming it label
 // in its output and reading envPrefix_SHARD_* for its settings. A module without

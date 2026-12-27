@@ -199,7 +199,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			// Resolve shellArgs.WorkingDir (the raw, possibly-relative model-supplied
 			// cwd, or "" if omitted) against env now, once, for both the streaming and
 			// buffered dispatch paths below. Recorded on the job (see
-			// shellArgs.WorkingDir doc) for the manage_worktree remove/prune live-work
+			// shellArgs.WorkingDir doc) for the manage_worktree remove/sweep live-work
 			// guard (liveWorkUnder) regardless of whether the model chose it.
 			resolvedWorkingDir, err := resolveShellWorkingDir(env, shellArgs.WorkingDir)
 			if err != nil {

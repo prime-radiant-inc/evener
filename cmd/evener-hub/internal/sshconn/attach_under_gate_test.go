@@ -106,13 +106,8 @@ func TestAttachUnderGatePublishesUnderTheHeldGateAndSuppressesTheSupervisor(t *t
 // reaped, and paired event-wise (its Attached gets a Detached before the
 // replacement's Attached), so a consumer can drop the old source.
 func TestAttachUnderGateRetiresTheLostPredecessorAndPairsItsEvents(t *testing.T) {
-	var mu sync.Mutex
-	var events []Event
-	m, _, host := attachUnderGateManager(t, Options{OnEvent: func(ev Event) {
-		mu.Lock()
-		events = append(events, ev)
-		mu.Unlock()
-	}})
+	log := &startupEventLog{}
+	m, _, host := attachUnderGateManager(t, Options{OnEvent: log.record})
 
 	first, err := m.Ensure(context.Background(), host.Name)
 	if err != nil {
@@ -142,9 +137,9 @@ func TestAttachUnderGateRetiresTheLostPredecessorAndPairsItsEvents(t *testing.T)
 		t.Fatal("the lost predecessor was not reaped")
 	}
 
-	mu.Lock()
+	snapshot := log.snapshot()
 	sawAttachedFirst, sawDetached, sawAttachedReplacement := -1, -1, -1
-	for i, ev := range events {
+	for i, ev := range snapshot {
 		switch {
 		case ev.Kind == EventAttached && ev.Host == host.Name && sawAttachedFirst == -1:
 			sawAttachedFirst = i
@@ -154,8 +149,6 @@ func TestAttachUnderGateRetiresTheLostPredecessorAndPairsItsEvents(t *testing.T)
 			sawAttachedReplacement = i
 		}
 	}
-	snapshot := append([]Event(nil), events...)
-	mu.Unlock()
 	if sawAttachedFirst == -1 || sawDetached == -1 || sawAttachedReplacement == -1 {
 		t.Fatalf("event pairing (first@%d detached@%d replacement@%d) is incomplete: %+v",
 			sawAttachedFirst, sawDetached, sawAttachedReplacement, snapshot)
@@ -278,21 +271,16 @@ func TestAttachUnderGateRequiresTheCallersOwnHold(t *testing.T) {
 // the check runs before the pair, exactly as Ensure orders it.
 func TestAttachUnderGateReapsAndNeverAnnouncesADropAfterPublish(t *testing.T) {
 	host := attachUnderGateHost()
-	var mu sync.Mutex
-	var events []Event
 	var published *Channel
 	fr := &fakeRunner{runFn: cannedRun(nil), startFn: goodStartFn(t)}
+	log := &startupEventLog{}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "dev",
 		afterPublish: func(_ string, ch *Channel) {
 			published = ch
 			ch.markLost()
 		},
-		OnEvent: func(ev Event) {
-			mu.Lock()
-			events = append(events, ev)
-			mu.Unlock()
-		},
+		OnEvent: log.record,
 	})
 	stamped, ok := m.reg.Get(host.Name)
 	if !ok {
@@ -317,10 +305,7 @@ func TestAttachUnderGateReapsAndNeverAnnouncesADropAfterPublish(t *testing.T) {
 	if cur := m.currentChannel(host.Name); cur != nil {
 		t.Fatalf("the dropped replacement stayed mapped: %v", cur)
 	}
-	mu.Lock()
-	snapshot := append([]Event(nil), events...)
-	mu.Unlock()
-	for _, ev := range snapshot {
+	for _, ev := range log.snapshot() {
 		if ev.Kind == EventAttached && ev.Host == host.Name {
 			t.Fatalf("an Attached was announced for the dropped replacement: %+v", ev)
 		}
@@ -463,21 +448,13 @@ func TestAttachUnderGateRefusesAClosedManager(t *testing.T) {
 // emits it.
 func TestAttachUnderGateEmitsDisconnectedOnAnAttachFailure(t *testing.T) {
 	host := attachUnderGateHost()
-	var mu sync.Mutex
-	var states []State
+	log := &startupEventLog{}
 	// No startFn: the bridge start fails, so ensureOnce returns a retryable
 	// attach failure after the preflight.
 	fr := &fakeRunner{runFn: cannedRun(nil)}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "dev",
-		OnEvent: func(ev Event) {
-			if ev.Kind != EventState || ev.Host != host.Name {
-				return
-			}
-			mu.Lock()
-			states = append(states, ev.State)
-			mu.Unlock()
-		},
+		OnEvent:                   log.record,
 	})
 	stamped, ok := m.reg.Get(host.Name)
 	if !ok {
@@ -492,13 +469,15 @@ func TestAttachUnderGateEmitsDisconnectedOnAnAttachFailure(t *testing.T) {
 	if _, _, err := m.AttachUnderGate(context.Background(), stamped, attachUnderGateCaller(), true); err == nil {
 		t.Fatal("AttachUnderGate succeeded without a runnable bridge")
 	}
-	mu.Lock()
 	last := State("")
-	if len(states) > 0 {
-		last = states[len(states)-1]
+	var snapshot []State
+	for _, ev := range log.snapshot() {
+		if ev.Kind != EventState || ev.Host != host.Name {
+			continue
+		}
+		snapshot = append(snapshot, ev.State)
+		last = ev.State
 	}
-	snapshot := append([]State(nil), states...)
-	mu.Unlock()
 	if last != StateDisconnected {
 		t.Fatalf("last state after a failed attach = %q, want %q (states: %v)", last, StateDisconnected, snapshot)
 	}
@@ -517,7 +496,7 @@ func TestAttachUnderGateExplicitControlsTheBootstrap(t *testing.T) {
 			ep.stopped = true
 			m := newTestManager(t, testRegistry(t, host), fr, Options{
 				controllerVersionOverride: "dev",
-				sleep:                     func(context.Context, time.Duration) error { return nil },
+				sleep:                     newStartupSleepRecorder(false).sleep,
 			})
 			stamped, ok := m.reg.Get(host.Name)
 			if !ok {
@@ -549,8 +528,7 @@ func TestAttachUnderGateExplicitControlsTheBootstrap(t *testing.T) {
 // disconnected state, exactly as Ensure announces it.
 func TestAttachUnderGateEmitsFailedOnATerminalAttachFailure(t *testing.T) {
 	host := attachUnderGateHost()
-	var mu sync.Mutex
-	var failedErr error
+	log := &startupEventLog{}
 	fr := &fakeRunner{
 		// The host speaks another protocol: the attach ladder's terminal
 		// ErrProtocolIncompatible.
@@ -560,14 +538,7 @@ func TestAttachUnderGateEmitsFailedOnATerminalAttachFailure(t *testing.T) {
 	requireProtocolUpgrade(t, fr)
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "dev",
-		OnEvent: func(ev Event) {
-			if ev.Kind != EventFailed || ev.Host != host.Name {
-				return
-			}
-			mu.Lock()
-			failedErr = ev.Err
-			mu.Unlock()
-		},
+		OnEvent:                   log.record,
 	})
 	stamped, ok := m.reg.Get(host.Name)
 	if !ok {
@@ -583,9 +554,12 @@ func TestAttachUnderGateEmitsFailedOnATerminalAttachFailure(t *testing.T) {
 	if !errors.Is(err, ErrProtocolIncompatible) {
 		t.Fatalf("AttachUnderGate = %v, want ErrProtocolIncompatible", err)
 	}
-	mu.Lock()
-	got := failedErr
-	mu.Unlock()
+	var got error
+	for _, ev := range log.snapshot() {
+		if ev.Kind == EventFailed && ev.Host == host.Name {
+			got = ev.Err
+		}
+	}
 	if got == nil {
 		t.Fatal("a terminal attach failure emitted no EventFailed")
 	}
@@ -838,12 +812,9 @@ func TestStartSuperviseRefusalLeavesTheChannelUnmarked(t *testing.T) {
 // arm stops such a loop, and AttachUnderGate must mirror it.
 func TestAttachUnderGateTerminalFailureStopsAParkedSupervisor(t *testing.T) {
 	host := attachUnderGateHost()
-	var mu sync.Mutex
-	var failures []error
+	log := &startupEventLog{}
 	countFailures := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(failures)
+		return log.count(func(ev Event) bool { return ev.Kind == EventFailed && ev.Host == host.Name })
 	}
 	var terminalDials atomic.Bool
 	good := cannedRun(nil)
@@ -864,39 +835,14 @@ func TestAttachUnderGateTerminalFailureStopsAParkedSupervisor(t *testing.T) {
 			return goodStartFn(t)(ctx, argv, stderr)
 		},
 	}
-	backoffParked := make(chan struct{}, 1)
-	resume := make(chan struct{})
-	exited := make(chan struct{}, 1)
-	var parkedOnce sync.Once
+	sleep := newStartupSleepRecorder(true)
+	defer sleep.wake()
+	exited := newExitSignal(1)
 	m := newTestManager(t, testRegistry(t, host), fr, Options{
 		controllerVersionOverride: "dev",
-		sleep: func(ctx context.Context, _ time.Duration) error {
-			parkedOnce.Do(func() {
-				select {
-				case backoffParked <- struct{}{}:
-				case <-ctx.Done():
-				}
-				select {
-				case <-resume:
-				case <-ctx.Done():
-				}
-			})
-			return ctx.Err()
-		},
-		superviseExited: func(string) {
-			select {
-			case exited <- struct{}{}:
-			default:
-			}
-		},
-		OnEvent: func(ev Event) {
-			if ev.Kind != EventFailed || ev.Host != host.Name {
-				return
-			}
-			mu.Lock()
-			failures = append(failures, ev.Err)
-			mu.Unlock()
-		},
+		sleep:                     sleep.sleep,
+		superviseExited:           exited.hook,
+		OnEvent:                   log.record,
 	})
 	stamped, ok := m.reg.Get(host.Name)
 	if !ok {
@@ -914,11 +860,7 @@ func TestAttachUnderGateTerminalFailureStopsAParkedSupervisor(t *testing.T) {
 	// protocol-mismatch refusal for every dial.
 	terminalDials.Store(true)
 	ch.markLost()
-	select {
-	case <-backoffParked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the dropped loop never reached its backoff")
-	}
+	sleep.waitParked(t, "the dropped loop")
 	if m.currentChannel(host.Name) != nil {
 		t.Fatal("the dropped loop did not clear the map before its backoff")
 	}
@@ -938,12 +880,8 @@ func TestAttachUnderGateTerminalFailureStopsAParkedSupervisor(t *testing.T) {
 
 	// Let the parked loop wake: without the stop it retries the same terminal
 	// dial and announces the failure a second time.
-	close(resume)
-	select {
-	case <-exited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the parked supervisor never stood down")
-	}
+	sleep.wake()
+	exited.wait(t)
 	if got := countFailures(); got != 1 {
 		t.Fatalf("EventFailed count after the parked supervisor retried = %d, want 1: the same terminal cause was announced twice for one host", got)
 	}

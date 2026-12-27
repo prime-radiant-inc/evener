@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestCheckLegacyDataDirsAlreadyMigrated covers the branch where the
-// legacy directory exists AND the target directory also exists (line
-// 96-97: already migrated -> continue), so checkLegacyDataDirs returns
-// nil instead of erroring.
 func TestCheckLegacyDataDirsAlreadyMigrated(t *testing.T) {
 	_, configHome, stateHome := setEveneryTestEnv(t)
 
@@ -33,7 +29,7 @@ func TestCheckLegacyDataDirsAlreadyMigrated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := checkLegacyDataDirs(); err != nil {
-		t.Fatalf("checkLegacyDataDirs should return nil when already migrated: %v", err)
+	if err := CheckLegacyDataDirs(); err != nil {
+		t.Fatalf("CheckLegacyDataDirs after migration: %v", err)
 	}
 }

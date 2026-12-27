@@ -249,16 +249,14 @@ func ModelDescriptorFromResolved(res registry.Resolved) appwire.ModelDescriptor 
 
 // ParseAllowedDecisions parses the EVENER_ALLOWED_DECISIONS value into a slice
 // of decision keys. It accepts JSON arrays and comma-separated values.
-func ParseAllowedDecisions(raw string) []string { return parseAllowedDecisions(raw) }
-
-func parseAllowedDecisions(raw string) []string {
+func ParseAllowedDecisions(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
 	if strings.HasPrefix(raw, "[") {
 		var keys []string
-		if err := json.Unmarshal([]byte(raw), &keys); err == nil && len(keys) > 0 {
+		if err := json.Unmarshal([]byte(raw), &keys); err == nil {
 			return trimNonEmpty(keys)
 		}
 	}

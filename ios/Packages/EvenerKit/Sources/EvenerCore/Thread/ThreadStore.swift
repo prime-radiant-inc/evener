@@ -93,7 +93,7 @@ public final class ThreadStore {
     /// `readLatestWindow()` each waiting for the first read started at or
     /// after the count it names.
     @ObservationIgnored private var readsStarted = 0
-    @ObservationIgnored private var readWaiters: [ReadWaiter] = []
+    @ObservationIgnored private var readWaiters: [UUID: ReadWaiter] = [:]
     /// The newest read was refused because no connection was ready.
     @ObservationIgnored private var awaitsConnection = false
     /// Request generations issued while the model holds no history.
@@ -231,7 +231,7 @@ public final class ThreadStore {
         olderPages.close()
         pageRereads.close()
         lease.release()
-        let waiters = readWaiters
+        let waiters = Array(readWaiters.values)
         readWaiters.removeAll()
         for waiter in waiters { waiter.continuation.resume(throwing: ThreadSubscriptionError.released) }
     }
@@ -405,13 +405,33 @@ public final class ThreadStore {
     /// closed.
     public func readLatestWindow() async throws -> ThreadHistoryReadResponse {
         if closed { throw ThreadSubscriptionError.released }
+        try Task.checkCancellation()
         // A read already out may have been cut before this call, so the one
         // that counts is the next to start, now or when that one settles.
         let read = readsStarted + 1
-        return try await withCheckedThrowingContinuation { continuation in
-            readWaiters.append(ReadWaiter(read: read, continuation: continuation))
-            requestRead()
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if closed {
+                    continuation.resume(throwing: ThreadSubscriptionError.released)
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                readWaiters[id] = ReadWaiter(read: read, continuation: continuation)
+                requestRead()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelReadWaiter(id)
+            }
         }
+    }
+
+    private func cancelReadWaiter(_ id: UUID) {
+        readWaiters.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
     }
 
     private func performRead(_ read: Int) async {
@@ -433,7 +453,7 @@ public final class ThreadStore {
             // Mutation reconciliation consumes the full response window. Ordinary reads
             // and subscriptions can resume the recorded cut the phone already holds.
             if supportsOutline, let checkpoint, checkpoint.ref == ref, let snapshot = checkpoint.snapshot,
-                !readWaiters.contains(where: { $0.read <= read }) {
+                !readWaiters.values.contains(where: { $0.read <= read }) {
                 var conditional = params
                 conditional.itemsView = "outline"
                 if usesOutline { conditional.itemLimit = Self.outlinePageSize }
@@ -448,7 +468,7 @@ public final class ThreadStore {
             }
             // Everything a landed read changes is changed in the answer's own
             // turn, so no frame the hub sent after it is folded first.
-            if usesOutline, !readWaiters.contains(where: { $0.read <= read }) {
+            if usesOutline, !readWaiters.values.contains(where: { $0.read <= read }) {
                 var outline = params
                 outline.itemsView = "outline"
                 outline.itemLimit = Self.outlinePageSize
@@ -613,7 +633,7 @@ public final class ThreadStore {
             return
         }
         guard let gap = missed, started, !response.isHistoryFallback else { return }
-        if supportsOutline, readWaiters.contains(where: { $0.read <= read }) {
+        if supportsOutline, readWaiters.values.contains(where: { $0.read <= read }) {
             // Reconciliation asked for the full window; the outline names the changes.
             rereadRequested = true
             return
@@ -630,8 +650,8 @@ public final class ThreadStore {
     private func readSettled(_ read: Int, _ outcome: Result<ThreadHistoryReadResponse, any Error>) {
         readInFlight = false
         framesDuringRead = nil
-        let settled = readWaiters.filter { $0.read <= read }
-        readWaiters.removeAll { $0.read <= read }
+        let settled = readWaiters.values.filter { $0.read <= read }
+        readWaiters = readWaiters.filter { $0.value.read > read }
         for waiter in settled { waiter.continuation.resume(with: outcome) }
         if rereadRequested, !closed {
             rereadRequested = false

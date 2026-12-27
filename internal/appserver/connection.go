@@ -17,10 +17,12 @@ type admittedRequest struct {
 }
 
 type Connection struct {
-	peerMu       sync.Mutex
-	peerHubID    string
-	sessionMu    sync.Mutex
-	sessionTools *sessionToolsConnection
+	peerMu        sync.Mutex
+	peerHubID     string
+	peerChallenge string
+	peerKey       string
+	sessionMu     sync.Mutex
+	sessionTools  *sessionToolsConnection
 	// sessionToolsInstalling reserves the single runtime slot while its callback waits outside sessionMu.
 	sessionToolsInstalling *sessionToolsConnection
 	sessionNext            atomic.Uint64

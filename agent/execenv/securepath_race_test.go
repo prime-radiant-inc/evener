@@ -13,6 +13,13 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
+// raceIterations is how many operations each swap-race test runs against the
+// tight swapper. The read test's pre-check proves both outcomes are reachable;
+// against a continuous swapper a check-then-use regression trips on the first
+// few operations, while a passing run spends a second core spinning for the
+// whole loop.
+const raceIterations = 1000
+
 // swapper atomically exchanges the two entries name<->spare beneath dirFd in a
 // tight loop until stop is set, using RENAME_EXCHANGE (an atomic swap with no
 // window where either name is missing). It models the model-spawned background
@@ -100,7 +107,7 @@ func TestResolveVsSymlinkSwap(t *testing.T) {
 	go swapper(t, wfd, "data", "spare", &stop, &wg)
 
 	sawSuccess, sawDenied := false, false
-	for i := range 4000 {
+	for i := range raceIterations {
 		got, rerr := s.readFile("read_file", target)
 		if rerr == nil {
 			if string(got) != inRoot {
@@ -124,7 +131,7 @@ func TestResolveVsSymlinkSwap(t *testing.T) {
 	stop.Store(true)
 	wg.Wait()
 
-	// Both outcomes should have been observed given 4000 iterations against a
+	// Both outcomes should have been observed given raceIterations against a
 	// tight swapper; if not, the test still passed its safety assertions but log
 	// it so a degenerate schedule is visible rather than silently trivial.
 	if !sawSuccess {
@@ -169,7 +176,7 @@ func TestWriteVsSymlinkSwap(t *testing.T) {
 	wg.Add(1)
 	go swapper(t, wfd, "d", "spare", &stop, &wg)
 
-	for i := range 4000 {
+	for i := range raceIterations {
 		werr := s.writeFile("write_file", target, []byte(marker), 0o644)
 		if werr == nil {
 			continue
@@ -228,7 +235,7 @@ func TestRenameVsSymlinkSwap(t *testing.T) {
 	wg.Add(1)
 	go swapper(t, wfd, "d", "spare", &stop, &wg)
 
-	for i := range 3000 {
+	for i := range raceIterations {
 		// rename consumes src on success; (re)create it each iteration.
 		if err := os.WriteFile(src, []byte("payload"), 0o644); err != nil {
 			stop.Store(true)

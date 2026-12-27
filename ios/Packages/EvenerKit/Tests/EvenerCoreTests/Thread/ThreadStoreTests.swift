@@ -556,6 +556,20 @@ struct ThreadStoreTests {
         await #expect(throws: ThreadSubscriptionError.released) { try await store.readLatestWindow() }
     }
 
+    @Test func cancellingAReadOfTheLatestWindowThrowsCancellationErrorWithoutLeakingTheWaiter() async throws {
+        let handle = await opened()
+        let store = handle.store
+        wire.respond(to: historyRead) { _ in nil }
+        let asked = Task { try await store.readLatestWindow() }
+        await wire.waitUntilHeld(1)
+        asked.cancel()
+        await #expect(throws: CancellationError.self) { try await asked.value }
+        // Resolving the underlying read afterwards must not double-resume a cancelled waiter.
+        try wire.resolve(1, with: K.read([K.turn("t1", 1, [K.item("t1", 0)])], requestGeneration: 2))
+        await eventually { !store.isReading }
+        handle.release()
+    }
+
     // MARK: A hub at the protocol floor
 
     private var plainRead: WireMethod<ThreadReadParams, ThreadReadResponse> { .threadRead }

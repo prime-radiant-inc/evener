@@ -64,7 +64,10 @@ func (rp *ResolvedPolicy) ReRoot(cwd string) (*ResolvedPolicy, error) {
 // Comparing the first rule against the root session, not this policy, keeps
 // every step in that repository. A child at this
 // policy's own worktree root must also find its .git to be the link this policy
-// recorded, or no link when it recorded none. An accepted child inherits the
+// recorded, or no link when it recorded none. Unless this policy's commands
+// write nothing, a child must also find each link both policies protect to be
+// as this policy recorded it. An accepted child writes git data only where this
+// policy recorded it, or inside this policy's worktree root. It inherits the
 // root's common dir and, unless it is in the root's repository, whose surfaces
 // it lists itself, this policy's protected git surfaces, which a write root
 // inside the workspace can hold. It gets no read root for a Go toolchain that a
@@ -95,18 +98,37 @@ func (rp *ResolvedPolicy) AcceptDerived(child ResolvedPolicy) (ResolvedPolicy, e
 		}
 		return ResolvedPolicy{}, child.refuse(RefusalDefinitive, reason)
 	}
+	for _, link := range slices.Concat(rp.Git.links, g.links) {
+		recorded := rp.Git.linkAt(link.entry)
+		if len(rp.Spawned.WriteRoots) == 0 || recorded.sameAs(g.linkAt(link.entry)) || !slices.Contains(rp.Git.ProtectedPaths, link.entry) || !slices.Contains(g.ProtectedPaths, link.entry) {
+			continue
+		}
+		if recorded == (gitLink{}) {
+			return ResolvedPolicy{}, relocatedRefusal(child, link.entry)
+		}
+		return ResolvedPolicy{}, changedGitLinkRefusal(child, recorded)
+	}
 	entry := filepath.Join(rp.Git.WorktreeRoot, ".git")
 	now, recorded := g.linkAt(filepath.Join(g.WorktreeRoot, ".git")), rp.Git.linkAt(entry)
-	if worktree == workspace && (now.target != recorded.target || !samePlace(now.gitDir, recorded.gitDir)) {
+	if worktree == workspace && (now.target != recorded.target || !samePlace(now.place, recorded.place)) {
 		return ResolvedPolicy{}, relocatedRefusal(child, entry)
 	}
 	if !sameRepository {
 		child.Git.links = slices.Compact(slices.Concat(g.links, rp.Git.links))
 		child.Git.ProtectedPaths = dedupeRoots(slices.Concat(g.ProtectedPaths, rp.Git.ProtectedPaths))
+		child.Git.otherConfigs = dedupeRoots(slices.Concat(g.otherConfigs, rp.Git.otherConfigs))
 		child.registries = dedupeRoots(slices.Concat(child.registries, rp.registries))
 	}
 	if goRoot := child.resolveHost.GoRoot; rp.Mode == ModeRestricted && !slices.Contains(rp.Spawned.ReadRoots, goRoot) {
 		child.Spawned.ReadRoots = slices.DeleteFunc(slices.Clone(child.Spawned.ReadRoots), func(r string) bool { return r == goRoot })
+	}
+	child.gitWritesAt = maps.Clone(child.gitWritesAt)
+	for p, at := range child.gitWritesAt {
+		if recorded, ok := rp.gitWritesAt[p]; ok {
+			child.gitWritesAt[p] = recorded
+		} else if !identifier.PathUnder(at, workspace) {
+			child.gitWritesAt[p] = p
+		}
 	}
 	child.rootCommonDir, child.rootFolder = rp.rootCommonDir, rp.rootFolder
 	return child, nil
@@ -198,6 +220,20 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string, worktreeDirs ...str
 	}
 	out.fileToolRootsAt = recordRoots(out.fileToolRootsAt, fileGrants...)
 	return out, nil
+}
+
+// WithReadOnlyRoots returns a copy of rp with dirs added to Spawned.ReadRoots
+// (filtered against Masked), leaving all write roots unchanged. It lets a
+// restricted control env — or a workspace-write control env inspecting a path
+// hidden by Bubblewrap's private /tmp or /dev/shm mounts — read a verified
+// Evener-managed worktree outside the main checkout without granting write
+// access to it.
+func (rp ResolvedPolicy) WithReadOnlyRoots(dirs ...string) ResolvedPolicy {
+	if !rp.Enforced() || rp.Mode == ModeReadOnly || len(dirs) == 0 {
+		return rp
+	}
+	rp.Spawned.ReadRoots = filterMasked(dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs)), rp)
+	return rp
 }
 
 // WithSessionScratch returns a copy of rp with dir folded into the file-tool

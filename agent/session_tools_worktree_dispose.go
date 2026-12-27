@@ -199,9 +199,13 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	budgetCtx, cancelBudget := ensureCloseBudget(ctx)
 	defer cancelBudget()
 	run := s.newWorktreeGitRunner(budgetCtx, controlEnv)
+	removalControl, doneRemoval := s.worktreeRemovalControl(controlEnv, metaDir, lanePath, sc)
+	defer doneRemoval()
+	laneRun, doneRead := s.worktreeLaneReadRunner(budgetCtx, run, controlEnv, metaDir, lanePath, sc)
+	defer doneRead()
 	laneDirPresent := laneWorktreePresent(lanePath)
 	// Before resumability is closed, which cannot be undone.
-	if err := requireRemovableLane(run, controlEnv, lanePath); err != nil {
+	if err := requireRemovableLane(run, removalControl, lanePath); err != nil {
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
 	}
 
@@ -255,7 +259,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 
 	var err error
 	if laneDirPresent {
-		err = s.disposeEvaluateLane(run, id, lanePath, sc, opts)
+		err = s.disposeEvaluateLane(laneRun, id, lanePath, sc, opts)
 	} else if !alreadyDisposedHalfRemoved && !opts.keepBranch {
 		err = s.disposeEvaluateHalfRemoved(run, id, sc, opts.force)
 	}
@@ -283,11 +287,11 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		laneGone := isolationLane{delegateID: id, path: lanePath, branch: sc.BranchOrName(), keepBranch: opts.keepBranch}
 		// No removal record means the disposal died before settling the branch.
 		if opts.keepBranch && !sc.WorktreeRemoved {
-			result, err := s.keepHalfRemovedBranch(run, controlEnv, laneGone, metaDir)
+			result, err := s.keepHalfRemovedBranch(run, removalControl, laneGone, metaDir)
 			result.AlreadyDisposed, result.Warning = true, warning
 			return result, err
 		}
-		if err := s.releaseDeadLaneRecord(run, controlEnv, laneGone); err != nil {
+		if err := s.releaseDeadLaneRecord(run, removalControl, laneGone); err != nil {
 			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
 		}
 		result := s.disposeAlreadyDisposedRemnants(run, id, lanePath, metaDir, sc)
@@ -295,7 +299,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		return result, nil
 	}
 	gateConsumed = true
-	result, err := s.disposeStableExecute(budgetCtx, run, controlEnv, state, lanePath, metaDir, sc.BranchOrName(), sub, laneDirPresent, st, opts, alreadyDisposed)
+	result, err := s.disposeStableExecute(budgetCtx, laneRun, removalControl, state, lanePath, metaDir, sc.BranchOrName(), sub, laneDirPresent, st, opts, alreadyDisposed)
 	// A lane retained after all has discarded nothing.
 	if err == nil && !laneWorktreePresent(lanePath) {
 		result.Warning = strings.TrimSpace(result.Warning + " " + warning)
@@ -326,9 +330,9 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 		// A lane record that reaches disposal without a resolved branch (a
 		// future caller's omission) must not have its sidecar deleted with the
 		// real branch stranded behind it, whichever arm would run. Touch
-		// nothing; the lane stays exactly as it is, left for prune.
+		// nothing; the lane stays exactly as it is, left for sweep.
 		s.emit(events.WarningData{Message: fmt.Sprintf("delegate lane %s reached disposal without a resolved branch; left untouched", id)})
-		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but its branch was never resolved; residue retained at %s; left for prune", id, lanePath)
+		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but its branch was never resolved; residue retained at %s; left for sweep", id, lanePath)
 	}
 	if !lanePresent && opts.keepBranch {
 		result, err := s.keepHalfRemovedBranch(run, control, lane, metaDir)
@@ -346,7 +350,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 			Message:         fmt.Sprintf("Closed delegate %s resumability but retained residue: %s. The lane remains non-resumable and requires validation or manual cleanup.", id, note),
 		}, nil
 	case laneDeclined:
-		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but cleanup retained residue at %s because its lock could not be released; left for prune", id, lanePath)
+		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but cleanup retained residue at %s because its lock could not be released; left for sweep", id, lanePath)
 	default:
 		branchFate := "deleted"
 		if opts.keepBranch {

@@ -525,7 +525,11 @@ for the background queue.
   media type from the stored bytes and serves only allowlisted raster image
   types; local and host-proxied transcript image responses are attachments
   with `X-Content-Type-Options: nosniff`, and a client-declared transcript
-  media type is never replayed.
+  media type is never replayed. Both image routes advertise content ETags.
+  A matching `If-None-Match` on a read returns `304` without image bytes after
+  the hub resolves and validates the current image; remote reads still fetch
+  and validate the owning host's answer. Missing or unavailable images keep
+  their ordinary error response instead of validating a cached copy.
 - **Local choices.** [Preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts),
   layout and read progress use browser storage. Theme, focus, scrolling and
   selection can change the view without a hub write. [Transcript display](../../cmd/evener-hub/frontend/src/stores/transcriptDisplay/crossTabSync.ts)

@@ -368,14 +368,14 @@ func TestLoadRepoFile_ReadFileError(t *testing.T) {
 func TestResolvePaths_InvalidRepoPaths(t *testing.T) {
 	cwd := t.TempDir()
 	in := Layer{
-		SkillsDirs:             []string{"../escape", "ok"},
+		SkillsDirs:             []string{"../escape", "/abs/escape", "ok"},
 		SystemPromptFile:       "../escape",
-		SystemPromptAppendFile: "../escape",
+		SystemPromptAppendFile: "/abs/escape",
 		TraceFile:              "../escape",
-		CPUProfile:             "../escape",
-		ExportATIFPath:         "../escape",
+		CPUProfile:             "/abs/escape",
+		ExportATIFPath:         "~/escape",
 	}
-	got, diags := resolvePaths(LayerRepo, in, func(path string) (string, error) { return projectFilePath(cwd, path) })
+	got, diags := resolvePaths(LayerRepo, in, func(path string) (string, error) { return repoFilePath(afero.NewOsFs(), cwd, path) })
 	wantFields := []string{"skills_dirs", "system_prompt_file", "system_prompt_append_file", "trace_file", "cpu_profile", "export_atif_path"}
 	for _, field := range wantFields {
 		var seen bool

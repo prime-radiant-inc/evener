@@ -428,3 +428,260 @@ func TestHeadlessPeerMessageIsDeliveredOnce(t *testing.T) {
 		t.Fatalf("second claim = %+v ok=%t err=%v, want none", claim, ok, err)
 	}
 }
+
+// A transport retry of the same peer message can span a reverse-bridge attach
+// or detach on mutually-hosting hubs, rewriting the sender's source prefix
+// between <hub-id>:<thread> and <host-name>:<thread>. The retry must replay
+// cleanly rather than fail as a mutation payload conflict, while a genuinely
+// different sender thread or message body still conflicts.
+func TestPeerMessageRetryAcrossSenderSourceAliasDeliversOnce(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+
+	base := provenance.WithSessionMessage(nil, "local:origin", "m0")
+	first := PeerMessage{
+		ID:         "m1",
+		FromRef:    "left-id:caller",
+		FromName:   "Caller",
+		Text:       "Touching the parser?",
+		Provenance: provenance.WithSessionMessage(base, "left-id:caller", "m1"),
+	}
+	firstDelivery := acceptPeerMessageForTest(t, s, first)
+
+	retried := first
+	retried.FromRef = "left:caller"
+	retried.FromName = "Caller Renamed"
+	retried.Provenance = provenance.WithSessionMessage(base, "left:caller", "m1")
+	retryDelivery, err := s.AcceptPeerMessage(retried)
+	if err != nil || retryDelivery != firstDelivery {
+		t.Fatalf("retry across source alias = (%q, %v), want (%q, nil)", retryDelivery, err, firstDelivery)
+	}
+	if queue := s.drainSteeringForTurn(); len(queue) != 1 {
+		t.Fatalf("drained %d steering messages, want 1", len(queue))
+	}
+
+	diffSender := retried
+	diffSender.FromRef = "left:someone-else"
+	_, err = s.AcceptPeerMessage(diffSender)
+	requireWireCode(t, err, appwire.CodeInvalidRequest)
+
+	diffBody := retried
+	diffBody.Text = "Different body"
+	_, err = s.AcceptPeerMessage(diffBody)
+	requireWireCode(t, err, appwire.CodeInvalidRequest)
+
+	// After native incorporation discards the journal payload, an alias-changing
+	// retry must still replay cleanly while changed sender/body still conflict.
+	if err := s.finalizeIncorporatedSteering(first.ID); err != nil {
+		t.Fatalf("finalizeIncorporatedSteering: %v", err)
+	}
+	afterDelivery, err := s.AcceptPeerMessage(retried)
+	if err != nil || afterDelivery != firstDelivery {
+		t.Fatalf("post-incorporation retry across source alias = (%q, %v), want (%q, nil)", afterDelivery, err, firstDelivery)
+	}
+	_, err = s.AcceptPeerMessage(diffSender)
+	requireWireCode(t, err, appwire.CodeInvalidRequest)
+	_, err = s.AcceptPeerMessage(diffBody)
+	requireWireCode(t, err, appwire.CodeInvalidRequest)
+
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	if _, err := store.AcceptPeerMessage(first, false); err != nil {
+		t.Fatalf("headless first AcceptPeerMessage: %v", err)
+	}
+	if _, err := store.AcceptPeerMessage(retried, false); err != nil {
+		t.Fatalf("headless retry across source alias: %v", err)
+	}
+}
+
+// Non-human autonomous continuations (goal continuations, notification/delegate
+// wakes, runtime nudges, and headless non-human turns) must retain accumulated
+// peer-message lineage until genuine human user input renews the exchange.
+func TestPeerMessageLineageSurvivesAutonomousTurnsUntilHumanInput(t *testing.T) {
+	t.Parallel()
+	const priorDepth = 9
+	var incoming *provenance.Causal
+	for i := range priorDepth {
+		incoming = provenance.WithSessionMessage(incoming, "local:peer", fmt.Sprintf("hop-%d", i))
+	}
+
+	t.Run("goal continuation and notification wakes preserve lineage until human input", func(t *testing.T) {
+		t.Parallel()
+		s := peerMessagingSession(t, nil)
+		hub := &peersHubClient{}
+		s.SetHubClient(hub)
+
+		msg := peerMessageForTest("hop-8", "please coordinate")
+		msg.Provenance = incoming
+		acceptPeerMessageForTest(t, s, msg)
+		turnID, ok := s.claimSteeringCarrierTurn()
+		if !ok {
+			t.Fatal("claimSteeringCarrierTurn refused accepted peer message")
+		}
+		ctx := tripwireCtx(t)
+		if err := s.acceptSteeringCarrierInput(ctx, queuedClientMutationIdentity{
+			ClientMutationID: "hop-8",
+			StableTurnID:     turnID,
+			SteeringCarrier:  true,
+		}); err != nil {
+			t.Fatalf("acceptSteeringCarrierInput: %v", err)
+		}
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+		// Goal continuation turn must keep the 9-message lineage without
+		// leaking watch provenance.
+		s.acceptContinuationInput(ctx, "continue toward goal", "turn_cont_1")
+		if call := callDelegateSend(s, `{"to":"local:peer","content":"from goal continuation"}`); call.IsError {
+			t.Fatalf("delegate_send from goal continuation: %s", call.Output)
+		}
+		if got := provenance.SessionMessages(hub.messages[len(hub.messages)-1].Provenance); got != priorDepth {
+			t.Fatalf("goal continuation send carried %d session messages, want %d", got, priorDepth)
+		}
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+		// Delegate-attention and runtime-nudge turns must also keep the lineage.
+		s.acceptDelegateAttentionInput()
+		if got := provenance.SessionMessages(s.activeCausalProvenance()); got != priorDepth {
+			t.Fatalf("delegate attention turn carried %d session messages, want %d", got, priorDepth)
+		}
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+		s.acceptRuntimeInput(nil)
+		if got := provenance.SessionMessages(s.activeCausalProvenance()); got != priorDepth {
+			t.Fatalf("runtime recovery turn carried %d session messages, want %d", got, priorDepth)
+		}
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+		// Notification wake carrying a job finished without provenance of its
+		// own must still retain the session's unrenewed peer-message lineage.
+		appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_bg", nil)
+		s.enqueueJobNotification(jobNotification{
+			JobID:   "job_bg",
+			JobType: "shell",
+			Status:  "completed",
+		})
+		if !s.acceptNotificationInput(ctx, "turn_notif_1") {
+			t.Fatal("acceptNotificationInput did not proceed")
+		}
+		if call := callDelegateSend(s, `{"to":"local:peer","content":"from job wake"}`); call.IsError {
+			t.Fatalf("delegate_send from notification wake: %s", call.Output)
+		}
+		if got := provenance.SessionMessages(hub.messages[len(hub.messages)-1].Provenance); got != priorDepth {
+			t.Fatalf("notification wake send carried %d session messages, want %d", got, priorDepth)
+		}
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+		// Genuine human input resets the unrenewed session-message lineage.
+		if err := s.acceptUserInput(ctx, "tell them yes", nil, nil, false); err != nil {
+			t.Fatalf("acceptUserInput: %v", err)
+		}
+		if call := callDelegateSend(s, `{"to":"local:peer","content":"from human turn"}`); call.IsError {
+			t.Fatalf("delegate_send from human turn: %s", call.Output)
+		}
+		if got := provenance.SessionMessages(hub.messages[len(hub.messages)-1].Provenance); got != 0 {
+			t.Fatalf("human turn send carried %d session messages, want 0", got)
+		}
+	})
+
+	t.Run("tools-only daemon turn preserves lineage until human turn", func(t *testing.T) {
+		t.Parallel()
+		s := peerMessagingSession(t, func(c *SessionConfig) { c.ToolsOnly = true })
+		s.BeginExternalTurn(HeadlessInputClaim{
+			Kind: HeadlessInputSteering,
+			Steering: []HeadlessSteeringInput{{
+				ClientMutationID: "hop-8",
+				Source:           events.SteeringSourcePeer,
+				SteeringKind:     events.SteeringKindSessionMessage,
+				Provenance:       incoming,
+			}},
+		})
+		// A subsequent daemon notification steer must not wipe the lineage.
+		s.BeginExternalTurn(HeadlessInputClaim{
+			Kind: HeadlessInputSteering,
+			Steering: []HeadlessSteeringInput{{
+				Text:         "background job finished",
+				SteeringKind: events.SteeringKindNotification,
+			}},
+		})
+		if got := provenance.SessionMessages(s.activeCausalProvenance()); got != priorDepth {
+			t.Fatalf("daemon turn after peer message carried %d session messages, want %d", got, priorDepth)
+		}
+		// A human start turn resets the lineage.
+		s.BeginExternalTurn(HeadlessInputClaim{
+			Kind:             HeadlessInputStart,
+			ClientMutationID: "human-1",
+			Actor:            schema.SessionActor{Kind: "human"},
+			Text:             "proceed",
+		})
+		if got := provenance.SessionMessages(s.activeCausalProvenance()); got != 0 {
+			t.Fatalf("human turn carried %d session messages, want 0", got)
+		}
+	})
+
+	t.Run("fresh peer exchange after human renewal on sender seeds receiver lineage", func(t *testing.T) {
+		t.Parallel()
+		fresh := provenance.WithSessionMessage(nil, "local:peer", "fresh-1")
+
+		// Native steering-carrier path: receiver holds 9 unrenewed IDs from an
+		// earlier exchange, then accepts message #1 of a human-renewed exchange.
+		s := peerMessagingSession(t, nil)
+		hub := &peersHubClient{}
+		s.SetHubClient(hub)
+		s.replaceActiveProvenance(incoming)
+
+		msg := peerMessageForTest("fresh-1", "renewed by my user")
+		msg.Provenance = fresh
+		acceptPeerMessageForTest(t, s, msg)
+		turnID, ok := s.claimSteeringCarrierTurn()
+		if !ok {
+			t.Fatal("claimSteeringCarrierTurn refused accepted peer message")
+		}
+		ctx := tripwireCtx(t)
+		if err := s.acceptSteeringCarrierInput(ctx, queuedClientMutationIdentity{
+			ClientMutationID: "fresh-1",
+			StableTurnID:     turnID,
+			SteeringCarrier:  true,
+		}); err != nil {
+			t.Fatalf("acceptSteeringCarrierInput: %v", err)
+		}
+		if call := callDelegateSend(s, `{"to":"local:peer","content":"reply on renewed exchange"}`); call.IsError {
+			t.Fatalf("delegate_send on renewed exchange: %s", call.Output)
+		}
+		if got := provenance.SessionMessages(hub.messages[len(hub.messages)-1].Provenance); got != 1 {
+			t.Fatalf("renewed native peer turn carried %d session messages, want 1", got)
+		}
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+		// Subsequent autonomous continuation must retain the renewed count (1).
+		s.acceptContinuationInput(ctx, "continue toward goal", "turn_cont_renewed")
+		if got := provenance.SessionMessages(s.activeCausalProvenance()); got != 1 {
+			t.Fatalf("goal continuation after renewed exchange carried %d session messages, want 1", got)
+		}
+
+		// Tools-only daemon path: same seeding rule for SteeringKindSessionMessage.
+		ext := peerMessagingSession(t, func(c *SessionConfig) { c.ToolsOnly = true })
+		ext.replaceActiveProvenance(incoming)
+		ext.BeginExternalTurn(HeadlessInputClaim{
+			Kind: HeadlessInputSteering,
+			Steering: []HeadlessSteeringInput{{
+				ClientMutationID: "fresh-1",
+				Source:           events.SteeringSourcePeer,
+				SteeringKind:     events.SteeringKindSessionMessage,
+				Provenance:       fresh,
+			}},
+		})
+		if got := provenance.SessionMessages(ext.activeCausalProvenance()); got != 1 {
+			t.Fatalf("renewed tools-only peer turn carried %d session messages, want 1", got)
+		}
+		ext.BeginExternalTurn(HeadlessInputClaim{
+			Kind: HeadlessInputSteering,
+			Steering: []HeadlessSteeringInput{{
+				Text:         "background job finished",
+				SteeringKind: events.SteeringKindNotification,
+			}},
+		})
+		if got := provenance.SessionMessages(ext.activeCausalProvenance()); got != 1 {
+			t.Fatalf("daemon notification after renewed exchange carried %d session messages, want 1", got)
+		}
+	})
+}

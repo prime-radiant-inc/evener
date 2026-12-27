@@ -17,39 +17,72 @@ extension View {
 /// Reading actions belong to the visible session, including a read-only delegate.
 struct TranscriptToolbar: ToolbarContent {
     let scope: SessionScope
+    let rail: Bool
     @Environment(AppModel.self) private var app
 
+    private var project: String? {
+        if let name = scope.boardRow?.project, !name.isEmpty { return name }
+        if let path = scope.thread.model?.projectPath, !path.isEmpty { return FolderPaths.projectName(path) }
+        return nil
+    }
+
     var body: some ToolbarContent {
-        if scope.presentation.find == nil {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    OverviewSectionMenuItems(current: nil, identifierPrefix: "conversation.section") { section in
-                        app.router.present(.overview(ref: scope.ref, section: section))
-                    }
-                    Button {
-                        app.router.present(.overview(ref: scope.ref))
-                    } label: {
-                        Label {
-                            Text("Session details", comment: "Menu item that opens the session inspector's directory.")
-                        } icon: {
-                            Image(systemName: "info.circle")
-                        }
-                    }
-                    .accessibilityIdentifier("conversation.overview.details")
-                } label: {
-                    Label {
-                        Text("Session details", comment: "Toolbar menu that opens the session inspector or one of its lists.")
-                    } icon: {
-                        Image(systemName: "list.bullet")
-                    }
+        let searching = scope.presentation.find != nil
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if searching {
+                // Only a horizontal toolbar takes space beside the title.
+                if !rail {
+                    Color.clear.frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                    Color.clear.frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
                 }
-                .menuOrder(.fixed)
-                .accessibilityIdentifier("conversation.overview")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
+            } else {
+                SessionDetailsMenu(app: app, ref: scope.ref, project: project).equatable()
                 FindButton(presentation: scope.presentation)
             }
         }
+        .sharedBackgroundVisibility(searching ? .hidden : .automatic)
+    }
+}
+
+/// A Board update must not replace the native row under the person's finger
+/// when the session and its project haven't changed.
+private struct SessionDetailsMenu: View, Equatable {
+    let app: AppModel
+    let ref: String
+    let project: String?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app === rhs.app && lhs.ref == rhs.ref && lhs.project == rhs.project
+    }
+
+    var body: some View {
+        Menu {
+            if let project {
+                Text("Project: \(project)")
+                    .accessibilityIdentifier("conversation.project")
+            }
+            OverviewSectionMenuItems(current: nil, identifierPrefix: "conversation.section") { section in
+                app.router.present(.overview(ref: ref, section: section))
+            }
+            Button {
+                app.router.present(.overview(ref: ref))
+            } label: {
+                Label {
+                    Text("Session details", comment: "Menu item that opens the session inspector's directory.")
+                } icon: {
+                    Image(systemName: "info.circle")
+                }
+            }
+            .accessibilityIdentifier("conversation.overview.details")
+        } label: {
+            Label {
+                Text("Session details", comment: "Toolbar menu that opens the session inspector or one of its lists.")
+            } icon: {
+                Image(systemName: "list.bullet")
+            }
+        }
+        .menuOrder(.fixed)
+        .accessibilityIdentifier("conversation.overview")
     }
 }
 
@@ -77,7 +110,7 @@ private struct ConversationChrome: ViewModifier {
             // The rail takes no height, so it stays.
             .toolbarVisibility(typingInShortWindow && !rail ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
-                TranscriptToolbar(scope: scope)
+                TranscriptToolbar(scope: scope, rail: rail)
                 if let entries = needsYou, let next = entries.next {
                     ToolbarItem(placement: .bottomBar) {
                         NeedsYouButton(app: app, entries: entries, next: next, pose: .rail)

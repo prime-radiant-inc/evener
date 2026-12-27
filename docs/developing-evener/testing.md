@@ -598,11 +598,7 @@ mode unless `ROOT_FULL=1` is set.
 The gate scripts pass `-count=1` deliberately (`scripts/gate/run-module-tests.sh`
 behind `make test`, plus the timing, fuzz and coverage scripts): a gate's evidence
 is fresh execution, and Go's per-package test cache would otherwise replay a
-previous result. The merge queue has one exception: a merge group does not
-repeat a full run that passed within the last day on exactly its files. That run
-was itself fresh, and main's run after the merge always is
-([Tested ahead](#pull-requests-skip-lanes-a-change-cannot-reach)).
-A new *local* convenience target must not copy that flag:
+previous result. A new *local* convenience target must not copy that flag:
 `-count=1` throws the cache away and turns every warm re-run into a full run.
 The test cache is Go's only changed-only mechanism (there is no `--changed`
 flag), and it invalidates a package on any input change, `testdata` fixtures
@@ -634,7 +630,7 @@ required aggregate job passes only when every part does:
 | | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
-| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index`, `internal`, `rest` |
+| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index-1/2`, `index-2/2`, `internal`, `rest` |
 | `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
@@ -1061,9 +1057,8 @@ a local or CI gate dependency.
 ## Pull Requests Skip Lanes a Change Cannot Reach
 
 On a pull request, CI's `changes` job runs `cmd/evener-cilanes` against the
-merge commit, and the lanes it names are skipped. A push to main runs every
-lane, and a merge group merges only files on which every lane has passed, so a
-wrong skip can bounce a pull request in the merge
+merge commit, and the lanes it names are skipped. A merge group and a push to
+main run every lane, so a wrong skip can bounce a pull request in the merge
 queue but cannot reach main. The classifier skips a lane only when it can show
 the change does not reach it; anything it cannot place runs every lane.
 
@@ -1107,7 +1102,7 @@ only says where the paths a test names start, so a test that builds
 not follow what a walk starts from: a file that names the root and walks a
 temporary directory counts as a whole-tree read, which runs more lanes, and a
 root named in one file and walked by a helper in another is not seen, which
-the full run before a merge catches. A rule about the repository's own text
+the merge group's full run catches. A rule about the repository's own text
 belongs in `make lint-repo-audit` rather than in a test that walks the tree
 ([linting.md](linting.md)).
 
@@ -1134,28 +1129,14 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 **Required checks still report.** A job skipped by its `if:` reports as
 passing, so every required check is an aggregate that always runs: `web`,
 `static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
-only when the `changes` job named it, and a cancelled run still fails them. The
-one exception is `timing-budget`, which no merge group runs. Matrix cells are
+only when the `changes` job named it, and a
+cancelled run or a skip in a merge group still fails them. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
-**Failure runs everything.** The `changes` outputs are empty on main, in a
-dispatched run, and when the classifier or the search for a tested-ahead run
-fails, and every lane runs on empty outputs.
-
-**Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
-queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
-One that conflicts, or that changes a workflow file, cannot be tested ahead:
-GitHub refuses that merge. Once the queue's end has moved, a run under way on
-the old end is cancelled, unless its files are a queued group's or still to be
-tested. If a run ahead has passed within the last day on exactly a merge group's
-files, the group skips every lane, and its `changes` job names the run it relies
-on. If such a run is still under way, the job waits for its end or its first
-failed job, up to ten minutes; unless the run passes, every lane runs. No other
-run counts: a pull request's may have skipped lanes, a merge group's may itself
-rest on another, and a re-run repeats only some jobs. To switch this off,
-disable the workflow "Test ahead" on the Actions page: with no new runs to find,
-every merge group runs every lane again.
+**Failure runs everything.** The `changes` outputs are empty in a merge
+group, in a dispatched run, on main, and when the classifier fails, and every
+lane runs on empty outputs. The classifier writes no outputs unless it finishes.
 
 **Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
 skippable job and matrix cell with what it runs. A job missing from the
@@ -1170,7 +1151,7 @@ What the classifier cannot see: a file read through a computed path no
 literal names; a walk of a directory above the one a name points at; a Go
 program written inside a string literal and built by a test, whose imports
 are text. Today the whole-tree tests cover the last case. A miss bounces a
-pull request in the merge queue, where every lane must have passed.
+pull request in the merge queue, which still runs every lane.
 
 ## CI Caches
 
@@ -1567,15 +1548,11 @@ whole budget. A part that writes no file fails rather than leaving its packages
 unbudgeted. A breach is in the uploaded rows, so re-running `timing-budget` alone
 repeats it; re-run the part that measured the package.
 
-The budget blocks a pull request's run and a push to main. A merge group skips
-`timing-budget`, and `web` and `tests` accept that skip there and nowhere else: a
-breach, most often the runner's load, would remove every member from the queue.
-A slowdown is caught by the pull request's own run before the queue. One that
-only the merged result shows, or that a pull request's run skipped the lanes to
-measure, is caught after the merge by main's run of the same commit, which turns
-red. A broken measurement (a package that ran tests but has no CPU row, an
-unreadable web report) is caught on the pull request and on main too, and not in
-the merge group.
+The budget blocks a pull request's run and a push to main. A merge-group run
+checks with the warn-only policy (`--local`): it reports a breach without
+failing the job, and still fails on a broken measurement. Each member's
+pull-request run already enforced the budget on that change, and a wall-time
+breach in the group would remove every member from the queue.
 
 The frontend's row is one number for the whole suite, so it cannot say which
 test file grew. Each vitest part of `web-unit` keeps the JSON report the number was
@@ -2083,7 +2060,7 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | `make test-api-package` | The independently consumable AppWire package qualification gate. | A packed package installs outside the checkout, exposes ESM and CommonJS runtime/type entry points, and executes its shipped read-only example against a scripted local WebSocket server. | Package CI; local pre-merge when protocol sources change. | Node 22+ and the protocol package's installed development dependencies (installed by api-package-preflight); qualification makes no external network requests. | Build, pack, outside-checkout install, runtime import/require, declaration checking, example protocol exchange or output validation fails. |
 | `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | Scripted/fake external boundaries for default tests; runs ZERO fuzz-family tests, even at reduced depth. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone), agent (the agent module alone) or nonroot (every module but the root one). TEST_ROOT_PART (root scope only) splits the root module: all (default), hub-k/m (part k of m of cmd/evener-hub's shards), cli (cmd/evener), repo (the repository's own test package), index (internal/transcriptindex), internal (the other packages under internal/), or rest (every other root package). TEST_AGENT_PART splits the agent module: all (default), k/m (part k of m of the agent package's equally weighted shards; agent scope), or subpackages (its other packages; agent or nonroot scope). CI runs each part on its own runner. | Any module, frontend stream, or setup failure is nonzero. |
 | `make merge-approval-gate` | The canonical serial post-merge gate: lint, build, full tests, and package qualification. | make lint, make build, ROOT_FULL=1 make test, the timing budget checked against the rows that same test run produced, make test-hub-integration and make test-api-package all pass, in that order. | Local pre-merge/post-merge; CI keeps equivalent checks in separate named jobs. | Does not run fuzz search, race testing, provider calls, or browser E2E smoke tests; those have separate owners. The timing check reads the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is strict where the ratchet's own policy is (CI) and warn-only on a local run; a named per-test ceiling breach is nonzero there, while an unnamed test over the flat ceiling only warns (#4601). | The first failing phase stops the gate and returns nonzero; do not infer a verdict from partial logs. |
-| `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run). RACE_SCOPE defaults to all; CI uses the root, agent and nonagent scopes, the first two in parts, each on its own runner. The agent and nonagent scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module as make test's TEST_ROOT_PART does, and RACE_AGENT_PART the agent module as TEST_AGENT_PART does, except that all (the default) runs it as one unsharded go test. | Any race report, test failure, or setup failure is nonzero. |
+| `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run), and transcriptindex runs as two equal-count shard parts. RACE_SCOPE defaults to all; CI uses the root, agent and nonagent scopes, the first two in parts, each on its own runner. The agent and nonagent scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module as make test's TEST_ROOT_PART does, and RACE_AGENT_PART the agent module as TEST_AGENT_PART does, except that all (the default) runs it as one unsharded go test. | Any race report, test failure, or setup failure is nonzero. |
 | `make vet` | go vet across every non-fuzz workspace module. | go vet diagnostics for every module, independent of the tagged lint floors. | Required CI; local diagnostic. | Deterministic Go analysis; no provider calls. | Any module's vet failure is nonzero. |
 | `make test-timing-budget` | Ratchet per-package test CPU time, with a wall-time backstop, against testing-budget.json. | A timing regression does not silently erode the suite's runtime wins — fail at 1.5x the checked-in CPU budget, warn at 1.1x, fail at 2.5x the wall budget (a package slowed by waiting), plus a per-test ceiling: a test named in the map is compared strictly against its ceiling (a breach is nonzero under CHECK=1 in a CI-shaped environment), while a test named nowhere keeps the flat perTestCeilingSeconds and is warn-only in every mode, CHECK=1 included, so the unnamed backlog cannot red the gate (#4601). The checked-in budget carries the package-cpu-seconds metric marker, so per-package ratios are enforced; the frontend "web" row, which has no CPU measurement, keeps 1.5x/1.1x of its wall budget. A budget file without the marker downgrades every ratio failure to a warning. | Local/on-demand. merge-approval-gate runs the check through --measured over the rows its own ROOT_FULL=1 make test run captured, so enforcing the budget no longer needs a second full test run (issue #144); invoked bare it still measures by running the suite itself. CHECK=1 enforces the ratios; bare invocation only measures and prints them, except for a broken measurement, which is nonzero either way. | Deterministic; no provider calls. Reuses gate-surface-lib.sh, so it measures the same surface ROOT_FULL=1 make test proves. | A broken measurement — go list or go test exiting nonzero, a go list package with no terminal event in the stream, or a Go package that ran tests with no CPU row — is nonzero in every mode, and --bless refuses it. A narrowed bless refreshes the packages it measured and preserves the rest of the file instead of deleting entries it did not measure; a full rebaseline also drops entries go list no longer reports. Under CHECK=1 in a CI-shaped environment a Go package over 1.5x its CPU budget or 2.5x its wall budget is nonzero once the budget file carries the CPU metric marker; while the marker is absent those ratios warn, the "web" row among them. A named per-test ceiling breach is nonzero under CHECK=1; a test named nowhere that is over the flat ceiling is reported but nonzero in no mode. A missing budget file, or one whose packages and wallPackages maps are both empty, always exits zero; a malformed budget file (a top-level value that is not an object, invalid JSON, a packages or wallPackages value that is present but not an object, a package budget value that is not a finite number, a perTestCeilingSeconds that is present but not a finite number, a perTestCeiling that is present but not an object, or a per-test ceiling that is not a finite, float-convertible number including an integer too large to convert) is a broken config and is nonzero in every mode, naming the file and the entry (#4609, #4614, #4618, #4622, #4629). |
 

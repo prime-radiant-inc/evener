@@ -35,6 +35,7 @@ type crashedSession struct {
 	mu       sync.Mutex
 	alive    map[int]bool
 	starts   int
+	renames  int
 	arrived  []string
 }
 
@@ -64,7 +65,7 @@ func newCrashedSession(t *testing.T, serving bool, age time.Duration) *crashedSe
 		}
 		thread := liveProjectThread(id, workingDir)
 		thread.Evener.InstanceID = id
-		thread.Evener.Capabilities = appwire.ThreadCapabilities{Send: true, Queue: true, Steer: true, Compact: true}
+		thread.Evener.Capabilities = appwire.ThreadCapabilities{Send: true, Queue: true, Steer: true, Compact: true, Rename: true}
 		return appwire.ThreadReadResponse{Thread: thread}, nil
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
@@ -83,6 +84,12 @@ func newCrashedSession(t *testing.T, serving bool, age time.Duration) *crashedSe
 		return appwire.TurnPromoteQueuedAsSteerResponse{Receipt: s.took(params.ClientMutationID)}, nil
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadCompactStart, func(context.Context, appwire.ThreadCompactStartParams) (appwire.EmptyResponse, error) {
+		return appwire.EmptyResponse{}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodEvenerThreadNameSet, func(context.Context, appwire.ThreadNameSetParams) (appwire.EmptyResponse, error) {
+		s.mu.Lock()
+		s.renames++
+		s.mu.Unlock()
 		return appwire.EmptyResponse{}, nil
 	})
 	server := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))

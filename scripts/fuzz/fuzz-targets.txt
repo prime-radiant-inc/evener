@@ -16,10 +16,7 @@
 # run-fuzz.sh loads this file via `mapfile -t TARGETS < fuzz-targets.txt`
 # and emits it through `run-fuzz.sh --list` (printf '%s\n' "${TARGETS[@]}").
 # Lines beginning with '#' are comments and are ignored by the loader; only
-# non-comment colon-delimited entries are registry rows. The Linux-only entries
-# (FuzzSecurePathEdgeContractProgram, FuzzRuntimeBoundaryEdges) are NOT listed
-# here — run-fuzz.sh appends them at runtime when GOOS=linux.
-# (the runtime-appended Linux-only entries are NOT listed here — see run-fuzz.sh.)
+# non-comment colon-delimited entries are registry rows.
 native:llm:.:FuzzParseSSE
 native:.:./cmd/evener-transcript-v2-upgrade:FuzzConvertHeader
 native:.:./cmd/evener-go-deps:FuzzDecodeModuleGraph
@@ -111,6 +108,7 @@ native:agent:./plugin:FuzzDiscoverEvenerwideFrontmatter
 native:.:./internal/credentials:FuzzCredentialsStoreDecode
 native:agent:./plugin:FuzzPluginLoad
 native:agent:./transcript:FuzzTranscriptWriterRoundTrip
+native:agent:./transcript:FuzzTranscriptWriterPersistence
 native:agent:.:FuzzTranscriptRangeSpec:./internal/turnwindow
 native:agent:./doctor:FuzzParseRunbook
 native:agent:./transcript:FuzzToolFailureRule
@@ -212,6 +210,7 @@ native:fuzz:./typegen:FuzzRegistrySemanticRoundTrip
 native:agent:.:FuzzSubagentPolicyProgram
 native:agent:.:FuzzJobtoolsContractProgram
 native:agent:.:FuzzJobManagerErrorRecoveryProgram
+native:agent:.:FuzzCommunicateDispatchDeterminism
 native:agent:.:FuzzWatchPendingFrameProgram
 native:agent:.:FuzzResponsesContinuationEligibility
 native:agent:.:FuzzSessionMetadataHelpers

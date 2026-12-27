@@ -210,11 +210,12 @@ A hub that starts under a systemd service whose KillMode would kill those
 daemons anyway says so in its startup log, once per unit and mode; a later
 boot that finds the mode safe clears the note, so a regression warns again.
 
-A session whose daemon was killed outright with accepted messages still to run
+A session whose daemon was killed outright with unstarted accepted messages
 comes back by itself in every configuration (see [a session that crashed with
 messages to run](../product/message-recovery.md#a-session-that-crashed-with-messages-to-run)).
-`resume_killed_sessions_on_boot = true` adds the others that such a restart
-stopped: daemons that ended on SIGTERM, whatever they had to run, and sessions
+`resume_killed_sessions_on_boot = true` opts into unattended re-execution of
+interrupted turns and adds the others that a restart stopped: crashed sessions
+whose turn was already mid-run, daemons that ended on SIGTERM, and sessions
 without a message to run. With it on, the hub records a durable live-set of
 the sessions it believes live, and each boot resumes exactly the rows whose
 daemon it finds gone: a leftover rendezvous file whose process the shared

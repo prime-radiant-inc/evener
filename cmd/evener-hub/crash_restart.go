@@ -19,9 +19,11 @@ import (
 const maxCrashRestartsAtOnce = 4
 
 // crashRestarter starts a session again, without anyone acting, when its daemon
-// died with accepted input still to run. Every start goes through the resume a
-// waiting message uses, so that path's ownership, fences and pauses hold here
-// too, and a message that arrives at the same time gets the same daemon.
+// died with unstarted accepted input still to run, or with an interrupted turn
+// when ResumeKilledSessionsOnBoot is enabled. Every start goes through the
+// resume a waiting message uses, so that path's ownership, fences and pauses
+// hold here too, and a message that arrives at the same time gets the same
+// daemon.
 type crashRestarter struct {
 	cfg     hubcore.WebConfig
 	sources *appsource.Registry
@@ -186,7 +188,11 @@ func (r *crashRestarter) inputToRun(ctx context.Context, sessionID string) ([]st
 	if hubcore.SessionArchived(decisions, decisionID, projectID, "", now, now) {
 		return nil, nil
 	}
-	input, runs, err := agent.ReadPersistedUnfinishedInput(ctx, entry.StateDir, sessionID)
+	readUnfinished := agent.ReadPersistedUnstartedInput
+	if cfg.ResumeKilledSessionsOnBoot {
+		readUnfinished = agent.ReadPersistedUnfinishedInput
+	}
+	input, runs, err := readUnfinished(ctx, entry.StateDir, sessionID)
 	if err != nil {
 		return nil, recordReadError(err)
 	}

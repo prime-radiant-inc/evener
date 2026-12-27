@@ -59,7 +59,7 @@ func (v Var) Assignment(value string) string {
 
 var (
 	EVENERACPDiagnosticFile = Var{Name: "EVENER_ACP_DIAGNOSTIC_FILE", Summary: "Set by evener-hub on a fresh ACP harness start: the file where the worker saves the diagnostic of a failed launch for the hub to record. Never reaches the harness.", Visibility: Internal}
-	EVENERAllowedDecisions  = Var{Name: "EVENER_ALLOWED_DECISIONS", Summary: "Sets allowed communicate.output.decision values for workflow routing, as a JSON array or comma-separated list; not tool approval modes.", Visibility: Public}
+	EVENERAllowedDecisions  = Var{Name: "EVENER_ALLOWED_DECISIONS", Summary: "Sets allowed communicate.output.decision values for workflow routing as a JSON array or comma-separated list. An empty array adds no decision requirement. Tool approvals are separate.", Visibility: Public}
 	EVENERFluencyModel      = Var{Name: "EVENER_FLUENCY_MODEL", Summary: "Default model for the tool-fluency development harness.", Visibility: Tooling}
 	EVENERHostTempBases     = Var{Name: "EVENER_HOST_TEMP_BASES", Summary: "OS path list of absolute directories that replaces the temp dir, /tmp and /var/tmp as the world-usable host temp bases session temp directories are created in, a sandboxed session's scratch falls back to, and the startup crashed-scratch sweep walks; each must be a world-writable sticky directory. Set but empty or malformed is refused, never replaced by the defaults.", Visibility: Public}
 	// EVENERHubAddr is retained only to diagnose use of the removed name;
@@ -163,7 +163,6 @@ var (
 	GoCache        = Var{Name: "GOCACHE", Summary: "Inherited by core-only command environments; the sandbox overlays or redirects it with the other Go caches.", Visibility: Inherited}
 	GoEnv          = Var{Name: "GOENV", Summary: "Names the go env file a sandboxed session reads at start to find a GOPATH set with go env -w (off disables it).", Visibility: Inherited}
 	GoGC           = Var{Name: "GOGC", Summary: "The Go collector's target for evener's own processes. Unset or empty tunes it to 200; an exported value is honored as it stands and parsed by the Go runtime (off disables collection).", Visibility: Inherited}
-	GoMaxProcs     = Var{Name: "GOMAXPROCS", Summary: "Processors the Go code of an evener process runs on. Unset or empty limits a session daemon (evener serve) to 4; an exported value is honored as it stands and applied by the Go runtime.", Visibility: Inherited}
 	GoModCache     = Var{Name: "GOMODCACHE", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
 	GoPath         = Var{Name: "GOPATH", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
 	Home           = Var{Name: "HOME", Summary: "Home directory fallback for state/config paths and path expansion.", Visibility: Inherited}
@@ -301,7 +300,6 @@ var allVars = []Var{
 	GoCache,
 	GoEnv,
 	GoGC,
-	GoMaxProcs,
 	GoModCache,
 	GoPath,
 	Home,

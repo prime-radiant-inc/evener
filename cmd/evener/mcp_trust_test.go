@@ -197,9 +197,10 @@ func approveLaunchFile(t *testing.T, root, dir, name string) {
 	}
 }
 
-// Approving a launch file approves the path it names. A file at that path in the
-// project is reviewed like .evener/mcp.json; one elsewhere is the user's own.
-func TestMCPFileNamedByALaunchFileNeedsReviewOnlyInsideTheProject(t *testing.T) {
+// Every MCP config file that only a project launch file names requires its own
+// content approval and refuses command expressions, while launch.toml rejects
+// paths outside the checkout outright.
+func TestMCPFileNamedByALaunchFileAlwaysNeedsReview(t *testing.T) {
 	for _, launchFile := range []string{"launch.toml", "launch.local.toml"} {
 		for _, inside := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s inside=%v", launchFile, inside), func(t *testing.T) {
@@ -236,13 +237,18 @@ func TestMCPFileNamedByALaunchFileNeedsReviewOnlyInsideTheProject(t *testing.T) 
 					_, ok := rows["named"]
 					return ok
 				}
-				if got := listed(); got == inside {
-					t.Fatalf("listed before review = %v", got)
+				if listed() {
+					t.Fatal("listed before review")
 				}
-				if _, err := os.Stat(mark); (err == nil) == inside {
-					t.Fatalf("ran the file's command expression = %v", err == nil)
+				if _, err := os.Stat(mark); err == nil {
+					t.Fatal("ran the file's command expression")
 				}
-				if !inside {
+				if !inside && launchFile == "launch.toml" {
+					// .evener/launch.toml refuses absolute paths outside the checkout.
+					statuses, err := launchconfig.MCPStatuses(root, dir)
+					if err != nil || len(statuses) != 0 {
+						t.Fatalf("statuses = %+v, err = %v; want outside path refused from launch.toml", statuses, err)
+					}
 					return
 				}
 				writeMCPConfigFile(t, file, map[string]map[string]any{"named": {"command": "/bin/true"}})
@@ -260,15 +266,18 @@ func TestMCPFileNamedByALaunchFileNeedsReviewOnlyInsideTheProject(t *testing.T) 
 }
 
 // The arguments a hub renders for a launch reach the session, which then knows
-// which files the project named.
+// which files the project named versus which files the user named.
 func TestServeLearnsWhichMCPFilesTheProjectNamed(t *testing.T) {
 	root, dir, mine := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "mine.json")
 	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", root)
+	if err := os.WriteFile(filepath.Join(root, "launch.toml"), fmt.Appendf(nil, "mcp_configs = [%q]\n", mine), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	launchPath := filepath.Join(dir, ".evener", "launch.toml")
 	if err := os.MkdirAll(filepath.Dir(launchPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(launchPath, fmt.Appendf(nil, "mcp_configs = [\"tools.json\", %q]\n", mine), 0o600); err != nil {
+	if err := os.WriteFile(launchPath, []byte("mcp_configs = [\"tools.json\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	approveLaunchFile(t, root, dir, "launch.toml")
@@ -291,7 +300,7 @@ func TestServeLearnsWhichMCPFilesTheProjectNamed(t *testing.T) {
 		t.Fatalf("serve error = %v, want the session-creation failure", err)
 	}
 	named := filepath.Join(dir, "tools.json")
-	if !slices.Equal(got.MCPConfigFiles, []string{named, mine}) || !slices.Equal(got.ProjectMCPConfigFiles, []string{named}) {
+	if !slices.Equal(got.MCPConfigFiles, []string{mine, named}) || !slices.Equal(got.ProjectMCPConfigFiles, []string{named}) {
 		t.Fatalf("files %q, of which the project's %q", got.MCPConfigFiles, got.ProjectMCPConfigFiles)
 	}
 
@@ -300,16 +309,17 @@ func TestServeLearnsWhichMCPFilesTheProjectNamed(t *testing.T) {
 	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "openai", Model: "gpt-test"}); err != nil {
 		t.Fatal(err)
 	}
-	var users []string
+	var users, projects []string
 	deps.restoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, _ schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
 		users = cfg.UserMCPConfigFiles
+		projects = cfg.ProjectMCPConfigFiles
 		return nil, errNoSessionToday
 	}
 	args = append([]string{"--resume", sessionID, "--dir", dir, "--state-dir", stateDir, "--run-dir", t.TempDir()}, launchconfig.ToArgs(resolved)...)
 	if err := runServeWithDeps(args, deps); !errors.Is(err, errNoSessionToday) {
 		t.Fatalf("serve resume error = %v, want the session-creation failure", err)
 	}
-	if !slices.Equal(users, []string{mine}) {
-		t.Fatalf("a resume hears that the user names %q, want %q", users, mine)
+	if !slices.Equal(users, []string{mine}) || !slices.Equal(projects, []string{named}) {
+		t.Fatalf("a resume hears user files %q and project files %q, want %q and %q", users, projects, []string{mine}, []string{named})
 	}
 }

@@ -25,10 +25,7 @@ func confirmedStoppedResumeFixture(t *testing.T) (*hubcore.ResumeLocks, string, 
 	t.Helper()
 	locks := hubcore.NewResumeLocks()
 	sessionID := hubtest.SessionID(t)
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
+	finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
 	if err := locks.ConfirmForceStop(sessionID); err != nil {
 		t.Fatal(err)
 	}
@@ -211,10 +208,7 @@ func TestForceStopConfirmedStoppedValidatesSiblingDeletionBeforeCancelingResume(
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
 		stable, current := hubtest.SessionID(t), hubtest.SessionID(t)
-		finish := locks.BeginForceStop([]string{stable, current})
-		if _, err := locks.PersistForceStop([]string{stable, current}, current, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
+		finish := beginForceStopRecoveryForTest(t, locks, []string{stable, current}, current)
 		if err := locks.ConfirmForceStop(current); err != nil {
 			t.Fatal(err)
 		}
@@ -335,10 +329,7 @@ func TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid(t *testing.T
 			t.Fatal(err)
 		}
 		sessionID := hubtest.SessionID(t)
-		finish := locks.BeginForceStop([]string{sessionID})
-		if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
+		finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
 		if err := locks.ConfirmForceStop(sessionID); err != nil {
 			t.Fatal(err)
 		}
@@ -455,10 +446,7 @@ func TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid(t *testing.T
 func TestConfirmedStoppedHandoffRefusedAfterUncanceledDrainRollsBackFence(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	sessionID := hubtest.SessionID(t)
-	finish := locks.BeginForceStop([]string{sessionID})
-	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
+	finish := beginForceStopRecoveryForTest(t, locks, []string{sessionID}, sessionID)
 	if err := locks.ConfirmForceStop(sessionID); err != nil {
 		t.Fatal(err)
 	}

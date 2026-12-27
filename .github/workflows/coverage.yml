@@ -3,8 +3,9 @@ name: Coverage
 # A nightly report, outside every required check: nothing here can block a pull
 # request or the merge queue. Each measuring job uploads what it ran, and one
 # job gathers the results into a table in its run summary and a commit status
-# named "coverage". A module whose tests fail shows no number, and neither the
-# run nor the status turns red for it: ci.yml is where a failing test is red.
+# named "coverage". When every area is measured, the status is success; when any
+# area's coverage collection fails (producing n/a), the status is failure and
+# names the failed area count while keeping the healthy areas' numbers.
 
 on:
   schedule:
@@ -98,18 +99,41 @@ jobs:
           merge-multiple: true
 
       - name: Report
+        id: report
         run: |
+          status=0
           scripts/coverage/coverage-floor.sh --report "$RUNNER_TEMP/coverage" \
-            --status-line "$RUNNER_TEMP/status-line" >"$RUNNER_TEMP/table" ||
-            echo "::warning::some areas have no number; the table says why"
-          { echo '```'; cat "$RUNNER_TEMP/table"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+            --status-line "$RUNNER_TEMP/status-line" \
+            --unmeasured-count "$RUNNER_TEMP/unmeasured-count" >"$RUNNER_TEMP/table" || status=$?
+          if [ -f "$RUNNER_TEMP/table" ]; then
+            { echo '```'; cat "$RUNNER_TEMP/table"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          fi
+          [ "$status" -eq 0 ] || echo "::warning::some areas have no number; the table says why"
+          echo "exit_code=$status" >>"$GITHUB_OUTPUT"
 
       - name: Post the numbers as a commit status
         env:
           GH_TOKEN: ${{ github.token }}
+          MEASURE_RESULT: ${{ needs.measure.result }}
+          REPORT_EXIT: ${{ steps.report.outputs.exit_code }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          numbers="$(cat "$RUNNER_TEMP/status-line")"
+          numbers=""
+          [ -f "$RUNNER_TEMP/status-line" ] && numbers="$(cat "$RUNNER_TEMP/status-line")"
+          unmeasured=0
+          [ -f "$RUNNER_TEMP/unmeasured-count" ] && unmeasured="$(cat "$RUNNER_TEMP/unmeasured-count")"
+          if [ "${REPORT_EXIT:-1}" -eq 0 ] && [ "$MEASURE_RESULT" = "success" ] && [ -n "$numbers" ] && [ "$unmeasured" -eq 0 ]; then
+            state="success"
+            description="$numbers"
+          elif [ "$unmeasured" -gt 0 ]; then
+            state="failure"
+            noun="areas"
+            [ "$unmeasured" -eq 1 ] && noun="area"
+            description="$(printf '%.140s' "$unmeasured $noun unmeasured${numbers:+ ($numbers)}")"
+          else
+            state="failure"
+            description="$(printf '%.140s' "coverage check failed${numbers:+ ($numbers)}")"
+          fi
           gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
-            -f state=success -f context=coverage -f target_url="$RUN_URL" \
-            -f description="$numbers"
+            -f state="$state" -f context=coverage -f target_url="$RUN_URL" \
+            -f description="$description"

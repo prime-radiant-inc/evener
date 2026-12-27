@@ -682,14 +682,25 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 	return out
 }
 
-// statusJobs returns the job rows a status snapshot shows, and none when the
-// store cannot be read.
+// statusJobs returns the job rows a status snapshot shows, preserving live
+// running jobs from memory when the store cannot be read.
 func (jm *jobManager) statusJobs() []*jobstore.JobRecord {
 	jobs, err := jm.selectListedJobs(listFilter{}, detailedStatusJobRecords)
-	if err != nil {
+	if err == nil {
+		return jobs
+	}
+	liveMap := jm.liveJobRecords()
+	if len(liveMap) == 0 {
 		return nil
 	}
-	return jobs
+	live := make([]*jobstore.JobRecord, 0, len(liveMap))
+	for _, rec := range liveMap {
+		if keepListedJobRow(rec, listFilter{}, jm.sessionID) {
+			live = append(live, rec)
+		}
+	}
+	slices.SortFunc(live, newestJobFirst)
+	return detailedStatusJobRecords(live)
 }
 
 func detailedStatusJobRecords(records []*jobstore.JobRecord) []*jobstore.JobRecord {

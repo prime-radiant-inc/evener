@@ -49,22 +49,25 @@ func gzipMember(t *testing.T, data string) []byte {
 }
 
 // A buffered 2xx body is bounded after decompression. A large real body, a
-// completion carrying a generated image, decodes whole; a longer one is a
-// retryable stream error, like any other reply cut off mid-body.
+// completion carrying multi-image output above 64 MiB, decodes whole; a longer
+// one ends with a permanent stream error so DefaultRetryPolicy stops after one
+// attempt instead of repeating the same oversized download eleven times.
 func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 	t.Parallel()
 	skipProductionSizeUnderRace(t)
-	const imageParts = 32
+	const imageParts = 80
 	imagePart := strings.Repeat("iVBORw0KGgo", 1<<20/11)
 	imageLen := imageParts * len(imagePart)
 	large := slices.Concat(gzipMember(t, `{"id":"r1","image":"`), bytes.Repeat(gzipMember(t, imagePart), imageParts), gzipMember(t, `"}`))
 	oversized := bytes.Repeat(gzipMember(t, strings.Repeat("x", 1<<20)), maxResponseBodyBytes>>20+1)
+	var oversizedHits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
 		switch r.URL.Path {
 		case "/large":
 			_, _ = w.Write(large)
 		case "/oversized":
+			oversizedHits++
 			_, _ = w.Write(oversized)
 		}
 	}))
@@ -80,19 +83,25 @@ func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 		t.Fatalf("large body: image = %d bytes, err = %v; want %d bytes decoded", gotImage, err, imageLen)
 	}
 
-	err = Do(context.Background(), boundTestCall(srv, "/oversized"), func(*Result) (*llm.Response, error) {
-		t.Error("an oversized body must not reach the decoder")
-		return nil, nil
+	noSleep := func(context.Context, time.Duration) error { return nil }
+	_, err = llm.Retry(context.Background(), llm.DefaultRetryPolicy(), noSleep, nil, func() (*llm.Response, error) {
+		return nil, Do(context.Background(), boundTestCall(srv, "/oversized"), func(*Result) (*llm.Response, error) {
+			t.Error("an oversized body must not reach the decoder")
+			return nil, nil
+		})
 	})
 	if !errors.Is(err, transport.ErrResponseTooLarge) {
 		t.Fatalf("oversized body error = %v, want ErrResponseTooLarge", err)
 	}
-	if llm.Classify(err) != llm.ErrorClassRetryable {
-		t.Fatalf("oversized body error = %v classifies as %v, want retryable", err, llm.Classify(err))
+	if llm.Classify(err) != llm.ErrorClassPermanent {
+		t.Fatalf("oversized body error = %v classifies as %v, want permanent", err, llm.Classify(err))
+	}
+	if oversizedHits != 1 {
+		t.Fatalf("oversized body attempted %d times under DefaultRetryPolicy, want 1", oversizedHits)
 	}
 	want := testRes(srv.URL, registry.AuthBearer).Instance
-	if typed, ok := errors.AsType[llm.Error](err); !ok || typed.Provider() != want {
-		t.Fatalf("oversized body error = %T (%v), want an llm.Error attributed to %q", err, err, want)
+	if typed, ok := errors.AsType[llm.Error](err); !ok || typed.Provider() != want || typed.Retryable() {
+		t.Fatalf("oversized body error = %T (%v), want a non-retryable llm.Error attributed to %q", err, err, want)
 	}
 }
 

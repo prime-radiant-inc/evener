@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -185,9 +186,10 @@ func servableCacheRoot(rp ResolvedPolicy, c string) bool {
 }
 
 // overlayLowerOK reports whether bwrap can mount an unprivileged overlay with
-// c's recorded location (cacheRootAt) as its lower on this host (HostFacts.OverlayLowerOK, #4220). A nil probe means
-// yes: no overlay support, or a hand-built policy in a test. The probe memoizes
-// per root, so asking at every spawn costs one probe per root per session.
+// c's recorded location (cacheRootAt) as its lower on this host
+// (HostFacts.OverlayLowerOK, #4220). A nil probe means yes: no overlay support,
+// or a hand-built policy in a test. The probe memoizes per root, so asking at
+// every spawn costs one probe per root per session.
 func overlayLowerOK(rp ResolvedPolicy, c string) bool {
 	if rp.resolveHost.OverlayLowerOK == nil {
 		return true
@@ -345,6 +347,11 @@ func (w *Wrapper) confine(cmd *exec.Cmd, dir string, trustedInfra bool) error {
 	childEnv := cmd.Env
 	if childEnv == nil {
 		childEnv = os.Environ()
+	} else {
+		childEnv = slices.Clone(childEnv)
+	}
+	if len(cmd.Args) > 0 && cmd.Args[0] != "" && !strings.Contains(cmd.Args[0], "/") {
+		keepAbsolutePathEntries(cmd, childEnv)
 	}
 	delta := envDelta(launcherEnv, childEnv)
 	if err := delta.validate(); err != nil {
@@ -432,6 +439,65 @@ func envByName(env []string) map[string]string {
 		}
 	}
 	return out
+}
+
+// LookPathInEnv resolves a bare command name against the absolute PATH entries
+// of env, returning "" when name is empty, contains a path separator, or matches
+// no executable candidate that this process can run. Relative and empty PATH
+// entries are skipped because their target depends on the child's working
+// directory.
+func LookPathInEnv(name string, env []string) string {
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return ""
+	}
+	pathPrefix := envvars.Path.Name + "="
+	pathValue := ""
+	for _, kv := range slices.Backward(env) {
+		if rest, ok := strings.CutPrefix(kv, pathPrefix); ok {
+			pathValue = rest
+			break
+		}
+	}
+	for _, dir := range filepath.SplitList(pathValue) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+// keepAbsolutePathEntries drops empty and relative entries from the PATH of a
+// bare program name before a sandbox launcher searches that PATH inside the
+// confined working directory. When no absolute entry remains — including when
+// PATH is omitted from env altogether — cmd.Err is armed with exec.ErrNotFound
+// so cmd.Start refuses rather than letting the launcher search cwd or fall back
+// to libc's default PATH. When at least one absolute entry remains, any eager
+// host LookPath miss on cmd.Err is cleared so the sandbox launcher resolves the
+// name against the confined PATH.
+func keepAbsolutePathEntries(cmd *exec.Cmd, env []string) {
+	pathPrefix := envvars.Path.Name + "="
+	for i, kv := range slices.Backward(env) {
+		value, ok := strings.CutPrefix(kv, pathPrefix)
+		if !ok {
+			continue
+		}
+		dirs := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return !filepath.IsAbs(dir) })
+		env[i] = pathPrefix + strings.Join(dirs, string(os.PathListSeparator))
+		if len(dirs) == 0 {
+			if cmd.Err == nil {
+				cmd.Err = &exec.Error{Name: cmd.Args[0], Err: exec.ErrNotFound}
+			}
+		} else if errors.Is(cmd.Err, exec.ErrNotFound) || errors.Is(cmd.Err, exec.ErrDot) {
+			cmd.Err = nil
+		}
+		return
+	}
+	if cmd.Err == nil {
+		cmd.Err = &exec.Error{Name: cmd.Args[0], Err: exec.ErrNotFound}
+	}
 }
 
 // childEnvReader is the program the Seatbelt backend runs immediately after its

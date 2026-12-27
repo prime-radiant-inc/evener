@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -211,6 +213,14 @@ func TestTakenInputIsRecordedBeforeItStopsWaiting(t *testing.T) {
 	ps.await(t, events.EventSessionEnd, nil)
 	ps.liveTurns(t)
 
+	requireTakenInputsShown(t, s, cursor, "start", "steer")
+}
+
+// requireTakenInputsShown checks what the frames since cursor told a client that
+// was open all along: exactly the inputs ids waited and were taken, each one
+// only once the recorded history showed it, and none waits any more.
+func requireTakenInputsShown(t *testing.T, s *Server, cursor uint64, ids ...string) {
+	t.Helper()
 	waiting, recorded, taken := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, notification := range s.appNotifier.ReplayAfter(cursor, "") {
 		switch notification.Notification.Method {
@@ -234,8 +244,8 @@ func TestTakenInputIsRecordedBeforeItStopsWaiting(t *testing.T) {
 			waiting = next
 		}
 	}
-	if !taken["start"] || !taken["steer"] || len(waiting) != 0 {
-		t.Fatalf("taken = %v, still waiting = %v; want both inputs taken and none waiting", taken, waiting)
+	if got := slices.Sorted(maps.Keys(taken)); !slices.Equal(got, slices.Sorted(slices.Values(ids))) || len(waiting) != 0 {
+		t.Fatalf("taken = %v, still waiting = %v; want %v taken and none waiting", got, waiting, ids)
 	}
 }
 
@@ -253,4 +263,38 @@ func samePendingInputs(t *testing.T, a, b []appwire.PendingMutation) bool {
 		t.Fatal(err)
 	}
 	return bytes.Equal(left, right)
+}
+
+// Two inputs taken one right after the other each stay on an open client's
+// screen until history shows them: the frame that waits for the first one's
+// entry does not take the second one away early.
+func TestAnInputTakenSoonAfterAnotherStaysUntilHistoryShowsIt(t *testing.T) {
+	served := newServedTranscript(t, NewServer(ServerConfig{}), "root")
+	s := served.srv
+	var waiting []appwire.PendingMutation
+	s.SetClientMutationProjectionFunc(func() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+		return appwire.QueueState{}, waiting, 0
+	})
+	wait := func(ids ...string) {
+		waiting = nil
+		for _, id := range ids {
+			waiting = append(waiting, appwire.PendingMutation{ClientMutationID: id})
+		}
+		s.refreshFacets(facetQueue)
+	}
+	take := func(id string, left ...string) {
+		t.Helper()
+		served.record(t, schema.Turn{Kind: schema.TurnUserInput, ClientMutationID: id, Message: llm.User(id)})
+		wait(left...)
+	}
+	cursor := s.appNotifier.CurrentSequence()
+	wait("first", "second")
+	park := parkPublish(t, 1, nil)
+	take("first", "second")
+	awaitClosed(t, park.parked, "the first input's publish to park")
+	take("second")
+	park.release()
+	served.settle(t)
+
+	requireTakenInputsShown(t, s, cursor, "first", "second")
 }

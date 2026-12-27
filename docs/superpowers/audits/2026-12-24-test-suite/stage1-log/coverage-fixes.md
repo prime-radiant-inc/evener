@@ -1,0 +1,10 @@
+- CV-01 | PR #9396 | merged (5c235e175c) | +233 -142 (net +91) | A row prints a number only for a complete, passing run. Also fixed the web coverage run, failing on main since #8891 removed the only web-side test of palette.ts.
+- CV-02 and CV-03 | PR #9405 (one PR) | merged 9d675b884e | +872 -338 | make coverage, one row per area; nightly workflow and commit status. Run on main dispatched, numbers follow.
+- extra | PR #9406 | merged 05ee545ecb | +11 -5 | Fixed a hub sign-in test that raced SQLite's side files and had dropped #9396 from the merge queue.
+- BEFORE NUMBERS | main at 9d675b884e, Linux CI | https://github.com/prime-radiant-inc/evener/actions/runs/51713364385 | every area the report claims has a number. Tests column (with fuzz seeds): cli-server 89.0 (90.0) 32917/37003; hub 89.9 (90.2) 47698/53061; agent 90.9 (91.9) 90563/99599; llm 94.9 (96.2) 15527/16355; small-modules 93.1 (94.6) 2114/2270; web lines 96.8 41015/42360; client lines 97.8 14706/15033. Not measured there: native, ios-kit, ios-ui.
+- To measure a branch after deletions: gh workflow run coverage.yml --ref <branch>, then read the run summary.
+- CV-07 | PR #9416 | merged 7d3ec1071a | +152 -546 (net -394) | Python parity removed from the statement counter; counts and rankings identical on two real profiles.
+- extra | PR #9437 | merged 26c1f38720 | +11 -3 | Three parallel agent tests shared a session id and could delete each other's directory; had dropped #9416 from the queue.
+- extra | PR #9447 | merged 2e4bc01777 | Fixed the heap sample test that dropped #9417 from the queue twice; #9430 alone was not enough.
+- CV-04 | PR #9417 | merged 0e42a28dda | +141 -38 (net +103) | ios-kit row, 95.2% (40507/42564 lines). EvenerUI and native still labelled not measured. Confirming run on main dispatched.
+- CONFIRMED with iOS | main at b413daa39e | https://github.com/prime-radiant-inc/evener/actions/runs/51724685911 | cli-server 89.0, hub 90.1, agent 91.0, llm 95.0, small-modules 93.3, web 96.8, client 97.8, ios-kit 95.2. All eight areas have a number. Coverage items done; CV-05 not started (waiting on Jesse).

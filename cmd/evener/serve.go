@@ -824,6 +824,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           sessionCfg.ApproveProjectMCP,
 			UserMCPConfigFiles:          userMCPConfigs,
+			ProjectMCPConfigFiles:       sessionCfg.ProjectMCPConfigFiles,
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,

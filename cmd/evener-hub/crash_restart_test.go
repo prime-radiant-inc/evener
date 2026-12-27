@@ -7,11 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -19,6 +23,7 @@ import (
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 // gone is the first daemon's departure as the roster announces it.
@@ -389,6 +394,159 @@ func TestACrashedSessionWaitsForItsTurn(t *testing.T) {
 					t.Fatalf("the hub started %d daemons, want %d", got, tc.starts)
 				}
 			})
+		})
+	}
+}
+
+type midTurnCrashSnapshotAdapter struct {
+	capture func()
+}
+
+func (a *midTurnCrashSnapshotAdapter) Name() string { return "openai" }
+
+func (a *midTurnCrashSnapshotAdapter) Complete(context.Context, llm.Request) (llm.Response, error) {
+	if a.capture != nil {
+		a.capture()
+	}
+	return llm.Response{}, context.Canceled
+}
+
+func (a *midTurnCrashSnapshotAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+func copyCrashSnapshotTree(dstRoot, srcRoot string) error {
+	return filepath.WalkDir(srcRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if strings.Contains(d.Name(), ".tmp-") {
+			return nil
+		}
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dstRoot, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+}
+
+func newMidTurnUnfinishedFixture(t *testing.T, withQueuedFollowUp bool) *unfinishedInputFixture {
+	t.Helper()
+	const project = "project-midturn-0000000000"
+	running := t.TempDir()
+	crashed := t.TempDir()
+	turnCtx, cancelTurn := context.WithCancel(t.Context())
+	defer cancelTurn()
+
+	client := llm.NewClient()
+	client.Register(&midTurnCrashSnapshotAdapter{
+		capture: func() {
+			if err := copyCrashSnapshotTree(crashed, running); err != nil {
+				t.Errorf("copy mid-turn crash snapshot: %v", err)
+			}
+			cancelTurn()
+		},
+	})
+	client.Register(&retirementNamerAdapter{})
+
+	sess, err := agent.NewSession(
+		client,
+		provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), retirementNamerProvider+"/namer"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		agent.SessionConfig{StateDir: filepath.Join(running, "projects", project), Sandbox: "off"},
+	)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	ref := localAppRef(sess.ID())
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		Ref: ref, ClientMutationID: unfinishedStartID, Input: []appwire.InputItem{{Type: "text", Text: "mid-turn message"}},
+	}); err != nil {
+		t.Fatalf("accept start: %v", err)
+	}
+	if withQueuedFollowUp {
+		if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
+			Ref: ref, ClientMutationID: unfinishedQueueID, Input: []appwire.InputItem{{Type: "text", Text: "queued behind mid-turn"}},
+		}); err != nil {
+			t.Fatalf("accept queue: %v", err)
+		}
+	}
+	_, _, _ = sess.ProcessClientMutationStart(turnCtx, nil)
+
+	return &unfinishedInputFixture{
+		t: t, root: crashed, stateDir: filepath.Join(crashed, "projects", project), runDir: t.TempDir(), meta: sess.Meta(),
+		prober: fakeProber{shouldFail: true},
+	}
+}
+
+// Re-executing an already-started turn after a crash can repeat side-effectful
+// tool calls, so unattended crash restart of an interrupted turn requires the
+// explicit resume_killed_sessions_on_boot opt-in, while unstarted accepted
+// input still runs without it.
+func TestACrashedSessionMidTurnHonorsResumeKilledSessionsOnBoot(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		midTurn        bool
+		queuedFollowUp bool
+		optIn          bool
+		wantStarts     int
+	}{
+		{name: "mid-turn alone with opt-in disabled", midTurn: true, optIn: false, wantStarts: 0},
+		{name: "mid-turn with queued follow-up and opt-in disabled", midTurn: true, queuedFollowUp: true, optIn: false, wantStarts: 0},
+		{name: "mid-turn alone with opt-in enabled", midTurn: true, optIn: true, wantStarts: 1},
+		{name: "mid-turn with queued follow-up and opt-in enabled", midTurn: true, queuedFollowUp: true, optIn: true, wantStarts: 1},
+		{name: "unstarted accepted messages with opt-in disabled", midTurn: false, optIn: false, wantStarts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCrashedSession(t, false, time.Minute)
+			if tc.midTurn {
+				f := newMidTurnUnfinishedFixture(t, tc.queuedFollowUp)
+				s.files = f
+				id, workingDir := f.meta.ID, f.meta.EnvInfo.WorkingDir
+				s.ref = localAppRef(id)
+				indexPastTranscriptForTest(t, f.stateDir, id)
+				s.first = stubDaemonEntry(id, workingDir, exitedPID(t))
+				s.first.StartedAt = time.Now().Add(-time.Minute)
+				writeRendezvous(t, f.runDir, s.first)
+				roster := hubcore.NewRoster(f.runDir, s).SetProcessAlive(s.isAlive)
+				roster.Refresh()
+				s.cfg.RunDir = f.runDir
+				s.cfg.Roster = roster
+				s.cfg.Past = newRebuiltPastIndex(t, filepath.Join(f.root, "projects", "*"))
+			}
+			s.cfg.ResumeKilledSessionsOnBoot = tc.optIn
+
+			hub, web := newHubRPCTestServerWithWeb(t, s.cfg)
+			defer hub.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+			defer cancel()
+			web.crashRestarts.restart(ctx, s.gone(true))
+			if ctx.Err() != nil {
+				t.Fatal("the hub went on trying to start the session")
+			}
+			if got := s.daemonStarts(); got != tc.wantStarts {
+				t.Fatalf("the hub started %d daemons, want %d", got, tc.wantStarts)
+			}
 		})
 	}
 }

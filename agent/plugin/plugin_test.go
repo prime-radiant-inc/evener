@@ -136,20 +136,21 @@ func TestParsePluginManifest_MissingName(t *testing.T) {
 	}
 }
 
-func TestParsePluginManifest_InvalidNames(t *testing.T) {
-	names := []string{
+func TestParsePluginManifest_InvalidName(t *testing.T) {
+	for _, name := range []string{
 		"has spaces",
 		"UPPERCASE",
 		"-leading",
 		"trailing-",
 		"under_score",
-	}
-	for _, name := range names {
-		data := []byte(`{"name": "` + name + `"}`)
-		_, err := ParseManifest(data)
-		if err == nil {
-			t.Errorf("ParseManifest with name %q: expected error, got nil", name)
-		}
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := []byte(`{"name": "` + name + `"}`)
+			_, err := ParseManifest(data)
+			if err == nil {
+				t.Fatalf("ParseManifest with name %q: expected error, got nil", name)
+			}
+		})
 	}
 }
 
@@ -214,6 +215,16 @@ func makePluginDir(t *testing.T, name string) string {
 		t.Fatalf("write manifest: %v", err)
 	}
 	return dir
+}
+
+// mustMkdirAll creates each path and fails the test on a fixture error.
+func mustMkdirAll(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", path, err)
+		}
+	}
 }
 
 func TestLoadPlugin_Valid(t *testing.T) {
@@ -373,86 +384,6 @@ func TestLoadAllFailSoft_AllHealthyNoneSkipped(t *testing.T) {
 	}
 }
 
-func TestResolveComponentDirs_DefaultOnly(t *testing.T) {
-	dir := t.TempDir()
-	dir, _ = filepath.EvalSymlinks(dir)
-	// Create the default "commands" subdir
-	defaultDir := filepath.Join(dir, "commands")
-	if err := os.MkdirAll(defaultDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	dirs := resolveComponentDirs(dir, "commands", nil, nil)
-	if len(dirs) != 1 {
-		t.Fatalf("got %d dirs, want 1", len(dirs))
-	}
-	if dirs[0] != defaultDir {
-		t.Errorf("dirs[0] = %q, want %q", dirs[0], defaultDir)
-	}
-}
-
-func TestResolveComponentDirs_DefaultPlusCustomString(t *testing.T) {
-	dir := t.TempDir()
-	dir, _ = filepath.EvalSymlinks(dir)
-	// Create both default and custom dirs
-	defaultDir := filepath.Join(dir, "commands")
-	customDir := filepath.Join(dir, "my-cmds")
-	os.MkdirAll(defaultDir, 0755)
-	os.MkdirAll(customDir, 0755)
-
-	dirs := resolveComponentDirs(dir, "commands", "./my-cmds", nil)
-	if len(dirs) != 2 {
-		t.Fatalf("got %d dirs, want 2: %v", len(dirs), dirs)
-	}
-	if dirs[0] != defaultDir {
-		t.Errorf("dirs[0] = %q, want %q", dirs[0], defaultDir)
-	}
-	if dirs[1] != customDir {
-		t.Errorf("dirs[1] = %q, want %q", dirs[1], customDir)
-	}
-}
-
-func TestResolveComponentDirs_DefaultPlusCustomArray(t *testing.T) {
-	dir := t.TempDir()
-	dir, _ = filepath.EvalSymlinks(dir)
-	defaultDir := filepath.Join(dir, "agents")
-	custom1 := filepath.Join(dir, "extra1")
-	custom2 := filepath.Join(dir, "extra2")
-	os.MkdirAll(defaultDir, 0755)
-	os.MkdirAll(custom1, 0755)
-	os.MkdirAll(custom2, 0755)
-
-	override := []any{"./extra1", "./extra2"}
-	dirs := resolveComponentDirs(dir, "agents", override, nil)
-	if len(dirs) != 3 {
-		t.Fatalf("got %d dirs, want 3: %v", len(dirs), dirs)
-	}
-	if dirs[0] != defaultDir {
-		t.Errorf("dirs[0] = %q, want %q", dirs[0], defaultDir)
-	}
-	if dirs[1] != custom1 {
-		t.Errorf("dirs[1] = %q, want %q", dirs[1], custom1)
-	}
-	if dirs[2] != custom2 {
-		t.Errorf("dirs[2] = %q, want %q", dirs[2], custom2)
-	}
-}
-
-func TestResolveComponentDirs_CustomDirDoesNotExist(t *testing.T) {
-	dir := t.TempDir()
-	dir, _ = filepath.EvalSymlinks(dir)
-
-	// No default dir, custom doesn't exist either — caller decides what to do
-	dirs := resolveComponentDirs(dir, "commands", "./nonexistent", nil)
-	if len(dirs) != 1 {
-		t.Fatalf("got %d dirs, want 1: %v", len(dirs), dirs)
-	}
-	expected := filepath.Join(dir, "nonexistent")
-	if dirs[0] != expected {
-		t.Errorf("dirs[0] = %q, want %q", dirs[0], expected)
-	}
-}
-
 // keys returns sorted map keys for test diagnostics.
 func keys[V any](m map[string]V) []string {
 	ks := make([]string, 0, len(m))
@@ -462,315 +393,243 @@ func keys[V any](m map[string]V) []string {
 	return ks
 }
 
-func TestDiscoverPluginSkills(t *testing.T) {
-	dir := makePluginDir(t, "my-plugin")
-	// Create a skill
-	skillDir := filepath.Join(dir, "skills", "my-skill")
-	os.MkdirAll(skillDir, 0755)
-	os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
-		[]byte("---\nname: my-skill\ndescription: A test skill\n---\nSkill body"), 0644)
-
-	plugin, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-
-	// Skills should be namespaced
-	if _, ok := plugin.Skills["my-plugin:my-skill"]; !ok {
-		t.Errorf("expected 'my-plugin:my-skill', got keys: %v", keys(plugin.Skills))
-	}
-	// Verify the meta has correct values
-	meta := plugin.Skills["my-plugin:my-skill"]
-	if meta.Description != "A test skill" {
-		t.Errorf("Description = %q", meta.Description)
-	}
-}
-
-func TestDiscoverPluginSkills_NoSkillsDir(t *testing.T) {
-	dir := makePluginDir(t, "empty-plugin")
-	plugin, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(plugin.Skills) != 0 {
-		t.Errorf("expected 0 skills, got %d", len(plugin.Skills))
-	}
-}
-
-func TestDiscoverPluginSkills_MultipleSkills(t *testing.T) {
-	dir := makePluginDir(t, "multi-plugin")
-	for _, name := range []string{"skill-a", "skill-b"} {
-		skillDir := filepath.Join(dir, "skills", name)
-		os.MkdirAll(skillDir, 0755)
-		os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
-			[]byte("---\nname: "+name+"\ndescription: desc-"+name+"\n---\nbody"), 0644)
-	}
-
-	plugin, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(plugin.Skills) != 2 {
-		t.Fatalf("expected 2 skills, got %d: %v", len(plugin.Skills), keys(plugin.Skills))
-	}
-	if _, ok := plugin.Skills["multi-plugin:skill-a"]; !ok {
-		t.Error("missing multi-plugin:skill-a")
-	}
-	if _, ok := plugin.Skills["multi-plugin:skill-b"]; !ok {
-		t.Error("missing multi-plugin:skill-b")
+func TestDiscoverPluginSkills_Cases(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		pluginName string
+		files      map[string]string
+		want       map[string]string
+	}{
+		{
+			name:       "single_skill",
+			pluginName: "my-plugin",
+			files: map[string]string{
+				"skills/my-skill/SKILL.md": "---\nname: my-skill\ndescription: A test skill\n---\nSkill body",
+			},
+			want: map[string]string{"my-plugin:my-skill": "A test skill"},
+		},
+		{
+			name:       "no_skills_dir",
+			pluginName: "empty-plugin",
+			want:       map[string]string{},
+		},
+		{
+			name:       "multiple_skills",
+			pluginName: "multi-plugin",
+			files: map[string]string{
+				"skills/skill-a/SKILL.md": "---\nname: skill-a\ndescription: desc-skill-a\n---\nbody",
+				"skills/skill-b/SKILL.md": "---\nname: skill-b\ndescription: desc-skill-b\n---\nbody",
+			},
+			want: map[string]string{
+				"multi-plugin:skill-a": "desc-skill-a",
+				"multi-plugin:skill-b": "desc-skill-b",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := makePluginDir(t, tc.pluginName)
+			loadFixtureFiles(t, dir, tc.files)
+			plugin, err := Load(dir)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if len(plugin.Skills) != len(tc.want) {
+				t.Fatalf("expected %d skills, got %d: %v", len(tc.want), len(plugin.Skills), keys(plugin.Skills))
+			}
+			for key, wantDescription := range tc.want {
+				meta, ok := plugin.Skills[key]
+				if !ok {
+					t.Errorf("missing %s", key)
+					continue
+				}
+				if meta.Description != wantDescription {
+					t.Errorf("%s Description = %q, want %q", key, meta.Description, wantDescription)
+				}
+			}
+		})
 	}
 }
 
-func TestResolveComponentDirs_MissingDefaultDir(t *testing.T) {
-	dir := t.TempDir()
-	dir, _ = filepath.EvalSymlinks(dir)
-	// Don't create the default dir, but create a custom one
-	customDir := filepath.Join(dir, "my-agents")
-	os.MkdirAll(customDir, 0755)
+func TestResolveComponentDirs(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		defaultDir string
+		override   any
+		create     []string
+		want       []string
+	}{
+		{
+			name:       "default_only",
+			defaultDir: "commands",
+			create:     []string{"commands"},
+			want:       []string{"commands"},
+		},
+		{
+			name:       "default_plus_custom_string",
+			defaultDir: "commands",
+			override:   "./my-cmds",
+			create:     []string{"commands", "my-cmds"},
+			want:       []string{"commands", "my-cmds"},
+		},
+		{
+			name:       "default_plus_custom_array",
+			defaultDir: "agents",
+			override:   []any{"./extra1", "./extra2"},
+			create:     []string{"agents", "extra1", "extra2"},
+			want:       []string{"agents", "extra1", "extra2"},
+		},
+		{
+			name:       "custom_dir_does_not_exist",
+			defaultDir: "commands",
+			override:   "./nonexistent",
+			want:       []string{"nonexistent"},
+		},
+		{
+			name:       "missing_default_dir",
+			defaultDir: "agents",
+			override:   "./my-agents",
+			create:     []string{"my-agents"},
+			want:       []string{"my-agents"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fixtureRoot(t)
+			for _, rel := range tc.create {
+				mustMkdirAll(t, filepath.Join(dir, rel))
+			}
 
-	dirs := resolveComponentDirs(dir, "agents", "./my-agents", nil)
-	// Default doesn't exist on disk, so only custom is returned
-	if len(dirs) != 1 {
-		t.Fatalf("got %d dirs, want 1: %v", len(dirs), dirs)
-	}
-	if dirs[0] != customDir {
-		t.Errorf("dirs[0] = %q, want %q", dirs[0], customDir)
+			dirs := resolveComponentDirs(dir, tc.defaultDir, tc.override, nil)
+			if len(dirs) != len(tc.want) {
+				t.Fatalf("got %d dirs, want %d: %v", len(dirs), len(tc.want), dirs)
+			}
+			for i, want := range tc.want {
+				wantPath := filepath.Join(dir, want)
+				if dirs[i] != wantPath {
+					t.Errorf("dirs[%d] = %q, want %q", i, dirs[i], wantPath)
+				}
+			}
+		})
 	}
 }
 
-func TestDiscoverPluginMCPConfigs_FromFile(t *testing.T) {
-	pluginDir := t.TempDir()
-	pluginDir, _ = filepath.EvalSymlinks(pluginDir)
-	os.WriteFile(filepath.Join(pluginDir, ".mcp.json"),
-		[]byte(`{"mcpServers": {"my-server": {"command": "echo", "args": ["hello"]}}}`), 0644)
+func TestDiscoverPluginMCPConfigs(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		pluginName          string
+		dirName             string
+		files               map[string]string
+		inline              json.RawMessage
+		wantLen             int
+		wantName            string
+		wantCommand         string
+		wantCommandFromRoot string
+		wantArgs            []string
+		wantNames           []string
+	}{
+		{
+			name:        "from_file",
+			pluginName:  "test-plugin",
+			files:       map[string]string{".mcp.json": `{"mcpServers": {"my-server": {"command": "echo", "args": ["hello"]}}}`},
+			wantLen:     1,
+			wantName:    "plugin_test-plugin_my-server",
+			wantCommand: "echo",
+			wantArgs:    []string{"hello"},
+		},
+		{
+			name:                "expands_root",
+			pluginName:          "p",
+			files:               map[string]string{".mcp.json": `{"mcpServers": {"srv": {"command": "${CLAUDE_PLUGIN_ROOT}/server"}}}`},
+			wantLen:             1,
+			wantCommandFromRoot: "/server",
+		},
+		{
+			// A plugin directory whose own path carries a $ is substituted into
+			// MCP config text that the $-expression parser reads next: the
+			// substituted dollars must arrive escaped, so the parser emits the
+			// literal path instead of reading "$..." as an environment
+			// reference the config never set.
+			name:                "root_with_dollar_in_path",
+			pluginName:          "p",
+			dirName:             "pl$ugin",
+			files:               map[string]string{".mcp.json": `{"mcpServers": {"srv": {"command": "${CLAUDE_PLUGIN_ROOT}/server"}}}`},
+			wantLen:             1,
+			wantCommandFromRoot: "/server",
+		},
+		{
+			name:        "inline_manifest",
+			pluginName:  "myplugin",
+			inline:      json.RawMessage(`{"inline-srv": {"command": "inline-cmd"}}`),
+			wantLen:     1,
+			wantName:    "plugin_myplugin_inline-srv",
+			wantCommand: "inline-cmd",
+		},
+		{
+			name:       "no_config",
+			pluginName: "empty",
+			wantLen:    0,
+		},
+		{
+			name:       "file_plus_inline",
+			pluginName: "combo",
+			files:      map[string]string{".mcp.json": `{"mcpServers": {"file-srv": {"command": "from-file"}}}`},
+			inline:     json.RawMessage(`{"inline-srv": {"command": "from-inline"}}`),
+			wantLen:    2,
+			wantNames:  []string{"plugin_combo_file-srv", "plugin_combo_inline-srv"},
+		},
+		{
+			name:        "inline_shadows_file",
+			pluginName:  "shadow",
+			files:       map[string]string{".mcp.json": `{"mcpServers": {"srv": {"command": "from-file"}}}`},
+			inline:      json.RawMessage(`{"srv": {"command": "from-inline"}}`),
+			wantLen:     1,
+			wantCommand: "from-inline",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pluginDir := fixtureRoot(t)
+			if tc.dirName != "" {
+				pluginDir = filepath.Join(pluginDir, tc.dirName)
+				mustMkdirAll(t, pluginDir)
+			}
+			loadFixtureFiles(t, pluginDir, tc.files)
 
-	configs, _, err := discoverPluginMCPConfigs(pluginDir, nil, "test-plugin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configs) != 1 {
-		t.Fatalf("got %d configs, want 1", len(configs))
-	}
-	if configs[0].Name != "plugin_test-plugin_my-server" {
-		t.Errorf("Name = %q", configs[0].Name)
-	}
-	if configs[0].Command != "echo" {
-		t.Errorf("Command = %q", configs[0].Command)
-	}
-	if len(configs[0].Args) != 1 || configs[0].Args[0] != "hello" {
-		t.Errorf("Args = %v", configs[0].Args)
-	}
-}
-
-func TestDiscoverPluginMCPConfigs_ExpandsRoot(t *testing.T) {
-	pluginDir := t.TempDir()
-	pluginDir, _ = filepath.EvalSymlinks(pluginDir)
-	os.WriteFile(filepath.Join(pluginDir, ".mcp.json"),
-		[]byte(`{"mcpServers": {"srv": {"command": "${CLAUDE_PLUGIN_ROOT}/server"}}}`), 0644)
-
-	configs, _, err := discoverPluginMCPConfigs(pluginDir, nil, "p")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configs) != 1 {
-		t.Fatalf("got %d configs, want 1", len(configs))
-	}
-	if configs[0].Command != pluginDir+"/server" {
-		t.Errorf("Command = %q, want %q", configs[0].Command, pluginDir+"/server")
-	}
-}
-
-// A plugin directory whose own path carries a $ is substituted into MCP
-// config text the $-expression parser reads next: the substituted dollars
-// must arrive escaped, so the parser emits the literal path instead of
-// reading "$..." as an environment reference the config never set.
-func TestDiscoverPluginMCPConfigs_RootWithDollarInPath(t *testing.T) {
-	base := t.TempDir()
-	base, _ = filepath.EvalSymlinks(base)
-	pluginDir := filepath.Join(base, "pl$ugin")
-	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	os.WriteFile(filepath.Join(pluginDir, ".mcp.json"),
-		[]byte(`{"mcpServers": {"srv": {"command": "${CLAUDE_PLUGIN_ROOT}/server"}}}`), 0644)
-
-	configs, warnings, err := discoverPluginMCPConfigs(pluginDir, nil, "p")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configs) != 1 {
-		t.Fatalf("got %d configs, want 1 (warnings: %v)", len(configs), warnings)
-	}
-	if configs[0].Command != pluginDir+"/server" {
-		t.Errorf("Command = %q, want the literal %q", configs[0].Command, pluginDir+"/server")
-	}
-}
-
-func TestDiscoverPluginMCPConfigs_InlineManifest(t *testing.T) {
-	pluginDir := t.TempDir()
-	pluginDir, _ = filepath.EvalSymlinks(pluginDir)
-	inline := json.RawMessage(`{"inline-srv": {"command": "inline-cmd"}}`)
-
-	configs, _, err := discoverPluginMCPConfigs(pluginDir, inline, "myplugin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configs) != 1 {
-		t.Fatalf("got %d configs, want 1", len(configs))
-	}
-	if configs[0].Name != "plugin_myplugin_inline-srv" {
-		t.Errorf("Name = %q", configs[0].Name)
-	}
-	if configs[0].Command != "inline-cmd" {
-		t.Errorf("Command = %q", configs[0].Command)
-	}
-}
-
-func TestDiscoverPluginMCPConfigs_NoConfig(t *testing.T) {
-	pluginDir := t.TempDir()
-	configs, _, err := discoverPluginMCPConfigs(pluginDir, nil, "empty")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configs) != 0 {
-		t.Fatalf("got %d configs, want 0", len(configs))
-	}
-}
-
-func TestDiscoverPluginMCPConfigs_FilePlusInline(t *testing.T) {
-	pluginDir := t.TempDir()
-	pluginDir, _ = filepath.EvalSymlinks(pluginDir)
-	os.WriteFile(filepath.Join(pluginDir, ".mcp.json"),
-		[]byte(`{"mcpServers": {"file-srv": {"command": "from-file"}}}`), 0644)
-	inline := json.RawMessage(`{"inline-srv": {"command": "from-inline"}}`)
-
-	configs, _, err := discoverPluginMCPConfigs(pluginDir, inline, "combo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configs) != 2 {
-		t.Fatalf("got %d configs, want 2", len(configs))
-	}
-	byName := map[string]mcpconfig.ServerConfig{}
-	for _, c := range configs {
-		byName[c.Name] = c
-	}
-	if _, ok := byName["plugin_combo_file-srv"]; !ok {
-		t.Error("missing file-srv")
-	}
-	if _, ok := byName["plugin_combo_inline-srv"]; !ok {
-		t.Error("missing inline-srv")
-	}
-}
-
-func TestDiscoverPluginMCPConfigs_InlineShadowsFile(t *testing.T) {
-	pluginDir := t.TempDir()
-	pluginDir, _ = filepath.EvalSymlinks(pluginDir)
-	os.WriteFile(filepath.Join(pluginDir, ".mcp.json"),
-		[]byte(`{"mcpServers": {"srv": {"command": "from-file"}}}`), 0644)
-	inline := json.RawMessage(`{"srv": {"command": "from-inline"}}`)
-
-	configs, _, err := discoverPluginMCPConfigs(pluginDir, inline, "shadow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(configs) != 1 {
-		t.Fatalf("got %d configs, want 1", len(configs))
-	}
-	// Inline should shadow file (inline is higher priority)
-	if configs[0].Command != "from-inline" {
-		t.Errorf("Command = %q, want from-inline (inline shadows file)", configs[0].Command)
-	}
-}
-
-func TestLoadPlugin_WithMCPConfigs(t *testing.T) {
-	dir := makePluginDir(t, "mcp-plugin")
-	os.WriteFile(filepath.Join(dir, ".mcp.json"),
-		[]byte(`{"mcpServers": {"my-mcp": {"command": "mcp-server"}}}`), 0644)
-
-	plugin, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(plugin.MCPConfigs) != 1 {
-		t.Fatalf("got %d MCP configs, want 1", len(plugin.MCPConfigs))
-	}
-	if plugin.MCPConfigs[0].Name != "plugin_mcp-plugin_my-mcp" {
-		t.Errorf("Name = %q", plugin.MCPConfigs[0].Name)
-	}
-	if plugin.MCPConfigs[0].Command != "mcp-server" {
-		t.Errorf("Command = %q", plugin.MCPConfigs[0].Command)
-	}
-}
-
-func TestLoadPlugin_WithInlineMCPServers(t *testing.T) {
-	dir := makePluginDir(t, "inline-mcp")
-	// Overwrite manifest with inline mcpServers
-	metaDir := filepath.Join(dir, ".claude-plugin")
-	manifest := `{"name": "inline-mcp", "mcpServers": {"isrv": {"command": "inline-server"}}}`
-	os.WriteFile(filepath.Join(metaDir, "plugin.json"), []byte(manifest), 0644)
-
-	plugin, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(plugin.MCPConfigs) != 1 {
-		t.Fatalf("got %d MCP configs, want 1", len(plugin.MCPConfigs))
-	}
-	if plugin.MCPConfigs[0].Name != "plugin_inline-mcp_isrv" {
-		t.Errorf("Name = %q", plugin.MCPConfigs[0].Name)
-	}
-}
-
-// TestLoadPlugin_MCPConfigWarn_InlineParseServerMapFails covers the one fatal
-// plugin MCP path: a well-formed inline mcpServers object whose entry fails
-// mcpconfig.ParseServerMap validation (here, an empty server name) used to
-// abort Load entirely. It must now degrade to a
-// plugin-level warning: MCPConfigs stays empty for this plugin, but its
-// skills, agents, and hooks still load normally.
-func TestLoadPlugin_MCPConfigWarn_InlineParseServerMapFails(t *testing.T) {
-	dir := makePluginDir(t, "badmcp")
-	metaDir := filepath.Join(dir, ".claude-plugin")
-	manifest := `{
-		"name": "badmcp",
-		"mcpServers": {"": {"command": "somecmd"}},
-		"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "echo hi"}]}]}
-	}`
-	if err := os.WriteFile(filepath.Join(metaDir, "plugin.json"), []byte(manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-	skillDir := filepath.Join(dir, "skills", "my-skill")
-	if err := os.MkdirAll(skillDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
-		[]byte("---\nname: my-skill\ndescription: A test skill\n---\nSkill body"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	writeAgentFile(t, dir, "agents", "helper.md", "---\nname: helper\ndescription: helps\n---\nbody\n")
-
-	lp, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load must degrade a bad inline mcpServers entry to a warning, not fail: %v", err)
-	}
-	if len(lp.MCPConfigs) != 0 {
-		t.Errorf("MCPConfigs = %v, want empty (the failed inline layer must be skipped)", lp.MCPConfigs)
-	}
-	if len(lp.MCPConfigWarnings) != 1 {
-		t.Fatalf("MCPConfigWarnings = %v, want 1 entry", lp.MCPConfigWarnings)
-	}
-	if !strings.Contains(lp.MCPConfigWarnings[0], "badmcp") {
-		t.Errorf("warning %q must name the plugin", lp.MCPConfigWarnings[0])
-	}
-	// The rest of the plugin's contributions must still load.
-	if _, ok := lp.Skills["badmcp:my-skill"]; !ok {
-		t.Errorf("Skills missing badmcp:my-skill; skills must still load when MCP config fails: %v", keys(lp.Skills))
-	}
-	if _, ok := lp.Agents["badmcp:helper"]; !ok {
-		t.Errorf("Agents missing badmcp:helper; agents must still load when MCP config fails: %v", keys(lp.Agents))
-	}
-	if len(lp.Hooks[HookSessionStart]) != 1 {
-		t.Errorf("Hooks[SessionStart] = %v, want 1; hooks must still load when MCP config fails", lp.Hooks[HookSessionStart])
+			configs, warnings, err := discoverPluginMCPConfigs(pluginDir, tc.inline, tc.pluginName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(configs) != tc.wantLen {
+				t.Fatalf("got %d configs, want %d (warnings: %v)", len(configs), tc.wantLen, warnings)
+			}
+			if tc.wantLen == 0 {
+				return
+			}
+			if tc.wantName != "" && configs[0].Name != tc.wantName {
+				t.Errorf("Name = %q, want %q", configs[0].Name, tc.wantName)
+			}
+			if tc.wantCommand != "" && configs[0].Command != tc.wantCommand {
+				t.Errorf("Command = %q, want %q", configs[0].Command, tc.wantCommand)
+			}
+			if tc.wantCommandFromRoot != "" {
+				want := pluginDir + tc.wantCommandFromRoot
+				if configs[0].Command != want {
+					t.Errorf("Command = %q, want the literal %q", configs[0].Command, want)
+				}
+			}
+			if tc.wantArgs != nil && !reflect.DeepEqual(configs[0].Args, tc.wantArgs) {
+				t.Errorf("Args = %v, want %v", configs[0].Args, tc.wantArgs)
+			}
+			if len(tc.wantNames) > 0 {
+				byName := map[string]mcpconfig.ServerConfig{}
+				for _, c := range configs {
+					byName[c.Name] = c
+				}
+				for _, name := range tc.wantNames {
+					if _, ok := byName[name]; !ok {
+						t.Errorf("missing %s", name)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -809,56 +668,73 @@ func TestLoadPlugin_MCPConfig_CommandExpressionRefused(t *testing.T) {
 	}
 }
 
-// TestLoadPlugin_MCPConfigWarn_FileParseError covers the previously-swallowed
-// .mcp.json file parse error: a malformed .mcp.json file must
-// now surface as a warning instead of being silently treated the same as a
-// missing file.
-func TestLoadPlugin_MCPConfigWarn_FileParseError(t *testing.T) {
-	dir := makePluginDir(t, "badfile")
-	if err := os.WriteFile(filepath.Join(dir, ".mcp.json"), []byte(`{invalid`), 0644); err != nil {
-		t.Fatalf("write .mcp.json: %v", err)
-	}
+func TestLoadPlugin_MCPConfigWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		pluginName     string
+		files          map[string]string
+		wantComponents bool
+	}{
+		{
+			name:       "inline_parse_server_map_fails",
+			pluginName: "badmcp",
+			files: map[string]string{
+				".claude-plugin/plugin.json": `{
+		"name": "badmcp",
+		"mcpServers": {"": {"command": "somecmd"}},
+		"hooks": {"SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "echo hi"}]}]}
+	}`,
+				"skills/my-skill/SKILL.md": "---\nname: my-skill\ndescription: A test skill\n---\nSkill body",
+				"agents/helper.md":         "---\nname: helper\ndescription: helps\n---\nbody\n",
+			},
+			wantComponents: true,
+		},
+		{
+			name:       "file_parse_error",
+			pluginName: "badfile",
+			files: map[string]string{
+				".claude-plugin/plugin.json": `{"name": "badfile"}`,
+				".mcp.json":                  `{invalid`,
+			},
+		},
+		{
+			name:       "malformed_inline_json",
+			pluginName: "badinline",
+			files: map[string]string{
+				".claude-plugin/plugin.json": `{"name": "badinline", "mcpServers": "not-an-object"}`,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fixtureRoot(t)
+			loadFixtureFiles(t, dir, tc.files)
 
-	lp, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load must degrade a malformed .mcp.json file to a warning, not fail: %v", err)
-	}
-	if len(lp.MCPConfigs) != 0 {
-		t.Errorf("MCPConfigs = %v, want empty", lp.MCPConfigs)
-	}
-	if len(lp.MCPConfigWarnings) != 1 {
-		t.Fatalf("MCPConfigWarnings = %v, want 1 entry", lp.MCPConfigWarnings)
-	}
-	if !strings.Contains(lp.MCPConfigWarnings[0], "badfile") {
-		t.Errorf("warning %q must name the plugin", lp.MCPConfigWarnings[0])
-	}
-}
-
-// TestLoadPlugin_MCPConfigWarn_MalformedInlineJSON covers the previously-
-// swallowed malformed-inline-JSON case: the manifest's
-// mcpServers value is syntactically valid JSON but not an object (a string,
-// here), so unmarshaling it into the server map fails. That must now surface
-// as a warning instead of being silently ignored.
-func TestLoadPlugin_MCPConfigWarn_MalformedInlineJSON(t *testing.T) {
-	dir := makePluginDir(t, "badinline")
-	metaDir := filepath.Join(dir, ".claude-plugin")
-	manifest := `{"name": "badinline", "mcpServers": "not-an-object"}`
-	if err := os.WriteFile(filepath.Join(metaDir, "plugin.json"), []byte(manifest), 0644); err != nil {
-		t.Fatalf("write manifest: %v", err)
-	}
-
-	lp, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load must degrade malformed inline mcpServers JSON to a warning, not fail: %v", err)
-	}
-	if len(lp.MCPConfigs) != 0 {
-		t.Errorf("MCPConfigs = %v, want empty", lp.MCPConfigs)
-	}
-	if len(lp.MCPConfigWarnings) != 1 {
-		t.Fatalf("MCPConfigWarnings = %v, want 1 entry", lp.MCPConfigWarnings)
-	}
-	if !strings.Contains(lp.MCPConfigWarnings[0], "badinline") {
-		t.Errorf("warning %q must name the plugin", lp.MCPConfigWarnings[0])
+			lp, err := Load(dir)
+			if err != nil {
+				t.Fatalf("Load must degrade %s to a warning, not fail: %v", tc.name, err)
+			}
+			if len(lp.MCPConfigs) != 0 {
+				t.Errorf("MCPConfigs = %v, want empty (the failed layer must be skipped)", lp.MCPConfigs)
+			}
+			if len(lp.MCPConfigWarnings) != 1 {
+				t.Fatalf("MCPConfigWarnings = %v, want 1 entry", lp.MCPConfigWarnings)
+			}
+			if !strings.Contains(lp.MCPConfigWarnings[0], tc.pluginName) {
+				t.Errorf("warning %q must name the plugin %s", lp.MCPConfigWarnings[0], tc.pluginName)
+			}
+			if !tc.wantComponents {
+				return
+			}
+			if _, ok := lp.Skills[tc.pluginName+":my-skill"]; !ok {
+				t.Errorf("Skills missing %s:my-skill; skills must still load when MCP config fails: %v", tc.pluginName, keys(lp.Skills))
+			}
+			if _, ok := lp.Agents[tc.pluginName+":helper"]; !ok {
+				t.Errorf("Agents missing %s:helper; agents must still load when MCP config fails: %v", tc.pluginName, keys(lp.Agents))
+			}
+			if len(lp.Hooks[HookSessionStart]) != 1 {
+				t.Errorf("Hooks[SessionStart] = %v, want 1; hooks must still load when MCP config fails", lp.Hooks[HookSessionStart])
+			}
+		})
 	}
 }
 

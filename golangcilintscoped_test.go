@@ -1,6 +1,7 @@
 package evener_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/gittest"
 )
@@ -317,6 +319,51 @@ func TestGolangciLintRunsShareOneLockDirectory(t *testing.T) {
 	}
 	if starting == "" || waiting == "" || starting == waiting {
 		t.Errorf("a waiting run cannot be told from a starting one: %q and %q", waiting, starting)
+	}
+}
+
+func TestGolangciLintSerialLockTimeout(t *testing.T) {
+	t.Parallel()
+	repo := newScopedLintRepo(t)
+	ready := filepath.Join(repo, "holder.ready")
+	writeTestFile(t, filepath.Join(repo, "bin", "golangci-lint"), []byte(`#!/bin/sh
+echo ready >"$HOLDER_READY"
+sleep 30
+`), 0o755)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	base := lintScript(repo, "scripts/lib/golangci-lint-serial.sh", "./...")
+	holder := exec.CommandContext(ctx, base.Path, base.Args[1:]...)
+	holder.Dir = repo
+	holder.Env = base.Env
+	holder.Env = append(holder.Env, "HOLDER_READY="+ready)
+	if err := holder.Start(); err != nil {
+		t.Fatalf("start holder: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = holder.Wait()
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("holder did not acquire lock and signal ready in time")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	waiter := lintScript(repo, "scripts/lib/golangci-lint-serial.sh", "./...")
+	waiter.Env = append(waiter.Env, "EVENER_GOLANGCI_LINT_LOCK_TIMEOUT_SEC=1")
+	out, err := waiter.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected non-zero exit when lock wait times out, got output:\n%s", out)
+	}
+	if holder.ProcessState != nil && holder.ProcessState.Exited() {
+		t.Fatal("active holder exited before waiter timeout check completed")
 	}
 }
 

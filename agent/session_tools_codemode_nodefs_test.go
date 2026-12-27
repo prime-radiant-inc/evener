@@ -303,6 +303,9 @@ func TestCodeFSOpReaddirIsBudgetedAndTyped(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(filepath.Join(root, "f.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	typed, err := fsReaddir(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "."})
 	if err != nil {
@@ -370,6 +373,9 @@ func TestCodeFSOpStatReportsModeBits(t *testing.T) {
 	t.Parallel()
 	_, host, root := fsTestSession(t)
 	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "f.txt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

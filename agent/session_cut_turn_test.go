@@ -6,11 +6,13 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -34,10 +36,29 @@ type diskRun struct {
 func newDiskRun(t *testing.T) *diskRun {
 	t.Helper()
 	clk := agenttest.NewFakeClock()
-	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+	return newDiskRunWithClock(t, clk, clk)
+}
+
+func newDiskRunWithClock(t *testing.T, clk *agenttest.FakeClock, sessionClock clock.Clock) *diskRun {
+	t.Helper()
+	s, adapter := newFailClosedSessionWithClock(t, nil, sessionClock)
 	r := &diskRun{Session: s, adapter: adapter, clk: clk, served: serveFailClosedSession(s), wakes: countWakes(s)}
 	useTranscriptDisk(t, s, fullDiskFs{Fs: afero.NewOsFs(), full: &r.full})
 	return r
+}
+
+// A durability retry sleeps independently of the disk retry's AfterFunc.
+// Observe that specific sleep after it is armed; unrelated session timers
+// cannot satisfy this handshake.
+type diskSleepClock struct {
+	*agenttest.FakeClock
+	armed chan struct{}
+}
+
+func (c *diskSleepClock) Sleep(d time.Duration) {
+	wake := c.After(d)
+	c.armed <- struct{}{}
+	<-wake
 }
 
 // answers scripts n rounds that each answer and end the turn.
@@ -206,18 +227,26 @@ func TestATurnABrokenEntryCutShortGoesOnByItself(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newDiskRun(t)
+			clk := &diskSleepClock{FakeClock: agenttest.NewFakeClock(), armed: make(chan struct{}, 1)}
+			r := newDiskRunWithClock(t, clk.FakeClock, clk)
 			syncs := tc.breakDisk(t, r)
 			r.adapter.script(toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue)))
 			r.answers(3)
 			acceptStart(t, r.Session, "work")
 			_ = runAcceptedInput(r.Session)
 			r.requireStopped(t)
+			if syncs != nil {
+				<-clk.armed
+			}
 			r.heal()
 			if syncs != nil {
 				r.requireStopped(t)
+				// The first durability retry still found the broken sync. Wait
+				// for its next sleep before healing and advancing again.
+				<-clk.armed
 				syncs()
 				r.retry()
+				r.sendersWG.Wait()
 			}
 			if err := runAcceptedInput(r.Session); err != nil {
 				t.Fatalf("the turn did not go on: %v", err)

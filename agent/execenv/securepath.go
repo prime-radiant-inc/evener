@@ -20,10 +20,6 @@ import (
 // securepath_fdops_unix.go (linux/darwin); securepath_other.go supplies
 // fail-closed stand-ins elsewhere.
 
-var (
-	securePathRel = filepath.Rel
-)
-
 // sandboxFS enforces a resolved sandbox policy on file operations using
 // fd-anchored, symlink-refusing primitives. It is the in-process (privileged)
 // enforcement layer described in the sandboxing design's "Race-safe path
@@ -162,7 +158,11 @@ func newSandboxFS(p *sandbox.ResolvedPolicy, sessionDirs ...string) *sandboxFS {
 		granted := policy.WithSessionScratch(dir)
 		policy = &granted
 	}
-	return &sandboxFS{policy: policy, canonicalRecheck: canonicalRecheckRequired, rootFds: map[string]int{}}
+	return &sandboxFS{
+		policy:           policy,
+		canonicalRecheck: canonicalRecheckRequired || policyNeedsCaseRecheck(policy),
+		rootFds:          map[string]int{},
+	}
 }
 
 // newScratchSandboxFS builds the narrow fd-anchored layer used by an
@@ -226,7 +226,7 @@ func (s *sandboxFS) isGranted(abs string) bool {
 // underMasked reports whether the resolved policy masks abs (a secrets/pseudo-fs
 // path not inside a root carved out of the mask; see ResolvedPolicy.Masks).
 func (s *sandboxFS) underMasked(abs string) bool {
-	return s.policy.Masks(abs)
+	return s.underMaskedFold(abs, false)
 }
 
 // denyOutsideRoots builds a containment denial for abs. It names, as
@@ -433,7 +433,129 @@ func denialReasonKind(reason string) sandbox.DenialReason {
 // underMaskedForWrite is underMasked for a write: the carve-outs are read-only,
 // so a write into one is denied like a write into the rest of the mask.
 func (s *sandboxFS) underMaskedForWrite(abs string) bool {
-	return s.policy.MasksWrite(abs)
+	return s.underMaskedFold(abs, true)
+}
+
+// underMaskedFold checks exact policy masking and, when canonicalRecheck is
+// active, also matches masked paths under Unicode case folding while preserving
+// unmasked read-only carve-outs (and keeping .git masked inside them). This
+// closes case-insensitive mounts whose kernel fd path echoes lookup casing
+// (e.g. "/work/.ENV" or "/home/u/.SSH/id_rsa").
+func (s *sandboxFS) underMaskedFold(abs string, write bool) bool {
+	if !s.canonicalRecheck {
+		if write {
+			return s.policy.MasksWrite(abs)
+		}
+		return s.policy.Masks(abs)
+	}
+	clean := sandbox.StripDataVolumeAlias(filepath.Clean(abs))
+	if write {
+		if s.policy.MasksWrite(abs) {
+			return true
+		}
+		return slices.ContainsFunc(s.policy.MaskedPaths, func(m string) bool {
+			return equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m)))
+		})
+	}
+	exactMasked := s.policy.Masks(abs)
+	if !exactMasked {
+		matched := slices.ContainsFunc(s.policy.MaskedPaths, func(m string) bool {
+			return equalOrUnderFold(clean, sandbox.StripDataVolumeAlias(filepath.Clean(m)))
+		})
+		if !matched {
+			return false
+		}
+	}
+	for _, root := range s.policy.UnmaskedRoots {
+		cr := sandbox.StripDataVolumeAlias(filepath.Clean(root))
+		prefix, ok := foldPrefix(clean, cr)
+		if !ok {
+			continue
+		}
+		if exactMasked && identifier.PathUnder(clean, cr) {
+			// Exact match already evaluated inside Masks (e.g. .git or live overlap).
+			return true
+		}
+		if !identifier.PathUnder(clean, cr) && !sameInode(prefix, cr) {
+			// On a case-sensitive volume a sibling directory differing only in
+			// letter case is distinct from the unmasked carve-out.
+			continue
+		}
+		return s.policy.Masks(cr) || hasGitSegmentBelowFold(clean, cr)
+	}
+	return true
+}
+
+// sameInode compares two path spellings without following symlinks to confirm
+// they name the same filesystem entry. Tests swap it to simulate case-folding
+// aliases on a case-sensitive host.
+var sameInode = sameInodeOnDisk
+
+func sameInodeOnDisk(a, b string) bool {
+	fa, aerr := os.Lstat(a)
+	fb, berr := os.Lstat(b)
+	return aerr == nil && berr == nil && os.SameFile(fa, fb)
+}
+
+// foldPrefix returns the prefix of p matching root's path depth when
+// equalOrUnderFold(p, root) is true.
+func foldPrefix(p, root string) (string, bool) {
+	const sep = string(filepath.Separator)
+	p, root = filepath.Clean(p), filepath.Clean(root)
+	if !equalOrUnderFold(p, root) {
+		return "", false
+	}
+	if root == sep {
+		return sep, true
+	}
+	depth := strings.Count(root, sep)
+	if !strings.HasPrefix(p, sep) {
+		depth++
+	}
+	pos := 0
+	for i := range depth + 1 {
+		idx := strings.Index(p[pos:], sep)
+		if idx < 0 {
+			return p, true
+		}
+		if i == depth {
+			return p[:pos+idx], true
+		}
+		pos += idx + 1
+	}
+	return p, true
+}
+
+// hasGitSegmentBelowFold reports whether p contains a .git component (in any
+// letter case) strictly beneath root, given equalOrUnderFold(p, root) is true.
+func hasGitSegmentBelowFold(p, root string) bool {
+	const sep = string(filepath.Separator)
+	p, root = filepath.Clean(p), filepath.Clean(root)
+	if strings.EqualFold(p, root) {
+		return false
+	}
+	if root != sep {
+		for {
+			_, pRest, pMore := strings.Cut(p, sep)
+			_, rRest, rMore := strings.Cut(root, sep)
+			if !rMore {
+				p = pRest
+				break
+			}
+			if !pMore {
+				return false
+			}
+			p, root = pRest, rRest
+		}
+	} else {
+		p = strings.TrimPrefix(p, sep)
+	}
+	for seg := range strings.SplitSeq(p, sep) {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
 }
 
 // underProtected reports whether abs is at or beneath any git config/hook surface
@@ -441,7 +563,7 @@ func (s *sandboxFS) underMaskedForWrite(abs string) bool {
 // a worktree registry that refuses it.
 func (s *sandboxFS) underProtected(abs string) bool {
 	holds := func(p string) bool { return identifier.PathUnder(abs, p) }
-	return slices.ContainsFunc(s.policy.Git.ProtectedPaths, holds) ||
+	return slices.ContainsFunc(s.policy.GitSurfacesHolding(abs), holds) ||
 		slices.ContainsFunc(s.policy.RegistriesRefusing(abs, false), holds)
 }
 
@@ -487,7 +609,7 @@ func (s *sandboxFS) denyPathPolicy(tool, orig, target string, fold, subtree bool
 	if match(s.policy.MaskedPaths) {
 		return s.deny(tool, orig, denyReasonMasked)
 	}
-	if match(s.policy.Git.ProtectedPaths) || match(s.policy.RegistriesRefusing(t, subtree)) {
+	if match(s.policy.GitSurfacesHolding(t)) || match(s.policy.RegistriesRefusing(t, subtree)) {
 		return s.deny(tool, orig, denyReasonProtected)
 	}
 	return nil
@@ -516,7 +638,7 @@ func containingRoot(roots []string, abs string) (root, rel string, ok bool) {
 			return r, ".", true
 		}
 		if identifier.PathUnder(abs, r) {
-			rl, err := securePathRel(r, abs)
+			rl, err := filepath.Rel(r, abs)
 			if err != nil {
 				continue
 			}

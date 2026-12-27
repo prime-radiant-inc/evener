@@ -14,39 +14,69 @@ func TestStreamGenerate_RetryAfterPublishedContent(t *testing.T) {
 	t.Parallel()
 	tool := &ToolCallData{ID: "call_7", Name: "lookup", Type: "function", Arguments: []byte(`{"q":1}`)}
 	cases := []struct {
-		name    string
-		prefix  []StreamEvent
-		content StreamEvent
+		name      string
+		prefix    []StreamEvent
+		content   StreamEvent
+		errorEnd  error // non-nil ends the first attempt in an explicit ERROR event instead of truncation
+		noStart   bool
+		retryText string // default "settled"
 		// commits is the retry-commitment rule: any nonempty normalized payload
 		// published to the caller commits the attempt, and a retry would
 		// duplicate it. Empty and control-only frames stay retryable.
 		commits bool
 	}{
-		{"text", []StreamEvent{{Type: StreamEventTextStart, TextID: "txt_7"}}, StreamEvent{Type: StreamEventTextDelta, TextID: "txt_7", Delta: "text-7"}, true},
-		{"empty text delta", nil, StreamEvent{Type: StreamEventTextDelta, TextID: "txt_7"}, false},
-		{"reasoning", []StreamEvent{{Type: StreamEventReasoningStart}}, StreamEvent{Type: StreamEventReasoningDelta, ReasoningDelta: "reason-7"}, true},
-		{"tool arguments in delta", []StreamEvent{{Type: StreamEventToolCallStart, ToolCall: &ToolCallData{ID: tool.ID, Name: tool.Name, Type: tool.Type}}}, StreamEvent{Type: StreamEventToolCallDelta, ToolCall: tool}, true},
-		{"complete tool arguments in start", nil, StreamEvent{Type: StreamEventToolCallStart, ToolCall: tool}, true},
-		{"complete tool arguments in end", nil, StreamEvent{Type: StreamEventToolCallEnd, ToolCall: tool}, true},
-		{"object delta", nil, StreamEvent{Type: StreamEventObjectDelta, ObjectDelta: map[string]any{"item": 7}}, true},
+		{name: "text", prefix: []StreamEvent{{Type: StreamEventTextStart, TextID: "txt_7"}}, content: StreamEvent{Type: StreamEventTextDelta, TextID: "txt_7", Delta: "text-7"}, commits: true},
+		{name: "empty text delta", content: StreamEvent{Type: StreamEventTextDelta, TextID: "txt_7"}},
+		{name: "reasoning", prefix: []StreamEvent{{Type: StreamEventReasoningStart}}, content: StreamEvent{Type: StreamEventReasoningDelta, ReasoningDelta: "reason-7"}, commits: true},
+		{name: "tool arguments in delta", prefix: []StreamEvent{{Type: StreamEventToolCallStart, ToolCall: &ToolCallData{ID: tool.ID, Name: tool.Name, Type: tool.Type}}}, content: StreamEvent{Type: StreamEventToolCallDelta, ToolCall: tool}, commits: true},
+		{name: "complete tool arguments in start", content: StreamEvent{Type: StreamEventToolCallStart, ToolCall: tool}, commits: true},
+		{name: "complete tool arguments in end", content: StreamEvent{Type: StreamEventToolCallEnd, ToolCall: tool}, commits: true},
+		{name: "object delta", content: StreamEvent{Type: StreamEventObjectDelta, ObjectDelta: map[string]any{"item": 7}}, commits: true},
+		{name: "control only retries", prefix: []StreamEvent{{Type: StreamEventTextStart, TextID: "txt_7"}}, content: StreamEvent{Type: StreamEventToolCallStart, ToolCall: &ToolCallData{ID: "call_7", Name: "lookup"}}},
+		{
+			name: "content-bearing provider event blocks retry", noStart: true, commits: true,
+			content: StreamEvent{Type: StreamEventProviderEvent, Raw: map[string]any{"type": "response.refusal.delta", "delta": "I cannot help with that."}, ContentBearing: true},
+		},
+		{
+			name: "control-only provider event still retries", retryText: "ok",
+			content: StreamEvent{Type: StreamEventProviderEvent, Raw: map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_1"}}},
+		},
+		{
+			name: "partial data with explicit error blocks retry", commits: true,
+			prefix:   []StreamEvent{{Type: StreamEventTextStart, TextID: "text_1"}},
+			content:  StreamEvent{Type: StreamEventTextDelta, TextID: "text_1", Delta: "hi"},
+			errorEnd: NewStreamError("openai", "boom", nil),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			first := append([]StreamEvent{{Type: StreamEventStreamStart}}, tc.prefix...)
-			first = append(first, tc.content) // No FINISH: a retryable truncation.
+			var first []StreamEvent
+			if !tc.noStart {
+				first = append(first, StreamEvent{Type: StreamEventStreamStart})
+			}
+			first = append(first, tc.prefix...)
+			first = append(first, tc.content) // No FINISH: a retryable truncation unless errorEnd ends it.
+			if tc.errorEnd != nil {
+				first = append(first, StreamEvent{Type: StreamEventError, Err: tc.errorEnd})
+			}
+			retryText := tc.retryText
+			if retryText == "" {
+				retryText = "settled"
+			}
 			a := &scriptedStreamAdapter{name: "openai", scripts: []func(context.Context, Request) (Stream, error){
-				formalScriptedEvents(first),
-				formalScriptedEvents([]StreamEvent{{Type: StreamEventFinish, Response: &Response{Model: "m", Message: Assistant("settled")}}}),
+				replayEvents(first...),
+				replayEvents(finishEvent(Response{Model: "m", Message: Assistant(retryText)})),
 			}}
 			client := NewClient()
 			client.Register(a)
 			prompt := "prompt"
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
+			sleeps := 0
 			result, err := StreamGenerate(ctx, GenerateOptions{
 				Client: client, Model: "m", Provider: "openai", Prompt: &prompt,
 				RetryPolicy: &RetryPolicy{MaxRetries: 1, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond},
-				Sleep:       func(context.Context, time.Duration) error { return nil },
+				Sleep:       func(context.Context, time.Duration) error { sleeps++; return nil },
 			})
 			if err != nil {
 				t.Fatalf("StreamGenerate: %v", err)
@@ -71,23 +101,31 @@ func TestStreamGenerate_RetryAfterPublishedContent(t *testing.T) {
 				t.Fatalf("published %s events = %d, want one", tc.content.Type, len(published))
 			}
 			got := published[0]
-			if got.TextID != tc.content.TextID || got.Delta != tc.content.Delta || got.ReasoningDelta != tc.content.ReasoningDelta || !reflect.DeepEqual(got.ToolCall, tc.content.ToolCall) || !reflect.DeepEqual(got.ObjectDelta, tc.content.ObjectDelta) {
+			if got.TextID != tc.content.TextID || got.Delta != tc.content.Delta || got.ReasoningDelta != tc.content.ReasoningDelta ||
+				!reflect.DeepEqual(got.ToolCall, tc.content.ToolCall) || !reflect.DeepEqual(got.ObjectDelta, tc.content.ObjectDelta) ||
+				!reflect.DeepEqual(got.Raw, tc.content.Raw) || got.ContentBearing != tc.content.ContentBearing {
 				t.Fatalf("published payload = %+v, want %+v", got, tc.content)
 			}
 			if !tc.commits {
 				if count := len(a.Requests()); count != 2 {
 					t.Errorf("provider requests = %d, want a retry for non-committing content", count)
 				}
-				if responseErr != nil || response == nil || response.Text() != "settled" {
-					t.Errorf("Response() = (%+v, %v), want the successful retry", response, responseErr)
+				if responseErr != nil || response == nil || response.Text() != retryText {
+					t.Errorf("Response() = (%+v, %v), want the successful retry %q", response, responseErr, retryText)
 				}
 				if len(terminalErrors) != 0 || finishes != 1 {
 					t.Errorf("terminal events: errors=%v, finishes=%d, want none and one FINISH", terminalErrors, finishes)
+				}
+				if sleeps != 1 {
+					t.Errorf("sleeps = %d, want one retry backoff", sleeps)
 				}
 				return
 			}
 			if count := len(a.Requests()); count != 1 {
 				t.Errorf("provider requests = %d, want one after published content", count)
+			}
+			if sleeps != 0 {
+				t.Errorf("sleeps = %d, want none after published content", sleeps)
 			}
 			var streamErr *StreamError
 			if !errors.As(responseErr, &streamErr) || response != nil {
@@ -97,55 +135,6 @@ func TestStreamGenerate_RetryAfterPublishedContent(t *testing.T) {
 				t.Errorf("terminal events: errors=%v, finishes=%d, want one Response() StreamError and no FINISH", terminalErrors, finishes)
 			}
 		})
-	}
-
-	t.Run("control only retries", func(t *testing.T) {
-		a := &scriptedStreamAdapter{name: "openai", scripts: []func(context.Context, Request) (Stream, error){
-			formalScriptedEvents([]StreamEvent{{Type: StreamEventStreamStart}, {Type: StreamEventTextStart, TextID: "txt_7"}, {Type: StreamEventToolCallStart, ToolCall: &ToolCallData{ID: "call_7", Name: "lookup"}}}),
-			formalScriptedEvents([]StreamEvent{{Type: StreamEventFinish, Response: &Response{Model: "m", Message: Assistant("settled")}}}),
-		}}
-		client := NewClient()
-		client.Register(a)
-		prompt := "prompt"
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		result, err := StreamGenerate(ctx, GenerateOptions{
-			Client: client, Model: "m", Provider: "openai", Prompt: &prompt,
-			RetryPolicy: &RetryPolicy{MaxRetries: 1, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond},
-			Sleep:       func(context.Context, time.Duration) error { return nil },
-		})
-		if err != nil {
-			t.Fatalf("StreamGenerate: %v", err)
-		}
-		defer result.Close() //nolint:errcheck
-		var finishes, errorsSeen int
-		for ev := range result.Events() {
-			switch ev.Type {
-			case StreamEventFinish:
-				finishes++
-			case StreamEventError:
-				errorsSeen++
-			}
-		}
-		response, responseErr := result.Response()
-		if responseErr != nil || response == nil || response.Text() != "settled" {
-			t.Errorf("Response() = (%+v, %v), want successful second attempt", response, responseErr)
-		}
-		if count := len(a.Requests()); count != 2 || finishes != 1 || errorsSeen != 0 {
-			t.Errorf("requests=%d, FINISH=%d, ERROR=%d, want 2, 1, 0", count, finishes, errorsSeen)
-		}
-	})
-}
-
-// The fake ends at the provider boundary; Client, ChanStream, retry and forwarding are real.
-func formalScriptedEvents(events []StreamEvent) func(context.Context, Request) (Stream, error) {
-	return func(context.Context, Request) (Stream, error) {
-		st := NewChanStream(nil)
-		for _, ev := range events {
-			st.Send(ev)
-		}
-		st.CloseSend()
-		return st, nil
 	}
 }
 
@@ -171,7 +160,7 @@ func TestStreamGenerate_PreservesCompletedStepsOnFailure(t *testing.T) {
 				case "permanent open":
 					return nil, permanent
 				case "truncated stream":
-					return formalScriptedEvents([]StreamEvent{{Type: StreamEventStreamStart}})(ctx, req)
+					return replayEvents(StreamEvent{Type: StreamEventStreamStart})(ctx, req)
 				default:
 					close(enteredSecondOpen)
 					<-ctx.Done()
@@ -179,12 +168,12 @@ func TestStreamGenerate_PreservesCompletedStepsOnFailure(t *testing.T) {
 				}
 			}
 			a := &scriptedStreamAdapter{name: "openai", scripts: []func(context.Context, Request) (Stream, error){
-				formalScriptedEvents([]StreamEvent{
-					{Type: StreamEventStreamStart},
-					{Type: StreamEventToolCallStart, ToolCall: &ToolCallData{ID: call.ID, Name: call.Name, Type: call.Type}},
-					{Type: StreamEventToolCallEnd, ToolCall: &call},
-					{Type: StreamEventFinish, FinishReason: &first.Finish, Response: &first, Usage: &usage},
-				}),
+				replayEvents(
+					StreamEvent{Type: StreamEventStreamStart},
+					StreamEvent{Type: StreamEventToolCallStart, ToolCall: &ToolCallData{ID: call.ID, Name: call.Name, Type: call.Type}},
+					StreamEvent{Type: StreamEventToolCallEnd, ToolCall: &call},
+					StreamEvent{Type: StreamEventFinish, FinishReason: &first.Finish, Response: &first, Usage: &usage},
+				),
 				second,
 			}}
 			client := NewClient()
@@ -318,8 +307,8 @@ func TestStreamGenerate_CompletedAccountingAtToolRoundLimit(t *testing.T) {
 				return []StreamEvent{{Type: StreamEventFinish, Response: &resp, FinishReason: &resp.Finish}}
 			}
 			a := &scriptedStreamAdapter{name: "openai", scripts: []func(context.Context, Request) (Stream, error){
-				formalScriptedEvents(makeResponse("call_1")),
-				formalScriptedEvents(makeResponse("call_2")),
+				replayEvents(makeResponse("call_1")...),
+				replayEvents(makeResponse("call_2")...),
 			}}
 			client := NewClient()
 			client.Register(a)

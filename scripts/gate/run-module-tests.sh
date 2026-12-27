@@ -387,6 +387,7 @@ shard_package() {
 	case "$1" in
 		hub) printf 'primeradiant.com/evener/cmd/evener-hub' ;;
 		cli) printf 'primeradiant.com/evener/cmd/evener' ;;
+		index) printf 'primeradiant.com/evener/internal/transcriptindex' ;;
 		agent) printf 'primeradiant.com/evener/agent' ;;
 		*) printf 'primeradiant.com/evener/%s' "$1" ;;
 	esac
@@ -594,7 +595,8 @@ run_module() {
 		fi
 		# cmd/evener-hub's ~2100 and cmd/evener's ~340 tests are mostly serial,
 		# and each ran at about one core for close to a minute at the head of
-		# this wave. evener dev <label>-shards splits each across processes while
+		# this wave. transcriptindex uses the same runner for its race-only
+		# two-part split. evener dev <label>-shards splits each across processes while
 		# the rest of the module runs. Each gets the same flags and the same
 		# -skip (plus a caller's own <LABEL>_SHARD_SKIP); its -run is the gate's
 		# Test/Example surface, which the runner applies itself. Each is timed

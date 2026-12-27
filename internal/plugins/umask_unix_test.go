@@ -7,13 +7,15 @@ import (
 	"testing"
 )
 
-// pinPermissiveUmask fixes the process umask at the conventional 0o022 for the
-// rest of the test, so a test asserting an exact directory mode measures the
-// mode this code asks for rather than the umask the suite happened to run
-// under. Tests in this package never run in parallel, so the process-wide
-// setting stays confined to the test that asks for it.
+// A conventional mask exposes accidentally public directory creation.
 func pinPermissiveUmask(t *testing.T) {
 	t.Helper()
-	previous := syscall.Umask(0o022)
+	pinUmask(t, 0o022)
+}
+
+// pinUmask changes the process-wide mask. Only serial tests may call it.
+func pinUmask(t *testing.T, mask int) {
+	t.Helper()
+	previous := syscall.Umask(mask)
 	t.Cleanup(func() { syscall.Umask(previous) })
 }

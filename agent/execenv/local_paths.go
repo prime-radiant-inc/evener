@@ -161,6 +161,18 @@ func (e *LocalExecutionEnvironment) ReadablePath(tool, path string) (string, err
 	}
 }
 
+// CheckReadableFile verifies that an already-opened file's canonical kernel
+// path is readable under the active file-tool policy. An unconfined
+// environment allows the file without inspecting it.
+func (e *LocalExecutionEnvironment) CheckReadableFile(tool, path string, f *os.File) error {
+	fs := e.sandbox()
+	if fs == nil {
+		return nil
+	}
+	defer fs.release()
+	return fs.checkReadableFile(tool, path, f)
+}
+
 // EnsureUnderRoot validates an already-resolved absolute path against the working
 // root, independently of sandbox mode. Attachment callers use this narrower
 // scope even when file tools and command cwd are unrestricted.

@@ -11,11 +11,11 @@ import (
 	"strings"
 )
 
-// Set sets key=value in env, replacing the entry already there in place, and
-// returns the updated slice, appending when no entry holds key.
+// Set replaces the last occurrence of key, which is the value os/exec uses,
+// or appends a new entry if the key is absent.
 func Set(env []string, key, value string) []string {
 	prefix := key + "="
-	for i, kv := range env {
+	for i, kv := range slices.Backward(env) {
 		if strings.HasPrefix(kv, prefix) {
 			env[i] = prefix + value
 			return env

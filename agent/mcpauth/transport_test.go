@@ -228,13 +228,18 @@ func transportMustLoadChallenge(t *testing.T, store *Store, endpoint string) *Ch
 	return challenge
 }
 
-func transportMustLoadToken(t *testing.T, store *Store, issuer, endpoint string) TokenRecord {
+func loadStoredTokenRecord(t *testing.T, store *Store, issuer, endpoint string) TokenRecord {
 	t.Helper()
 	record, found, err := store.LoadToken(issuer, endpoint)
 	if err != nil || !found {
 		t.Fatalf("LoadToken(%q, %q) = (%+v, found=%v, err=%v)", issuer, endpoint, record, found, err)
 	}
 	return record
+}
+
+func transportMustLoadToken(t *testing.T, store *Store, issuer, endpoint string) TokenRecord {
+	t.Helper()
+	return loadStoredTokenRecord(t, store, issuer, endpoint)
 }
 
 func transportReadAllAndClose(t *testing.T, response *http.Response) string {
@@ -717,7 +722,7 @@ func TestAuthenticator_ColdConnectRefreshesSecond401(t *testing.T) {
 			if len(env.server.RequestsAt("/token")) != 1 {
 				t.Fatalf("/token request count = %d, want 1", len(env.server.RequestsAt("/token")))
 			}
-			record := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
+			record := loadStoredTokenRecord(t, env.store, env.server.URL, env.endpoint)
 			if record.AccessToken != transportTestRefreshed {
 				t.Fatalf("stored access token = %q, want %q", record.AccessToken, transportTestRefreshed)
 			}
@@ -794,7 +799,7 @@ func TestAuthenticator_InsufficientScopeNoRetry(t *testing.T) {
 		if got := len(server.RequestsAt("/mcp")); got != 3 {
 			t.Fatalf("/mcp request count after first 403 = %d, want 3 (no retry)", got)
 		}
-		record := transportMustLoadToken(t, store, issuer, endpoint)
+		record := loadStoredTokenRecord(t, store, issuer, endpoint)
 		if !slices.Equal(record.PendingRequiredScopes, []string{"files:write"}) {
 			t.Fatalf("pending scopes = %v, want [files:write]", record.PendingRequiredScopes)
 		}
@@ -820,7 +825,7 @@ func TestAuthenticator_InsufficientScopeNoRetry(t *testing.T) {
 		if got := len(server.RequestsAt("/mcp")); got != 4 {
 			t.Fatalf("/mcp request count after second 403 = %d, want 4 (no retry)", got)
 		}
-		record = transportMustLoadToken(t, store, issuer, endpoint)
+		record = loadStoredTokenRecord(t, store, issuer, endpoint)
 		if !slices.Equal(record.PendingRequiredScopes, []string{"files:write", "files:admin"}) {
 			t.Fatalf("pending scopes = %v, want merged scopes", record.PendingRequiredScopes)
 		}
@@ -914,7 +919,7 @@ func TestAuthenticator_InsufficientScopeNoRetry(t *testing.T) {
 		if got := mcpRequests[0].Header.Get("Authorization"); got != "" {
 			t.Fatalf("cold request Authorization = %q, want empty", got)
 		}
-		record := transportMustLoadToken(t, store, issuer, endpoint)
+		record := loadStoredTokenRecord(t, store, issuer, endpoint)
 		if len(record.PendingRequiredScopes) != 0 {
 			t.Fatalf("unpresented token pending scopes = %v, want empty", record.PendingRequiredScopes)
 		}
@@ -1020,7 +1025,7 @@ func TestAuthenticator_GETAndDELETERetryErrorTypes(t *testing.T) {
 				if got := len(env.server.RequestsAt("/token")); got != 1 {
 					t.Fatalf("/token request count = %d, want 1", got)
 				}
-				record := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
+				record := loadStoredTokenRecord(t, env.store, env.server.URL, env.endpoint)
 				if record.State != TokenStateReauthRequired {
 					t.Fatalf("stored token state = %q, want %q", record.State, TokenStateReauthRequired)
 				}
@@ -1073,7 +1078,7 @@ func TestAuthenticator_GETAndDELETERetryErrorTypes(t *testing.T) {
 				if got := len(env.server.RequestsAt("/token")); got != 1 {
 					t.Fatalf("/token request count = %d, want 1", got)
 				}
-				record := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
+				record := loadStoredTokenRecord(t, env.store, env.server.URL, env.endpoint)
 				if !slices.Equal(record.PendingRequiredScopes, []string{"files:admin"}) {
 					t.Fatalf("pending scopes = %v, want [files:admin]", record.PendingRequiredScopes)
 				}
@@ -1887,7 +1892,7 @@ func TestAuthenticator_ColdConnectRefreshPendingAndReauth(t *testing.T) {
 			if authErr.Issuer != env.server.URL {
 				t.Fatalf("error issuer = %q, want %q", authErr.Issuer, env.server.URL)
 			}
-			stored := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
+			stored := loadStoredTokenRecord(t, env.store, env.server.URL, env.endpoint)
 			if stored.State != TokenStateReauthRequired {
 				t.Fatalf("on-disk token state = %q, want %q", stored.State, TokenStateReauthRequired)
 			}
@@ -2025,7 +2030,7 @@ func TestAuthenticator_Retry401GuardsAndDetachedContext(t *testing.T) {
 				closeResponse(resp)
 			}
 			requireAuthErrorKind(t, err, ErrKindReauthRequired)
-			stored := transportMustLoadToken(t, env.store, env.server.URL, env.endpoint)
+			stored := loadStoredTokenRecord(t, env.store, env.server.URL, env.endpoint)
 			tc.check(t, err, stored, original)
 		})
 	}
@@ -2433,7 +2438,7 @@ func TestAuthenticator_ExpiredNewerCredentialAndRefreshGuard(t *testing.T) {
 		if tokenReqs := server.RequestsAt("/token"); len(tokenReqs) != 0 {
 			t.Fatalf("/token requests = %d, want 0 (reused concurrent tokens)", len(tokenReqs))
 		}
-		stored := transportMustLoadToken(t, store, server.URL, endpoint)
+		stored := loadStoredTokenRecord(t, store, server.URL, endpoint)
 		if stored.State != TokenStateOK || stored.AccessToken != "t4-access" {
 			t.Fatalf("on-disk token = %+v, want t4-access left ok (never marked reauth_required without attempted refresh)", stored)
 		}
@@ -2582,7 +2587,7 @@ func TestAuthenticator_WarmRoundTripRefreshesExpiredToken(t *testing.T) {
 				t.Fatalf("/token requests = %d, want 1", len(tokenReqs))
 			}
 			if tc.checkStored {
-				stored := transportMustLoadToken(t, store, server.URL, endpoint)
+				stored := loadStoredTokenRecord(t, store, server.URL, endpoint)
 				if stored.State != TokenStateOK || stored.AccessToken != tc.refreshedAccess {
 					t.Fatalf("stored token = %+v, want ok with %s", stored, tc.refreshedAccess)
 				}

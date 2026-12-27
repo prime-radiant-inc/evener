@@ -3,15 +3,61 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/llm"
 )
+
+type reminderShellEnv struct {
+	*execenv.LocalExecutionEnvironment
+	mu       sync.Mutex
+	releases []func()
+}
+
+func newReminderShellEnv(dir string) *reminderShellEnv {
+	return &reminderShellEnv{
+		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(dir),
+	}
+}
+
+func (e *reminderShellEnv) StreamCommand(_ context.Context, command, _ string, _ map[string]string, _ io.Writer) (*execenv.StreamHandle, error) {
+	if strings.TrimSpace(command) == "true" {
+		return &execenv.StreamHandle{
+			Wait:   func() (int, error) { return 0, nil },
+			Signal: func() {},
+		}, nil
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(done) }) }
+	e.mu.Lock()
+	e.releases = append(e.releases, release)
+	e.mu.Unlock()
+	return &execenv.StreamHandle{
+		Wait: func() (int, error) {
+			<-done
+			return 0, nil
+		},
+		Signal: release,
+	}, nil
+}
+
+func (e *reminderShellEnv) releaseAll() {
+	e.mu.Lock()
+	releases := slices.Clone(e.releases)
+	e.mu.Unlock()
+	for _, fn := range releases {
+		fn()
+	}
+}
 
 // reminderRig is a session on a fake clock whose wake func counts kicks, so a
 // test can tell an idle session was woken without running its serve loop.
@@ -23,9 +69,13 @@ type reminderRig struct {
 
 func newReminderRig(t *testing.T, opts ...sessionOpt) *reminderRig {
 	t.Helper()
+	env := newReminderShellEnv(t.TempDir())
 	r := &reminderRig{clock: agenttest.NewFakeClock(), woken: make(chan struct{}, 16)}
-	r.sess = newSession(t, append([]sessionOpt{withClock(r.clock)}, opts...)...)
-	r.sess.jobManager.closeGrace = 5 * time.Second
+	r.sess = newSession(t, append([]sessionOpt{withEnv(env), withClock(r.clock)}, opts...)...)
+	t.Cleanup(func() {
+		env.releaseAll()
+		waitForAllJobsSettled(t, r.sess.jobManager)
+	})
 	r.sess.jobManager.reminderClock = r.clock
 	r.sess.SetNotifyFunc(func() { r.woken <- struct{}{} })
 	return r

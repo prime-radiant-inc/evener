@@ -234,6 +234,12 @@ func TestNoChangedFilesRunsEveryLane(t *testing.T) {
 	requireRuns(t, planFixture(t), allLaneIDs()...)
 }
 
+func TestTranscriptIndexRunsBothRaceParts(t *testing.T) {
+	requireRuns(t, planFixture(t, "internal/transcriptindex/index.go"), slices.Concat(
+		[]string{"fuzz-parts/agent", "fuzz-parts/others"}, indexPartLanes, goSourceLanes,
+	)...)
+}
+
 // The Go source lanes analyze or compile every package, so any Go change
 // runs them.
 var goSourceLanes = []string{"static-build", "lint-golangci", "lint-tagged", "fuzz-checks"}
@@ -253,6 +259,7 @@ var (
 	}
 	cliPartLanes      = []string{"tests-parts/root-cli", "race-root-parts/cli"}
 	repoPartLanes     = []string{"tests-parts/root-repo", "race-root-parts/repo"}
+	indexPartLanes    = []string{"tests-parts/root-index", "race-root-parts/index-1", "race-root-parts/index-2"}
 	internalPartLanes = []string{"tests-parts/root-internal", "race-root-parts/internal"}
 	restPartLanes     = []string{"tests-parts/root-rest", "race-root-parts/rest"}
 )

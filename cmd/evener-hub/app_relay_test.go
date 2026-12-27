@@ -1916,6 +1916,176 @@ func TestHubLifecycleRelaySetupUsesCanonicalRelaySession(t *testing.T) {
 	}
 }
 
+func TestHubStartRelayRecovery(t *testing.T) {
+	t.Run("attaches after caller cancellation without subsequent thread/read", func(t *testing.T) {
+		thread := appwire.Thread{
+			ID:     "thread-start-recover",
+			Source: "local",
+			Evener: appwire.EvenerThread{Ref: "local:thread-start-recover"},
+		}
+		handoff := &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true}
+		lease := &scriptedRelaySessionLease{
+			readResult: appsource.RelayReadResult{
+				Response: appwire.ThreadReadResponse{Thread: thread},
+				Handoff:  handoff,
+			},
+			deliveries: make(chan appsource.RelayDelivery),
+		}
+		var attempts atomic.Int32
+		source := &relaySessionTestSource{
+			thread: thread,
+			lease:  lease,
+			acquireRelay: func(_ appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
+				if attempts.Add(1) == 1 {
+					return nil, errors.New("transient attach failure")
+				}
+				return routeAwareTestLease(lease), nil
+			},
+		}
+		sources := appsource.NewRegistry()
+		sources.Add(source)
+		server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
+		t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+
+		var waits atomic.Int32
+		cfg := hubcore.WebConfig{
+			RelayHooks: hubcore.RelayLifecycleHooks{
+				RetryWait: func(ctx context.Context, _ time.Duration) error {
+					waits.Add(1)
+					return ctx.Err()
+				},
+			},
+		}
+		relays := newHubRelay(server, cfg, sources)
+
+		callerCtx, cancelCaller := context.WithCancel(context.Background())
+		err := relays.startRelayForThread(callerCtx, thread)
+		if err == nil {
+			t.Fatal("initial startRelayForThread succeeded, want transient failure")
+		}
+		cancelCaller()
+		relays.scheduleStartRelayRecovery(callerCtx, thread)
+
+		testwait.Until(t, "start relay recovery to attach canonical feed", func() bool {
+			return lease.listenCallCount() == 1
+		})
+		testwait.Until(t, "start relay recovery goroutine to clear", func() bool {
+			relays.mu.Lock()
+			defer relays.mu.Unlock()
+			return len(relays.startRecovering) == 0
+		})
+		if waits.Load() == 0 {
+			t.Fatal("recovery attached without waiting through retry backoff")
+		}
+		if got := server.SubscriberCount(thread.Evener.Ref); got != 0 {
+			t.Fatalf("subscriber count = %d, want 0 for hub-owned recovery", got)
+		}
+		if prepareCalls, commitCalls, abortCalls := handoff.callCounts(); prepareCalls != 1 || commitCalls != 1 || abortCalls != 0 {
+			t.Fatalf("handoff calls: Prepare=%d Commit=%d Abort=%d, want 1/1/0", prepareCalls, commitCalls, abortCalls)
+		}
+	})
+
+	t.Run("recovers when canceled before source lookup and retries RetryableSessionUnavailable", func(t *testing.T) {
+		thread := appwire.Thread{
+			ID:     "thread-start-precanceled",
+			Source: "local",
+			Evener: appwire.EvenerThread{Ref: "local:thread-start-precanceled"},
+		}
+		handoff := &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true}
+		lease := &scriptedRelaySessionLease{
+			readResult: appsource.RelayReadResult{
+				Response: appwire.ThreadReadResponse{Thread: thread},
+				Handoff:  handoff,
+			},
+			deliveries: make(chan appsource.RelayDelivery),
+		}
+		var attempts atomic.Int32
+		source := &relaySessionTestSource{
+			thread: thread,
+			lease:  lease,
+			acquireRelay: func(_ appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
+				if attempts.Add(1) == 1 {
+					return nil, appwire.RetryableSessionUnavailable("relay connection ended before route publication")
+				}
+				return routeAwareTestLease(lease), nil
+			},
+		}
+		sources := appsource.NewRegistry()
+		sources.Add(source)
+		server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
+		t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+
+		cfg := hubcore.WebConfig{
+			RelayHooks: hubcore.RelayLifecycleHooks{
+				RetryWait: func(ctx context.Context, _ time.Duration) error {
+					return ctx.Err()
+				},
+			},
+		}
+		relays := newHubRelay(server, cfg, sources)
+
+		callerCtx, cancelCaller := context.WithCancel(context.Background())
+		cancelCaller()
+		err := relays.startRelayForThreadWithRecovery(callerCtx, thread)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("startRelayForThreadWithRecovery(canceled) = %v, want context.Canceled", err)
+		}
+		relays.scheduleStartRelayRecovery(callerCtx, thread)
+
+		testwait.Until(t, "start relay recovery to retry past RetryableSessionUnavailable", func() bool {
+			return lease.listenCallCount() == 1
+		})
+		testwait.Until(t, "start relay recovery goroutine to clear", func() bool {
+			relays.mu.Lock()
+			defer relays.mu.Unlock()
+			return len(relays.startRecovering) == 0
+		})
+	})
+
+	t.Run("cancels cleanly on server shutdown", func(t *testing.T) {
+		thread := appwire.Thread{
+			ID:     "thread-start-shutdown",
+			Source: "local",
+			Evener: appwire.EvenerThread{Ref: "local:thread-start-shutdown"},
+		}
+		source := &relaySessionTestSource{
+			thread: thread,
+			acquireRelay: func(_ appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
+				return nil, errors.New("transient attach failure")
+			},
+		}
+		sources := appsource.NewRegistry()
+		sources.Add(source)
+		server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
+
+		waiting := make(chan struct{}, 1)
+		cfg := hubcore.WebConfig{
+			RelayHooks: hubcore.RelayLifecycleHooks{
+				RetryWait: func(ctx context.Context, _ time.Duration) error {
+					select {
+					case waiting <- struct{}{}:
+					default:
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			},
+		}
+		relays := newHubRelay(server, cfg, sources)
+		relays.scheduleStartRelayRecovery(context.Background(), thread)
+
+		testwait.Receive(t, "recovery retry wait started", waiting)
+		if err := server.Shutdown(context.Background()); err != nil {
+			t.Fatalf("server.Shutdown: %v", err)
+		}
+		testwait.Until(t, "start relay recovery goroutine to exit on shutdown", func() bool {
+			relays.mu.Lock()
+			defer relays.mu.Unlock()
+			return len(relays.startRecovering) == 0
+		})
+	})
+}
+
 func TestHubRelayIdleRetirementYieldsToConcurrentActorCommand(t *testing.T) {
 	previousInterval := hubRelayIdleInterval
 	hubRelayIdleInterval = time.Millisecond

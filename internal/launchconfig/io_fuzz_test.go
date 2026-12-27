@@ -26,6 +26,7 @@ func FuzzLaunchConfigDecode(f *testing.F) {
 	f.Add(0, []byte("[[mcps]]\nname=\"x\"\ncommand=\"y\"\nargs=[\"-a\"]\n"))
 	f.Add(1, []byte("schema = 1\ncwd = \"/w\"\ncreated_at = 2020-01-01T00:00:00Z\n"))
 	f.Add(1, []byte("[trust]\nhashes = [\"abc\"]\ndecision = \"trusted\"\n"))
+	f.Add(1, []byte("[mcp_trust]\nhashes = [\"abc\"]\ndecision = \"trusted\"\n[mcp_trust.files]\n\".evener/mcp.json\" = \"abc\"\n"))
 	// Degenerate / error shapes.
 	f.Add(0, []byte(""))
 	f.Add(0, []byte("= = ="))
@@ -102,13 +103,16 @@ func metaEqual(a, b Meta) bool {
 	if a.Schema != b.Schema || a.CWD != b.CWD || !a.CreatedAt.Equal(b.CreatedAt) {
 		return false
 	}
-	if a.Trust.Decision != b.Trust.Decision {
-		return false
-	}
-	if !a.Trust.DecidedAt.Equal(b.Trust.DecidedAt) {
-		return false
-	}
-	return reflect.DeepEqual(a.Trust.Hashes, b.Trust.Hashes)
+	return metaTrustEqual(a.Trust, b.Trust) &&
+		metaTrustEqual(a.LocalTrust, b.LocalTrust) &&
+		metaTrustEqual(a.MCPTrust, b.MCPTrust)
+}
+
+func metaTrustEqual(a, b MetaTrust) bool {
+	return a.Decision == b.Decision &&
+		a.DecidedAt.Equal(b.DecidedAt) &&
+		reflect.DeepEqual(a.Hashes, b.Hashes) &&
+		reflect.DeepEqual(a.Files, b.Files)
 }
 
 // TestLaunchConfigThreeStateRoundTrip is the end-to-end proof that the

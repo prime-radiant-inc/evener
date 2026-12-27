@@ -43,6 +43,7 @@ import { clipCodePoints } from "./clipCodePoints";
 import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
 import { OpenTranscriptButton } from "./openTranscript";
+import { navigablePeerSessionRef } from "./peerSessionRef";
 import { statedIntentOf, ToolBodyPlaceholder, ToolRow } from "./ToolRow";
 import styles from "./toolcallitem.module.css";
 import { type ToolRendererDescriptor, toolCallFailed, toolRendererFor } from "./toolRenderers";
@@ -223,7 +224,13 @@ const ToolCallContent = memo(function ToolCallContent({
   // enclosing session so the opened pane keeps its way back (kata 0pzz).
   const targetRef = descriptor.openTranscriptRef?.(item);
   const openTranscriptRef =
-    targetRef !== undefined && sessionRef !== undefined ? qualifySessionRef(targetRef, sessionRef) : targetRef;
+    targetRef === undefined
+      ? undefined
+      : descriptor.openTranscriptIsPeerSession?.(item)
+        ? navigablePeerSessionRef(targetRef, sessionRef)
+        : sessionRef !== undefined
+          ? qualifySessionRef(targetRef, sessionRef)
+          : targetRef;
   const openTranscriptButton =
     openTranscriptRef !== undefined ? (
       <OpenTranscriptButton transcriptRef={openTranscriptRef} parentRef={sessionRef} />

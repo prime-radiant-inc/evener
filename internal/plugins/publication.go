@@ -244,6 +244,12 @@ func copyOpenedFile(in *os.File, dst string, flags int, mode fs.FileMode) error 
 		return err
 	}
 	_, err = io.Copy(out, in)
+	// Exact copies create a new file exclusively. Restore permissions that
+	// the umask filtered, using the open file so a path swap cannot redirect
+	// the chmod. An overwrite must keep the destination's existing mode.
+	if err == nil && flags&os.O_EXCL != 0 {
+		err = out.Chmod(mode.Perm())
+	}
 	if closeErr := out.Close(); err == nil {
 		err = closeErr
 	}

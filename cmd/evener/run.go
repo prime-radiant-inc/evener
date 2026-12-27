@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/commitprovenance"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
@@ -506,6 +508,12 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 	}
 	if meta != nil {
+		var projectMCPFiles []string
+		if launchRoot := delegateLaunchConfigRoot(); launchRoot != "" && filepath.IsAbs(launchRoot) {
+			if resolved, resolveErr := launchconfig.ResolveForMCPListing(launchRoot, env.WorkingDirectory()); resolveErr == nil {
+				projectMCPFiles = slices.Concat(resolved.ProjectMCPConfigs, resolved.RefusedRepoMCPConfigs)
+			}
+		}
 		sess, err = runRestoreSession(client, profile, env, *meta, agent.RestoreSessionConfig{
 			MemoryStateRoot:             baseSessionCfg.MemoryStateRoot,
 			DisableMemory:               cfg.disableMemory,
@@ -514,6 +522,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           baseSessionCfg.ApproveProjectMCP,
 			UserMCPConfigFiles:          baseSessionCfg.MCPConfigFiles,
+			ProjectMCPConfigFiles:       projectMCPFiles,
 			Project:                     project,
 			ResolveProfile:              baseSessionCfg.ResolveProfile,
 			StartupModelListing:         startupListing,

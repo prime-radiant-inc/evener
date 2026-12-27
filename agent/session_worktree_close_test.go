@@ -1546,3 +1546,14 @@ func TestCloseBudget_Unexpired_NoTailWarning(t *testing.T) {
 		t.Errorf("tail warning emitted under an unexpired budget: %v", warningMessages(r.s))
 	}
 }
+
+// TestShippedLaneClosePassBudgetIsFifteenMinutes pins the shipped close pass
+// budget, which a test that needs a shorter one sets for itself
+// (shortenCloseCascadeBudget).
+//
+// Serial: it reads the process-wide budget.
+func TestShippedLaneClosePassBudgetIsFifteenMinutes(t *testing.T) {
+	if got, want := laneClosePassBudget(), 15*time.Minute; got != want {
+		t.Errorf("shipped close pass budget = %s, want %s", got, want)
+	}
+}

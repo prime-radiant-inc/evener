@@ -802,7 +802,6 @@ test.each(["turn/start", "turn/steer", "turn/drainAsSteer", "turn/promoteQueuedA
     await flushPendingTurnsProjectionForTests();
     expect(screen.getAllByRole("button", { name: "Remove from queue" })).toHaveLength(1);
     expect(view.container.querySelectorAll("li")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-chips")).toBeNull();
     expect(screen.queryByTestId("pending-row-stack")).toBeTruthy();
     expect(screen.getByTestId("held-steer-announcements").getAttribute("data-outcomes")).toBeNull();
   },

@@ -8,7 +8,7 @@ import "testing"
 // safety property: an unknown combination must fail safe, never crash.
 func FuzzDecideTotal(f *testing.F) {
 	f.Add(0, 0)
-	f.Add(int(EvPruneCandidate), int(Foreign))
+	f.Add(int(EvSweepCandidate), int(Foreign))
 	f.Add(-1, -1)
 	f.Add(999, 999)
 	f.Add(int(EvEnter), 42)

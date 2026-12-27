@@ -286,7 +286,7 @@ func fileMode(t *testing.T, path string) os.FileMode {
 
 func TestSweepCrashedSessionScratchReportsUnreadableDirectory(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	if err := sweepCrashedSessionScratch(missing); err == nil {
+	if err := sweepCrashedSessionScratch(missing, false); err == nil {
 		t.Error("sweep of an unreadable directory reported success")
 	}
 }
@@ -353,7 +353,7 @@ func TestSweepSkipsAnEntryThatVanishedMidSweep(t *testing.T) {
 		entries, err := os.ReadDir(dir)
 		return append([]os.DirEntry{vanishedEntry{"vanished"}, vanishedEntry{".x" + crashedSessionScratchTombstoneSuffix}}, entries...), err
 	}
-	if err := sweepCrashedSessionScratch(base); err != nil {
+	if err := sweepCrashedSessionScratch(base, false); err != nil {
 		t.Fatalf("sweep = %v, want nil", err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {

@@ -84,6 +84,10 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 	// Sha-addressed content: safe to cache aggressively.
 	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 	w.Header().Set("ETag", `"`+sha+`"`)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && ifNoneMatchNames(r.Header.Get("If-None-Match"), w.Header().Get("ETag")) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Write(data) //nolint:errcheck
 }
 

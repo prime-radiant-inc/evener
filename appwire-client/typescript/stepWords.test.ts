@@ -7,8 +7,9 @@ import { toolStepSummary, toolStepWords } from "./toolSummaries";
 
 // Every recorded call's line as the web drew it before a step's words came in
 // parts. Composing the parts must give these back byte for byte, so the web's
-// text doesn't move.
-const WEB_TEXT: Record<ToolWireCall, string> = {
+// text doesn't move. The sweep is the exception: its line carries counts read
+// from its recorded result, so the test below checks it by shape.
+const WEB_TEXT: Record<Exclude<ToolWireCall, "call_worktree_sweep">, string> = {
   call_read_file: "Read agent/tree.go · lines 1-3",
   call_read_file_range: "Read agent/tree.go · lines 2-3",
   call_grep: 'Searched "func settle" in agent (*.go) · 2 hits',
@@ -52,7 +53,6 @@ const WEB_TEXT: Record<ToolWireCall, string> = {
   call_worktree_exit_again:
     "Exited worktree at /home/jesse/.local/state/evener/projects/evener/worktrees/evener/settle-fix",
   call_worktree_remove: "Removed worktree settle-fix",
-  call_worktree_prune: "Pruned worktrees · 0 removed, 2 skipped",
   call_worktree_adopt: "Adopted worktree lane",
   // The web's ask_user descriptor's line, the question's header.
   call_ask_user: "Asked: [Deploy]",
@@ -85,6 +85,25 @@ test.each(Object.entries(WEB_TEXT) as [ToolWireCall, string][])(
     expect(toolStepSummary(step, ctx)).toBe(text);
   },
 );
+
+// The recorded sweep removed nothing and skipped two; its line leads with the
+// cleanup and then carries those counts, in that order.
+test("composes call_worktree_sweep's words to a cleanup line with its counts", () => {
+  const step = toolWireStep("call_worktree_sweep");
+  const ctx = { cwd: toolWireCwd() };
+  const words = toolStepWords(step, ctx);
+  expect(Object.keys(words)).toEqual(["verb", "detail"]);
+  expect(words.detail).toMatch(/^0\D+2/);
+  expect(composeStepWords(words)).toBe(toolStepSummary(step, ctx));
+
+  // What the same call would draw if the sweep fell to the unnamed-operation
+  // line, written as it would read for a sweep.
+  const unnamed = toolStepSummary({ ...step, argumentsJSON: JSON.stringify({ operation: "unheard-of" }) }, ctx).replace(
+    "unheard-of",
+    "sweep",
+  );
+  expect(toolStepSummary(step, ctx)).not.toBe(unnamed);
+});
 
 // The target is what the step acted on, which the phone sets in Menlo: a
 // path, a command, a query or a ref. Text after it stays in the sentence.

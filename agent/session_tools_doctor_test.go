@@ -381,6 +381,108 @@ func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
 			t.Errorf("a readable linked layout must resolve: %v", err)
 		}
 	})
+
+	t.Run("unreadable directory hiding a masked link", func(t *testing.T) {
+		probe := filepath.Join(t.TempDir(), "unreadable")
+		if err := os.Mkdir(probe, 0o100); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(probe, 0o700) })
+		if _, err := os.ReadDir(probe); err == nil {
+			t.Skipf("host allows reading mode-0100 dir (euid=%d)", os.Geteuid())
+		}
+		for _, sub := range []struct {
+			name    string
+			command string
+			dir     func(localSID string) string
+			file    func(localSID string) string
+			target  string
+		}{
+			{
+				"sessions directory", "apilog",
+				func(string) string { return "sessions" },
+				func(localSID string) string { return localSID + ".api.jsonl" },
+				filepath.Join(bucket, sessionFile(".meta.json")),
+			},
+			{
+				"session work directory", "jobs",
+				func(localSID string) string { return filepath.Join("sessions", localSID) },
+				func(string) string { return "jobs.jsonl" },
+				filepath.Join(bucket, "sessions", sid, "jobs.jsonl"),
+			},
+			{
+				"mutations directory", "mutations",
+				func(string) string { return "mutations" },
+				func(localSID string) string { return localSID + ".json" },
+				filepath.Join(bucket, sessionFile(".meta.json")),
+			},
+		} {
+			t.Run(sub.name, func(t *testing.T) {
+				stateDir, err := os.MkdirTemp(work, "unreadable-state")
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Seed a readable transcript so Locate resolves localSID through +x traversal.
+				localSID := writeDoctorFixtureSession(t, stateDir)
+				hiddenDir := filepath.Join(stateDir, sub.dir(localSID))
+				link := filepath.Join(hiddenDir, sub.file(localSID))
+				if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(link)
+				if err := os.Symlink(sub.target, link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(hiddenDir, 0o100); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(hiddenDir, 0o700) })
+
+				_, execErr := elsewhere.Exec(context.Background(), env, map[string]any{
+					"command":   sub.command,
+					"selector":  localSID,
+					"state_dir": stateDir,
+				})
+				if !errors.Is(execErr, fs.ErrPermission) {
+					if _, denied := sandbox.AsDenied(execErr); !denied {
+						t.Fatalf("doctor_evener %s through unreadable %s = %v, want permission or sandbox denial", sub.command, sub.dir(localSID), execErr)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("transcript swapped to masked link after preflight", func(t *testing.T) {
+		stateDir, err := os.MkdirTemp(work, "swap-state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		localSID := writeDoctorFixtureSession(t, stateDir)
+		link := filepath.Join(stateDir, "sessions", localSID+".transcript.jsonl")
+		target := filepath.Join(bucket, "sessions", sid+".transcript.jsonl")
+
+		origSkills := doctorBundledSkills
+		t.Cleanup(func() { doctorBundledSkills = origSkills })
+		doctorBundledSkills = func() fs.FS {
+			if err := os.Remove(link); err != nil {
+				t.Errorf("remove transcript before symlink swap: %v", err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Errorf("symlink transcript to masked target: %v", err)
+			}
+			return origSkills()
+		}
+
+		_, execErr := elsewhere.Exec(context.Background(), env, map[string]any{
+			"command":   "audit",
+			"runbook":   "error-loop",
+			"since":     "24h",
+			"state_dir": stateDir,
+		})
+		if denied, ok := sandbox.AsDenied(execErr); !ok || denied.ReasonKind != sandbox.DenialMasked {
+			t.Fatalf("audit after open-time symlink swap = %v (denied=%+v), want masked denial", execErr, denied)
+		}
+	})
 }
 
 // TestDoctorEvener_RejectsUnknownCommand proves bad commands are surfaced as

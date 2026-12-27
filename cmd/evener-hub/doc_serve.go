@@ -633,6 +633,10 @@ func (s *WebServer) handleDocImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", mediaType)
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	w.Header().Set("ETag", `"`+imageSha(data)+`"`)
+	if ifNoneMatchNames(r.Header.Get("If-None-Match"), w.Header().Get("ETag")) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	_, _ = w.Write(data)
 }
 

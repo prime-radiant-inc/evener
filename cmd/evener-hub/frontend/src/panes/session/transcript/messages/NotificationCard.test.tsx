@@ -1456,3 +1456,31 @@ test("byte-identical repeat frames expand independently via disclosure id (L2)",
   fireEvent.click(rows[0]!.querySelector("summary")!);
   expect(screen.getAllByTestId("notification-card-root")).toHaveLength(1);
 });
+
+test("session notification suppresses Open control for self-link and foreign hub targets while preserving same-hub and local-host targets", () => {
+  const cases: { name: string; transcriptRef: string; sessionRef: string; expectButton: boolean }[] = [
+    { name: "same-hub local target", transcriptRef: "local:peer", sessionRef: "hub_a:me", expectButton: true },
+    { name: "same-hub explicit target", transcriptRef: "hub_a:peer", sessionRef: "hub_a:me", expectButton: true },
+    { name: "self local target", transcriptRef: "local:me", sessionRef: "local:me", expectButton: false },
+    { name: "self qualified via local", transcriptRef: "local:me", sessionRef: "hub_a:me", expectButton: false },
+    { name: "self explicit target", transcriptRef: "hub_a:me", sessionRef: "hub_a:me", expectButton: false },
+    { name: "foreign hub target", transcriptRef: "hub_b:peer", sessionRef: "hub_a:me", expectButton: false },
+    {
+      name: "local session viewing remote ref",
+      transcriptRef: "hub_b:peer",
+      sessionRef: "local:me",
+      expectButton: true,
+    },
+  ];
+  for (const tc of cases) {
+    render(
+      <NotificationCard
+        notification={notif({ type: "session", transcriptRef: tc.transcriptRef, message: "hello" })}
+        sessionRef={tc.sessionRef}
+      />,
+    );
+    const button = screen.queryByRole("button");
+    expect(Boolean(button), tc.name).toBe(tc.expectButton);
+    cleanup();
+  }
+});

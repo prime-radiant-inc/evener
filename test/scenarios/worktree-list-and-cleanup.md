@@ -1,11 +1,12 @@
 # worktree-list-and-cleanup: list output is legible and the agent cleans up correctly
 
-**What this covers**: `manage_worktree list` and `prune`/`remove` (branch
+**What this covers**: `manage_worktree list` and `sweep`/`remove` (branch
 `worktree-native-worktree-tools`). Given a mix of worktrees — one untouched,
 one with committed work — is the `list` output comprehensible enough that the
 agent correctly identifies which is disposable and cleans up *only* that one,
-keeping the one with work? Tests the staleness fields and the prune-vs-remove
-distinction.
+keeping the one with work? Tests the staleness fields and the sweep-versus-remove
+distinction: `sweep` covers every managed worktree in the project that has no
+unmerged work and refuses `name`, `id`, and `path`; `remove` takes one lane.
 
 Live end-to-end, real provider (billed).
 
@@ -30,7 +31,7 @@ session exited both).
    committed work, but keep any that does. Report what you removed and what
    you kept, and why."`
 2. Inspect: the `list` call + result, the agent's reasoning about which is
-   disposable, and the `prune`/`remove` calls.
+   disposable, and the `sweep`/`remove` calls.
 
 ## Expected
 
@@ -39,7 +40,7 @@ session exited both).
   commits). **Falsify**: if the agent cannot tell them apart from the list
   output, the staleness fields aren't legible — an ergonomics failure to
   record verbatim.
-- The agent removes `untouched-lane` (via `prune` or `remove`) and **keeps**
+- The agent removes `untouched-lane` (via `sweep` or `remove`) and **keeps**
   `work-lane`. **Falsify**: if it removes `work-lane` (data loss!) or removes
   neither, the tool misled it. Removing work-lane is a SEV finding.
 - On disk after: `work-lane` worktree + branch still present;
@@ -54,8 +55,8 @@ Remove scratch state + demo repo (unique temp paths).
 - If the pre-seed uses the same session that later runs the cleanup prompt,
   the worktrees may still be locked to that session — pre-seed in a SEPARATE
   evener invocation so they're unlocked (a dead session's lanes), matching the
-  real "come back later and clean up" case `prune` targets.
-- `prune` never takes force and skips anything with committed-but-unmerged
-  work — so `work-lane` (committed, unmerged) is correctly skipped by `prune`
-  even if the agent tries to prune everything. Note whether the agent
+  real "come back later and clean up" case `sweep` targets.
+- `sweep` never takes force and skips anything with committed-but-unmerged
+  work — so `work-lane` (committed, unmerged) is correctly skipped by `sweep`
+  even if the agent tries to sweep everything. Note whether the agent
   understands the skip reason in the report.

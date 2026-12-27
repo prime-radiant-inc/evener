@@ -1134,7 +1134,9 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		metas = append(metas, meta)
 	}
 
-	slices.SortFunc(metas, func(a, b SessionMeta) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	slices.SortFunc(metas, func(a, b SessionMeta) int {
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(a.ID, b.ID))
+	})
 
 	return metas, failures, nil
 }

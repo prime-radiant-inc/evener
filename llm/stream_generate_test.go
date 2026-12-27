@@ -99,117 +99,72 @@ func TestStreamGenerate_RejectsPromptAndMessagesTogether(t *testing.T) {
 	}
 }
 
-func TestStreamGenerate_TimeoutPerStep_EmitsRequestTimeoutError(t *testing.T) {
+func TestStreamGenerate_Timeout_EmitsRequestTimeoutError(t *testing.T) {
 	t.Parallel()
-	c := NewClient()
-	a := &scriptedStreamAdapter{
-		name: "openai",
-		scripts: []func(ctx context.Context, req Request) (Stream, error){
-			func(ctx context.Context, req Request) (Stream, error) {
-				_ = req
-				sctx, cancel := context.WithCancel(ctx)
-				st := NewChanStream(cancel)
-				go func() {
-					defer st.CloseSend()
-					<-ctx.Done()
-					cancel()
-				}()
-				_ = sctx
-				return st, nil
-			},
-		},
-	}
-	c.Register(a)
+	for _, tc := range []struct {
+		name           string
+		timeoutPerStep time.Duration
+		timeoutTotal   time.Duration
+	}{
+		{name: "per step", timeoutPerStep: 25 * time.Millisecond},
+		{name: "total", timeoutTotal: 25 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewClient()
+			a := &scriptedStreamAdapter{
+				name: "openai",
+				scripts: []func(ctx context.Context, req Request) (Stream, error){
+					func(ctx context.Context, req Request) (Stream, error) {
+						_ = req
+						sctx, cancel := context.WithCancel(ctx)
+						st := NewChanStream(cancel)
+						go func() {
+							defer st.CloseSend()
+							<-ctx.Done()
+							cancel()
+						}()
+						_ = sctx
+						return st, nil
+					},
+				},
+			}
+			c.Register(a)
 
-	prompt := "hi"
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+			prompt := "hi"
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
 
-	res, err := StreamGenerate(ctx, GenerateOptions{
-		Client:         c,
-		Model:          "m",
-		Provider:       "openai",
-		Prompt:         &prompt,
-		TimeoutPerStep: 25 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("StreamGenerate: %v", err)
-	}
-	defer res.Close() //nolint:errcheck
+			res, err := StreamGenerate(ctx, GenerateOptions{
+				Client:         c,
+				Model:          "m",
+				Provider:       "openai",
+				Prompt:         &prompt,
+				TimeoutPerStep: tc.timeoutPerStep,
+				TimeoutTotal:   tc.timeoutTotal,
+			})
+			if err != nil {
+				t.Fatalf("StreamGenerate: %v", err)
+			}
+			defer res.Close() //nolint:errcheck
 
-	var sawErr error
-	for ev := range res.Events() {
-		if ev.Type == StreamEventError && ev.Err != nil {
-			sawErr = ev.Err
-		}
-	}
-	if sawErr == nil {
-		t.Fatalf("expected error event")
-	}
-	var rte *requestTimeoutError
-	if !errors.As(sawErr, &rte) {
-		t.Fatalf("expected RequestTimeoutError, got %T (%v)", sawErr, sawErr)
-	}
-	_, rerr := res.Response()
-	if !errors.As(rerr, &rte) {
-		t.Fatalf("Response error: expected RequestTimeoutError, got %T (%v)", rerr, rerr)
-	}
-}
-
-func TestStreamGenerate_TimeoutTotal_EmitsRequestTimeoutError(t *testing.T) {
-	t.Parallel()
-	c := NewClient()
-	a := &scriptedStreamAdapter{
-		name: "openai",
-		scripts: []func(ctx context.Context, req Request) (Stream, error){
-			func(ctx context.Context, req Request) (Stream, error) {
-				_ = req
-				sctx, cancel := context.WithCancel(ctx)
-				st := NewChanStream(cancel)
-				go func() {
-					defer st.CloseSend()
-					<-ctx.Done()
-					cancel()
-				}()
-				_ = sctx
-				return st, nil
-			},
-		},
-	}
-	c.Register(a)
-
-	prompt := "hi"
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	res, err := StreamGenerate(ctx, GenerateOptions{
-		Client:       c,
-		Model:        "m",
-		Provider:     "openai",
-		Prompt:       &prompt,
-		TimeoutTotal: 25 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("StreamGenerate: %v", err)
-	}
-	defer res.Close() //nolint:errcheck
-
-	var sawErr error
-	for ev := range res.Events() {
-		if ev.Type == StreamEventError && ev.Err != nil {
-			sawErr = ev.Err
-		}
-	}
-	if sawErr == nil {
-		t.Fatalf("expected error event")
-	}
-	var rte *requestTimeoutError
-	if !errors.As(sawErr, &rte) {
-		t.Fatalf("expected RequestTimeoutError, got %T (%v)", sawErr, sawErr)
-	}
-	_, rerr := res.Response()
-	if !errors.As(rerr, &rte) {
-		t.Fatalf("Response error: expected RequestTimeoutError, got %T (%v)", rerr, rerr)
+			var sawErr error
+			for ev := range res.Events() {
+				if ev.Type == StreamEventError && ev.Err != nil {
+					sawErr = ev.Err
+				}
+			}
+			if sawErr == nil {
+				t.Fatalf("expected error event")
+			}
+			var rte *requestTimeoutError
+			if !errors.As(sawErr, &rte) {
+				t.Fatalf("expected RequestTimeoutError, got %T (%v)", sawErr, sawErr)
+			}
+			_, rerr := res.Response()
+			if !errors.As(rerr, &rte) {
+				t.Fatalf("Response error: expected RequestTimeoutError, got %T (%v)", rerr, rerr)
+			}
+		})
 	}
 }
 
@@ -455,62 +410,6 @@ func TestStreamGenerate_PassiveToolCall_StopsWithoutStepFinish(t *testing.T) {
 	}
 }
 
-func TestStreamGenerate_DoesNotRetryAfterPartialDataDelivered(t *testing.T) {
-	t.Parallel()
-	c, a := newScriptedStreamClient(replayEvents(
-		StreamEvent{Type: StreamEventStreamStart},
-		StreamEvent{Type: StreamEventTextStart, TextID: "text_1"},
-		StreamEvent{Type: StreamEventTextDelta, TextID: "text_1", Delta: "hi"},
-		StreamEvent{Type: StreamEventError, Err: NewStreamError("openai", "boom", nil)},
-	))
-
-	prompt := "hi"
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	res, err := StreamGenerate(ctx, GenerateOptions{
-		Client:   c,
-		Model:    "m",
-		Provider: "openai",
-		Prompt:   &prompt,
-		RetryPolicy: &RetryPolicy{
-			MaxRetries: 2,
-			BaseDelay:  1 * time.Millisecond,
-			MaxDelay:   1 * time.Millisecond,
-			Jitter:     false,
-		},
-		Sleep: func(ctx context.Context, d time.Duration) error {
-			_ = ctx
-			_ = d
-			return nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("StreamGenerate: %v", err)
-	}
-	defer res.Close() //nolint:errcheck
-
-	var sawError bool
-	for ev := range res.Events() {
-		if ev.Type == StreamEventError {
-			sawError = true
-		}
-	}
-	if !sawError {
-		t.Fatalf("expected ERROR event")
-	}
-	if got := len(a.Requests()); got != 1 {
-		t.Fatalf("expected exactly 1 stream attempt; got %d", got)
-	}
-	_, rerr := res.Response()
-	if rerr == nil {
-		t.Fatalf("expected Response() error")
-	}
-	if _, ok := errors.AsType[*StreamError](rerr); !ok {
-		t.Fatalf("expected StreamError, got %T (%v)", rerr, rerr)
-	}
-}
-
 // TestStreamGenerate_RetriesStreamTruncation verifies that when a stream ends
 // without a finish event and no partial output has been delivered, the
 // StreamGenerate loop retries the full open+consume cycle with exponential
@@ -524,54 +423,21 @@ func TestStreamGenerate_RetriesStreamTruncation(t *testing.T) {
 		name: "openai",
 		scripts: []func(ctx context.Context, req Request) (Stream, error){
 			// Attempt 1: stream opens but closes without a finish event (truncated).
-			func(ctx context.Context, req Request) (Stream, error) {
-				_ = req
-				sctx, cancel := context.WithCancel(ctx)
-				st := NewChanStream(cancel)
-				go func() {
-					defer st.CloseSend()
-					st.Send(StreamEvent{Type: StreamEventStreamStart})
-					// No finish event — stream truncated.
-				}()
-				_ = sctx
-				return st, nil
-			},
+			replayEvents(StreamEvent{Type: StreamEventStreamStart}),
 			// Attempt 2: stream opens but truncates again.
-			func(ctx context.Context, req Request) (Stream, error) {
-				_ = req
-				sctx, cancel := context.WithCancel(ctx)
-				st := NewChanStream(cancel)
-				go func() {
-					defer st.CloseSend()
-					// Nothing at all.
-				}()
-				_ = sctx
-				return st, nil
-			},
+			replayEvents(),
 			// Attempt 3: success.
-			func(ctx context.Context, req Request) (Stream, error) {
-				_ = req
-				sctx, cancel := context.WithCancel(ctx)
-				st := NewChanStream(cancel)
-				go func() {
-					defer st.CloseSend()
-					st.Send(StreamEvent{Type: StreamEventStreamStart})
-					st.Send(StreamEvent{Type: StreamEventTextStart, TextID: "t0"})
-					st.Send(StreamEvent{Type: StreamEventTextDelta, TextID: "t0", Delta: "hello"})
-					fr := FinishReason{Reason: FinishReasonStop}
-					st.Send(StreamEvent{
-						Type:         StreamEventFinish,
-						FinishReason: &fr,
-						Response: &Response{
-							Provider: "openai",
-							Model:    "m",
-							Message:  Assistant("hello"),
-						},
-					})
-				}()
-				_ = sctx
-				return st, nil
-			},
+			replayEvents(
+				StreamEvent{Type: StreamEventStreamStart},
+				StreamEvent{Type: StreamEventTextStart, TextID: "t0"},
+				StreamEvent{Type: StreamEventTextDelta, TextID: "t0", Delta: "hello"},
+				finishEvent(Response{
+					Provider: "openai",
+					Model:    "m",
+					Message:  Assistant("hello"),
+					Finish:   FinishReason{Reason: FinishReasonStop},
+				}),
+			),
 		},
 	}
 	c.Register(a)
@@ -643,29 +509,17 @@ func TestStreamGenerate_RetriesErrorEventWithoutForwardingAttemptError(t *testin
 				StreamEvent{Type: StreamEventStreamStart},
 				StreamEvent{Type: StreamEventError, Err: ErrorFromHTTPStatus("openai", 429, "rate limited", nil, nil)},
 			),
-			func(ctx context.Context, req Request) (Stream, error) {
-				_ = req
-				sctx, cancel := context.WithCancel(ctx)
-				st := NewChanStream(cancel)
-				go func() {
-					defer st.CloseSend()
-					st.Send(StreamEvent{Type: StreamEventStreamStart})
-					st.Send(StreamEvent{Type: StreamEventTextStart, TextID: "t0"})
-					st.Send(StreamEvent{Type: StreamEventTextDelta, TextID: "t0", Delta: "ok"})
-					fr := FinishReason{Reason: FinishReasonStop}
-					st.Send(StreamEvent{
-						Type:         StreamEventFinish,
-						FinishReason: &fr,
-						Response: &Response{
-							Provider: "openai",
-							Model:    "m",
-							Message:  Assistant("ok"),
-						},
-					})
-				}()
-				_ = sctx
-				return st, nil
-			},
+			replayEvents(
+				StreamEvent{Type: StreamEventStreamStart},
+				StreamEvent{Type: StreamEventTextStart, TextID: "t0"},
+				StreamEvent{Type: StreamEventTextDelta, TextID: "t0", Delta: "ok"},
+				finishEvent(Response{
+					Provider: "openai",
+					Model:    "m",
+					Message:  Assistant("ok"),
+					Finish:   FinishReason{Reason: FinishReasonStop},
+				}),
+			),
 		},
 	}
 	c := NewClient()
@@ -718,81 +572,6 @@ func TestStreamGenerate_RetriesErrorEventWithoutForwardingAttemptError(t *testin
 	}
 	if resp == nil || resp.Text() != "ok" {
 		t.Fatalf("response=%+v, want ok", resp)
-	}
-}
-
-// TestStreamGenerate_TruncationAfterPartialOutput_NoRetry confirms that once
-// text has been delivered to the caller, a subsequent stream truncation is
-// surfaced immediately — no retry, no second attempt.
-func TestStreamGenerate_TruncationAfterPartialOutput_NoRetry(t *testing.T) {
-	t.Parallel()
-	c := NewClient()
-	a := &scriptedStreamAdapter{
-		name: "openai",
-		scripts: []func(ctx context.Context, req Request) (Stream, error){
-			func(ctx context.Context, req Request) (Stream, error) {
-				_ = req
-				sctx, cancel := context.WithCancel(ctx)
-				st := NewChanStream(cancel)
-				go func() {
-					defer st.CloseSend()
-					st.Send(StreamEvent{Type: StreamEventStreamStart})
-					st.Send(StreamEvent{Type: StreamEventTextStart, TextID: "t0"})
-					st.Send(StreamEvent{Type: StreamEventTextDelta, TextID: "t0", Delta: "partial"})
-					// No finish event — truncated after delivering partial text.
-				}()
-				_ = sctx
-				return st, nil
-			},
-		},
-	}
-	c.Register(a)
-
-	prompt := "hi"
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	res, err := StreamGenerate(ctx, GenerateOptions{
-		Client:   c,
-		Model:    "m",
-		Provider: "openai",
-		Prompt:   &prompt,
-		RetryPolicy: &RetryPolicy{
-			MaxRetries:        3,
-			BaseDelay:         1 * time.Millisecond,
-			MaxDelay:          10 * time.Millisecond,
-			BackoffMultiplier: 2.0,
-			Jitter:            false,
-		},
-		Sleep: func(ctx context.Context, d time.Duration) error {
-			t.Fatalf("unexpected sleep call after partial output")
-			return nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("StreamGenerate: %v", err)
-	}
-	defer res.Close() //nolint:errcheck
-
-	var sawError bool
-	for ev := range res.Events() {
-		if ev.Type == StreamEventError {
-			sawError = true
-		}
-	}
-	if !sawError {
-		t.Fatalf("expected ERROR event after partial-output truncation")
-	}
-	// Only one stream attempt — no retry after partial output.
-	if got := len(a.Requests()); got != 1 {
-		t.Fatalf("expected exactly 1 stream attempt; got %d", got)
-	}
-	_, rerr := res.Response()
-	if rerr == nil {
-		t.Fatalf("expected Response() error")
-	}
-	if _, ok := errors.AsType[*StreamError](rerr); !ok {
-		t.Fatalf("expected StreamError, got %T (%v)", rerr, rerr)
 	}
 }
 

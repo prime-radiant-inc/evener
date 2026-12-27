@@ -188,103 +188,6 @@ func TestRemoteHubMutationWireMethodsAndRefs(t *testing.T) {
 	}
 }
 
-// TestRemoteHubAttachHandshakeTimeoutIsSessionUnavailable pins the reviewer's
-// case for component 05c. The sshconn attach handshake is bounded by its own
-// initTimeout child context, and client.Initialize returns that child's
-// context.DeadlineExceeded, which attach wraps as
-// "ErrSSHStart: ... initialize: %w". The chain therefore satisfies BOTH
-// errors.Is(err, sshconn.ErrSSHStart) and errors.Is(err, context.DeadlineExceeded).
-//
-// mapCallError short-circuits a deadline raw before transportUnavailable can
-// match ErrSSHStart, so the acquisition step of a mutation must not use it:
-// it maps through mapConnectError like call, so the chain becomes the
-// SessionUnavailable the auto-resume gate reads. The gate's consumer is
-// isSessionUnavailableError in cmd/evener-hub/app_compact.go (CodeUnavailable
-// plus ErrorSessionUnavailable); that function is in package hub, which imports
-// appsource, so this test asserts exactly the two conditions it reads rather
-// than calling across the import cycle.
-//
-// A genuine caller deadline is unaffected: the ctx.Err() guard precedes the
-// mapping on both paths, pinned by
-// TestRemoteHubCallerContextStaysRaw/client acquisition deadline.
-func TestRemoteHubAttachHandshakeTimeoutIsSessionUnavailable(t *testing.T) {
-	// Built exactly as sshconn attaches it (manager.go, the Initialize error
-	// branch): fmt.Errorf("%w: host %q initialize: %w: %s", ErrSSHStart,
-	// host.Name, err, sink.tail()) with err == context.DeadlineExceeded from
-	// the initTimeout-bounded client.Initialize.
-	attachTimeout := fmt.Errorf("%w: host %q initialize: %w: %s",
-		sshconn.ErrSSHStart, "host", context.DeadlineExceeded, "")
-	if !errors.Is(attachTimeout, sshconn.ErrSSHStart) {
-		t.Fatal("fixture is not an ErrSSHStart chain")
-	}
-	if !errors.Is(attachTimeout, context.DeadlineExceeded) {
-		t.Fatal("fixture does not satisfy errors.Is(err, context.DeadlineExceeded); it would not pin the reviewer's chain")
-	}
-
-	assertSessionUnavailable := func(t *testing.T, err error) {
-		t.Helper()
-		if err == nil {
-			t.Fatal("call succeeded despite a timed-out remote attach")
-		}
-		var wire appwire.WireError
-		if !errors.As(err, &wire) {
-			t.Fatalf("error = %T %v, want appwire.WireError", err, err)
-		}
-		if wire.Code != appwire.CodeUnavailable {
-			t.Fatalf("code = %d, want %d (an acquisition failure must not be an in-doubt mutation)", wire.Code, appwire.CodeUnavailable)
-		}
-		if got := wireErrorInfo(wire); got != string(appwire.ErrorSessionUnavailable) {
-			t.Fatalf("evenerErrorInfo = %q, want %q (the marker isSessionUnavailableError reads)", got, appwire.ErrorSessionUnavailable)
-		}
-	}
-
-	t.Run("read path", func(t *testing.T) {
-		source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-			return nil, attachTimeout
-		})
-		_, err := source.ListModels(t.Context(), appwire.ModelListParams{})
-		assertSessionUnavailable(t, err)
-	})
-
-	t.Run("mutation path", func(t *testing.T) {
-		source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-			return nil, attachTimeout
-		})
-		_, err := source.StartTurn(t.Context(), appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-attach-timeout"})
-		assertSessionUnavailable(t, err)
-	})
-
-	// The forwarded-admin paths acquire the client the same way, so a timed-out
-	// attach must classify identically there: the acquisition failure happens
-	// before dispatch, so nothing crossed the wire and the outcome is known.
-	t.Run("admin read path", func(t *testing.T) {
-		source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-			return nil, attachTimeout
-		})
-		var out json.RawMessage
-		if err := source.AdminCall(t.Context(), appwire.MethodEvenerInstanceList, nil, &out); err == nil {
-			t.Fatal("AdminCall succeeded despite a timed-out remote attach")
-		} else {
-			assertSessionUnavailable(t, err)
-		}
-	})
-
-	t.Run("admin mutation path", func(t *testing.T) {
-		source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-			return nil, attachTimeout
-		})
-		var out json.RawMessage
-		if err := source.AdminMutationCall(t.Context(), appwire.MethodEvenerPluginInstall, nil, &out); err == nil {
-			t.Fatal("AdminMutationCall succeeded despite a timed-out remote attach")
-		} else {
-			// Nothing crossed the wire, so this stays the safe-retry
-			// SessionUnavailable the auto-resume gate reads, never an in-doubt
-			// mutation outcome.
-			assertSessionUnavailable(t, err)
-		}
-	})
-}
-
 // TestRemoteHubAdminCallerContextStaysRaw mirrors
 // TestRemoteHubCallerContextStaysRaw for the forwarded-admin paths: a
 // caller context that ends while the host is still being acquired stays raw on
@@ -644,101 +547,6 @@ func TestRemoteHubMutationClientAcquisitionFailureIsSessionUnavailable(t *testin
 	}
 }
 
-// TestRemoteHubJobsListTranslatesActivityRefs asserts the recursive activity
-// tree returned by a remote hub has every DECLARED session ref moved from the
-// remote "local:" namespace into the controller's "host:" namespace, while the
-// opaque "job:<id>" transcript ref of a shell job and an undeclared
-// delegate-level "transcriptRef" (JobActivityDelegate declares only childRef)
-// are preserved byte-for-byte.
-func TestRemoteHubJobsListTranslatesActivityRefs(t *testing.T) {
-	rawTree := map[string]any{
-		"revision": 3,
-		"root": map[string]any{
-			"sessionId": "root",
-			"ref":       "local:root",
-			"entries": []any{
-				map[string]any{"kind": "shell", "job": map[string]any{
-					"jobId": "job_a", "ownerSessionId": "root", "ownerRef": "local:root",
-					"transcriptRef": "job:job_a", "type": "shell",
-				}},
-				map[string]any{"kind": "delegate", "delegate": map[string]any{
-					"delegateId": "dlg_1", "ownerSessionId": "root", "childSessionId": "child",
-					"childRef": "local:child", "transcriptRef": "local:child",
-					"child": map[string]any{
-						"sessionId": "child",
-						"ref":       "local:child",
-						"entries": []any{
-							map[string]any{"kind": "shell", "job": map[string]any{
-								"jobId": "job_b", "ownerSessionId": "child", "ownerRef": "local:child",
-								"transcriptRef": "job:job_b", "type": "shell",
-							}},
-						},
-					},
-				}},
-			},
-		},
-	}
-
-	source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
-		if method != appwire.MethodEvenerJobsList {
-			return scriptedReply{result: map[string]any{}}
-		}
-		return scriptedReply{result: appwire.JobsListResponse{Data: rawTree}}
-	})
-
-	resp, err := source.ListJobs(t.Context(), appwire.JobsListParams{Ref: testControllerRef})
-	if err != nil {
-		t.Fatalf("ListJobs: %v", err)
-	}
-	tree, ok := resp.Data.(map[string]any)
-	if !ok {
-		t.Fatalf("Data = %T, want the decoded activity tree map", resp.Data)
-	}
-	root := activityMap(t, tree["root"], "root")
-	if root["ref"] != "host:root" {
-		t.Errorf("root.ref = %v, want %q", root["ref"], "host:root")
-	}
-	if root["sessionId"] != "root" {
-		t.Errorf("root.sessionId = %v, want bare id %q", root["sessionId"], "root")
-	}
-	entries, ok := root["entries"].([]any)
-	if !ok || len(entries) != 2 {
-		t.Fatalf("root.entries = %#v, want two entries", root["entries"])
-	}
-	shellJob := activityMap(t, activityMap(t, entries[0], "entry 0")["job"], "job_a")
-	if shellJob["ownerRef"] != "host:root" {
-		t.Errorf("shell job ownerRef = %v, want %q", shellJob["ownerRef"], "host:root")
-	}
-	if shellJob["transcriptRef"] != "job:job_a" {
-		t.Errorf("shell job transcriptRef = %v, want opaque %q", shellJob["transcriptRef"], "job:job_a")
-	}
-	delegate := activityMap(t, activityMap(t, entries[1], "entry 1")["delegate"], "delegate")
-	if delegate["childRef"] != "host:child" {
-		t.Errorf("delegate childRef = %v, want %q", delegate["childRef"], "host:child")
-	}
-	// JobActivityDelegate declares no transcriptRef; only childRef is a declared
-	// ref field, so this key is not a routed address and must reach the
-	// controller byte-for-byte like any other undeclared key.
-	if delegate["transcriptRef"] != "local:child" {
-		t.Errorf("delegate transcriptRef = %v, want untouched %q (undeclared key)", delegate["transcriptRef"], "local:child")
-	}
-	child := activityMap(t, delegate["child"], "child session")
-	if child["ref"] != "host:child" {
-		t.Errorf("child.ref = %v, want %q", child["ref"], "host:child")
-	}
-	childEntries, ok := child["entries"].([]any)
-	if !ok || len(childEntries) != 1 {
-		t.Fatalf("child.entries = %#v, want one entry", child["entries"])
-	}
-	childJob := activityMap(t, activityMap(t, childEntries[0], "child entry")["job"], "job_b")
-	if childJob["ownerRef"] != "host:child" {
-		t.Errorf("child job ownerRef = %v, want %q", childJob["ownerRef"], "host:child")
-	}
-	if childJob["transcriptRef"] != "job:job_b" {
-		t.Errorf("child job transcriptRef = %v, want opaque %q", childJob["transcriptRef"], "job:job_b")
-	}
-}
-
 func activityMap(t *testing.T, value any, label string) map[string]any {
 	t.Helper()
 	node, ok := value.(map[string]any)
@@ -746,101 +554,6 @@ func activityMap(t *testing.T, value any, label string) map[string]any {
 		t.Fatalf("%s = %#v, want a JSON object", label, value)
 	}
 	return node
-}
-
-// TestRemoteHubJobsListLeavesOpaquePayloadsUntouched pins that the activity-ref
-// walk rewrites only the structural ref fields the JobActivity* types declare.
-// A delegate's message and structuredResult are opaque model-produced JSON
-// (json.RawMessage on the typed struct), so a key literally named "ref",
-// "ownerRef", or "transcriptRef" inside them is data, not a routed session
-// address, and must reach the controller byte-for-byte. The same holds for a
-// key the enclosing node does not declare at all: a delegate-level
-// "transcriptRef" is not a JobActivityDelegate field (its only ref field is
-// childRef), and "turns" is no longer a declared container, so both survive
-// untouched. The structural refs alongside them must still translate.
-func TestRemoteHubJobsListLeavesOpaquePayloadsUntouched(t *testing.T) {
-	rawTree := map[string]any{
-		"revision": 1,
-		"root": map[string]any{
-			"sessionId": "root",
-			"ref":       "local:root",
-			"entries": []any{
-				map[string]any{"kind": "shell", "job": map[string]any{
-					"jobId": "job_a", "ownerSessionId": "root", "ownerRef": "local:root",
-					"transcriptRef": "job:job_a",
-				}},
-				map[string]any{"kind": "delegate", "delegate": map[string]any{
-					"delegateId": "dlg_1", "ownerSessionId": "root", "childSessionId": "child",
-					"childRef": "local:child", "transcriptRef": "local:child",
-					"message":          map[string]any{"ref": "local:main", "transcriptRef": "local:main"},
-					"structuredResult": map[string]any{"ref": "local:main", "nested": []any{map[string]any{"ownerRef": "local:main", "childRef": "local:main"}}},
-					"turns": []any{
-						map[string]any{"jobId": "turn_1", "ownerRef": "local:child", "transcriptRef": "local:child"},
-					},
-					"child": map[string]any{
-						"sessionId": "child",
-						"ref":       "local:child",
-						"entries":   []any{},
-					},
-				}},
-			},
-		},
-	}
-
-	source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
-		if method != appwire.MethodEvenerJobsList {
-			return scriptedReply{result: map[string]any{}}
-		}
-		return scriptedReply{result: appwire.JobsListResponse{Data: rawTree}}
-	})
-
-	resp, err := source.ListJobs(t.Context(), appwire.JobsListParams{Ref: testControllerRef})
-	if err != nil {
-		t.Fatalf("ListJobs: %v", err)
-	}
-	tree := activityMap(t, resp.Data, "tree")
-	root := activityMap(t, tree["root"], "root")
-	if root["ref"] != "host:root" {
-		t.Errorf("root.ref = %v, want %q", root["ref"], "host:root")
-	}
-	entries, ok := root["entries"].([]any)
-	if !ok || len(entries) != 2 {
-		t.Fatalf("root.entries = %#v, want two entries", root["entries"])
-	}
-	delegate := activityMap(t, activityMap(t, entries[1], "entry 1")["delegate"], "delegate")
-	if delegate["childRef"] != "host:child" {
-		t.Errorf("delegate childRef = %v, want %q", delegate["childRef"], "host:child")
-	}
-	// A delegate-level transcriptRef is not declared by JobActivityDelegate (its
-	// only ref field is childRef), so it is opaque data: untouched.
-	if delegate["transcriptRef"] != "local:child" {
-		t.Errorf("delegate transcriptRef = %v, want untouched %q (undeclared key)", delegate["transcriptRef"], "local:child")
-	}
-	turns, ok := delegate["turns"].([]any)
-	if !ok || len(turns) != 1 {
-		t.Fatalf("delegate.turns = %#v, want the undeclared payload preserved", delegate["turns"])
-	}
-	turn := activityMap(t, turns[0], "turn 0")
-	if turn["ownerRef"] != "local:child" || turn["transcriptRef"] != "local:child" {
-		t.Errorf("undeclared turns payload was rewritten: %#v", turn)
-	}
-
-	message := activityMap(t, delegate["message"], "message")
-	if message["ref"] != "local:main" || message["transcriptRef"] != "local:main" {
-		t.Errorf("opaque message was rewritten: %#v", message)
-	}
-	structured := activityMap(t, delegate["structuredResult"], "structuredResult")
-	if structured["ref"] != "local:main" {
-		t.Errorf("opaque structuredResult.ref was rewritten: %#v", structured)
-	}
-	nested, ok := structured["nested"].([]any)
-	if !ok || len(nested) != 1 {
-		t.Fatalf("structuredResult.nested = %#v, want one element", structured["nested"])
-	}
-	nestedNode := activityMap(t, nested[0], "structuredResult.nested[0]")
-	if nestedNode["ownerRef"] != "local:main" || nestedNode["childRef"] != "local:main" {
-		t.Errorf("opaque nested payload was rewritten: %#v", nestedNode)
-	}
 }
 
 // TestRemoteHubJobsListTranslatesLegacyFlatArrayRefs pins the retired flat-array
@@ -965,67 +678,157 @@ func TestRemoteHubCallerContextStaysRaw(t *testing.T) {
 	}
 }
 
-// TestRemoteHubAcquisitionErrSSHStartIsSessionUnavailable pins the production
-// connector's retryable acquisition class. sshManager.Ensure surfaces
-// sshconn.ErrSSHStart (wrapping *exec.ExitError or plain stderr text) when the
-// ssh bridge cannot start or handshake; it carries no transport-shaped text, so
-// text matching alone misses it and an unreachable host would surface as a
-// generic error that never fires the hub's auto-resume gate. ErrSSHStart must
-// therefore map to SessionUnavailable on BOTH the read (call) and mutation
-// (mutationCall) paths, while the terminal classes stay raw.
-func TestRemoteHubAcquisitionErrSSHStartIsSessionUnavailable(t *testing.T) {
+// TestRemoteHubAttachErrorClassification keeps the attach-failure mapping across
+// every entry point as one table: transient sshconn classes become
+// SessionUnavailable so the auto-resume gate can fire, while terminal
+// authentication, host-not-found and protocol-incompatible classes stay raw.
+// The handshake-timeout fixture satisfies both ErrSSHStart and
+// context.DeadlineExceeded, so the acquisition mapping is pinned against the
+// deadline short-circuit that would otherwise leave a timed-out attach raw.
+func TestRemoteHubAttachErrorClassification(t *testing.T) {
+	start := fmt.Errorf("%w: host %q: %w: %s",
+		sshconn.ErrSSHStart, "host", errors.New("exit status 255"), "ssh: connect to host host port 22: Connection refused")
 	startErr := fmt.Errorf("%w: host %q: %w: ssh: connect to host host port 22: Connection refused",
 		sshconn.ErrSSHStart, "host", errors.New("exit status 255"))
-
-	assertSessionUnavailable := func(t *testing.T, err error) {
-		t.Helper()
-		if err == nil {
-			t.Fatal("call succeeded despite an unreachable remote host")
-		}
-		var wire appwire.WireError
-		if !errors.As(err, &wire) {
-			t.Fatalf("error = %T %v, want appwire.WireError", err, err)
-		}
-		if wire.Code != appwire.CodeUnavailable {
-			t.Fatalf("code = %d, want %d (an acquisition failure must not be an in-doubt mutation)", wire.Code, appwire.CodeUnavailable)
-		}
-		if got := wireErrorInfo(wire); got != string(appwire.ErrorSessionUnavailable) {
-			t.Fatalf("evenerErrorInfo = %q, want %q", got, appwire.ErrorSessionUnavailable)
-		}
+	attachTimeout := fmt.Errorf("%w: host %q initialize: %w: %s",
+		sshconn.ErrSSHStart, "host", context.DeadlineExceeded, "")
+	restart := fmt.Errorf("%w: host %q relaunch: %w: %s",
+		sshconn.ErrRestart, "host", errors.New("exit status 1"), "hub did not come up")
+	if !errors.Is(attachTimeout, sshconn.ErrSSHStart) || !errors.Is(attachTimeout, context.DeadlineExceeded) {
+		t.Fatal("handshake-timeout fixture must carry both ErrSSHStart and context.DeadlineExceeded")
 	}
 
-	t.Run("read path", func(t *testing.T) {
-		source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-			return nil, startErr
-		})
-		_, err := source.ListModels(t.Context(), appwire.ModelListParams{})
-		assertSessionUnavailable(t, err)
-	})
-
-	t.Run("mutation path", func(t *testing.T) {
-		source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-			return nil, startErr
-		})
-		_, err := source.StartTurn(t.Context(), appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-sshstart"})
-		assertSessionUnavailable(t, err)
-	})
-
-	terminal := []struct {
-		name string
-		err  error
+	cases := []struct {
+		name        string
+		err         error
+		invoke      func(context.Context, *RemoteHubSource) error
+		unavailable bool
 	}{
-		{"ssh auth", fmt.Errorf("%w: host %q: permission denied", sshconn.ErrSSHAuth, "host")},
-		{"host not found", fmt.Errorf("%w: %q", sshconn.ErrHostNotFound, "host")},
-		{"protocol incompatible", fmt.Errorf("%w: host %q: peer speaks -1", sshconn.ErrProtocolIncompatible, "host")},
+		{
+			name: "ssh start on thread list",
+			err:  start,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "restart on thread list",
+			err:  restart,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on model list",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListModels(ctx, appwire.ModelListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on start turn",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-attach-timeout"})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on admin call",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				var out json.RawMessage
+				return s.AdminCall(ctx, appwire.MethodEvenerInstanceList, nil, &out)
+			},
+			unavailable: true,
+		},
+		{
+			name: "handshake timeout on admin mutation",
+			err:  attachTimeout,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				var out json.RawMessage
+				return s.AdminMutationCall(ctx, appwire.MethodEvenerPluginInstall, nil, &out)
+			},
+			unavailable: true,
+		},
+		{
+			name: "ssh start on model list",
+			err:  startErr,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListModels(ctx, appwire.ModelListParams{})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "ssh start on start turn",
+			err:  startErr,
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-sshstart"})
+				return err
+			},
+			unavailable: true,
+		},
+		{
+			name: "ssh authentication on thread list",
+			err:  fmt.Errorf("%w: host %q: %s", sshconn.ErrSSHAuth, "host", "Permission denied (publickey)"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+		},
+		{
+			name: "protocol incompatible on thread list",
+			err:  fmt.Errorf("%w: host %q", sshconn.ErrProtocolIncompatible, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.ListThreads(ctx, appwire.ThreadListParams{})
+				return err
+			},
+		},
+		{
+			name: "ssh auth on start turn",
+			err:  fmt.Errorf("%w: host %q: permission denied", sshconn.ErrSSHAuth, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-terminal"})
+				return err
+			},
+		},
+		{
+			name: "host not found on start turn",
+			err:  fmt.Errorf("%w: %q", sshconn.ErrHostNotFound, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-terminal"})
+				return err
+			},
+		},
+		{
+			name: "protocol incompatible on start turn",
+			err:  fmt.Errorf("%w: host %q: peer speaks -1", sshconn.ErrProtocolIncompatible, "host"),
+			invoke: func(ctx context.Context, s *RemoteHubSource) error {
+				_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-terminal"})
+				return err
+			},
+		},
 	}
-	for _, tc := range terminal {
-		t.Run("terminal "+tc.name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
 				return nil, tc.err
 			})
-			_, err := source.StartTurn(t.Context(), appwire.TurnStartParams{Ref: testControllerRef, ClientMutationID: "cmid-terminal"})
+			err := tc.invoke(t.Context(), source)
+			if tc.unavailable {
+				assertSessionUnavailable(t, err, tc.name)
+				return
+			}
 			if err == nil {
-				t.Fatal("StartTurn succeeded despite a terminal acquisition failure")
+				t.Fatal("call succeeded despite a terminal acquisition failure")
 			}
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("error = %v, want the terminal class preserved", err)

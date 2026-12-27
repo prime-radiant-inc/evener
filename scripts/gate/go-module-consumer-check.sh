@@ -214,14 +214,10 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 	# the main module, so without these lines the offline probe judges the
 	# module cache instead of the requirement — the replaced requirement
 	# resolves at its upstream version, which `go mod download all` under the
-	# same replaces never fetched. Directory replaces stay out (the consumer
-	# already replaces every workspace module, and a relative path would not
-	# resolve from the scratch directory), as does a replace onto a workspace
-	# module. The replaces are read through go's own parser (`go mod edit -json`),
-	# so every syntax it accepts is carried; a directory replace (no version on
-	# the new module) stays out because the consumer already replaces every
-	# workspace module and a relative path would not resolve from the scratch
-	# directory, as does a replace onto a workspace module.
+	# same replaces never fetched. Use Go's parser (`go mod edit -json`) to
+	# handle all valid forms. Skip directory targets (no new version) since
+	# relative paths would resolve from scratch, and skip workspace targets
+	# because the consumer already replaces them.
 	while IFS='|' read -r old oldver new newver; do
 		case "$new" in
 		./* | ../*) continue ;;

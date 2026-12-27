@@ -244,68 +244,61 @@ func TestContinuationStorageScopeDoesNotExposeRawScopeFields(t *testing.T) {
 	}
 }
 
-func TestContinuationStoreOverrideSetsAndClearsNilStore(t *testing.T) {
+func TestContinuationStoreOverrideAppliesAndClears(t *testing.T) {
 	t.Parallel()
-	base := Request{Model: "gpt-5.4"}
-
-	owned, override := ApplyResponsesContinuationStoreOverride(base, ResponsesStoragePolicyPublicOpenAIStore)
-	if base.Store != nil {
-		t.Fatalf("base request mutated: Store = %v", *base.Store)
+	boolPtr := func(v bool) *bool { return &v }
+	sameBoolPtr := func(got, want *bool) bool {
+		if got == nil || want == nil {
+			return got == want
+		}
+		return *got == *want
 	}
-	if owned.Store == nil || !*owned.Store {
-		t.Fatalf("owned Store = %v, want true", owned.Store)
+	cases := []struct {
+		name                       string
+		baseStore                  *bool
+		wantStoreSetByContinuation bool
+		wantOriginalStore          *bool
+		wantClearedStore           *bool
+	}{
+		{name: "sets and clears nil store", wantStoreSetByContinuation: true},
+		{
+			name:                       "restores explicit false",
+			baseStore:                  boolPtr(false),
+			wantStoreSetByContinuation: true,
+			wantOriginalStore:          boolPtr(false),
+			wantClearedStore:           boolPtr(false),
+		},
+		{
+			name:             "preserves explicit true",
+			baseStore:        boolPtr(true),
+			wantClearedStore: boolPtr(true),
+		},
 	}
-	if !override.StoreSetByContinuation || override.OriginalStore != nil {
-		t.Fatalf("override = %+v, want continuation-owned nil original", override)
-	}
-	if override.StoragePolicy != ResponsesStoragePolicyPublicOpenAIStore {
-		t.Fatalf("StoragePolicy = %q", override.StoragePolicy)
-	}
-
-	cleared := ClearResponsesContinuationStoreOverride(owned, override)
-	if cleared.Store != nil {
-		t.Fatalf("cleared Store = %v, want nil", *cleared.Store)
-	}
-}
-
-func TestContinuationStoreOverrideRestoresExplicitFalse(t *testing.T) {
-	t.Parallel()
-	explicitFalse := false
-	base := Request{Model: "gpt-5.4", Store: &explicitFalse}
-
-	owned, override := ApplyResponsesContinuationStoreOverride(base, ResponsesStoragePolicyPublicOpenAIStore)
-	if base.Store == nil || *base.Store {
-		t.Fatalf("base Store mutated: %v", base.Store)
-	}
-	if owned.Store == nil || !*owned.Store {
-		t.Fatalf("owned Store = %v, want true", owned.Store)
-	}
-	if !override.StoreSetByContinuation || override.OriginalStore == nil || *override.OriginalStore {
-		t.Fatalf("override = %+v, want original false", override)
-	}
-
-	cleared := ClearResponsesContinuationStoreOverride(owned, override)
-	if cleared.Store == nil || *cleared.Store {
-		t.Fatalf("cleared Store = %v, want explicit false", cleared.Store)
-	}
-}
-
-func TestContinuationStoreOverridePreservesExplicitTrue(t *testing.T) {
-	t.Parallel()
-	explicitTrue := true
-	base := Request{Model: "gpt-5.4", Store: &explicitTrue}
-
-	owned, override := ApplyResponsesContinuationStoreOverride(base, ResponsesStoragePolicyPublicOpenAIStore)
-	if owned.Store == nil || !*owned.Store {
-		t.Fatalf("owned Store = %v, want explicit true", owned.Store)
-	}
-	if override.StoreSetByContinuation {
-		t.Fatalf("override = %+v, want no continuation-owned store field", override)
-	}
-
-	cleared := ClearResponsesContinuationStoreOverride(owned, override)
-	if cleared.Store == nil || !*cleared.Store {
-		t.Fatalf("cleared Store = %v, want explicit true", cleared.Store)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := Request{Model: "gpt-5.4"}
+			if tc.baseStore != nil {
+				store := *tc.baseStore
+				base.Store = &store
+			}
+			owned, override := ApplyResponsesContinuationStoreOverride(base, ResponsesStoragePolicyPublicOpenAIStore)
+			if !sameBoolPtr(base.Store, tc.baseStore) {
+				t.Fatalf("base Store mutated: %v, want %v", base.Store, tc.baseStore)
+			}
+			if owned.Store == nil || !*owned.Store {
+				t.Fatalf("owned Store = %v, want true", owned.Store)
+			}
+			if override.StoreSetByContinuation != tc.wantStoreSetByContinuation || !sameBoolPtr(override.OriginalStore, tc.wantOriginalStore) {
+				t.Fatalf("override = %+v, want StoreSetByContinuation=%v OriginalStore=%v", override, tc.wantStoreSetByContinuation, tc.wantOriginalStore)
+			}
+			if override.StoragePolicy != ResponsesStoragePolicyPublicOpenAIStore {
+				t.Fatalf("StoragePolicy = %q", override.StoragePolicy)
+			}
+			cleared := ClearResponsesContinuationStoreOverride(owned, override)
+			if !sameBoolPtr(cleared.Store, tc.wantClearedStore) {
+				t.Fatalf("cleared Store = %v, want %v", cleared.Store, tc.wantClearedStore)
+			}
+		})
 	}
 }
 

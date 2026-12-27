@@ -5,18 +5,19 @@ speaks AppWire to the hub directly. There is no web view.
 
 On the Board, tap a section count under the hub name to jump to its sessions.
 The conversation title stays small in the navigation bar while you scroll
-or use Find. Under it you can see the session state and the project when
-known, or the parent conversation for a delegate. Tap a delegate's name
-to see its full identity.
+or use Find. The session state or a delegate's parent conversation appears
+below the title. Tap a delegate's name to see its full identity. Look for
+the project at the top of the **Session details** menu.
 In landscape, while the on-screen keyboard is up for a message or an answer,
 the toolbar and the heading step aside. A question's card keeps the question,
 cut to what fits, your answer or note, and Next or Send beside it. It all comes
 back when the keyboard goes.
 On a Duo the side toolbar stays. Nothing steps aside during Find, with a
 hardware keyboard, or at the accessibility text sizes.
-The current activity stays at the top as you scroll.
+At the bottom of the thread, current activity appears just below the title.
 It uses the Board's description unless the conversation has moved on to
-a new step or retry. Tap a wait on agents to see who's running.
+a new step or retry. Tap a wait on agents to see who's running. Scroll back
+and routine activity disappears. Warnings stay visible.
 
 Your messages sit in trailing chat bubbles. Pull the transcript left to see
 when you sent a message, when the agent replied, or when an action started.
@@ -211,11 +212,14 @@ An exact project name or directory appears above the matching sessions.
 Closing search returns to the project catalog and expanded projects you were browsing.
 
 Hold a passage in an assistant reply and choose **Quote in reply** to append
-it to your draft. At the live end, the activity line above the composer opens
-the tool the agent is using or the delegates it is waiting for. In a multi-file
-patch, **Changed files** jumps to the chosen diff.
+it to your draft. In a multi-file patch, **Changed files** jumps to the chosen diff.
 
-Open the conversation’s sections menu to go straight to **Session info**,
+At the live end, tap the activity line under the title to open the current tool
+or the delegates the agent is waiting for. Scroll back and the line hides.
+Warnings stay visible.
+
+Open the conversation’s sections menu to see the project name at the top.
+Use the shortcuts to go straight to **Session info**,
 Agents, Jobs, Watches, Tasks, Saved links or Notes. Choose **Session details**
 to browse the directory, including Files. In a read-only subagent transcript the menu
 belongs to that agent: **Tasks** opens its checklist and **Agents** opens its
@@ -710,7 +714,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `conversation.find` | Find in the transcript |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title (alias with the parent as its value) and its identity sheet |
 | `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
-| `conversation.heading`, `conversation.title`, `conversation.project` | Compact transcript header, session title and project |
+| `conversation.heading`, `conversation.title`, `conversation.state` | Compact transcript header, session title and optional state |
+| `conversation.project` | Project name above the shortcuts in the Session details menu |
 | `board.rowAction.info`, `overview.info.actions`, `overview.info.action.<command>` | Session info from the Board and its command menu |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
@@ -718,7 +723,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
 | `dock.context`, `dock.model`, `dock.effort` | The composer’s context indicator and model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
-| `conversation.status` | Current activity at the top of the conversation |
+| `conversation.status` | Activity under the title at the live end, or a warning even when reading back |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more`, `.editWaits` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |

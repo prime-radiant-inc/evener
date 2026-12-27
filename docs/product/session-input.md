@@ -64,27 +64,16 @@ names. Unknown status ids are omitted, so a client resends only what the target
 does not already know.
 
 The journal keeps every record that live work still names (a pending
-execution, a queue entry, pending steering, the Stop fence). It also keeps the
-newest 1,000 settled records and every record settled within the last 30 days,
-so a client that was away for weeks can retry an unconfirmed send without
-running it twice. A record is dropped only when it is past both limits, and a
-retry of a dropped id runs as a new mutation. A settled record keeps its
-answer, payload hash and `settled_at` time but not the request payload or
-prepared command output; 10,000 settled `turn/start` records take about 8 MB.
-The answer to `turn/cancelQueued` is the exception to that size: it carries the
-full text of the removed message, so a client that lost the first reply can
-still recover the user's words from a retry. Its record is as large as that
-message. A settled record with no `settled_at` counts as settled when the
-daemon next writes the journal. Mutation ids are 1 to 128 bytes everywhere the
-daemon journals them.
-
-The journal decodes strictly. An Evener version that does not know a field in
-it, such as `settled_at`, refuses to open that session and leaves the file
-unchanged; a version that knows the field opens it normally. A hub that does
-not know the field also cannot read that journal from disk once the session has
-exited, so `evener/mutation/status` returns an error instead of receipts. The
-client's unconfirmed sends stay unresolved until the hub restarts on a version
-that knows the field.
+execution, a queue entry, pending steering, the Stop fence) whole, and keeps
+every settled receipt for the lifetime of the session so a reconnecting client
+can retry an unconfirmed send at any later time without running it twice. Once
+a record has settled, the journal sheds its request payload and prepared
+command output while retaining its receipt and payload hash. The answer to
+`turn/cancelQueued` retains the removed message text so a client that lost the
+first reply recovers the user's words from a retry. The snapshot decoder
+decodes strictly while keeping `settled_at` readable on version 1 (new writes
+omit it) so journals written by versions that persisted settlement timestamps
+continue opening cleanly.
 
 ## Queue, steering and Stop holds
 
@@ -137,22 +126,24 @@ drops during the start and the client sends the message again. `evener run
 --resume` runs no starts: one that a dead daemon left stays for the next daemon,
 and neither the queue nor a goal waits for it.
 
-Drain and promote act on the queue as it is when they arrive, so a turn that
-takes a message at that moment sends neither back to the person. A drain steers
-every message that still waits, whatever revision of the queue the client saw. A
-start that waits is such a message: the drain takes it along in the place it was
+Drain checks `expectedQueueRevision` against the durable queue revision when it
+arrives and refuses with `conflict` when the queue has moved since the client's
+snapshot, so a stale client refreshes the queue instead of steering messages it
+never saw. When the revision matches, drain steers every message that waits,
+including a start that waits: the drain takes it along in the place it was
 accepted in, and the receipt names it among the consumed ones. The start's own
 receipt then reports it removed, as that of a consumed queued message does, and
 the same start sent again runs nothing. Three starts keep their own turn: the
 one that runs next anyway, whose prompt the drained words follow, the reply to a
-question, and a spoken one that carries what its speaker had heard so far. A
-promote steers the message it names, wherever that stands now. A message a turn
-or another request took first is not sent twice, and no other message is steered
-in its place: a drain or promote that finds nothing left is applied with nothing
-to do and releases no hold. A drain is refused when the queue the client saw was
-empty and it brings no words of its own, and a promote when it names a message
-this session never queued. Cancel takes out the message it names, wherever that
-stands now, and is refused once the message has left the queue.
+question, and a spoken one that carries what its speaker had heard so far.
+Promote acts on the queue as it is when it arrives: it steers the message it
+names, wherever that stands now. A message a turn or another request took first
+is not sent twice, and no other message is steered in its place: a promote (or a
+retried in-flight drain) that finds nothing left is applied with nothing to do
+and releases no hold. A drain is also refused when the queue is empty and it
+brings no words of its own, and a promote when it names a message this session
+never queued. Cancel takes out the message it names, wherever that stands now,
+and is refused once the message has left the queue.
 
 Accepted input needs no further message to run. When a daemon crashes with some
 of it left, the hub
@@ -215,17 +206,17 @@ Every client holds the same set of waiting inputs, whether it was open when they
 changed or opens later. The browser and the iPhone show all of them.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
 among them, in the thread's `pendingMutations`. A read returns that set, and
-`thread/pending-mutations/changed` gives subscribers the whole new set each time
-it moves, with the same content a read carries except the bytes of waiting
-images. A client keeps the bytes an earlier read gave it for the same image; one
-that has none shows the image without a preview until its next read, which the
-iPhone asks for as soon as the queue names the message. An input a turn took
-leaves the set only after `history/updated` has shown it in the transcript, so
-it is never missing from both. The queue's own frame can arrive before the set
-moves. Until it does, a client keeps showing a message that left the queue, as
-on its way, unless the daemon has named its input as retired: someone removed
-it. A steer that takes waiting messages is then one message with every word it
-brings.
+`thread/pending-mutations/changed` gives subscribers the whole new set after it
+moves, one frame for moves that follow each other closely, with the same content
+a read carries except the bytes of waiting images. A client keeps the bytes an
+earlier read gave it for the same image; one that has none shows the image
+without a preview until its next read, which the iPhone asks for as soon as the
+queue names the message. An input a turn took leaves the set only after
+`history/updated` has shown it in the transcript, so it is never missing from
+both. The queue's own frame can arrive before the set moves. Until it does, a
+client keeps showing a message that left the queue, as on its way, unless the
+daemon has named its input as retired: someone removed it. A steer that takes
+waiting messages is then one message with every word it brings.
 
 What the session says it holds under an id is the message, also on the client
 that sent it, whose own copy of a steer holds only the words typed with it. The
@@ -291,10 +282,13 @@ sender has been told it was delivered.
 
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
 and the next message of an exchange that has passed ten without a turn from a
-user. A receiver holds at most 20 unread. Each refusal names its limit.
+user; autonomous goal continuations and background wakes retain the exchange's
+count until a human turn renews it. A receiver holds at most 20 unread. Each
+refusal names its limit.
 
-Between hubs, the sender's hub names the sender and the receiver's hub applies
-every rule above. See
+Between hubs, the sender's hub names the sender and checks message bounds,
+exchange depth, and the sender's ten-minute rate window before forwarding, and
+the receiver's hub applies every rule above. See
 [messages between hosts](remote-sessions.md#messages-between-hosts).
 
 ## Inline images

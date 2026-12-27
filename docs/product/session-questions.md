@@ -69,10 +69,10 @@ reads every named ask's canonical content before answering.
 `thread/status/changed` carries `askPending` and `awaitingAnswer` with each
 status, so an open client shows and clears a wait without a read. An older
 daemon omits them, which means "no update", never "no question". The browser
-takes such a frame as a reason for one read of the session when the status
-changes to `awaiting`, or changes while the page still shows a wait and the
-session has not shut down. The read brings the question, or takes away one
-answered on another device. A restated status, and a frame that carries
+takes such a frame as a reason for one read of an open or watched session when
+the status changes to `awaiting`, or changes while the page still shows a wait
+and the session has not shut down. The read brings the question, or takes away
+one answered on another device. A restated status, and a frame that carries
 `askPending`, cause no read. The iPhone reads again when a turn settles: that
 read brings the question the turn asked, and takes away an answered one
 when the turn that took the answer settles.

@@ -1870,7 +1870,7 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			if resolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), req.WorkingDir, launchconfig.Layer{}); resolveErr == nil {
 				req.Resolved.Effective.APILog = resolved.Effective.APILog
 				req.Resolved.Effective.MCPConfigs = resolved.Effective.MCPConfigs
-				req.Resolved.ProjectMCPConfigs = resolved.ProjectMCPConfigs
+				req.Resolved.ProjectMCPConfigs = slices.Concat(resolved.ProjectMCPConfigs, resolved.RefusedRepoMCPConfigs)
 			}
 		}
 	}

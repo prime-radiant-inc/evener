@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -165,5 +166,52 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	}
 	if want := filepath.Join(sessionTmp, ".evener-cache", "npm"); got != want {
 		t.Fatalf("npm_config_cache = %q, want the session temp %q", got, want)
+	}
+}
+
+func TestSandboxedHookKeepsOnlyAbsolutePathEntries(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	worktree := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	rp, err := sandbox.Resolve(
+		sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite},
+		sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true},
+		worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	w, err := sandbox.NewWrapper(rp, "/usr/bin/bwrap", sandbox.SessionDirs{Scratch: t.TempDir(), Tmp: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+
+	gotPath := ""
+	inspect := systemCommandHookRuntime{run: func(_ context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
+		gotPath = sandboxtest.ConfinedChildEnv(t, cmd)["PATH"]
+		return nil
+	}}
+	if _, err := inspect.Run(context.Background(), commandHookInvocation{
+		Program: "sh", Timeout: time.Second,
+		Env: []string{"PATH=:/usr/bin:.:./node_modules/.bin:/bin:", "HOME=" + home}, SandboxWrapper: w,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if gotPath != "/usr/bin:/bin" {
+		t.Fatalf("confined hook PATH = %q, want /usr/bin:/bin", gotPath)
+	}
+
+	var startErr error
+	checkStart := systemCommandHookRuntime{run: func(_ context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
+		startErr = cmd.Err
+		return nil
+	}}
+	if _, err := checkStart.Run(context.Background(), commandHookInvocation{
+		Program: "sh", Timeout: time.Second,
+		Env: []string{"PATH=.:./node_modules/.bin", "HOME=" + home}, SandboxWrapper: w,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !errors.Is(startErr, exec.ErrNotFound) {
+		t.Fatalf("confined hook cmd.Err with relative-only PATH = %v, want exec.ErrNotFound", startErr)
 	}
 }

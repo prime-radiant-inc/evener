@@ -137,10 +137,20 @@ func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (s
 	if canon == nil {
 		canon = identityCanon
 	}
-	ps := &paramSet{canon: canon}
+	// Writable roots and session directories were canonicalized when the session
+	// started (Resolve, NewWrapper). They are named as recorded, never by where
+	// a link put in their place since then leads.
+	recorded := slices.Concat(rp.spawnedWritesAt(), dirs.List())
+	ps := &paramSet{canon: func(p string) string {
+		if slices.Contains(recorded, p) {
+			return p
+		}
+		return canon(p)
+	}}
 
 	readKeys := readRootKeys(rp, dirs, ps)
-	read := buildAllowRule("file-read*", readKeys)
+	gitReadKeys := linkedGitReadKeys(rp, ps)
+	read := buildAllowRule("file-read*", slices.Concat(readKeys, gitReadKeys))
 	write := buildAllowRule("file-write*", writeRootKeys(rp, dirs, ps))
 	network := networkSection(rp, readKeys)
 	denials := denySection(rp, ps)
@@ -193,7 +203,7 @@ func SeatbeltPolicy(rp ResolvedPolicy, dirs SessionDirs, canon Canonicalizer) (s
 // entry.
 func pinSection(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) string {
 	sessionDirs := dirs.List()
-	roots, names := worktreeConfigRoots(rp.protectedNames())
+	roots, names := worktreeConfigRoots(slices.Concat(rp.protectedNames(), rp.Git.otherConfigs))
 	if rp.Git.CommonDir != "" {
 		// denySection seeds this worktrees root's scoped deny.
 		roots = append(roots, filepath.Join(rp.Git.CommonDir, "worktrees"))
@@ -256,6 +266,20 @@ func readRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
 	return keys
 }
 
+// linkedGitReadKeys allocates file-read params for guarded linked git data
+// targets in worktree-only modes without feeding them to networkSection.
+func linkedGitReadKeys(rp ResolvedPolicy, ps *paramSet) []string {
+	if rp.Spawned.Read == ReadAnywhere {
+		return nil
+	}
+	targets := rp.guardedLinkedGitReadTargets()
+	keys := make([]string, 0, len(targets))
+	for i, target := range targets {
+		keys = append(keys, ps.define(fmt.Sprintf("GIT_READABLE_ROOT_%d", i), target))
+	}
+	return keys
+}
+
 // defineRead records the read-grant param(s) for ONE read root: the canonical
 // path, plus — when the root is named through a SYMLINK, so its literal spelling
 // differs from that canonical path — a second KEY_LINK param for the literal
@@ -291,7 +315,7 @@ func (ps *paramSet) defineRead(key, root string) []string {
 // write roots; the main repo's config is under no write root (write-denied) yet
 // stays readable.
 func writeRootKeys(rp ResolvedPolicy, dirs SessionDirs, ps *paramSet) []string {
-	roots := dedupeRoots(slices.Concat(rp.Spawned.WriteRoots, dirs.List()))
+	roots := dedupeRoots(slices.Concat(rp.spawnedWritesAt(), dirs.List()))
 	keys := make([]string, 0, len(roots))
 	for i, root := range roots {
 		keys = append(keys, ps.define(fmt.Sprintf("WRITABLE_ROOT_%d", i), root))
@@ -349,18 +373,29 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 		mi++
 	}
 	roots, others := worktreeConfigRoots(rp.Git.ProtectedPaths)
-	pi := 0
-	for _, p := range others {
-		at := ps.canon(p)
-		if rp.Git.linkAt(p) != (gitLink{}) {
-			// The link itself is protected, at its own place. The git dir it
-			// leads to stays writable, but for its own protected paths.
-			at = filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))
+	denied := make(map[string]bool)
+	deny := func(at string) {
+		if denied[at] {
+			return
 		}
-		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), at) {
+		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", len(denied)), at) {
 			rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
 		}
-		pi++
+		denied[at] = true
+	}
+	// A link is denied at its own place.
+	denyLink := func(p string) { deny(filepath.Join(ps.canon(filepath.Dir(p)), filepath.Base(p))) }
+	for _, p := range others {
+		if slices.Contains(rp.Git.otherConfigs, p) {
+			continue // denied below, by the links that lead there now
+		}
+		if link := rp.Git.linkAt(p); link != (gitLink{}) {
+			denyLink(p)
+			if isRealDir(link.place) {
+				continue // writable, but for the protected paths in it
+			}
+		}
+		deny(ps.canon(p))
 	}
 	// Seed the common git dir's worktrees root even when the checkout had no
 	// linked worktrees at Resolve time: the first worktree created during the
@@ -378,14 +413,16 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// worktree configuration wherever it points.
 	for _, root := range roots {
 		for _, p := range linkedWorktreeConfigs(root) {
-			c := ps.canon(physicalLanding(p))
-			if worktreeConfigScopedCovered(c, root) {
-				continue
+			places := physicalPlaces(p)
+			last := len(places) - 1
+			for _, link := range places[:last] {
+				if !worktreeConfigScopedCovered(link, root) {
+					denyLink(link)
+				}
 			}
-			for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), c) {
-				rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
+			if c := ps.canon(places[last]); !worktreeConfigScopedCovered(c, root) {
+				deny(c)
 			}
-			pi++
 		}
 	}
 	// One require-all rule per firmlink spelling of each worktrees root: the

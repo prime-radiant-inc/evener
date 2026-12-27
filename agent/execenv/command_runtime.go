@@ -8,14 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/procgroup"
 )
 
@@ -170,8 +168,6 @@ func (w commandOutputWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-var processExitCode = (*exec.ExitError).ExitCode
-
 func (c *systemCommandRuntime) Args() []string { return c.cmd.Args }
 
 func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
@@ -200,6 +196,9 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 	if config.ExecutablePath != "" {
 		c.cmd.Path = config.ExecutablePath
 		c.cmd.Err = nil
+	} else if config.Wrapper == nil && config.Env != nil && c.argv && len(c.cmd.Args) > 0 && c.cmd.Args[0] != "" && !strings.ContainsAny(c.cmd.Args[0], `/\`) && c.cmd.Err == nil {
+		c.cmd.Path = c.cmd.Args[0]
+		c.cmd.Err = &exec.Error{Name: c.cmd.Args[0], Err: exec.ErrNotFound}
 	}
 	c.confineErr = wrapCommandForSandbox(c.cmd, config.Wrapper, config.Dir)
 	c.admitCtx = config.Context
@@ -612,7 +611,7 @@ func (c *systemCommandRuntime) PID() int {
 
 func (c *systemCommandRuntime) ExitCode(err error) (int, bool) {
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return processExitCode(exitErr), true
+		return exitErr.ExitCode(), true
 	}
 	return 0, false
 }
@@ -653,39 +652,13 @@ func (c *systemCommandRuntime) reapProcessGroup() {
 
 // wrapCommandForSandbox empties ExtraFiles so a spawned process inherits no
 // evener fds beyond stdio, and in a sandboxed session raises the env floor and
-// confines cmd. Confinement attaches private fds, which Start's Admit closes.
+// confines cmd. Confinement filters relative/empty PATH entries for bare
+// program names and attaches private fds, which Start's Admit closes.
 func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) error {
 	cmd.ExtraFiles = nil
 	if wrapper == nil {
 		return nil
 	}
 	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionDirs(), dir)
-	if !strings.Contains(cmd.Args[0], "/") {
-		keepAbsolutePathEntries(cmd)
-	}
 	return wrapper.Confine(cmd, dir)
-}
-
-// keepAbsolutePathEntries drops the empty and relative entries from the PATH of
-// a program named without a path. The sandbox launcher searches that PATH for it
-// itself, with the sandbox's own view of the files, so the name can't be
-// resolved for it here. With no entry left the program can't be found, and it
-// doesn't start: the launcher would read an empty PATH as the working directory.
-func keepAbsolutePathEntries(cmd *exec.Cmd) {
-	if pathEntriesAreAbsolute(cmd.Env) {
-		return
-	}
-	pathPrefix := envvars.Path.Name + "="
-	for i, kv := range slices.Backward(cmd.Env) {
-		value, ok := strings.CutPrefix(kv, pathPrefix)
-		if !ok {
-			continue
-		}
-		dirs := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return !filepath.IsAbs(dir) })
-		cmd.Env[i] = pathPrefix + strings.Join(dirs, string(os.PathListSeparator))
-		if len(dirs) == 0 && cmd.Err == nil {
-			cmd.Err = &exec.Error{Name: cmd.Args[0], Err: exec.ErrNotFound}
-		}
-		return
-	}
 }

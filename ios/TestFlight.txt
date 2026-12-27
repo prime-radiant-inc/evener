@@ -1,12 +1,6 @@
-The session title stays small when you scroll in either direction. Messages and steps sit closer together, and the conversation no longer shifts to make room for a larger title. Try reading back while a reply comes in.
+Evener now looks for file paths in the background. Scroll back through a long conversation while a reply comes in. Let us know if scrolling stutters or you lose your place.
 
-Pull the conversation to the side to see times and, for earlier days, dates. They no longer appear between messages, even after a long pause or a change of day. Consecutive groups of actions now share one count. Tap it to see all the steps in order.
-
-On the iPhone Duo cover, the question, your answer and the Next button stay above the keyboard as you type. The shortcut back to a question waits until the whole card has left the screen.
-
-If you clear a session on another device, the iPhone drops its cleared messages from the queue. Stop applies only to the turn you stopped, even if the next one has already started. A message that arrives while the iPhone loads earlier history stays in the conversation.
-
-If a session fails to start or quits before it confirms delivery, the iPhone tries to send your message again. If the hub cannot read the conversation history, the message waits. You can press and hold an unsent message to discard it.
+Ask Evener to list a few file paths from your project as plain text, including the folder and file extension. Watch for the paths to become tappable as the reply streams, without shifting the text. Tap a path to open the file.
 
 Known issues: When your iPhone is connected directly to a host's hub, a message from a session on the controller still shows a link to that session. The link does not open yet. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 

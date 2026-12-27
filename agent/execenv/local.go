@@ -505,7 +505,26 @@ func (e *LocalExecutionEnvironment) UseControlPolicy(mainRepoRoot string, worktr
 	// The policy was replaced, so drop the cached fd layer built from the old one.
 	e.invalidateSandboxFS()
 	if e.Wrapper != nil && ctrl != nil {
-		w, err := applyWrapperPolicy(e.Wrapper, *ctrl)
+		w, err := e.Wrapper.WithPolicy(*ctrl)
+		if err == nil {
+			e.Wrapper = w
+		}
+		return err
+	}
+	return nil
+}
+
+// UseControlReadRoots adds dirs to this control env's Spawned.ReadRoots
+// (filtered against Masked) without widening any write root.
+func (e *LocalExecutionEnvironment) UseControlReadRoots(dirs ...string) error {
+	if e.Sandbox == nil || len(dirs) == 0 {
+		return nil
+	}
+	updated := e.Sandbox.WithReadOnlyRoots(dirs...)
+	e.Sandbox = &updated
+	e.invalidateSandboxFS()
+	if e.Wrapper != nil {
+		w, err := e.Wrapper.WithPolicy(updated)
 		if err == nil {
 			e.Wrapper = w
 		}
@@ -524,14 +543,6 @@ func (e *LocalExecutionEnvironment) WithControlPolicy(mainRepoRoot string) *Loca
 		child.sandboxReRootErr = child.UseControlPolicy(mainRepoRoot)
 	}
 	return child
-}
-
-func applyWrapperPolicy(w *sandbox.Wrapper, policy sandbox.ResolvedPolicy) (*sandbox.Wrapper, error) {
-	updated, err := wrapperWithPolicy(w, policy)
-	if err != nil {
-		return nil, err
-	}
-	return updated, nil
 }
 
 // Initialize prepares the environment for use.

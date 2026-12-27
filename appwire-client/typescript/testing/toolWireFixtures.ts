@@ -72,7 +72,7 @@ export type ToolWireCall =
   | "call_worktree_switch_again"
   | "call_worktree_exit_again"
   | "call_worktree_remove"
-  | "call_worktree_prune"
+  | "call_worktree_sweep"
   | "call_worktree_adopt"
   | "call_ask_user"
   | "call_web_fetch"

@@ -134,6 +134,26 @@ func TestWrapForSandboxKeepsAbsolutePathEntriesForDirectPrograms(t *testing.T) {
 			t.Errorf("start with PATH %q = %v, want exec.ErrNotFound", path, err)
 		}
 	}
+
+	// An explicit child environment with no PATH entry at all also has no
+	// absolute entry for the sandbox launcher to search.
+	noPath := systemCommandRuntimeFactory{}.Argv("sh", "argument").(*systemCommandRuntime)
+	noPath.Configure(commandRuntimeConfig{Dir: cwd, Env: []string{"HOME=/tmp"}, Wrapper: env.Wrapper})
+	t.Cleanup(func() { _ = sandbox.Admit(context.Background(), noPath.cmd) })
+	if err := noPath.Start(); !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("sandboxed start without PATH = %v, want exec.ErrNotFound", err)
+	}
+
+	// Unsandboxed direct execution honors an explicit child environment that
+	// excludes the program rather than running the match os/exec found on this
+	// process's own PATH.
+	for _, childEnv := range [][]string{{"PATH="}, {"PATH=."}, {"HOME=/tmp"}} {
+		plain := systemCommandRuntimeFactory{}.Argv("sh", "-c", "true").(*systemCommandRuntime)
+		plain.Configure(commandRuntimeConfig{Dir: cwd, Env: childEnv, ExecutablePath: launchExecutable(plain, childEnv)})
+		if err := plain.Start(); !errors.Is(err, exec.ErrNotFound) {
+			t.Errorf("unsandboxed start with env %v = %v, want exec.ErrNotFound", childEnv, err)
+		}
+	}
 }
 
 func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {

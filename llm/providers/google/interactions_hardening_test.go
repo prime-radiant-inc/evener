@@ -144,26 +144,57 @@ func TestInteractionUnknownSSEEventPassesThrough(t *testing.T) {
 	}
 }
 
-// An event that outgrows the parser's bound ends the stream. An unstored
-// interaction left nothing behind, so its request can be retried; a stored one
-// may still be running at Google, so it stays pending under its ID.
+type repeatChunkReader struct {
+	chunk []byte
+	n     int
+	at    int
+}
+
+func (r *repeatChunkReader) Read(p []byte) (int, error) {
+	if r.n == 0 {
+		return 0, io.EOF
+	}
+	copied := copy(p, r.chunk[r.at:])
+	r.at += copied
+	if r.at == len(r.chunk) {
+		r.at = 0
+		r.n--
+	}
+	return copied, nil
+}
+
+// An event that outgrows the parser's bound ends the stream permanently:
+// an unstored interaction stops without retrying the oversized response, and a
+// stored one stays pending under its ID.
 func TestInteractionOversizedSSEEventFailsTheStream(t *testing.T) {
 	t.Parallel()
-	sse := `data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}` + "\n\n" +
-		"event: step.revision\ndata: " + strings.Repeat("x", 65<<20) + "\n\n" +
-		`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
-	requireOversizedInteraction(t, sse, llm.ErrSSEEventTooLarge)
+	if raceDetectorEnabled {
+		t.Skip("buffers production-size events, which race instrumentation multiplies several times over")
+	}
+	chunk := []byte(strings.Repeat("x", 32<<10))
+	requireOversizedInteractionReader(t, func() io.Reader {
+		return io.MultiReader(
+			strings.NewReader(`data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}`+"\n\nevent: step.revision\ndata: "),
+			&repeatChunkReader{chunk: chunk, n: (256<<20)/len(chunk) + 1},
+			strings.NewReader("\n\n"+`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}`+"\n\n"),
+		)
+	}, llm.ErrSSEEventTooLarge)
 }
 
 // requireOversizedInteraction decodes sse as an unstored and as a stored
-// interaction and requires both to fail with want: retryable when unstored,
-// pending under the interaction's ID when stored.
+// interaction and requires both to fail permanently with want, and pending
+// under the interaction's ID when stored.
 func requireOversizedInteraction(t *testing.T, sse string, want error) {
+	t.Helper()
+	requireOversizedInteractionReader(t, func() io.Reader { return strings.NewReader(sse) }, want)
+}
+
+func requireOversizedInteractionReader(t *testing.T, newBody func() io.Reader, want error) {
 	t.Helper()
 	for _, stored := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())
 		stream := llm.NewChanStream(cancel)
-		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(sse))}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(newBody())}
 		go decodeInteractionStream(ctx, cancel, resp, stream, llm.Request{Model: "gemini-x"}, "gemini-prod", "gemini-x", "", llm.APILogCredentialMaterial{}, nil, false, stored, nil)
 		var err error
 		for ev := range stream.Events() {
@@ -178,8 +209,8 @@ func requireOversizedInteraction(t *testing.T, sse string, want error) {
 		if got := errors.Is(err, ErrPendingInteractionStatus); got != stored {
 			t.Fatalf("stored=%t: error = %v, pending = %t", stored, err, got)
 		}
-		if retryable := llm.Classify(err) == llm.ErrorClassRetryable; retryable == stored {
-			t.Fatalf("stored=%t: error = %v, retryable = %t", stored, err, retryable)
+		if llm.Classify(err) != llm.ErrorClassPermanent {
+			t.Fatalf("stored=%t: error = %v classifies as %v, want permanent", stored, err, llm.Classify(err))
 		}
 	}
 }

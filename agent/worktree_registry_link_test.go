@@ -89,13 +89,13 @@ func TestWorktreeLockEditStaysInTheRegistryEntryItOpened(t *testing.T) {
 
 // Prune refuses to edit a lock through a registry that is a link, and leaves
 // the lock behind it in place.
-func TestWorktreePruneRefusesALinkedRegistry(t *testing.T) {
+func TestWorktreeSweepRefusesALinkedRegistry(t *testing.T) {
 	t.Parallel()
 	r, lane, entry := strandedLaneFixture(t)
 	elsewhere := replaceRegistryWithLink(t, r.mainRoot)
 
-	out, err := r.pruneOp(t)
-	if err == nil && findPruneEntry(t, pruneEntries(t, out, "removed"), "stranded") != nil {
+	out, err := r.sweepOp(t)
+	if err == nil && findSweepEntry(t, sweepEntries(t, out, "removed"), "stranded") != nil {
 		t.Error("prune collected a lane through a linked registry")
 	}
 	requireLockUntouched(t, filepath.Join(elsewhere, entry, "locked"), worktree.FormatSessionMarker(r.s.id))

@@ -106,11 +106,24 @@ func TestHeadlessInputDrainPromoteAndCancelQueued(t *testing.T) {
 		}
 	}
 
-	// The client saw the queue before the second message reached it.
+	// A stale queue revision must be rejected so the client refreshes before
+	// steering messages queued since its snapshot.
+	if _, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "drain-stale",
+		ExpectedInstanceID:    headlessSessionID,
+		ExpectedQueueRevision: 1,
+		Input:                 headlessTextInput("also"),
+	}, actor); !isClientMutationConflict(err) {
+		t.Fatalf("stale AcceptTurnDrainAsSteer = %v, want conflict", err)
+	}
+	if queue, _ := store.QueueProjection(); queue.Depth != 2 {
+		t.Fatalf("queue after stale drain = %+v, want depth 2", queue)
+	}
+
 	drain, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-1",
 		ExpectedInstanceID:    headlessSessionID,
-		ExpectedQueueRevision: 1,
+		ExpectedQueueRevision: 2,
 		Input:                 headlessTextInput("also"),
 	}, actor)
 	if err != nil {

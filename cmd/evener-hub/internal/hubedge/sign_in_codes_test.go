@@ -2,6 +2,7 @@ package hubedge
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -127,6 +128,90 @@ func TestSignInCode_IsNotAHubCredential(t *testing.T) {
 	}
 	if resp := openCodeLink(sessions, http.MethodDelete, link); resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("DELETE: status %d, want 405", resp.StatusCode)
+	}
+}
+
+// A native client exchanges a single-use link over PUT with Accept:
+// application/json for a revocable bearer credential of its own, so older hubs
+// reject the method before spending the browser link.
+func TestSignInCode_ExchangesForABearerSecret(t *testing.T) {
+	sessions := newTestBrowserSessions("secret")
+	link := newCodeLink(sessions)
+
+	exchange := func(method, target string, headers map[string]string, cookies ...*http.Cookie) *http.Response {
+		req := httptest.NewRequest(method, target, nil)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "Evener for iPhone")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		AuthGuard(sessions)(HandleSignInCode(sessions)).ServeHTTP(rec, req)
+		return rec.Result()
+	}
+
+	// Browser scripts carry Origin and must never receive a bearer token or spend the code.
+	if resp := exchange(http.MethodPut, link, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("browser Origin exchange: status %d, want 403", resp.StatusCode)
+	}
+	// PUT without Accept: application/json fails before spending the code.
+	if resp := exchange(http.MethodPut, link, map[string]string{"Accept": "text/html"}); resp.StatusCode != http.StatusNotAcceptable {
+		t.Fatalf("PUT without Accept JSON: status %d, want 406", resp.StatusCode)
+	}
+	// GET with Accept: application/json does not spend the code or hand out a token.
+	if resp := exchange(http.MethodGet, link, nil); resp.StatusCode != http.StatusOK || strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("GET with Accept JSON: status %d content-type %q, want 200 HTML preview", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	// An attached browser cookie on an unknown code never leaks that browser's secret.
+	browserCookie := signInForTest(t, sessions, "secret", "Browser/1")
+	if resp := exchange(http.MethodPut, SignInCodePath+"not-a-code", nil, browserCookie); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unknown code with browser cookie: status %d, want 401", resp.StatusCode)
+	}
+
+	resp := exchange(http.MethodPut, link, nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" || len(resp.Cookies()) != 0 {
+		t.Fatalf("exchange: status %d cache-control %q cookies %d, want 200 no-store with 0 cookies", resp.StatusCode, resp.Header.Get("Cache-Control"), len(resp.Cookies()))
+	}
+	var payload struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Token == "" || payload.Token == "secret" {
+		t.Fatalf("exchange body token=%q err=%v, want a distinct device secret", payload.Token, err)
+	}
+	if again := exchange(http.MethodPut, link, nil); again.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("second exchange of spent code: status %d, want 401", again.StatusCode)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/rpc", nil)
+	req.Header.Set("Authorization", "Bearer "+payload.Token)
+	req.Header.Set("User-Agent", "Evener for iPhone")
+	rec := httptest.NewRecorder()
+	var deviceSignInID string
+	AuthGuard(sessions)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		entries, err := sessions.List(r.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Current {
+				deviceSignInID = e.ID
+			}
+		}
+	})).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || deviceSignInID == "" {
+		t.Fatalf("bearer request: status %d signInID %q, want 200 with a listed current sign-in", rec.Code, deviceSignInID)
+	}
+
+	if err := sessions.Revoke(deviceSignInID); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	AuthGuard(sessions)(okHandler()).ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("after revoke: status %d, want 401", rec.Code)
 	}
 }
 

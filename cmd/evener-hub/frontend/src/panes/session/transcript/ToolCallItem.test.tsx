@@ -2075,6 +2075,43 @@ test("a delegate_send card's Open conversation control rides inline between the 
   expect(openAfter).toBe(after);
 });
 
+test("delegate_send suppresses Open control for self and foreign-hub peer sessions while keeping same-hub peers and delegates", () => {
+  const cases: { name: string; to: string; raw?: Record<string, unknown>; sessionRef: string; expectOpen: boolean }[] =
+    [
+      { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
+      { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
+      { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
+      { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "local session foreign peer", to: "hub_b:peer", sessionRef: "local:me", expectOpen: true },
+      {
+        name: "delegate child target stays navigable",
+        to: "dlg_abc123",
+        raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
+        sessionRef: "hub_a:me",
+        expectOpen: true,
+      },
+    ];
+  for (const tc of cases) {
+    renderTools(
+      <ToolCallItem
+        item={item({
+          toolName: "delegate_send",
+          argumentsJSON: JSON.stringify({ to: tc.to, message: "ping" }),
+          raw: tc.raw,
+        })}
+        turn={turn}
+        live={false}
+        sessionRef={tc.sessionRef}
+      />,
+    );
+    const trailing = screen.queryByTestId("tool-row-trailing");
+    expect(trailing !== null, tc.name).toBe(tc.expectOpen);
+    cleanup();
+  }
+});
+
 // --- summarySuffix (kata h70z): a descriptor may append text to the
 // collapsed row's summary computed from the FULL thread model (ask_user's
 // "— answered: ..." recap is the one real consumer, covered in

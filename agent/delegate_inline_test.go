@@ -1302,6 +1302,16 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 	t.Parallel()
 
+	// TRIPWIRE: agents.spawn is the only delegate host call that does not
+	// pause the cell timer, so this budget must cover spawn plus the child's
+	// scripted turn and hook startup (#9823; the product question is #9888).
+	// Both subtests pin the hook stops the cell before natural completion and
+	// fail fast when it does not; 30s only fires on a hang, matching this
+	// package's standing whole-operation tripwire. The send cell shares the
+	// value as the same unreachable guard: agent_send pauses the timer, so
+	// its limit covers only the pre-send worker path.
+	const cellTimeoutMS = 30_000
+
 	t.Run("PostToolUse continue:false on delegate stops cell before subsequent llm.query", func(t *testing.T) {
 		t.Parallel()
 		hookDir := writePluginHooks(t, "post-delegate-stop", `{
@@ -1392,7 +1402,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 			CellID:    "cell-post-spawn",
 			CellGen:   1,
 			Code:      "await agents.spawn({prompt:'child work'}); await llm.query('must not reach provider');",
-			TimeoutMS: 5000,
+			TimeoutMS: cellTimeoutMS,
 			Lease:     lease,
 			Host:      host,
 		})
@@ -1508,7 +1518,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 			CellID:    "cell-post-send",
 			CellGen:   2,
 			Code:      "await agents.send(id, 'follow up'); await llm.query('must not reach provider');",
-			TimeoutMS: 5000,
+			TimeoutMS: cellTimeoutMS,
 			Lease:     lease,
 			Host:      host,
 		})

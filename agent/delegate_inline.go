@@ -814,7 +814,10 @@ func (h *sessionCodeAgentHost) Stop(ctx context.Context, id string) (any, error)
 	}
 	worktreeInfo := ""
 	if outcome == inlineStopCompleted && handle.Isolation == "worktree" {
-		worktreeInfo = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID, handle.WorktreePath)
+		// The lane's disposal takes the cleanup budget, not the stop's deadline.
+		disposeCtx, cancelDispose := ensureCloseBudget(context.WithoutCancel(ctx))
+		worktreeInfo = h.session.disposeAbortedInlineWorktree(disposeCtx, handle.DelegateID, handle.WorktreePath)
+		cancelDispose()
 	}
 	out := map[string]any{
 		"delegate_id": handle.DelegateID,
@@ -911,12 +914,16 @@ func (h *sessionCodeAgentHost) TeardownCell(ctx context.Context, cellID string) 
 
 	// Phase 3: safe mid-session worktree disposal for aborted non-stale
 	// worktree children (unhook & close resident *Session first, then safely
-	// remove unchanged lanes while preserving dirty/ahead edits).
+	// remove unchanged lanes while preserving dirty/ahead edits). The lanes
+	// share one cleanup budget. The teardown deadline bounds the stops, not
+	// these disposals.
+	disposeCtx, cancelDispose := ensureCloseBudget(baseCtx)
+	defer cancelDispose()
 	for _, handle := range aborted {
 		if skipDispose[handle.DelegateID] || handle.Isolation != "worktree" {
 			continue
 		}
-		_ = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID, handle.WorktreePath)
+		_ = h.session.disposeAbortedInlineWorktree(disposeCtx, handle.DelegateID, handle.WorktreePath)
 	}
 	slices.Sort(unawaitedID)
 	return unawaitedID

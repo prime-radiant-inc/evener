@@ -155,3 +155,60 @@ func TestGlobFindsNothingOutsideTheWorkspace(t *testing.T) {
 		}
 	}
 }
+
+// The path the system reports for an opened file settles where it is. A file
+// reported in a protected place is refused, and so is one with no reported path
+// where the platform requires one, whether the path was in the workspace, readable
+// outside it, or approved.
+func TestFileToolsJudgeTheReportedPath(t *testing.T) {
+	// Not parallel: it swaps the package's canonicalPathForFd.
+	base := realTempDir(t)
+	worktree, outside, guarded := filepath.Join(base, "project"), filepath.Join(base, "outside"), filepath.Join(base, "guarded")
+	for _, dir := range []string{worktree, outside, guarded} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inside, elsewhere := filepath.Join(worktree, "file"), filepath.Join(outside, "file")
+	for _, file := range []string{inside, elsewhere} {
+		if err := os.WriteFile(file, []byte("before"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orig := canonicalPathForFd
+	t.Cleanup(func() { canonicalPathForFd = orig })
+	for _, tc := range []struct {
+		name        string
+		report      func(int) (string, error)
+		required    bool
+		read, write sandbox.DenialReason
+	}{
+		{"no path where one is required", func(int) (string, error) { return "", os.ErrNotExist }, true, sandbox.DenialMasked, sandbox.DenialGitProtected},
+		{"a masked place", func(int) (string, error) { return guarded, nil }, false, sandbox.DenialMasked, sandbox.DenialMasked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSandboxFS(&sandbox.ResolvedPolicy{
+				Mode:        sandbox.ModeWorkspaceWrite,
+				FileTool:    sandbox.AccessScope{Read: sandbox.ReadAnywhere, WriteRoots: []string{worktree}},
+				MaskedPaths: []string{guarded},
+			})
+			t.Cleanup(s.close)
+			s.canonicalRecheck = tc.required
+			canonicalPathForFd = tc.report
+
+			_, err := s.readFile("read_file", inside)
+			wantDenial(t, "read in the workspace", err, tc.read)
+			_, err = s.readFile("read_file", elsewhere)
+			wantDenial(t, "read outside it", err, tc.read)
+			wantDenial(t, "write", s.writeFile("write_file", inside, []byte("after"), 0o600), tc.write)
+			wantDenial(t, "delete", s.remove("apply_patch", inside), tc.write)
+			s.grant = invocationGrant{path: elsewhere, target: elsewhere}
+			wantDenial(t, "approved write", s.writeFile("write_file", elsewhere, []byte("after"), 0o600), tc.write)
+			for _, file := range []string{inside, elsewhere} {
+				if got, err := os.ReadFile(file); err != nil || string(got) != "before" {
+					t.Errorf("%s holds %q (%v), want it unchanged", file, got, err)
+				}
+			}
+		})
+	}
+}

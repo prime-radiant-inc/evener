@@ -72,12 +72,6 @@ private struct ConversationTitle: ViewModifier {
         return scope.boardRow?.titleText ?? Text("Untitled session")
     }
 
-    private var project: String? {
-        if let name = scope.boardRow?.project, !name.isEmpty { return name }
-        if let path = scope.thread.model?.projectPath, !path.isEmpty { return FolderPaths.projectName(path) }
-        return nil
-    }
-
     private var heading: some View {
         VStack(spacing: 0) {
             if let identity = scope.delegateIdentity {
@@ -103,8 +97,10 @@ private struct ConversationTitle: ViewModifier {
                 name
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("conversation.title")
-                subtitle(project.map { Text(verbatim: $0) })
-                    .accessibilityIdentifier("conversation.project")
+                if !stateLine.isEmpty {
+                    subtitle(nil)
+                        .accessibilityIdentifier("conversation.state")
+                }
             }
         }
         .font(.headline)

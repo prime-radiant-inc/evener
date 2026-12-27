@@ -5501,10 +5501,16 @@ export interface SessionToolsInput {
 
 export interface SessionToolsPeerParams {
   hubId: string;
+  peerKey?: string;
+  challenge?: string;
+  proof?: string;
 }
 
 export interface SessionToolsPeerResponse {
   hubId: string;
+  peerKey?: string;
+  challenge?: string;
+  proof?: string;
 }
 
 export interface SessionURL {

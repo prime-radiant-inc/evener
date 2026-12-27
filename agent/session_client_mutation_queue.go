@@ -2167,6 +2167,7 @@ func finalizeSteeringInSnapshot(snapshot *clientMutationSnapshot, clientMutation
 	record.OperationState = clientMutationOperationTerminal
 	record.ExecutionState = terminalState
 	record.ProjectionState = appwire.MutationProjectionReflected
+	settlePeerMessagePayloadHash(&record)
 	record.Payload = nil
 	snapshot.Journal[clientMutationID] = record
 	delete(snapshot.PendingExecutions, clientMutationID)

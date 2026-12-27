@@ -102,7 +102,11 @@ The policy itself depends only on what the user chose:
   inside a writable root leads somewhere other than the recorded path. Before each command, Evener opens every
   chosen writable root and the session's scratch and temp with no symlink
   anywhere in the path, and refuses the command with a sandbox refusal if one is
-  now a link.
+  now a link. The Seatbelt profile names each of them by its recorded path, so a
+  link put there later grants nothing where it leads. On macOS, git data kept
+  elsewhere through a link, such as `.git/objects`, is granted where that link
+  led when the policy was built. A derived policy keeps the places its parent recorded, and
+  gets no other such place outside the parent's worktree root.
 - The **protected names** of a command are every path that must not change under
   a writable root: each mask, each protected git surface, the per-user temp
   directory `<base>/evener-<uid>` of every temp base inside a writable root,
@@ -110,8 +114,8 @@ The policy itself depends only on what the user chose:
   place lies inside a writable root. A read root inside a writable root by its
   own path stays writable. Before each command Evener walks each protected name
   down from its writable root without following links, and refuses the command
-  if a link sits anywhere on that walk. The worktree root's own `.git` may be a
-  link to a directory: see the next item.
+  if a link sits anywhere on that walk. Links git reads the repository through
+  are the exception: see the next two items.
 - When the worktree root's `.git` is a link to a directory, the policy records
   the link's target as written and the canonical git dir. The config and hooks
   in that git dir are protected by canonical path, as for a real `.git`, and so
@@ -121,8 +125,21 @@ The policy itself depends only on what the user chose:
   recorded git dir with no link on that canonical path. Otherwise the command is
   refused, with the link and its recorded target in the refusal, and commands
   run again once the identical link is back. No grant or mount goes through the
-  link. Any other protected name that is a link, such as `.git/hooks`, refuses
-  the command, and so does a config include spelled through the `.git` link.
+  link.
+- A linked `.git` pointer file, git config or included file is recorded the same
+  way, with every link on the way to it. On macOS sessions start with them:
+  commands and file tools cannot change a link, the file it leads to or the
+  directories above either, also where that file lies in an extra writable root,
+  and each command and derived policy needs the recorded link, as for `.git`. A
+  policy whose commands write nothing derives others without that check. A link to
+  a folder is held itself; files beneath it that git does not read stay writable,
+  except that the folder a `.git/hooks` link leads to stays protected whole. A
+  command checks the ones in its own git dir, not those in other linked worktrees'
+  entries, which the profile denies by one rule, plus one for each file they lead
+  to and each other link on the way. The file tools write none of those files, on both systems. Bubblewrap cannot mount on a link,
+  so a command could replace it: on Linux a writable session is refused, and the
+  refusal names the link, where it leads and what to do. Any other protected name
+  that is a link, such as `.git/hooks`, refuses the command on both systems.
 - On Linux, each directory strictly between the outermost writable root that
   holds a protected name and that name is a mountpoint covered by that root's
   own bind, and so is a writable root inside another. The read-only binds and
@@ -153,6 +170,11 @@ The policy itself depends only on what the user chose:
   path below the root's recorded location, and the path the kernel reports for
   the opened file. Where the kernel reports none, macOS refuses and Linux goes by
   the first two.
+  A listing, glob or grep judges each entry by its place below the folder the
+  walk starts from, and a stat by its place in its parent folder, using the path
+  the kernel reports for that folder. Where the kernel reports none, macOS
+  refuses the walk or stat and Linux works the path out from the root's recorded
+  location. A stat on macOS also judges the path reported for the entry itself.
   The plugin and skills carve-outs keep their follow-and-validate check.
 - Only the roots the user chose are bound writable. The worktree registry that
   `manage_worktree` edits is writable under `ControlPolicy`, the policy Evener's
@@ -700,7 +722,8 @@ linked worktree's pointer file, and so does the linked worktree's git directory
 under `<main>/.git/worktrees/<id>/`: a sandboxed command or file tool cannot
 rename or remove them, nor their parent directories. When `.git` is a symlink,
 both backends hold the git directory it resolves to and Seatbelt also holds the
-link itself; bubblewrap cannot mount on one. What is inside stays writable as
+link itself; bubblewrap cannot mount on one, so a linked pointer file refuses there.
+What is inside stays writable as
 described above, and other project directories and nested repositories move and
 delete normally. So do other linked worktrees on macOS; under bubblewrap git
 cannot move or remove them, and `manage_worktree` removes one from outside the
@@ -738,7 +761,7 @@ worktree:
   worktree root, reaches the git dir with no symlink on the way;
 - the common dir holds `HEAD`, `objects` and `refs`;
 - the git dir names this worktree: a linked worktree's `<gitdir>/gitdir` is this
-  worktree's `.git`, and the `core.worktree` (from `config.worktree`, else
+  worktree's `.git`, also when that is a link to the pointer file, and the `core.worktree` (from `config.worktree`, else
   `config`) of a submodule or of a linked `.git`'s git dir is this worktree.
 
 A git dir under both a `worktrees/` and a `.git/modules/` segment (a submodule
@@ -785,7 +808,7 @@ is writable, file edits work. These fail:
 - `git worktree add`. It leaves no checkout and no entry, but the branch it created
   first stays.
 - `git worktree remove`. Git deletes a writable checkout first, so the entry stays,
-  marked prunable. `manage_worktree prune`, or `git worktree prune` outside the sandbox,
+  marked prunable. `manage_worktree sweep`, or `git worktree prune` outside the sandbox,
   clears it.
 - `git worktree move`. Git moves a writable folder first, so the entry still names the
   old place. `git worktree repair <new path>` outside the sandbox corrects it.
@@ -1041,9 +1064,14 @@ would contain Evener's own state.
 Git runs no hooks here, but the repository's checkout filters do run. When the
 create fails or is cancelled, Evener asks git whether it registered the worktree, and
 its own process removes it again with write access to its parent directory. No
-command runs with that access. Other
-operations get no grant there, so a sandboxed session cannot remove an earlier
-worktree outside its checkout.
+command runs with that access. When retiring a record-backed managed worktree
+outside the checkout under a trusted project worktree directory, Evener likewise
+borrows a scoped control policy over that holder directory solely for the
+descriptor-safe host removal (and, in `restricted` mode or for lanes under
+Bubblewrap's private `/tmp` or `/dev/shm` mounts, a read-only bind of that lane
+alone for git inspection). `read-only` sandboxes, symlinks at the lane or holder,
+and worktrees outside the main checkout and those trusted directories remain
+refused.
 
 In every session, sandboxed or not, evener finds a worktree's registry entry among
 the main repository's `.git/worktrees/` by the `gitdir` that names the worktree, and
@@ -1057,7 +1085,15 @@ session's worktrees:
 
 - It runs only for a worktree a record names, after every check an unsandboxed
   removal makes, and only when the policy lets the session write both the worktree
-  and the registry. `read-only` refuses.
+  and the registry — or, for an Evener-managed worktree outside the main checkout
+  under a trusted project worktree directory, under a temporary scoped control
+  policy over that holder directory used solely for the descriptor-safe host
+  removal (no shell or git subprocess runs with that grant). The one registry-only
+  exception is sweep 3 clearing a prunable Git registration under the legacy
+  records directory after both the lane folder and its sidecar are gone, and only
+  after verifying the registration holds no detached-HEAD commits unreachable from
+  any ref. `read-only` refuses, and paths outside the main checkout and those
+  trusted project directories refuse.
 - It deletes only the one registry entry that names the worktree, and only when the
   worktree's `.git` file names that entry in return.
 - It opens every directory without following links and deletes relative to what it
@@ -1066,7 +1102,7 @@ session's worktrees:
   descriptor.
 - It moves the worktree into its registry entry in one rename, deletes it there, and
   deletes the entry last. Git calls an entry left by an interruption prunable, and
-  the next `remove`, `dispose` or `prune` finishes it. A worktree on another
+  the next `remove`, `dispose` or `sweep` finishes it. A worktree on another
   filesystem than `.git` cannot be moved that way; it is deleted in place, and
   finishing after an interruption takes `force_dirty`.
 
@@ -1181,7 +1217,7 @@ The grant is tightly bounded:
   roots: a project-declared MCP server hands itself no roots either way, and
   whether it connects at all is the [connection policy](#hooks-and-mcp-under-a-sandbox)
   above, which withholds the network exception from entries the launch did not
-  authorize. A file in the project that an approved launch file names in
+  authorize. A file that only an approved project launch file names in
   `mcp_configs` contributes roots only while its content is approved, so an edit
   withdraws them.
 - **Adds read and exec access, not write access.** Existing write permissions

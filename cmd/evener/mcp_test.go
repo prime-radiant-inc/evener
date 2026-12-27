@@ -810,7 +810,8 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 	})
 
 	// The global launch layer contributes from-launch; the project's
-	// launch.local.toml contributes local-only once it is approved.
+	// launch.local.toml contributes local-only once both launch.local.toml and
+	// the MCP config file it names are approved.
 	launchConfigs := filepath.Join(t.TempDir(), "launch-configs")
 	launchConfigPath := filepath.Join(launchConfigs, "from-launch.json")
 	writeMCPConfigFile(t, launchConfigPath, map[string]map[string]any{
@@ -914,6 +915,13 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 	}
 	now := time.Now()
 	if err := launchconfig.UpdateMeta(paths.Meta, workDir, now, func(m *launchconfig.Meta) { m.LocalTrust = m.LocalTrust.Approve(hash, now) }); err != nil {
+		t.Fatal(err)
+	}
+	statuses, err := launchconfig.MCPStatuses(globalConfigDir, workDir)
+	if err != nil || len(statuses) != 1 {
+		t.Fatalf("MCPStatuses = %+v, %v; want local-only.json awaiting approval", statuses, err)
+	}
+	if err := launchconfig.ApproveMCP(globalConfigDir, workDir, statuses[0].Hash, now); err != nil {
 		t.Fatal(err)
 	}
 	stdout.Reset()

@@ -4,7 +4,9 @@
 used by Evener's root, agent, auth, and LLM modules:
 
 - `valueexpr` evaluates configuration value expressions and command-backed
-  values.
+  values. Cached command results distinguish explicit environments from the
+  inherited process environment. When a variable occurs more than once,
+  its last value controls the child process.
 - `procgroup` manages platform process groups.
 - `proclive` reports whether a pid names a live process (signal-0 probe;
   EPERM is liveness, and a non-positive pid is not a process).

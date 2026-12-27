@@ -3,6 +3,8 @@ package appserver
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -77,6 +79,51 @@ func SessionToolsPeerID(ctx context.Context) string {
 	c.peerMu.Lock()
 	defer c.peerMu.Unlock()
 	return c.peerHubID
+}
+
+// SessionToolsPeerChallenge returns a connection-scoped random challenge for
+// proving peer instance possession across bridges.
+func SessionToolsPeerChallenge(ctx context.Context) string {
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok {
+		return ""
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	if c.peerChallenge == "" {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err == nil {
+			c.peerChallenge = base64.RawURLEncoding.EncodeToString(raw[:])
+		}
+	}
+	return c.peerChallenge
+}
+
+// RecordSessionToolsPeerKey records a cryptographically verified peer instance
+// key on the current connection.
+func RecordSessionToolsPeerKey(ctx context.Context, key string) {
+	if key == "" {
+		return
+	}
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok {
+		return
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	c.peerKey = key
+}
+
+// SessionToolsPeerKey reads the verified peer instance key on the current
+// connection, or empty when unverified.
+func SessionToolsPeerKey(ctx context.Context) string {
+	c, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok {
+		return ""
+	}
+	c.peerMu.Lock()
+	defer c.peerMu.Unlock()
+	return c.peerKey
 }
 
 // InstallSessionTools explicitly admits binding on a daemon server. The daemon

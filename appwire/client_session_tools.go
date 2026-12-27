@@ -3,6 +3,8 @@ package appwire
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -65,10 +67,37 @@ func (c *Client) IdentifySessionToolsPeer(ctx context.Context, params SessionToo
 	if params.HubID == "" {
 		return response, InvalidParams("hub identity is required")
 	}
-	if err := c.Request(ctx, MethodHubSessionToolsIdentify, params, &response); err != nil {
+	var signer SessionPeerSigner
+	if c.sessionTools != nil && params.PeerKey == "" && params.Challenge == "" && params.Proof == "" {
+		signer, _ = c.sessionTools.owner.(SessionPeerSigner)
+	}
+	req := params
+	if signer != nil {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err == nil {
+			req.PeerKey = signer.PeerPublicKey()
+			req.Challenge = base64.RawURLEncoding.EncodeToString(raw[:])
+		}
+	}
+	if err := c.Request(ctx, MethodHubSessionToolsIdentify, req, &response); err != nil {
 		return response, err
 	}
 	c.peerHubID.Store(&response.HubID)
+	if signer != nil && req.Challenge != "" && response.PeerKey != "" && response.Proof != "" &&
+		signer.VerifyPeerProof(req.Challenge, req.HubID, req.PeerKey, response.HubID, response.PeerKey, response.Proof) {
+		key := response.PeerKey
+		c.peerHubKey.Store(&key)
+		if response.Challenge != "" {
+			proof := signer.SignPeerChallenge(response.Challenge, response.HubID, response.PeerKey, req.HubID)
+			var confirmed SessionToolsPeerResponse
+			if err := c.Request(ctx, MethodHubSessionToolsIdentify, SessionToolsPeerParams{
+				HubID: req.HubID, PeerKey: req.PeerKey, Challenge: req.Challenge, Proof: proof,
+			}, &confirmed); err != nil {
+				return confirmed, err
+			}
+			response = confirmed
+		}
+	}
 	return response, nil
 }
 
@@ -77,6 +106,15 @@ func (c *Client) IdentifySessionToolsPeer(ctx context.Context, params SessionToo
 func (c *Client) PeerHubID() string {
 	if id := c.peerHubID.Load(); id != nil {
 		return *id
+	}
+	return ""
+}
+
+// PeerHubKey is the verified instance public key of the hub at the other end,
+// or empty when the peer did not prove one.
+func (c *Client) PeerHubKey() string {
+	if key := c.peerHubKey.Load(); key != nil {
+		return *key
 	}
 	return ""
 }

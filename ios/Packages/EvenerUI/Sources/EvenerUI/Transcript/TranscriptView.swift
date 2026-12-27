@@ -397,7 +397,7 @@ private struct TranscriptPage: View {
             .pageUp: { keyboardScroll(by: -1, page: true) }, .pageDown: { keyboardScroll(by: 1, page: true) },
             .top: {
                 opening = nil
-                presentation.leftEnd()
+                if readingWindow.top > 0 { presentation.leftEnd() }
                 position.scrollTo(edge: .top)
             },
             .bottom: { goToEnd(animated: false) }
@@ -642,7 +642,7 @@ private struct TranscriptPage: View {
         let line = bodyFont.lineHeight
         let destination = max(0, readingWindow.top + direction * (page ? max(line, (viewportHeight ?? 0) - line) : line))
         opening = nil
-        presentation.leftEnd()
+        if destination < readingWindow.top { presentation.leftEnd() }
         position.scrollTo(y: destination)
     }
 
