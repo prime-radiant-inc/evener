@@ -14,7 +14,7 @@ import (
 
 // mcphttp.ClientWithHeaders must return a client whose RoundTripper injects the
 // configured headers into every request.
-func TestCov_HTTPClientWithHeaders_InjectsHeaders(t *testing.T) {
+func TestHTTPClientWithHeaders_InjectsHeaders(t *testing.T) {
 	var gotAuth, gotCustom string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -43,7 +43,7 @@ func TestCov_HTTPClientWithHeaders_InjectsHeaders(t *testing.T) {
 
 // A sse/http config carrying headers wires the header-injecting client onto the
 // transport (the len(cfg.Headers)>0 branch of transportForConfig).
-func TestCov_TransportForConfig_WithHeaders(t *testing.T) {
+func TestTransportForConfig_WithHeaders(t *testing.T) {
 	sse, err := transportForConfigWithEnv(mcpconfig.ServerConfig{
 		Type: "sse", URL: "http://localhost:9", Headers: map[string]string{"Authorization": "x"}}, os.Environ)
 	if err != nil {
