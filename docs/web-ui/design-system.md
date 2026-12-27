@@ -411,6 +411,92 @@ items, with full history behind Open transcript. Omit unavailable counts and tim
 distinguish unavailable activity from an empty loaded transcript. These are provenance
 rules, not permission to fabricate a summary or rewrite stored evidence.
 
+### Reading a shell call
+
+[ToolCallItem](../../cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.tsx)
+resolves the renderer and remembers disclosure choices across
+remounts. The reader can reveal the summary and the body separately
+when the display level hides both. Use ToolRow's native buttons,
+`aria-expanded`, and separate Open action. Test with Enter and
+Space. Opening a row can request a missing body. Keep the loading
+state distinct from a command that produced no output.
+
+[Shell calls](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx)
+share a renderer for `shell`, `exec_command`, and `run_shell_command`.
+The collapsed summary can name the command. Opening it substitutes
+**Ran a shell command** so the formatted command appears once.
+A failure alone does not open a call. Display settings and explicit
+toggles determine whether the shell body opens.
+
+- Use the typed `exitCode` first. For older shell records,
+  [shellOutput](../../appwire-client/typescript/toolEvidence.ts)
+  looks for a trailing bracketed footer or buffered `exit_code=`
+  trailer. Treat this as a fallback. A command can print similar text.
+- An [exit alone](../../appwire-client/typescript/itemFailure.ts)
+  earns a small cross with the nonzero code as its accessible
+  label. A nonblank tool error or a failed or interrupted status
+  gets the failure treatment instead.
+- If a nonnegative typed code lacks a matching trailer, the
+  foreground body appends `[exit N]` for display. Keep any
+  conflicting text. Never synthesize an exit line from `-1`.
+  A background receipt opens a [job preview](../product/session-activity.md#browser-output-reading)
+  and links to the log.
+
+### Display and copy
+
+The [browser](../../appwire-client/typescript/toolSummaries.ts) and
+[iPhone](../../ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/ToolSummary.swift)
+can omit a leading `cd <cwd> && ` when the directory is known and
+a command follows. Match the directory and spaces as given. Leave
+quotes, other paths, and other separators alone. A change of working
+directory can make an old prefix visible again.
+
+The expanded browser call takes `command` or the older `cmd` argument.
+Pass the original to **Copy command**. The [widget](../../cmd/evener-hub/frontend/src/widgets/shellcommand/index.tsx)
+shows the formatted command without a language label or line fold.
+Its [scanner](../../cmd/evener-hub/frontend/src/widgets/shellcommand/shellCommand.ts)
+preserves source newlines. It can break after top-level `&&`, `||`,
+`|&`, `|`, `;`, `;;`, `;&`, and `;;&`. Keep trailing spaces and
+tabs with the operator. Indent the next line by two columns in CSS.
+Skip a break before an existing newline, backslash-newline, or
+the end. Leave a lone `&` and the pipe in `>|` intact.
+
+Quotes, backticks, escapes, comments, parentheses, and braces
+protect operators from splitting. The scanner treats `#` at line
+start or after unescaped horizontal space as a comment. These
+rules help readers scan a command. They cannot validate shell
+syntax. Preserve every character even in malformed input.
+Render token text in React spans.
+
+The foreground output has two independent limits.
+
+1. [AnsiTailBuffer](../../appwire-client/typescript/ansi.ts)
+   keeps up to 8,000 UTF-16 code units from the tool output.
+   It moves the cut past a low surrogate and tracks styling and
+   partial escape sequences across that cut. The live buffer assumes
+   appends. Rebuild it on settlement, a new item, or a new session.
+   When settled output exceeds the budget, prepend the shared
+   [tailFoldNote](../../appwire-client/typescript/toolCallText.ts)
+   once. Calling `tailFold` here would slice the rendered tail again.
+2. [CodeBlock](../../cmd/evener-hub/frontend/src/widgets/codeblock/index.tsx)
+   parses ANSI styling before folding to the last 100 lines.
+   Earlier lines, including the truncation note, can sit behind
+   the disclosure. **Copy output** uses the buffer's raw tail,
+   including escape sequences and any original footer. Omit
+   synthetic styling, the added note, and any added exit line.
+
+[AnsiLineContent](../../cmd/evener-hub/frontend/src/widgets/codeblock/ansiLine.tsx)
+renders text and styled spans. Named colors use theme tokens.
+Extended colors use RGB. Preserve resets and inverse styling.
+Leave blink inert. Consume cursor and title controls without
+executing them. Never interpret the output as HTML.
+
+Exercise the [formatter](../../cmd/evener-hub/frontend/src/widgets/shellcommand/shellCommand.test.ts)
+with quotes and unfinished commands. In [shell rendering tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.test.tsx)
+check both the clipboard and visible text. Keep a one-line
+over-budget case to catch wording differences with `tailFold`,
+and literal control sequences split at the cut to catch lost styling.
+
 ## Agent cascade
 
 Desktop Agents rows open or reuse a read-only cascade in the secondary pane group.
@@ -1043,7 +1129,7 @@ during implementation (noted inline); this table is the one to trust.
 | **Toast** + `useToasts()` | `useToasts(): {push: (kind, text) => void}`; `<Toast/>` takes no props | Module-singleton queue (`useSyncExternalStore`), mounted once near the app root. 5s auto-dismiss, true pause/resume on hover (tracks remaining time, doesn't restart the full window — fix-wave, see §4). |
 | **Banner** | `{tone: "attention"\|"danger"; message: string; action?: {label; onClick; inFlight?}}` | An overlay status strip for "the connection needs a human" moments (ConnectionBanner composes it): absolutely positioned full-width at the top of its positioning ancestor, so it floats over content instead of shifting layout; the ancestor must establish a positioning context. Top padding reserves `env(safe-area-inset-top, 0px)` so pinned controls clear translucent standalone status bars while the strip's surface paints behind them. A polite `role="status"` live region; `inFlight` disables the action and appends "…" to its label. |
 | **PaneScaffold** | `{title?; mobileTitle?; paneId?; publishTabTitle?; focused?; focusSelector?; scaffoldMarker?; cadence?; actions?; footer?; edgeFooter?; bodyScroll? (true); children}` | The standard pane chrome: header (title + cadence slot + actions) + scrollable body + optional padded footer + optional flush `edgeFooter`. `title` is omitted where the host already labels the pane (the cascade's tab); `mobileTitle ?? title` is published to the mobile top bar. `bodyScroll={false}` is for content that scrolls itself, and also drops the body's padding. Neither `footer` nor `edgeFooter` draws a top hairline; the composer card and status strip sit directly on the page ground. The body's bottom inset is end-of-scroll clearance for the pane's own bottom edge, so a pane with any slot below its body (`footer`, or a flush `edgeFooter` alone) hands that edge to that surface and the body drops its bottom inset to meet it; footer-less panes keep the inset to clear a phone's home indicator. Most-copied layout primitive in the app. |
-| **CodeBlock** | `{text: string; copyText?; language?: string; ansi?: boolean; showLineNumbers?: boolean; copyLabel?; renderLine?(line, lineNumber); fold? (true)}` | Mono block with a CopyButton inset top-right (`copyLabel` names it, `copyText` overrides what it copies); no syntax highlighting (YAGNI this wave). Long lines wrap, never scroll sideways. Long content folds to its tail behind a "Show N earlier lines" control unless `fold={false}`, for a block that is the primary thing the reader opened. `ansi` renders SGR styling. |
+| **CodeBlock** | `{text: string; copyText?; language?: string; ansi?: boolean; showLineNumbers?: boolean; copyLabel?; renderLine?(line, lineNumber); fold? (true)}` | Mono block with a CopyButton inset top-right (`copyLabel` names it, `copyText` overrides what it copies); `renderLine` can style plain lines. Long lines wrap, never scroll sideways. Long content folds to its tail behind a "Show N earlier lines" control unless `fold={false}`, for a block that is the primary thing the reader opened. `ansi` renders SGR styling. |
 | **ShellCommandBlock** | `{command: string; copyText?: string; chromeless?: boolean}` | A shell command as a CodeBlock: formatted across lines with indentation and token-kind spans, never tail-folded, with a "Copy command" button that copies the raw `command` (or `copyText`, for a caller that displays a modified command). `chromeless` drops the copy control and fold for non-interactive hosts (a hover-card bubble); pair it with `excerptShellCommand(raw, maxLines)` to bound a long command with a final "⋯ N more lines" line. |
 | **Markdown** (+ **MarkdownBubble**) | `{source: string; live?: boolean; ref?: Ref<HTMLDivElement>}`; bubble: `{source; dataTestId?}` | `marked` → DOMPurify-sanitized HTML → `innerHTML`; fenced code renders through CodeBlock's stylesheet; links open in a new tab with no opener access; mermaid fences render through MermaidDiagram. `live` closes constructs left open at a streaming tail so formatting renders mid-stream — settled renders must not pass it. MarkdownBubble wraps a Markdown in a bubble frame. |
 | **MermaidDiagram** | `{source: string; renderTimeoutMs?: number (10000)}` (`MermaidDiagramProps`) | Renders one model-authored mermaid diagram inline through the two-layer sanitize in `security.ts`, themed to the resolved scheme. Once rendered the container is a button that opens the fullscreen DiagramViewer; while loading it is an inert box, and a failed or timed-out render falls back to the source in CodeBlock styling plus "Couldn't render this diagram." Exported from the barrel like every other widget; Markdown, a sibling, still imports it from `../mermaid`. |

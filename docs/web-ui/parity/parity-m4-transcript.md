@@ -1,5 +1,9 @@
 # Transcript renderer — behavior-parity checklist (M4)
 
+> This checklist records the former JavaScript renderer. For the
+> current React controls and shell output, see [Inline tools and
+> delegates](../design-system.md#inline-tools-and-delegates).
+
 Scope: `cmd/evener-hub/assets/renderer-tools.js` (full file), `cmd/evener-hub/assets/renderer-format.js`
 (full file), and the item-rendering paths of `cmd/evener-hub/assets/renderer.js` (turn lifecycle,
 message/steering/system rendering, think blocks, tool-call rows, subagent module, images/lightbox,
