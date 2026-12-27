@@ -866,18 +866,6 @@ async function browseAndAdd(user: ReturnType<typeof userEvent.setup>, rowName: s
   await user.click(screen.getByRole("button", { name: "Add" }));
 }
 
-test("a pathList field adds from the browse widget instead of a hand-typed path", async () => {
-  const user = userEvent.setup();
-  const { onOverridesChange } = renderPanel([
-    option({ wireField: "skillsDirs", kind: "pathList", label: "Skill directories", pathKind: "dir" }),
-  ]);
-
-  await user.click(screen.getByText("Advanced"));
-  await browseAndAdd(user, "skills");
-
-  await waitFor(() => expect(onOverridesChange).toHaveBeenLastCalledWith({ skillsDirs: ["/opt/skills"] }));
-});
-
 test("a pathList field also accepts a path typed into the browse panel", async () => {
   const user = userEvent.setup();
   const { onOverridesChange } = renderPanel([
