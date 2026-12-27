@@ -846,16 +846,42 @@ func TestRenderAPILogValidation_ProblemsShowsOffsetLineMessageAndTruncation(t *t
 	}
 	out := RenderAPILogValidation(res)
 	first := res.Problems[0]
-	for _, want := range []string{
-		strconv.FormatInt(first.Offset, 10),
-		strconv.Itoa(first.Line),
-		first.Message,
-		strconv.Itoa(len(res.Problems)) + "/" + strconv.Itoa(res.ProblemCount),
-		"not clean: see problems above",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("problems render missing %q:\n%s", want, out)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	wantOffset := strconv.FormatInt(first.Offset, 10)
+	wantLine := strconv.Itoa(first.Line)
+	rowMessage := ""
+	rowFound := false
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != wantOffset || fields[1] != wantLine {
+			continue
 		}
+		rowFound = true
+		rowMessage = strings.Join(fields[2:], " ")
+		break
+	}
+	if !rowFound {
+		t.Fatalf("problems render has no row with leading fields offset %s and line %s:\n%s", wantOffset, wantLine, out)
+	}
+	if rowMessage != first.Message {
+		t.Fatalf("problem row message = %q, want %q:\n%s", rowMessage, first.Message, out)
+	}
+	wantFooter := strconv.Itoa(len(res.Problems)) + "/" + strconv.Itoa(res.ProblemCount)
+	footerFound := false
+	statusFound := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "problems=") && strings.Contains(line, wantFooter) {
+			footerFound = true
+		}
+		if line == "not clean: see problems above" {
+			statusFound = true
+		}
+	}
+	if !footerFound {
+		t.Fatalf("problems render missing truncation footer %q:\n%s", wantFooter, out)
+	}
+	if !statusFound {
+		t.Fatalf("problems render missing unclean status line:\n%s", out)
 	}
 }
 
@@ -882,19 +908,43 @@ func TestRenderAPILogValidation_CleanReportShowsCounts(t *testing.T) {
 		t.Fatalf("APILogPath = %q, want %q", res.APILogPath, path)
 	}
 	out := RenderAPILogValidation(res)
-	for _, want := range []string{
-		res.SessionID,
-		res.APILogPath,
-		"records_ok=4",
-		"no structural problems",
-		"clean: every complete record decoded through EOF",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("clean render missing %q:\n%s", want, out)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	headerID := ""
+	pathValue := ""
+	summary := ""
+	foundNoProblems := false
+	foundClean := false
+	for _, line := range lines {
+		if value, ok := strings.CutPrefix(line, "session "); ok {
+			headerID = value
+		}
+		if value, ok := strings.CutPrefix(line, "api log "); ok {
+			pathValue = value
+		}
+		if value, ok := strings.CutPrefix(line, "file_size="); ok {
+			summary = value
+		}
+		if line == "(no structural problems)" {
+			foundNoProblems = true
+		}
+		if line == "clean: every complete record decoded through EOF" {
+			foundClean = true
 		}
 	}
-	if want := "file_size=" + strconv.FormatInt(res.FileSize, 10); !strings.Contains(out, want) {
-		t.Errorf("clean render missing %q:\n%s", want, out)
+	if headerID != res.SessionID {
+		t.Errorf("clean render session header = %q, want %q:\n%s", headerID, res.SessionID, out)
+	}
+	if pathValue != res.APILogPath {
+		t.Errorf("clean render API-log path = %q, want %q:\n%s", pathValue, res.APILogPath, out)
+	}
+	if want := fmt.Sprintf("%d records_ok=4 problems=0", res.FileSize); summary != want {
+		t.Errorf("clean render summary = %q, want %q:\n%s", summary, want, out)
+	}
+	if !foundNoProblems {
+		t.Errorf("clean render missing no-problems marker:\n%s", out)
+	}
+	if !foundClean {
+		t.Errorf("clean render missing clean status line:\n%s", out)
 	}
 }
 

@@ -278,8 +278,9 @@ func TestRenderJobs_EmptyReportReflectsJobFilter(t *testing.T) {
 	if !strings.Contains(out, "job "+absentJobID+" not found in this session") {
 		t.Errorf("expected the not-found message:\n%s", out)
 	}
-	if !strings.Contains(out, absentJobID) || !strings.Contains(out, sid) {
-		t.Errorf("filtered empty render should name the session and the missing job id; got:\n%s", out)
+	header := strings.SplitN(out, "\n", 2)[0]
+	if !strings.Contains(strings.ReplaceAll(header, r.JobsPath, ""), "session "+sid) {
+		t.Errorf("filtered empty render should name the session in its header independently of the jobs path; got:\n%s", out)
 	}
 	unfiltered, err := Jobs(t.Context(), base, sid, JobOpts{})
 	if err != nil {

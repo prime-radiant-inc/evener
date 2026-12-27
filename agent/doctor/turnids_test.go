@@ -224,9 +224,11 @@ func TestRenderTurnIDScan_ShowsAffectedAndUnreadableSessions(t *testing.T) {
 		t.Fatalf("scan = %+v, want 3 scanned, 1 affected, 1 unreadable", scan)
 	}
 	got := RenderTurnIDScan(scan)
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if wantHeader := "scanned 3 sessions under " + scan.StateBase; lines[0] != wantHeader {
+		t.Errorf("rendered sweep header = %q, want %q:\n%s", lines[0], wantHeader, got)
+	}
 	for _, want := range []string{
-		"scanned 3 sessions",
-		scan.StateBase,
 		"1 session",
 		"proj:" + hash1 + ":" + sidA,
 		"turn_11",
@@ -279,17 +281,14 @@ func TestRenderTurnIDScan_CleanSweepShowsScannedCountAndStatus(t *testing.T) {
 		t.Fatalf("scan = %+v, want a clean 4-session sweep", scan)
 	}
 	got := RenderTurnIDScan(scan)
-	if !strings.Contains(got, scan.StateBase) {
-		t.Errorf("rendered sweep missing state base %q:\n%s", scan.StateBase, got)
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if wantHeader := "scanned 4 sessions under " + scan.StateBase; lines[0] != wantHeader {
+		t.Errorf("rendered sweep header = %q, want %q:\n%s", lines[0], wantHeader, got)
 	}
-	if !strings.Contains(got, "scanned 4 sessions") {
-		t.Errorf("rendered sweep missing the scanned count:\n%s", got)
-	}
-	if !strings.Contains(got, "no session") {
-		t.Errorf("rendered clean sweep must say no session is affected:\n%s", got)
-	}
-	if lines := strings.Split(strings.TrimSpace(got), "\n"); len(lines) < 2 {
+	if len(lines) < 2 {
 		t.Errorf("clean sweep must state a status beyond the header; got:\n%s", got)
+	} else if !strings.Contains(lines[1], "no session") {
+		t.Errorf("rendered clean sweep must say no session is affected:\n%s", got)
 	}
 }
 

@@ -234,9 +234,16 @@ func TestRenderWatches_SurfacesCoalescingAndBreakerTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := RenderWatches(r)
-	for _, want := range []string{"coalescing collapsed", "breaker:", "runaway", "3 distinct"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("render missing %q; got:\n%s", want, out)
+	for _, tc := range []struct {
+		name  string
+		parts []string
+	}{
+		{name: "coalescing indicator", parts: []string{"coalescing collapsed"}},
+		{name: "breaker telemetry", parts: []string{"breaker:", "FIRED", "runaway"}},
+		{name: "distinct deliveries", parts: []string{"deliveries:", "3 distinct"}},
+	} {
+		if !renderedLineContainsAll(out, tc.parts...) {
+			t.Errorf("render missing %s (%s on one line); got:\n%s", tc.name, strings.Join(tc.parts, " / "), out)
 		}
 	}
 	w1 := watchViewByID(t, r, "w1")
@@ -261,6 +268,22 @@ func watchViewByID(t *testing.T, r WatchReport, id string) WatchView {
 	}
 	t.Fatalf("watch %q not found in report (%d watches)", id, len(r.Watches))
 	return WatchView{}
+}
+
+func renderedLineContainsAll(output string, parts ...string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		matches := true
+		for _, part := range parts {
+			if !strings.Contains(line, part) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return true
+		}
+	}
+	return false
 }
 
 func TestRenderWatches_EmptyReportReflectsFilter(t *testing.T) {
@@ -297,7 +320,7 @@ func TestRenderWatches_EmptyReportReflectsFilter(t *testing.T) {
 			t.Fatalf("Watches(%s) = %d watches, want none", tc.name, len(r.Watches))
 		}
 		out := RenderWatches(r)
-		if !strings.Contains(out, tc.want) {
+		if !renderedLineContainsAll(out, tc.want) {
 			t.Errorf("%s empty render missing %q; got:\n%s", tc.name, tc.want, out)
 		}
 		if tc.name == "unfiltered" {
