@@ -709,6 +709,20 @@ func (s *Store) settleRecordDurabilityLocked() error {
 	return s.writer.EstablishDurability()
 }
 
+// SettleDurability fsyncs the recorded transcript prefix so a recovery pass
+// may acknowledge an outcome only once the rows that settle it are durable:
+// an acknowledged outcome is gone from the journal, and a crash that loses
+// its unsynced rows would otherwise drop the turn from both the transcript
+// and the journal. It latches nothing.
+func (s *Store) SettleDurability() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return s.fault
+	}
+	return s.settleRecordDurabilityLocked()
+}
+
 // indexRecordedTurn keeps the open transcript's client-mutation index current
 // with rows this owner writes, matching buildClientMutationTranscriptIndex so a
 // same-open recovery retry never mistakes a row it already wrote for missing.
@@ -797,6 +811,12 @@ func (s *Store) settle(a *admission, terminal bool) error {
 			}
 		}
 	}
+	// PendingText is the repair copy reopen rewrites a missing user row from;
+	// the recorded user row must be durable before the copy is dropped, or a
+	// crash that loses the row would leave reopen nothing to re-write it from.
+	if err := s.settleRecordDurabilityLocked(); err != nil {
+		return err
+	}
 	s.disk.PendingText = ""
 	if err := s.save(); err != nil {
 		return err
@@ -818,6 +838,12 @@ func (s *Store) settle(a *admission, terminal bool) error {
 		if err := s.record(turn, transcript.PlaceInTurn(a.TurnID)); err != nil {
 			return err
 		}
+	}
+	// The recorded completion row licenses retiring the active admission; it
+	// must be durable first, or a crash that loses the row would leave reopen
+	// no admission to settle or repair from.
+	if err := s.settleRecordDurabilityLocked(); err != nil {
+		return err
 	}
 	s.disk.Active = ""
 	if err := s.save(); err != nil {

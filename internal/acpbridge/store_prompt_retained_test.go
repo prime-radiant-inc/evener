@@ -260,3 +260,102 @@ func TestBeginReportsUndurableUserRowKeepingItsRepairCopy(t *testing.T) {
 		t.Fatalf("reopened admission = %+v, want it settled interrupted", a)
 	}
 }
+
+// settle clears the admission's repair pointers (PendingText, the active
+// receipt) only once the recorded rows are durable: a crash that loses an
+// unsynced completion row must find the admission still active so reopen's
+// recover settles or rewrites it, where a cleared pointer would strand the
+// turn with nothing to repair from.
+func TestSettleKeepsTheActiveAdmissionWhileDurabilitySettles(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	attachStoreRetainedBarrierWrite(t, s, schema.TurnCompletion, 2)
+	receipt, send, err := s.Begin("m-settle", "run me", nil)
+	if err != nil || !send {
+		t.Fatalf("Begin: send=%t err=%v", send, err)
+	}
+	if err := s.Finish(receipt.TurnID, StatusCompleted, "end_turn"); err == nil {
+		t.Fatal("Finish reported a retained completion row as settled")
+	}
+	if s.disk.Active == "" {
+		t.Fatal("Finish cleared the active admission while its completion row was unsettled")
+	}
+	// The report latches nothing: the store still records.
+	if err := s.RecordSystemObservation("still recording"); err != nil {
+		t.Fatalf("store latched the unsettled completion: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openStore(t, dir)
+	if a := reopened.disk.Receipts["m-settle"]; a == nil || reopened.disk.Active != "" {
+		t.Fatalf("reopen did not settle the admission from the recorded rows: active=%q receipt=%+v", reopened.disk.Active, a)
+	}
+	if _, ok := reopened.TranscriptMutationIndex().Completions[receipt.TurnID]; !ok {
+		t.Fatal("reopen is missing the recorded completion row")
+	}
+}
+
+// A recorded completion frees the prompt slot even while its durability is
+// still settling: the input journal retains the turn's outcome until the
+// barrier succeeds, and a slot left set by an unsettled barrier would refuse
+// every later prompt as already active.
+func TestFinishPromptTurnFreesTheSlotWhileDurabilitySettles(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	attachStoreRetainedBarrierWrite(t, s, schema.TurnCompletion, 2)
+	if err := s.BeginPromptTurn("turn_slot"); err != nil {
+		t.Fatalf("BeginPromptTurn: %v", err)
+	}
+	if err := s.FinishPromptTurn("turn_slot", StatusCompleted, "end_turn"); err == nil {
+		t.Fatal("FinishPromptTurn reported a retained completion row as durable")
+	}
+	if err := s.BeginPromptTurn("turn_next"); err != nil {
+		t.Fatalf("the unsettled completion left the prompt slot wedged: %v", err)
+	}
+	next := schema.NewTurn(schema.TurnUserInput, llm.User("after the wedge"))
+	next.ClientMutationID = "after-slot"
+	next.StableTurnID = "turn_next"
+	if err := s.RecordPromptTurn(next); err != nil {
+		t.Fatalf("RecordPromptTurn after the freed slot: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openStore(t, dir)
+	index := reopened.TranscriptMutationIndex()
+	if _, ok := index.Completions["turn_slot"]; !ok {
+		t.Fatal("reopen is missing the unsettled turn's completion row")
+	}
+	if mark, ok := index.Turns["after-slot"]; !ok || !mark.User {
+		t.Fatalf("reopened post-wedge user row mark = %+v ok=%t", mark, ok)
+	}
+}
+
+// SettleDurability is the recovery pass's durability probe: it reports an
+// unsettled barrier without latching, and the next call settles once the
+// sync succeeds, so an outcome is acknowledged only from durable rows.
+func TestSettleDurabilityReportsAndRecovers(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	attachStoreRetainedBarrierWrite(t, s, schema.TurnUserInput, 2)
+	if err := s.BeginPromptTurn("turn_probe"); err != nil {
+		t.Fatalf("BeginPromptTurn: %v", err)
+	}
+	user := schema.NewTurn(schema.TurnUserInput, llm.User("probe"))
+	user.ClientMutationID = "probe"
+	user.StableTurnID = "turn_probe"
+	if err := s.RecordPromptTurn(user); err != nil {
+		t.Fatalf("RecordPromptTurn: %v", err)
+	}
+	if err := s.SettleDurability(); err == nil {
+		t.Fatal("SettleDurability reported a retained row as durable")
+	}
+	// The report latches nothing, and the next barrier settles the debt.
+	if err := s.SettleDurability(); err != nil {
+		t.Fatalf("SettleDurability did not settle the retained debt: %v", err)
+	}
+	if err := s.RecordSystemObservation("still recording"); err != nil {
+		t.Fatalf("store latched the unsettled durability: %v", err)
+	}
+}

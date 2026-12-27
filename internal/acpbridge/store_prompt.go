@@ -144,14 +144,18 @@ func (s *Store) FinishPromptTurn(turnID string, status ReceiptStatus, reason str
 	if err := s.writeCompletionRowLocked(turnID, status, reason); err != nil {
 		return err
 	}
+	// The recorded completion frees the prompt slot even while its durability
+	// is still settling: the input journal retains the turn's outcome until
+	// the barrier succeeds, and a slot left set by an unsettled barrier would
+	// refuse every later prompt as already active.
+	s.promptTurnID = ""
+	s.countCompletedTurnLocked()
 	// The completion row licenses retiring the input execution; it must be
 	// durable, not merely recorded, or a crash that loses the row would
 	// strand the turn with no journal payload left to repair from.
 	if err := s.settleRecordDurabilityLocked(); err != nil {
 		return err
 	}
-	s.promptTurnID = ""
-	s.countCompletedTurnLocked()
 	return nil
 }
 
