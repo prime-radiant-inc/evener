@@ -5,7 +5,7 @@ import type {
   InstanceListResponse,
   MethodName,
 } from "@evener/appwire-client";
-import { CONNECTION_REPLACED_ERROR, friendlyErrorMessage, WireError } from "@evener/appwire-client";
+import { friendlyErrorMessage, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { deferRequest, FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { threadStartedNotification } from "@evener/appwire-client/testing/notifications";
