@@ -21,6 +21,24 @@ func envValue(env []string, name string) (string, bool) {
 	return "", false
 }
 
+const (
+	floorSessionTmp     = "/tmp/evener-session-xyz"
+	npmConfigRedirected = floorSessionTmp + "/.evener-cache/npm"
+)
+
+// overlayFloorPolicy builds the workspace-write overlay policy the cache-floor
+// tests hand ApplyEnvFloor: the given cache roots and probed host facts, with
+// the spawned-process scope the row grants.
+func overlayFloorPolicy(host HostFacts, spawned AccessScope, roots ...string) ResolvedPolicy {
+	return ResolvedPolicy{
+		Mode:          ModeWorkspaceWrite,
+		CacheStrategy: CacheOverlay,
+		CacheRoots:    roots,
+		Spawned:       spawned,
+		resolveHost:   host,
+	}
+}
+
 func TestEnvFloorDropsAgentAndCloudVars(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
@@ -136,536 +154,450 @@ func TestEnvFloorPutsSessionGoPathFirstWhenSessionPrivate(t *testing.T) {
 	}
 }
 
-func TestEnvFloorKeepsRealCacheUnderOverlay(t *testing.T) {
-	home := servedHome(t)
-	// With an overlay cache strategy the real cache paths the overlay serves stay
-	// (bwrap overlays them read-real/write-private); the floor must not redirect.
-	in := []string{"GOCACHE=" + home + "/.cache/go-build"}
-	out := ApplyEnvFloor(in, ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/.cache"}}, SessionDirs{Scratch: "/session-scratch", Tmp: "/tmp/s"}, "")
-	if v, _ := envValue(out, "GOCACHE"); v != home+"/.cache/go-build" {
-		t.Errorf("overlay strategy must not redirect GOCACHE, got %q", v)
+// npm reads its cache from the spawn's environment, the project/user/global
+// .npmrc files, and defaults under its own home. Each row is a different way
+// npm can find a cache or a config the floor must judge or refuse.
+func TestEnvFloorJudgesNpmrcCaches(t *testing.T) {
+	t.Parallel()
+	tmp := floorSessionTmp
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T) npmrcFloorFixture
+	}{
+		// npm can reach a cache only through .npmrc. If the overlay cannot serve it
+		// (a project cache that does not exist yet, or one whose overlay probe fails),
+		// the per-spawn floor must redirect npm_config_cache into the session temp;
+		// otherwise npm writes into read-only storage (#4542 review).
+		{
+			name: "missing project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				worktree := overlayFixtureDir(t)
+				missing := filepath.Join(overlayFixtureDir(t), "missing-npm")
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache="+missing+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.wantJudged = missing
+				return fx
+			},
+		},
+		{
+			name: "existing project npmrc cache with a failing overlay probe redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				worktree := overlayFixtureDir(t)
+				cacheDir := filepath.Join(overlayFixtureDir(t), "npm-cache")
+				if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache="+cacheDir+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.host.OverlayLowerOK = func(root string) bool { return root != cacheDir }
+				fx.roots = append(fx.roots, cacheDir)
+				fx.wantJudged = cacheDir
+				return fx
+			},
+		},
+		{
+			// npm follows a project .npmrc symlink, but the bounded project
+			// reader refuses to follow it. A refusal must not read as an absent
+			// file: the floor cannot know the cache npm will use, so it has to
+			// redirect npm's cache into the session temp instead of judging a
+			// user/global cache npm will not read (#4542 review).
+			name: "symlinked project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "external-npm")
+				writeEnvFloorFile(t, filepath.Join(worktree, "config", "npmrc"), "cache="+external+"\n")
+				if err := os.Symlink(filepath.Join("config", "npmrc"), filepath.Join(worktree, ".npmrc")); err != nil {
+					t.Fatal(err)
+				}
+				fx := homeNpmrcFixture(home, worktree)
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// A user .npmrc the bounded reader refuses (oversized) is not
+			// absent either: npm may read a cache from it, so the floor must
+			// redirect rather than judge the served default.
+			name: "refused oversized user npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				external := filepath.Join(overlayFixtureDir(t), "external-npm")
+				body := "cache=" + external + "\n" + strings.Repeat("# pad\n", goEnvFileLimit/6+1)
+				writeEnvFloorFile(t, filepath.Join(home, ".npmrc"), body)
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// npm expands a leading ~ in a cache value from HOME. A ~-rooted
+			// project cache must be judged at that absolute location, not
+			// dropped as relative and replaced by the served default.
+			name: "tilde project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				projectDir := filepath.Join(worktree, "pkg")
+				writeEnvFloorFile(t, filepath.Join(projectDir, "package.json"), "{}\n")
+				writeEnvFloorFile(t, filepath.Join(projectDir, ".npmrc"), "cache=~/tilde-npm\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.workingDir, fx.sessionDir = projectDir, projectDir
+				fx.wantJudged = filepath.Join(home, "tilde-npm")
+				return fx
+			},
+		},
+		{
+			// npm resolves a relative npm_config_userconfig against its own
+			// confined working directory, which the floor does not resolve. The
+			// effective cache is therefore unknown, not absent: with ~/.npm
+			// served, judging the served default would leave npm writing to
+			// whatever cache that relative file names (#4542 review).
+			name: "relative userconfig npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "relative-npm")
+				writeEnvFloorFile(t, filepath.Join(worktree, "ci.npmrc"), "cache="+external+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "npm_config_userconfig=./ci.npmrc")
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// A user .npmrc hidden behind bwrap's private /tmp is not a served
+			// cache: npm never reads the host file, so it falls back to its
+			// default ~/.npm, which this overlay does not serve. The floor must
+			// treat the hidden config as unknown and redirect to the session
+			// temp.
+			name: "hidden tmp user npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(overlayFixtureDir(t), "served-npm")
+				if err := os.MkdirAll(served, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				config := filepath.Join(envFloorTmpDir(t, "evener-hidden-npmrc-"), "ci.npmrc")
+				writeEnvFloorFile(t, config, "cache="+served+"\n")
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.env = append(fx.env, "npm_config_userconfig="+config)
+				fx.backend = BackendBwrap
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// A project .npmrc replaced by a DenylistAdd mask is not host truth:
+			// bubblewrap shows the spawn an empty file, so npm falls through to
+			// its default ~/.npm, which this overlay does not serve. The floor
+			// must redirect to the session temp directory rather than trust the
+			// masked host value.
+			name: "masked project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(overlayFixtureDir(t), "served-npm")
+				if err := os.MkdirAll(served, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				worktree := overlayFixtureDir(t)
+				projectConfig := filepath.Join(worktree, ".npmrc")
+				writeEnvFloorFile(t, projectConfig, "cache="+served+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.masked = []string{projectConfig}
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// npm expands ${NAME} and a leading ~ in a configured user/global
+			// config filename before reading it. The floor must follow the same
+			// path: a literal ~/.npmrc naming a served cache is not unknown.
+			name: "tilde userconfig naming a served cache is left alone",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				writeEnvFloorFile(t, filepath.Join(home, ".npmrc"), "cache="+served+"\n")
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.env = append(fx.env, "npm_config_userconfig=~/.npmrc")
+				fx.want = ""
+				fx.wantJudged = served
+				return fx
+			},
+		},
+		{
+			// An absolute configured filename whose ${NAME} segment resolves to
+			// an unserved cache must still redirect.
+			name: "variable userconfig naming an unserved cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				worktree := overlayFixtureDir(t)
+				base := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "var-npm")
+				writeEnvFloorFile(t, filepath.Join(base, "cfg", "npmrc"), "cache="+external+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.env = append(fx.env, "NPM_CFG=cfg", "npm_config_userconfig="+filepath.Join(base, "${NPM_CFG}", "npmrc"))
+				fx.wantJudged = external
+				return fx
+			},
+		},
+		{
+			// A spawn with no HOME in its environment still expands ~ from the
+			// login user's home, the same home the floor already uses for npm's
+			// default cache. A ~ cache that is not served must be judged at that
+			// absolute location, not dropped as a relative value and replaced by
+			// the served default (#4542 review).
+			name: "tilde project npmrc cache with no HOME redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				login := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				projectDir := filepath.Join(worktree, "pkg")
+				writeEnvFloorFile(t, filepath.Join(projectDir, "package.json"), "{}\n")
+				writeEnvFloorFile(t, filepath.Join(projectDir, ".npmrc"), "cache=~/no-such-npm\n")
+				fx := npmrcFixture(HostFacts{Home: login, LoginHome: login}, worktree, filepath.Join(login, ".npm"))
+				fx.workingDir, fx.sessionDir = projectDir, projectDir
+				fx.wantJudged = filepath.Join(login, "no-such-npm")
+				return fx
+			},
+		},
+		{
+			// A spawn can name its own cache instead of a config file. With no
+			// HOME, npm still expands a leading ~ from the login user's home, so
+			// an unserved ~-rooted npm_config_cache must be redirected like any
+			// other unknown effective cache (#4542 review).
+			name: "tilde npm_config_cache with no HOME redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				login := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				fx := npmrcFixture(HostFacts{Home: login, LoginHome: login}, worktree, filepath.Join(login, ".npm"))
+				fx.env = []string{"npm_config_cache=~/no-such-npm"}
+				fx.wantJudged = filepath.Join(login, "no-such-npm")
+				return fx
+			},
+		},
+		{
+			// npm expands ${NAME} in an environment-provided cache value too. An
+			// unserved cache named that way must be judged at its expanded path,
+			// not left as a relative-looking value the floor cannot place (#4542
+			// review).
+			name: "npm_config_cache variable value redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "env-var-npm")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "NPM_CACHE="+external, "npm_config_cache=${NPM_CACHE}")
+				fx.wantJudged = external
+				return fx
+			},
+		},
+		{
+			// npm's last cache setting wins. An earlier unresolvable ~ value must
+			// not mark the whole file unknown when a later value names a served
+			// cache.
+			name: "last npmrc cache value served is left alone",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				config := filepath.Join(overlayFixtureDir(t), "multi-cache-npmrc")
+				writeEnvFloorFile(t, config, "cache=~\ncache="+served+"\n")
+				worktree := overlayFixtureDir(t)
+				fx := npmrcFixture(HostFacts{}, worktree, served)
+				fx.env = []string{"npm_config_userconfig=" + config}
+				fx.want = ""
+				fx.wantJudged = served
+				return fx
+			},
+		},
+		{
+			// A final relative cache value is npm's effective setting even when
+			// an earlier line names a served absolute cache. It resolves against
+			// npm's own working directory, not the overlay's, so the effective
+			// cache is unknown and must be redirected rather than judged served.
+			name: "last relative npmrc cache value redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				config := filepath.Join(overlayFixtureDir(t), "relative-last-npmrc")
+				writeEnvFloorFile(t, config, "cache="+served+"\ncache=relative/npm\n")
+				worktree := overlayFixtureDir(t)
+				fx := npmrcFixture(HostFacts{}, worktree, served)
+				fx.env = []string{"npm_config_userconfig=" + config}
+				return fx
+			},
+		},
+		{
+			// A global .npmrc the bounded reader refuses is unknown, not absent:
+			// npm may read a cache from it, so the floor must redirect rather
+			// than judge the served default.
+			name: "refused oversized global npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				external := filepath.Join(overlayFixtureDir(t), "external-npm")
+				global := filepath.Join(overlayFixtureDir(t), "global-npmrc")
+				body := "cache=" + external + "\n" + strings.Repeat("# pad\n", goEnvFileLimit/6+1)
+				writeEnvFloorFile(t, global, body)
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "npm_config_globalconfig="+global)
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// npm expands a .npmrc value from the environment of the process
+			// that reads it, and a spawn can name its own userconfig. The
+			// per-spawn judge must use that environment, not the host probe's
+			// facts (#4542 review).
+			name: "spawn project variable names the judged cache and redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				worktree := overlayFixtureDir(t)
+				base := filepath.Join(overlayFixtureDir(t), "npm-base")
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache=${NPM_CACHE_DIR}/npm\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "NPM_CACHE_DIR="+base)
+				fx.wantJudged = filepath.Join(base, "npm")
+				return fx
+			},
+		},
+		{
+			// A project .npmrc outranks the user file, so this case needs a
+			// worktree with no project config of its own.
+			name: "spawn userconfig override names the judged cache and redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				clean := overlayFixtureDir(t)
+				configFile := filepath.Join(overlayFixtureDir(t), "spawn-user-npmrc")
+				spawnCache := filepath.Join(overlayFixtureDir(t), "spawn-npm")
+				writeEnvFloorFile(t, configFile, "cache=${SPAWN_CACHE}\n")
+				fx := homeNpmrcFixture(home, clean)
+				fx.env = append(fx.env, "npm_config_userconfig="+configFile, "SPAWN_CACHE="+spawnCache)
+				fx.wantJudged = spawnCache
+				return fx
+			},
+		},
+		{
+			// A command's own working directory can be an independent nested
+			// package even when the session started at the repository root; the
+			// floor must locate that package's config (#4542 review).
+			name: "nested package working directory names the judged cache and redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := overlayFixtureDir(t)
+				worktree := t.TempDir()
+				rootCache := filepath.Join(overlayFixtureDir(t), "root-npm")
+				packageCache := filepath.Join(overlayFixtureDir(t), "package-npm")
+				for _, dir := range []string{rootCache, packageCache} {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache="+rootCache+"\n")
+				packageDir := filepath.Join(worktree, "packages", "foo")
+				writeEnvFloorFile(t, filepath.Join(packageDir, "package.json"), "{}\n")
+				writeEnvFloorFile(t, filepath.Join(packageDir, ".npmrc"), "cache="+packageCache+"\n")
+				fx := npmrcFixture(HostFacts{Home: home}, worktree, rootCache)
+				fx.env = []string{"HOME=" + home}
+				fx.workingDir = packageDir
+				fx.wantJudged = packageCache
+				return fx
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fx := tc.prepare(t)
+			policy := overlayFloorPolicy(fx.host, AccessScope{}, fx.roots...)
+			policy.Git = GitLayout{WorktreeRoot: fx.worktree}
+			policy.SessionDir = fx.sessionDir
+			policy.Backend = fx.backend
+			policy.MaskedPaths = fx.masked
+			dirs, _ := overlayCacheDirs(fx.env, policy, fx.workingDir)
+			if got := dirs[npmConfigCacheEnv]; got != fx.wantJudged {
+				t.Fatalf("judged npm cache = %q, want %q", got, fx.wantJudged)
+			}
+			out := ApplyEnvFloor(fx.env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, fx.workingDir)
+			got, ok := envValue(out, npmConfigCacheEnv)
+			if got != fx.want || ok != (fx.want != "") {
+				t.Fatalf("npm_config_cache = %q (present %t), want %q", got, ok, fx.want)
+			}
+		})
 	}
 }
 
-// npm can reach a cache only through .npmrc. If the overlay cannot serve it
-// (a project cache that does not exist yet, or one whose overlay probe fails),
-// the per-spawn floor must redirect npm_config_cache into the session temp;
-// otherwise npm writes into read-only storage (#4542 review).
-func TestEnvFloorRedirectsAnUnservedNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
+// npmrcFloorFixture is the policy, environment, .npmrc files and expected
+// result of one row of TestEnvFloorJudgesNpmrcCaches.
+type npmrcFloorFixture struct {
+	host       HostFacts
+	roots      []string
+	env        []string
+	workingDir string
+	worktree   string
+	sessionDir string
+	backend    Backend
+	masked     []string
+	want       string
+	wantJudged string
+}
+
+// npmrcFixture builds a row whose working directory, worktree and session
+// directory start at worktree, with npm's cache redirected to the session temp.
+func npmrcFixture(host HostFacts, worktree string, roots ...string) npmrcFloorFixture {
+	return npmrcFloorFixture{
+		host:       host,
+		roots:      roots,
+		workingDir: worktree,
+		worktree:   worktree,
+		sessionDir: worktree,
+		want:       npmConfigRedirected,
+	}
+}
+
+// homeNpmrcFixture is npmrcFixture for a host with the given home whose only
+// served cache root is the home's .npm and whose spawn carries HOME.
+func homeNpmrcFixture(home, worktree string) npmrcFloorFixture {
+	fx := npmrcFixture(HostFacts{Home: home}, worktree, filepath.Join(home, ".npm"))
+	fx.env = []string{"HOME=" + home}
+	return fx
+}
+
+func homeWithNpm(t *testing.T) string {
+	t.Helper()
 	home := overlayFixtureDir(t)
 	if err := os.MkdirAll(filepath.Join(home, ".npm"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	worktree := overlayFixtureDir(t)
-
-	t.Run("missing project cache", func(t *testing.T) {
-		missing := filepath.Join(overlayFixtureDir(t), "missing-npm")
-		if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+missing+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		policy := ResolvedPolicy{
-			Mode:          ModeWorkspaceWrite,
-			CacheStrategy: CacheOverlay,
-			CacheRoots:    []string{filepath.Join(home, ".npm")},
-			resolveHost:   HostFacts{Home: home},
-			Git:           GitLayout{WorktreeRoot: worktree},
-			SessionDir:    worktree,
-		}
-		assertNpmCacheRedirected(t, policy, []string{"HOME=" + home}, tmp)
-	})
-
-	t.Run("existing cache whose overlay probe fails", func(t *testing.T) {
-		cacheDir := filepath.Join(overlayFixtureDir(t), "npm-cache")
-		if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+cacheDir+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		policy := ResolvedPolicy{
-			Mode:          ModeWorkspaceWrite,
-			CacheStrategy: CacheOverlay,
-			CacheRoots:    []string{filepath.Join(home, ".npm"), cacheDir},
-			resolveHost: HostFacts{
-				Home:           home,
-				OverlayLowerOK: func(root string) bool { return root != cacheDir },
-			},
-			Git:        GitLayout{WorktreeRoot: worktree},
-			SessionDir: worktree,
-		}
-		assertNpmCacheRedirected(t, policy, []string{"HOME=" + home}, tmp)
-	})
+	return home
 }
 
-// npm follows a project .npmrc symlink, but the bounded project reader refuses
-// to follow it. A refusal must not read as an absent file: the floor cannot
-// know the cache npm will use, so it has to redirect npm's cache into the
-// session temp instead of judging a user/global cache npm will not read
-// (#4542 review).
-func TestEnvFloorRedirectsASymlinkedProjectNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	worktree := overlayFixtureDir(t)
-	external := filepath.Join(overlayFixtureDir(t), "external-npm")
-	configDir := filepath.Join(worktree, "config")
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
+func writeEnvFloorFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "npmrc"), []byte("cache="+external+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join("config", "npmrc"), filepath.Join(worktree, ".npmrc")); err != nil {
-		t.Fatal(err)
-	}
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(home, ".npm")},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	assertNpmCacheRedirected(t, policy, []string{"HOME=" + home}, tmp)
 }
 
-// A user .npmrc the bounded reader refuses (oversized) is not absent either:
-// npm may read a cache from it, so the floor must redirect rather than judge
-// the served default.
-func TestEnvFloorRedirectsARefusedUserNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	external := filepath.Join(overlayFixtureDir(t), "external-npm")
-	body := "cache=" + external + "\n" + strings.Repeat("# pad\n", goEnvFileLimit/6+1)
-	if err := os.WriteFile(filepath.Join(home, ".npmrc"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(home, ".npm")},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	assertNpmCacheRedirected(t, policy, []string{"HOME=" + home}, tmp)
-}
-
-// npm expands a leading ~ in a cache value from HOME. A ~-rooted project cache
-// must be judged at that absolute location, not dropped as relative and
-// replaced by the served default.
-func TestEnvFloorRedirectsATildeProjectNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	worktree := overlayFixtureDir(t)
-	projectDir := filepath.Join(worktree, "pkg")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, ".npmrc"), []byte("cache=~/tilde-npm\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(home, ".npm")},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    projectDir,
-	}
-	assertNpmCacheRedirected(t, policy, []string{"HOME=" + home}, tmp)
-}
-
-// npm resolves a relative npm_config_userconfig against its own confined
-// working directory, which the floor does not resolve. The effective cache is
-// therefore unknown, not absent: with ~/.npm served, judging the served default
-// would leave npm writing to whatever cache that relative file names
-// (#4542 review).
-func TestEnvFloorRedirectsARelativeUserNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	worktree := overlayFixtureDir(t)
-	external := filepath.Join(overlayFixtureDir(t), "relative-npm")
-	if err := os.WriteFile(filepath.Join(worktree, "ci.npmrc"), []byte("cache="+external+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(home, ".npm")},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	env := []string{"HOME=" + home, "npm_config_userconfig=./ci.npmrc"}
-	assertNpmCacheRedirectedInDir(t, policy, env, worktree, tmp)
-}
-
-// A user .npmrc hidden behind bwrap's private /tmp is not a served cache: npm
-// never reads the host file, so it falls back to its default ~/.npm, which this
-// overlay does not serve. The floor must treat the hidden config as unknown and
-// redirect to the session temp.
-func TestEnvFloorRedirectsAHiddenUserNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	served := filepath.Join(overlayFixtureDir(t), "served-npm")
-	if err := os.MkdirAll(served, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	configDir, err := os.MkdirTemp("/tmp", "evener-hidden-npmrc-")
+func envFloorTmpDir(t *testing.T, pattern string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", pattern)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(configDir) })
-	config := filepath.Join(configDir, "ci.npmrc")
-	if err := os.WriteFile(config, []byte("cache="+served+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Backend:       BackendBwrap,
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{served},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	env := []string{"HOME=" + home, "npm_config_userconfig=" + config}
-	assertNpmCacheRedirectedInDir(t, policy, env, worktree, tmp)
-}
-
-// A project .npmrc replaced by a DenylistAdd mask is not host truth: bubblewrap
-// shows the spawn an empty file, so npm falls through to its default ~/.npm,
-// which this overlay does not serve. The floor must redirect to the session
-// temp directory rather than trust the masked host value.
-func TestEnvFloorRedirectsAMaskedProjectNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	served := filepath.Join(overlayFixtureDir(t), "served-npm")
-	if err := os.MkdirAll(served, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	worktree := overlayFixtureDir(t)
-	projectConfig := filepath.Join(worktree, ".npmrc")
-	if err := os.WriteFile(projectConfig, []byte("cache="+served+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{served},
-		MaskedPaths:   []string{projectConfig},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	assertNpmCacheRedirectedInDir(t, policy, []string{"HOME=" + home}, worktree, tmp)
-}
-
-// npm expands ${NAME} and a leading ~ in a configured user/global config
-// filename before reading it. The floor must follow the same path: a literal
-// ~/.npmrc naming a served cache is not unknown, and an absolute filename whose
-// ${NAME} segment resolves to an unserved cache must still redirect.
-func TestEnvFloorResolvesConfiguredNpmrcPaths(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	served := filepath.Join(home, ".npm")
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{served},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-
-	t.Run("tilde filename naming a served cache", func(t *testing.T) {
-		if err := os.WriteFile(filepath.Join(home, ".npmrc"), []byte("cache="+served+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		env := []string{"HOME=" + home, "npm_config_userconfig=~/.npmrc"}
-		out := ApplyEnvFloor(env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, worktree)
-		if v, ok := envValue(out, npmConfigCacheEnv); ok {
-			t.Fatalf("a served cache through an expanded filename was redirected: %q", v)
-		}
-	})
-
-	t.Run("variable filename naming an unserved cache", func(t *testing.T) {
-		base := overlayFixtureDir(t)
-		external := filepath.Join(overlayFixtureDir(t), "var-npm")
-		if err := os.MkdirAll(filepath.Join(base, "cfg"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(base, "cfg", "npmrc"), []byte("cache="+external+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		env := []string{
-			"HOME=" + home,
-			"NPM_CFG=cfg",
-			"npm_config_userconfig=" + filepath.Join(base, "${NPM_CFG}", "npmrc"),
-		}
-		assertNpmCacheRedirectedInDir(t, policy, env, worktree, tmp)
-	})
-}
-
-// A spawn with no HOME in its environment still expands ~ from the login
-// user's home, the same home the floor already uses for npm's default cache. A
-// ~ cache that is not served must be judged at that absolute location, not
-// dropped as a relative value and replaced by the served default (#4542
-// review).
-func TestEnvFloorRedirectsATildeProjectNpmrcCacheWithNoHome(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	login := servedHome(t)
-	worktree := overlayFixtureDir(t)
-	projectDir := filepath.Join(worktree, "pkg")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, ".npmrc"), []byte("cache=~/no-such-npm\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(login, ".npm")},
-		resolveHost:   HostFacts{Home: login, LoginHome: login},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    projectDir,
-	}
-	assertNpmCacheRedirectedInDir(t, policy, nil, projectDir, tmp)
-}
-
-// A spawn can name its own cache instead of a config file. With no HOME, npm
-// still expands a leading ~ from the login user's home, so an unserved
-// ~-rooted npm_config_cache must be redirected like any other unknown effective
-// cache (#4542 review).
-func TestEnvFloorRedirectsATildeNpmConfigCacheWithNoHome(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	login := servedHome(t)
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(login, ".npm")},
-		resolveHost:   HostFacts{Home: login, LoginHome: login},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	assertNpmCacheRedirectedInDir(t, policy, []string{"npm_config_cache=~/no-such-npm"}, worktree, tmp)
-}
-
-// npm expands ${NAME} in an environment-provided cache value too. An unserved
-// cache named that way must be judged at its expanded path, not left as a
-// relative-looking value the floor cannot place (#4542 review).
-func TestEnvFloorResolvesANpmConfigCacheValue(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	worktree := overlayFixtureDir(t)
-	external := filepath.Join(overlayFixtureDir(t), "env-var-npm")
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(home, ".npm")},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	env := []string{"HOME=" + home, "NPM_CACHE=" + external, "npm_config_cache=${NPM_CACHE}"}
-	assertNpmCacheRedirectedInDir(t, policy, env, worktree, tmp)
-}
-
-// npm's last cache setting wins. An earlier unresolvable ~ value must not mark
-// the whole file unknown when a later value names a served cache.
-func TestEnvFloorJudgesTheLastNpmrcCacheValue(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	served := filepath.Join(home, ".npm")
-	config := filepath.Join(overlayFixtureDir(t), "multi-cache-npmrc")
-	if err := os.WriteFile(config, []byte("cache=~\ncache="+served+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{served},
-		resolveHost:   HostFacts{},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	out := ApplyEnvFloor([]string{"npm_config_userconfig=" + config}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	if v, ok := envValue(out, npmConfigCacheEnv); ok {
-		t.Fatalf("the last cache value is served, got redirect %q", v)
-	}
-}
-
-// A final relative cache value is npm's effective setting even when an earlier
-// line names a served absolute cache. It resolves against npm's own working
-// directory, not the overlay's, so the effective cache is unknown and must be
-// redirected rather than judged served.
-func TestEnvFloorRedirectsALastRelativeNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	served := filepath.Join(home, ".npm")
-	config := filepath.Join(overlayFixtureDir(t), "relative-last-npmrc")
-	if err := os.WriteFile(config, []byte("cache="+served+"\ncache=relative/npm\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{served},
-		resolveHost:   HostFacts{},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	out := ApplyEnvFloor([]string{"npm_config_userconfig=" + config}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	if got, _ := envValue(out, npmConfigCacheEnv); got != filepath.Join(tmp, ".evener-cache", "npm") {
-		t.Fatalf("npm_config_cache = %q, want the session temp", got)
-	}
-}
-
-// A global .npmrc the bounded reader refuses is unknown, not absent: npm may
-// read a cache from it, so the floor must redirect rather than judge the
-// served default.
-func TestEnvFloorRedirectsARefusedGlobalNpmrcCache(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := servedHome(t)
-	external := filepath.Join(overlayFixtureDir(t), "external-npm")
-	global := filepath.Join(overlayFixtureDir(t), "global-npmrc")
-	body := "cache=" + external + "\n" + strings.Repeat("# pad\n", goEnvFileLimit/6+1)
-	if err := os.WriteFile(global, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(home, ".npm")},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	assertNpmCacheRedirected(t, policy, []string{"HOME=" + home, "npm_config_globalconfig=" + global}, tmp)
-}
-
-func assertNpmCacheRedirected(t *testing.T, policy ResolvedPolicy, env []string, tmp string) {
-	t.Helper()
-	out := ApplyEnvFloor(env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	if got, _ := envValue(out, npmConfigCacheEnv); got != filepath.Join(tmp, ".evener-cache", "npm") {
-		t.Fatalf("npm_config_cache = %q, want it under the session temp", got)
-	}
-}
-
-// npm expands a .npmrc value from the environment of the process that reads it,
-// and a spawn can name its own userconfig. The per-spawn judge must use that
-// environment, not the host probe's facts (#4542 review).
-func TestEnvFloorUsesTheSpawnNpmrcEnvironment(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := overlayFixtureDir(t)
-	if err := os.MkdirAll(filepath.Join(home, ".npm"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	worktree := overlayFixtureDir(t)
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{filepath.Join(home, ".npm")},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-
-	t.Run("custom project variable", func(t *testing.T) {
-		base := filepath.Join(overlayFixtureDir(t), "npm-base")
-		if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache=${NPM_CACHE_DIR}/npm\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		env := []string{"HOME=" + home, "NPM_CACHE_DIR=" + base}
-		if dirs, _ := overlayCacheDirs(env, policy, worktree); dirs[npmConfigCacheEnv] != filepath.Join(base, "npm") {
-			t.Fatalf("judged npm cache = %q, want the spawn-expanded project value", dirs[npmConfigCacheEnv])
-		}
-		assertNpmCacheRedirectedInDir(t, policy, env, worktree, tmp)
-	})
-
-	t.Run("spawn userconfig override", func(t *testing.T) {
-		// A project .npmrc outranks the user file, so this case needs a
-		// worktree with no project config of its own.
-		clean := overlayFixtureDir(t)
-		userPolicy := policy
-		userPolicy.Git = GitLayout{WorktreeRoot: clean}
-		userPolicy.SessionDir = clean
-		configFile := filepath.Join(overlayFixtureDir(t), "spawn-user-npmrc")
-		spawnCache := filepath.Join(overlayFixtureDir(t), "spawn-npm")
-		if err := os.WriteFile(configFile, []byte("cache=${SPAWN_CACHE}\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		env := []string{"HOME=" + home, "npm_config_userconfig=" + configFile, "SPAWN_CACHE=" + spawnCache}
-		if dirs, _ := overlayCacheDirs(env, userPolicy, clean); dirs[npmConfigCacheEnv] != spawnCache {
-			t.Fatalf("judged npm cache = %q, want the spawn userconfig value", dirs[npmConfigCacheEnv])
-		}
-		assertNpmCacheRedirectedInDir(t, userPolicy, env, clean, tmp)
-	})
-}
-
-// A command's own working directory can be an independent nested package even
-// when the session started at the repository root; the floor must locate that
-// package's config (#4542 review).
-func TestEnvFloorUsesTheSpawnWorkingDirectory(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	home := overlayFixtureDir(t)
-	worktree := t.TempDir()
-	rootCache := filepath.Join(overlayFixtureDir(t), "root-npm")
-	packageCache := filepath.Join(overlayFixtureDir(t), "package-npm")
-	for _, dir := range []string{rootCache, packageCache} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(worktree, ".npmrc"), []byte("cache="+rootCache+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	packageDir := filepath.Join(worktree, "packages", "foo")
-	if err := os.MkdirAll(packageDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(packageDir, "package.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(packageDir, ".npmrc"), []byte("cache="+packageCache+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	policy := ResolvedPolicy{
-		Mode:          ModeWorkspaceWrite,
-		CacheStrategy: CacheOverlay,
-		CacheRoots:    []string{rootCache},
-		resolveHost:   HostFacts{Home: home},
-		Git:           GitLayout{WorktreeRoot: worktree},
-		SessionDir:    worktree,
-	}
-	env := []string{"HOME=" + home}
-	if dirs, _ := overlayCacheDirs(env, policy, packageDir); dirs[npmConfigCacheEnv] != packageCache {
-		t.Fatalf("judged npm cache = %q, want the nested package value", dirs[npmConfigCacheEnv])
-	}
-	assertNpmCacheRedirectedInDir(t, policy, env, packageDir, tmp)
-}
-
-func assertNpmCacheRedirectedInDir(t *testing.T, policy ResolvedPolicy, env []string, workingDir, tmp string) {
-	t.Helper()
-	out := ApplyEnvFloor(env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, workingDir)
-	if got, _ := envValue(out, npmConfigCacheEnv); got != filepath.Join(tmp, ".evener-cache", "npm") {
-		t.Fatalf("npm_config_cache = %q, want it under the session temp", got)
-	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 func TestEnvFloorDropsExternalKubeconfigKeepsInternal(t *testing.T) {
@@ -788,11 +720,13 @@ func TestEnvFloorScratchPreservesSecurityFilters(t *testing.T) {
 func TestEnvFloorRedirectsGoCacheVarsTheOverlayDoesNotServe(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/go/pkg", home + "/.cache"}}
+	policy := overlayFloorPolicy(HostFacts{}, AccessScope{}, home+"/go/pkg", home+"/.cache")
 	out := ApplyEnvFloor([]string{"GOMODCACHE=/work/project/.mod", "GOCACHE=" + home + "/.cache/go-build"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOMODCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("an unserved GOMODCACHE must move into the session temp, got %q", v)
 	}
+	// With an overlay cache strategy the real cache paths the overlay serves stay
+	// (bwrap overlays them read-real/write-private); the floor must not redirect.
 	if v, _ := envValue(out, "GOCACHE"); v != home+"/.cache/go-build" {
 		t.Errorf("a served GOCACHE must keep its real path, got %q", v)
 	}
@@ -807,7 +741,7 @@ func TestEnvFloorRedirectsResolvedGoCachesTheOverlayDoesNotServe(t *testing.T) {
 	tmp := "/tmp/evener-session-xyz"
 	goEnv := writeGoEnvFile(t, "GOMODCACHE=/work/project/.mod\nGOPATH=/work/project/gopath\n")
 	host := HostFacts{OS: "linux", Home: home, GoModCache: "/work/project/.mod", GoPath: "/work/project/gopath", GoEnvFile: goEnv}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/.cache", home + "/go/pkg"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, home+"/.cache", home+"/go/pkg")
 	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=" + goEnv}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOMODCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("an unserved go env -w GOMODCACHE must move into the session temp, got %q", v)
@@ -827,7 +761,7 @@ func TestEnvFloorRedirectsGoCachesForAnAlternateGoEnvFile(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
 	host := HostFacts{OS: "linux", Home: home, GoEnvFile: home + "/.config/go/env"}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/.cache", home + "/go/pkg"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, home+"/.cache", home+"/go/pkg")
 	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=/work/project/go.env"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
 		if v, _ := envValue(out, name); !strings.HasPrefix(v, tmp+"/") {
@@ -849,7 +783,7 @@ func TestEnvFloorJudgesTheChildsOwnCacheLocations(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
 	host := HostFacts{OS: "linux", Home: home, XDGCacheHome: home + "/.cache", GoEnvFile: home + "/.config/go/env"}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{home + "/.cache", home + "/go/pkg", home + "/.npm", home + "/.cargo"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, home+"/.cache", home+"/go/pkg", home+"/.npm", home+"/.cargo")
 
 	out := ApplyEnvFloor([]string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
@@ -885,7 +819,7 @@ func TestEnvFloorJudgesAChildByTheEnvFileNotTheHostsOverrides(t *testing.T) {
 	tmp := "/tmp/evener-session-xyz"
 	goEnv := writeGoEnvFile(t, "GOMODCACHE=/work/project/.mod\n")
 	host := HostFacts{OS: "linux", Home: "/fixture-home/u", GoEnvFile: goEnv, GoModCache: "/fixture-home/u/go/pkg/mod"}
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{"/fixture-home/u/.cache", "/fixture-home/u/go/pkg"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: host}
+	policy := overlayFloorPolicy(host, AccessScope{Read: ReadAnywhere}, "/fixture-home/u/.cache", "/fixture-home/u/go/pkg")
 	out := ApplyEnvFloor([]string{"HOME=/fixture-home/u", "GOENV=" + goEnv}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOMODCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("the env file's worktree GOMODCACHE must go to the temp directory, got %q", v)
@@ -906,7 +840,7 @@ func TestEnvFloorRedirectsACacheSymlinkedOutOfItsServedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{cacheHome}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}, AccessScope{Read: ReadAnywhere}, cacheHome)
 	out := ApplyEnvFloor([]string{"HOME=" + home}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("a GOCACHE symlinked out of its served root must go to the temp directory, got %q", v)
@@ -950,14 +884,10 @@ func TestEnvFloorRedirectsNpmAndCargoCachesUnderADegradedRoot(t *testing.T) {
 		for _, r := range refused {
 			bad[r] = true
 		}
-		return ResolvedPolicy{
-			Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: roots,
-			Spawned: AccessScope{Read: ReadAnywhere},
-			resolveHost: HostFacts{
-				OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env"),
-				OverlayLowerOK: func(r string) bool { return !bad[r] },
-			},
-		}
+		return overlayFloorPolicy(HostFacts{
+			OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env"),
+			OverlayLowerOK: func(r string) bool { return !bad[r] },
+		}, AccessScope{Read: ReadAnywhere}, roots...)
 	}
 	out := ApplyEnvFloor([]string{"HOME=" + home}, mk(home+"/.npm", home+"/.cargo"), SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, "")
 	for name, want := range map[string]string{"npm_config_cache": tmp + "/.evener-cache/npm", "CARGO_HOME": tmp + "/.evener-cache/cargo"} {
@@ -992,11 +922,11 @@ func TestEnvFloorLeavesNpmCachesInAPersistentWriteRootAlone(t *testing.T) {
 	home := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
 	dir := home + "/.npm"
-	policy := ResolvedPolicy{
-		Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{dir},
-		Spawned:     AccessScope{Read: ReadAnywhere, WriteRoots: []string{dir}},
-		resolveHost: HostFacts{OS: "linux", Home: home, OverlayLowerOK: func(string) bool { return false }},
-	}
+	policy := overlayFloorPolicy(
+		HostFacts{OS: "linux", Home: home, OverlayLowerOK: func(string) bool { return false }},
+		AccessScope{Read: ReadAnywhere, WriteRoots: []string{dir}},
+		dir,
+	)
 	out := ApplyEnvFloor([]string{"HOME=" + home}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	if v, ok := envValue(out, "npm_config_cache"); ok {
 		t.Errorf("an npm cache the user made writable on purpose must be left alone, got %q", v)
@@ -1011,17 +941,12 @@ func TestEnvFloorRedirectsNpmAndCargoDefaultsWithNoHome(t *testing.T) {
 	overridden := servedHome(t)
 	login := servedHome(t)
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{
-		Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay,
-		CacheRoots: []string{overridden + "/.npm", overridden + "/.cargo"},
-		Spawned:    AccessScope{Read: ReadAnywhere},
-		resolveHost: HostFacts{
-			OS: "linux", Home: overridden, LoginHome: login,
-			// The overridden home's roots are healthy; the login home's default
-			// caches are outside every root and must be redirected.
-			OverlayLowerOK: func(string) bool { return true },
-		},
-	}
+	policy := overlayFloorPolicy(HostFacts{
+		OS: "linux", Home: overridden, LoginHome: login,
+		// The overridden home's roots are healthy; the login home's default
+		// caches are outside every root and must be redirected.
+		OverlayLowerOK: func(string) bool { return true },
+	}, AccessScope{Read: ReadAnywhere}, overridden+"/.npm", overridden+"/.cargo")
 	out := ApplyEnvFloor(nil, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 	for name, want := range map[string]string{"npm_config_cache": tmp + "/.evener-cache/npm", "CARGO_HOME": tmp + "/.evener-cache/cargo"} {
 		if v, _ := envValue(out, name); v != want {
@@ -1044,7 +969,7 @@ func TestEnvFloorRedirectsAGoCacheThatCannotBeADirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{cacheHome}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home, GoEnvFile: filepath.Join(home, ".config", "go", "env")}, AccessScope{Read: ReadAnywhere}, cacheHome)
 	for _, gocache := range []string{file, filepath.Join(file, "below")} {
 		out := ApplyEnvFloor([]string{"HOME=" + home, "GOCACHE=" + gocache}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
 		if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
@@ -1071,7 +996,7 @@ func TestEnvFloorJudgesTheGoEnvFileAsItIsAtEachSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg")}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}, AccessScope{Read: ReadAnywhere}, filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg"))
 	if _, ok := envValue(ApplyEnvFloor([]string{"HOME=" + home}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir), "GOMODCACHE"); ok {
 		t.Fatalf("a served GOMODCACHE from the go env file must be left alone")
 	}
@@ -1094,17 +1019,153 @@ func writeGoEnvFile(t *testing.T, body string) string {
 	return path
 }
 
-// A relative GOENV resolves against the spawn's own directory, which the floor
-// does not know, so the Go caches go to the temp directory even when the spelling
-// matches the probe's file.
-func TestEnvFloorRedirectsGoCachesForARelativeGoEnvFile(t *testing.T) {
-	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{"/fixture-home/u/.cache", "/fixture-home/u/go/pkg"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: "/fixture-home/u", GoEnvFile: "go.env"}}
-	out := ApplyEnvFloor([]string{"HOME=/fixture-home/u", "GOENV=go.env"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
-		if v, _ := envValue(out, name); !strings.HasPrefix(v, tmp+"/") {
-			t.Errorf("%s must go to the temp directory for a relative GOENV, got %q", name, v)
-		}
+// A go env file the floor cannot judge (a relative GOENV, one hidden by
+// bwrap's private /tmp, or one under a mask) leaves the settings the spawn's
+// environment does not give unknown, so all three Go cache variables go to the
+// temp directory.
+func TestEnvFloorRedirectsGoCachesForUnjudgedGoEnvFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T) goEnvFloorFixture
+	}{
+		{
+			// A relative GOENV resolves against the spawn's own directory, which
+			// the floor does not know, so the Go caches go to the temp directory
+			// even when the spelling matches the probe's file. The spawn keeps
+			// reading it: turning it off would drop its other settings (GOPROXY,
+			// GOPRIVATE) and could send private module paths to public services.
+			// A FIFO there would be the session's own doing.
+			name: "relative GOENV redirects Go caches and is kept for the spawn",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				return goEnvFloorFixture{
+					home:      home,
+					envFile:   "go.env",
+					env:       []string{"HOME=" + home, "GOENV=go.env"},
+					wantGoEnv: "go.env",
+				}
+			},
+		},
+		{
+			// bwrap gives the spawn a private /tmp, so a go env file under /tmp
+			// (outside the session temp) is not the file the spawn's go reads:
+			// its settings are unknown, and the Go caches go to the temp
+			// directory.
+			name: "go env file in host tmp redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				envFile := filepath.Join(envFloorTmpDir(t, "evener-goenv-"), "go.env")
+				writeEnvFloorFile(t, envFile, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				return goEnvFloorFixture{
+					home:      home,
+					envFile:   envFile,
+					env:       []string{"HOME=" + home, "GOENV=" + envFile},
+					wantGoEnv: envFile,
+				}
+			},
+		},
+		{
+			// A go env file named outside /tmp but linked into it is hidden from
+			// the spawn by bwrap's private /tmp all the same: its settings are
+			// unknown.
+			name: "go env file linked into host tmp redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				dir := envFloorTmpDir(t, "evener-goenv-")
+				if !identifier.PathUnder(resolveExistingPrefix(dir), "/tmp") {
+					t.Skip("/tmp is itself a link on this host, which never uses the overlay")
+				}
+				target := filepath.Join(dir, "go.env")
+				writeEnvFloorFile(t, target, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				envFile := filepath.Join(home, ".config", "go", "env")
+				envFloorSymlink(t, target, envFile)
+				return goEnvFloorFixture{
+					home:    home,
+					envFile: envFile,
+					env:     []string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"},
+				}
+			},
+		},
+		{
+			// A go env file whose link chain passes through a link in /tmp, even
+			// one that leads back out (env -> /tmp/hop -> /var/tmp/real/go.env),
+			// is hidden from the spawn by bwrap's private /tmp too: its settings
+			// are unknown.
+			name: "go env file linked through host tmp redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				dir := envFloorTmpDir(t, "evener-goenv-hop-")
+				if !identifier.PathUnder(resolveExistingPrefix(dir), "/tmp") {
+					t.Skip("/tmp is itself a link on this host, which never uses the overlay")
+				}
+				target := filepath.Join(overlayFixtureDir(t), "go.env")
+				writeEnvFloorFile(t, target, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				hop := filepath.Join(dir, "hop")
+				envFloorSymlink(t, target, hop)
+				envFile := filepath.Join(home, ".config", "go", "env")
+				envFloorSymlink(t, hop, envFile)
+				return goEnvFloorFixture{
+					home:    home,
+					envFile: envFile,
+					env:     []string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"},
+				}
+			},
+		},
+		{
+			// A go env file the user masked (a denylist entry over ~/.config/go)
+			// is hidden from the spawn, whose go then falls back to its defaults,
+			// so the floor must not trust the file's settings: its caches go to
+			// the temp directory.
+			name: "masked go env file redirects",
+			prepare: func(t *testing.T) goEnvFloorFixture {
+				home := servedHome(t)
+				envFile := filepath.Join(home, ".config", "go", "env")
+				writeEnvFloorFile(t, envFile, "GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n")
+				return goEnvFloorFixture{
+					home:    home,
+					envFile: envFile,
+					masked:  []string{filepath.Dir(envFile)},
+					env:     []string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"},
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fx := tc.prepare(t)
+			policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: fx.home, GoEnvFile: fx.envFile}, AccessScope{Read: ReadAnywhere},
+				filepath.Join(fx.home, ".cache"), filepath.Join(fx.home, "go", "pkg"))
+			policy.MaskedPaths = fx.masked
+			out := ApplyEnvFloor(fx.env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: floorSessionTmp}, policy.SessionDir)
+			for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
+				if v, ok := envValue(out, name); !ok || !strings.HasPrefix(v, floorSessionTmp+"/") {
+					t.Errorf("%s must go to the temp directory for an unjudged go env file, got %q", name, v)
+				}
+			}
+			got, ok := envValue(out, "GOENV")
+			if got != fx.wantGoEnv || ok != (fx.wantGoEnv != "") {
+				t.Errorf("GOENV = %q (present %t), want %q", got, ok, fx.wantGoEnv)
+			}
+		})
+	}
+}
+
+type goEnvFloorFixture struct {
+	home      string
+	envFile   string
+	masked    []string
+	env       []string
+	wantGoEnv string
+}
+
+func envFloorSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1117,7 +1178,7 @@ func TestEnvFloorRedirectsACacheWhoseRootWasRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{gocache}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home}}
+	policy := overlayFloorPolicy(HostFacts{OS: "linux", Home: home}, AccessScope{Read: ReadAnywhere}, gocache)
 	env := []string{"HOME=" + home, "GOENV=off", "GOCACHE=" + gocache}
 	if v, _ := envValue(ApplyEnvFloor(env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir), "GOCACHE"); v != gocache {
 		t.Fatalf("a served GOCACHE must be left alone, got %q", v)
@@ -1145,30 +1206,61 @@ func servedHome(t *testing.T) string {
 
 // A cache root holding a persistent write root is not overlaid, so a Go cache
 // anywhere in it (inside the write root, or elsewhere in that cache) is not
-// served and goes to the temp directory.
-func TestEnvFloorRedirectsGoCachesInACacheHoldingAWritableRoot(t *testing.T) {
-	home := servedHome(t)
-	library := filepath.Join(home, ".cache", "library")
-	if err := os.MkdirAll(library, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	facts := HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
-	cwd := materializeWorkspace(t, MainCheckout)
-	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true), ExtraWritableRoots: []string{library}}, facts, cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmp := "/tmp/evener-session-xyz"
-	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=off", "GOCACHE=" + filepath.Join(library, "go-build")}, rp, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, rp.SessionDir)
-	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a GOCACHE inside a writable root must go to the temp directory, got %q", v)
-	}
-	out = ApplyEnvFloor([]string{"HOME=" + home, "GOENV=off", "GOCACHE=" + filepath.Join(home, ".cache", "go-build")}, rp, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, rp.SessionDir)
-	if _, ok := envValue(out, "GOCACHE"); !ok {
-		t.Fatalf("GOCACHE missing: %v", out)
-	}
-	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a GOCACHE elsewhere in a cache that is not overlaid must go to the temp directory, got %q", v)
+// served and goes to the temp directory. A persistent write root inside a Go
+// cache directory (a writable $HOME/go/pkg/sumdb) keeps $HOME/go/pkg from being
+// overlaid, so GOPATH and the module cache under it go to the temp directory.
+func TestEnvFloorRedirectsGoCachesInCachesHoldingAWritableRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		writable string
+		env      func(home string) []string
+		wantVars []string
+	}{
+		{
+			name:     "GOCACHE inside a writable root redirects",
+			writable: filepath.Join(".cache", "library"),
+			env: func(home string) []string {
+				return []string{"HOME=" + home, "GOENV=off", "GOCACHE=" + filepath.Join(home, ".cache", "library", "go-build")}
+			},
+			wantVars: []string{"GOCACHE"},
+		},
+		{
+			name:     "GOCACHE elsewhere in a cache holding a writable root redirects",
+			writable: filepath.Join(".cache", "library"),
+			env: func(home string) []string {
+				return []string{"HOME=" + home, "GOENV=off", "GOCACHE=" + filepath.Join(home, ".cache", "go-build")}
+			},
+			wantVars: []string{"GOCACHE"},
+		},
+		{
+			name:     "GOPATH and GOMODCACHE in a cache holding a writable root redirect",
+			writable: filepath.Join("go", "pkg", "sumdb"),
+			env: func(home string) []string {
+				return []string{"HOME=" + home, "GOENV=off"}
+			},
+			wantVars: []string{"GOPATH", "GOMODCACHE"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := servedHome(t)
+			writable := filepath.Join(home, tc.writable)
+			if err := os.MkdirAll(writable, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			facts := HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
+			rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true), ExtraWritableRoots: []string{writable}}, facts, materializeWorkspace(t, MainCheckout))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := ApplyEnvFloor(tc.env(home), rp, SessionDirs{Scratch: "/session-scratch", Tmp: floorSessionTmp}, rp.SessionDir)
+			for _, name := range tc.wantVars {
+				if v, ok := envValue(out, name); !ok || !strings.HasPrefix(v, floorSessionTmp+"/") {
+					t.Errorf("a %s in a cache holding a writable root must go to the temp directory, got %q", name, v)
+				}
+			}
+		})
 	}
 }
 
@@ -1214,31 +1306,6 @@ func TestEnvFloorRedirectsACacheRootRetargetedIntoTheWorktree(t *testing.T) {
 	}
 }
 
-// A persistent write root inside a Go cache directory (a writable
-// $HOME/go/pkg/sumdb) keeps $HOME/go/pkg from being overlaid, so GOPATH and
-// the module cache under it go to the temp directory.
-func TestEnvFloorRedirectsAGoCacheHoldingAWritableRoot(t *testing.T) {
-	home := servedHome(t)
-	sumdb := filepath.Join(home, "go", "pkg", "sumdb")
-	if err := os.MkdirAll(sumdb, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	facts := HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true, OverlaySupported: true}
-	cwd := materializeWorkspace(t, MainCheckout)
-	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true), ExtraWritableRoots: []string{sumdb}}, facts, cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmp := "/tmp/evener-session-xyz"
-	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=off"}, rp, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, rp.SessionDir)
-	if v, _ := envValue(out, "GOPATH"); !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a GOPATH whose pkg holds a writable root must get the scratch first, got %q", v)
-	}
-	if v, ok := envValue(out, "GOMODCACHE"); ok && !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a module cache in a cache that is not overlaid must not stay there, got %q", v)
-	}
-}
-
 // A Go cache spelled through a different path to the same storage as an
 // overlaid root (GOMODCACHE=/ssd/go/pkg/mod with $HOME/go linked to /ssd/go)
 // is served by that overlay and left alone.
@@ -1264,44 +1331,6 @@ func TestEnvFloorServesACacheSpelledThroughAnAlias(t *testing.T) {
 	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=off", "GOMODCACHE=" + modcache}, rp, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, rp.SessionDir)
 	if v, _ := envValue(out, "GOMODCACHE"); v != modcache {
 		t.Errorf("a GOMODCACHE the overlay serves under another spelling must be left alone, got %q", v)
-	}
-}
-
-// A relative GOENV resolves against the spawn's own directory, which the floor
-// does not know, so its settings are unknown and the Go caches go to the
-// scratch, but the spawn keeps reading it: turning it off would drop its
-// other settings (GOPROXY, GOPRIVATE) and could send private module paths to
-// public services. A FIFO there would be the session's own doing.
-func TestEnvFloorKeepsARelativeGoEnvForTheSpawn(t *testing.T) {
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{"/fixture-home/u/.cache"}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: "/fixture-home/u"}}
-	out := ApplyEnvFloor([]string{"HOME=/fixture-home/u", "GOENV=go.env"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: "/tmp/s"}, policy.SessionDir)
-	if v, _ := envValue(out, "GOENV"); v != "go.env" {
-		t.Errorf("a relative GOENV must be left for the spawn, got %q", v)
-	}
-	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, "/tmp/s/") {
-		t.Errorf("a relative GOENV leaves the caches unknown, so GOCACHE must go to the temp directory, got %q", v)
-	}
-}
-
-// bwrap gives the spawn a private /tmp, so a go env file under /tmp (outside
-// the session temp) is not the file the spawn's go reads: its settings are
-// unknown, and the Go caches go to the temp directory.
-func TestEnvFloorRedirectsGoCachesForAGoEnvFileInTmp(t *testing.T) {
-	home := servedHome(t)
-	dir, err := os.MkdirTemp("/tmp", "evener-goenv-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	envFile := filepath.Join(dir, "go.env")
-	if err := os.WriteFile(envFile, []byte("GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg")}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}}
-	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=" + envFile}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a go env file in the host /tmp must not decide the spawn's caches, got GOCACHE=%q", v)
 	}
 }
 
@@ -1366,94 +1395,6 @@ func TestEnvFloorRedirectsACacheBehindALinkInTmp(t *testing.T) {
 	out := ApplyEnvFloor([]string{"HOME=" + home, "GOENV=off", "GOCACHE=" + filepath.Join(store, "go-build")}, rp, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, rp.SessionDir)
 	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
 		t.Errorf("a GOCACHE behind a /tmp link root must go to the temp directory, got %q", v)
-	}
-}
-
-// A go env file named outside /tmp but linked into it is hidden from the spawn
-// by bwrap's private /tmp all the same: its settings are unknown.
-func TestEnvFloorRedirectsGoCachesForAGoEnvFileLinkedIntoTmp(t *testing.T) {
-	home := servedHome(t)
-	dir, err := os.MkdirTemp("/tmp", "evener-goenv-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if !identifier.PathUnder(resolveExistingPrefix(dir), "/tmp") {
-		t.Skip("/tmp is itself a link on this host, which never uses the overlay")
-	}
-	target := filepath.Join(dir, "go.env")
-	if err := os.WriteFile(target, []byte("GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	envFile := filepath.Join(home, ".config", "go", "env")
-	if err := os.MkdirAll(filepath.Dir(envFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, envFile); err != nil {
-		t.Fatal(err)
-	}
-	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg")}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}}
-	out := ApplyEnvFloor([]string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a go env file linked into the host /tmp must not decide the spawn's caches, got GOCACHE=%q", v)
-	}
-}
-
-// A go env file whose link chain passes through a link in /tmp, even one that
-// leads back out (env -> /tmp/hop -> /var/tmp/real/go.env), is hidden from the
-// spawn by bwrap's private /tmp too: its settings are unknown.
-func TestEnvFloorRedirectsGoCachesForAGoEnvFileLinkedThroughTmp(t *testing.T) {
-	home := servedHome(t)
-	dir, err := os.MkdirTemp("/tmp", "evener-goenv-hop-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if !identifier.PathUnder(resolveExistingPrefix(dir), "/tmp") {
-		t.Skip("/tmp is itself a link on this host, which never uses the overlay")
-	}
-	realDir := overlayFixtureDir(t)
-	target := filepath.Join(realDir, "go.env")
-	if err := os.WriteFile(target, []byte("GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	hop := filepath.Join(dir, "hop")
-	if err := os.Symlink(target, hop); err != nil {
-		t.Fatal(err)
-	}
-	envFile := filepath.Join(home, ".config", "go", "env")
-	if err := os.MkdirAll(filepath.Dir(envFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(hop, envFile); err != nil {
-		t.Fatal(err)
-	}
-	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg")}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}}
-	out := ApplyEnvFloor([]string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a go env file linked through the host /tmp must not decide the spawn's caches, got GOCACHE=%q", v)
-	}
-}
-
-// A go env file the user masked (a denylist entry over ~/.config/go) is
-// hidden from the spawn, whose go then falls back to its defaults, so the
-// floor must not trust the file's settings: its caches go to the temp directory.
-func TestEnvFloorRedirectsGoCachesForAMaskedGoEnvFile(t *testing.T) {
-	home := servedHome(t)
-	envFile := filepath.Join(home, ".config", "go", "env")
-	if err := os.MkdirAll(filepath.Dir(envFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(envFile, []byte("GOCACHE="+filepath.Join(home, ".cache", "go-build")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tmp := "/tmp/evener-session-xyz"
-	policy := ResolvedPolicy{Mode: ModeWorkspaceWrite, CacheStrategy: CacheOverlay, CacheRoots: []string{filepath.Join(home, ".cache"), filepath.Join(home, "go", "pkg")}, MaskedPaths: []string{filepath.Dir(envFile)}, Spawned: AccessScope{Read: ReadAnywhere}, resolveHost: HostFacts{OS: "linux", Home: home, GoEnvFile: envFile}}
-	out := ApplyEnvFloor([]string{"HOME=" + home, "XDG_CACHE_HOME=/work/project/.cache"}, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, policy.SessionDir)
-	if v, _ := envValue(out, "GOCACHE"); !strings.HasPrefix(v, tmp+"/") {
-		t.Errorf("a masked go env file must not decide the spawn's caches, got GOCACHE=%q", v)
 	}
 }
 
