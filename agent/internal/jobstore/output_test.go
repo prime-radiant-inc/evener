@@ -241,13 +241,7 @@ func TestCreateOutputMetadataPersistenceFailureRemovesArtifacts(t *testing.T) {
 }
 
 func TestOutputAppendAndTail(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1024)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "line1\n")
-	appendOutput(t, o, "line2\n")
+	o := newOutput(t, 1024, "line1\n", "line2\n")
 
 	data, total, truncated, err := o.Tail(1024)
 	if err != nil {
@@ -262,13 +256,7 @@ func TestOutputAppendAndTail(t *testing.T) {
 }
 
 func TestOutputHeadReturnsFirstBytes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1024)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "line1\n")
-	appendOutput(t, o, "line2\n")
+	o := newOutput(t, 1024, "line1\n", "line2\n")
 
 	data, total, truncated, err := o.Head(1024)
 	if err != nil {
@@ -283,12 +271,7 @@ func TestOutputHeadReturnsFirstBytes(t *testing.T) {
 }
 
 func TestOutputHeadTruncatesToFirstBytes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "aaaaaXXXXX") // 10 bytes
+	o := newOutput(t, 1<<20, "aaaaaXXXXX") // 10 bytes
 	data, total, truncated, err := o.Head(4)
 	if err != nil {
 		t.Fatalf("head: %v", err)
@@ -302,13 +285,7 @@ func TestOutputHeadTruncatesToFirstBytes(t *testing.T) {
 }
 
 func TestOutputHeadReadsPrunedTailStartNotLifetimeStart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 6)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abcdef")
-	appendOutput(t, o, "ghij")
+	o := newOutput(t, 6, "abcdef", "ghij")
 
 	// Retention pruned the lifetime prefix; Head reads the start of the
 	// retained tail (the earliest still-available bytes), and reports the
@@ -326,25 +303,16 @@ func TestOutputHeadReadsPrunedTailStartNotLifetimeStart(t *testing.T) {
 }
 
 func TestOutputHeadRejectsNegativeLimit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abc")
+	o := newOutput(t, 1<<20, "abc")
 
-	_, _, _, err = o.Head(-1)
+	_, _, _, err := o.Head(-1)
 	if !errors.Is(err, ErrInvalidLimit) {
 		t.Fatalf("head(-1) err = %v, want ErrInvalidLimit", err)
 	}
 }
 
 func TestOutputHeadZeroLimitReturnsOnlyMetadata(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	o := newOutput(t, 1<<20)
 
 	data, total, truncated, err := o.Head(0)
 	if err != nil {
@@ -372,12 +340,7 @@ func TestOutputHeadZeroLimitReturnsOnlyMetadata(t *testing.T) {
 }
 
 func TestOutputTailTruncatesToLastBytes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "aaaaaXXXXX") // 10 bytes
+	o := newOutput(t, 1<<20, "aaaaaXXXXX") // 10 bytes
 	data, total, truncated, err := o.Tail(4)
 	if err != nil {
 		t.Fatalf("tail: %v", err)
@@ -417,12 +380,7 @@ func TestWindowBounds(t *testing.T) {
 }
 
 func TestOutputWindowPagesBackwardsThroughTheLog(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "0123456789")
+	o := newOutput(t, 1<<20, "0123456789")
 
 	// beforeBytes <= 0 is the tail, identical to Tail(maxBytes).
 	buf, start, end, total, err := o.Window(0, 4)
@@ -453,13 +411,8 @@ func TestOutputWindowPagesBackwardsThroughTheLog(t *testing.T) {
 }
 
 func TestOutputWindowNeverReadsBeforeTheRetainedHead(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 6)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abcdef")
-	appendOutput(t, o, "ghij") // lifetime 10, retained "efghij", retainedStart 4
+	// Lifetime 10, retained "efghij", retainedStart 4.
+	o := newOutput(t, 6, "abcdef", "ghij")
 
 	buf, start, end, total, err := o.Window(0, 1024)
 	if err != nil {
@@ -480,12 +433,7 @@ func TestOutputWindowNeverReadsBeforeTheRetainedHead(t *testing.T) {
 }
 
 func TestOutputWindowRealignsAMidRuneCut(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abécd") // é is 2 bytes: a0 b1 é2-3 c4 d5, total 6
+	o := newOutput(t, 1<<20, "abécd") // é is 2 bytes: a0 b1 é2-3 c4 d5, total 6
 
 	// The 3-byte tail opens on é's continuation byte; the window shrinks to
 	// "cd" and start advances past the dangling byte.
@@ -654,13 +602,7 @@ func TestReadOutputWindowSnapshotRunningConcurrentAppendAndPrune(t *testing.T) {
 }
 
 func TestOutputEnforcesCapAndReportsLifetimeBytes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 6)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abcdef")
-	appendOutput(t, o, "ghij")
+	o := newOutput(t, 6, "abcdef", "ghij")
 
 	data, total, truncated, err := o.Tail(1024)
 	if err != nil {
@@ -675,26 +617,14 @@ func TestOutputEnforcesCapAndReportsLifetimeBytes(t *testing.T) {
 }
 
 func TestOutputLenReportsLifetimeBytes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abc")
-	appendOutput(t, o, "defg")
+	o := newOutput(t, 1<<20, "abc", "defg")
 	if got := o.Len(); got != 7 {
 		t.Fatalf("Len after 7 bytes appended = %d, want 7", got)
 	}
 }
 
 func TestOutputLenReportsLifetimeBytesAfterPrune(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 6)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abcdef")
-	appendOutput(t, o, "ghij")
+	o := newOutput(t, 6, "abcdef", "ghij")
 	// Retention pruned the lifetime prefix to a 6-byte retained tail, but Len
 	// reports the lifetime stream length the matcher sees, not the retained size.
 	if got := o.Len(); got != 10 {
@@ -703,13 +633,7 @@ func TestOutputLenReportsLifetimeBytesAfterPrune(t *testing.T) {
 }
 
 func TestOutputCapGrepScansRetainedTailOnly(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, int64(len("keep ready\n")))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "drop ready\n")
-	appendOutput(t, o, "keep ready\n")
+	o := newOutput(t, int64(len("keep ready\n")), "drop ready\n", "keep ready\n")
 
 	matches, err := o.Grep(regexp.MustCompile(`ready`), 1<<16)
 	if err != nil {
@@ -724,18 +648,12 @@ func TestOutputCapGrepScansRetainedTailOnly(t *testing.T) {
 }
 
 func TestOutputPrunedLifetimeSurvivesReopenAndAppend(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, int64(len("keep\n")))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "drop\n")
-	appendOutput(t, o, "keep\n")
+	o := newOutput(t, int64(len("keep\n")), "drop\n", "keep\n")
 	if err := o.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 
-	reopened, err := OpenOutput(path, int64(len("keep\n")))
+	reopened, err := OpenOutput(o.path, int64(len("keep\n")))
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -778,24 +696,18 @@ func TestOutputPrunedLifetimeSurvivesReopenAndAppend(t *testing.T) {
 }
 
 func TestOutputRejectsStaleMetadataForPrunedRetainedFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, int64(len("keep\n")))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "drop\n")
-	appendOutput(t, o, "keep\n")
+	o := newOutput(t, int64(len("keep\n")), "drop\n", "keep\n")
 	if err := o.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 
-	if err := os.WriteFile(path, []byte("more\n"), 0o644); err != nil {
+	if err := os.WriteFile(o.path, []byte("more\n"), 0o644); err != nil {
 		t.Fatalf("replace retained output with stale metadata: %v", err)
 	}
-	if _, err := OpenOutput(path, int64(len("keep\n"))); err == nil {
+	if _, err := OpenOutput(o.path, int64(len("keep\n"))); err == nil {
 		t.Fatal("reopen with stale sidecar succeeded, want metadata mismatch")
 	}
-	if _, _, err := OutputFileStats(path); err == nil {
+	if _, _, err := OutputFileStats(o.path); err == nil {
 		t.Fatal("OutputFileStats with stale sidecar succeeded, want metadata mismatch")
 	}
 }
@@ -806,21 +718,15 @@ func TestOutputRejectsStaleMetadataForPrunedRetainedFile(t *testing.T) {
 // them. What survives is the recorded window, reported with its own lifetime
 // total.
 func TestOutputRecoversStaleMetadataAfterInterruptedAppend(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, int64(len("keep\n")))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "drop\n")
-	appendOutput(t, o, "keep\n")
+	o := newOutput(t, int64(len("keep\n")), "drop\n", "keep\n")
 	if err := o.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if err := appendFile(path, "more\n"); err != nil {
+	if err := appendFile(o.path, "more\n"); err != nil {
 		t.Fatalf("append output outside store: %v", err)
 	}
 
-	total, retainedStart, err := OutputFileStats(path)
+	total, retainedStart, err := OutputFileStats(o.path)
 	if err != nil {
 		t.Fatalf("stats after stale sidecar append: %v", err)
 	}
@@ -831,7 +737,7 @@ func TestOutputRecoversStaleMetadataAfterInterruptedAppend(t *testing.T) {
 			total, retainedStart, len("drop\nkeep\n"), len("drop\n"))
 	}
 
-	reopened, err := OpenOutput(path, int64(len("keep\n")))
+	reopened, err := OpenOutput(o.path, int64(len("keep\n")))
 	if err != nil {
 		t.Fatalf("reopen after stale sidecar append: %v", err)
 	}
@@ -848,24 +754,18 @@ func TestOutputRecoversStaleMetadataAfterInterruptedAppend(t *testing.T) {
 }
 
 func TestOutputRejectsCorruptPrefixWithStaleMetadataAfterAppend(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, int64(len("keep\n")))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "drop\n")
-	appendOutput(t, o, "keep\n")
+	o := newOutput(t, int64(len("keep\n")), "drop\n", "keep\n")
 	if err := o.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if err := os.WriteFile(path, []byte("KORRUPT\nmore\n"), 0o644); err != nil {
+	if err := os.WriteFile(o.path, []byte("KORRUPT\nmore\n"), 0o644); err != nil {
 		t.Fatalf("replace output with corrupt prefix: %v", err)
 	}
 
-	if _, _, err := OutputFileStats(path); err == nil {
+	if _, _, err := OutputFileStats(o.path); err == nil {
 		t.Fatal("OutputFileStats with corrupt retained prefix succeeded, want metadata mismatch")
 	}
-	if _, err := OpenOutput(path, int64(len("keep\nmore\n"))); err == nil {
+	if _, err := OpenOutput(o.path, int64(len("keep\nmore\n"))); err == nil {
 		t.Fatal("reopen with corrupt retained prefix succeeded, want metadata mismatch")
 	}
 }
@@ -1140,25 +1040,16 @@ func TestWriteOutputMetaFileReplacesReadableMetadata(t *testing.T) {
 }
 
 func TestOutputTailRejectsNegativeLimit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "abc")
+	o := newOutput(t, 1<<20, "abc")
 
-	_, _, _, err = o.Tail(-1)
+	_, _, _, err := o.Tail(-1)
 	if !errors.Is(err, ErrInvalidLimit) {
 		t.Fatalf("tail(-1) err = %v, want ErrInvalidLimit", err)
 	}
 }
 
 func TestOutputTailZeroLimitReturnsOnlyMetadata(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	o := newOutput(t, 1<<20)
 
 	data, total, truncated, err := o.Tail(0)
 	if err != nil {
@@ -1186,12 +1077,7 @@ func TestOutputTailZeroLimitReturnsOnlyMetadata(t *testing.T) {
 }
 
 func TestOutputGrepReturnsMatchesWithOffsets(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "starting\nserver ready\ndone\n")
+	o := newOutput(t, 1<<20, "starting\nserver ready\ndone\n")
 	re := regexp.MustCompile(`(?i)ready`)
 	matches, err := o.Grep(re, 1<<16)
 	if err != nil {
@@ -1206,12 +1092,7 @@ func TestOutputGrepReturnsMatchesWithOffsets(t *testing.T) {
 }
 
 func TestOutputGrepReturnsCRLFByteOffsets(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "a\r\nready\r\n")
+	o := newOutput(t, 1<<20, "a\r\nready\r\n")
 	re := regexp.MustCompile(`ready`)
 
 	matches, err := o.Grep(re, 1<<16)
@@ -1227,12 +1108,7 @@ func TestOutputGrepReturnsCRLFByteOffsets(t *testing.T) {
 }
 
 func TestOutputGrepLimitValidationAndBudget(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "prefix\nready-one\nready-two\n")
+	o := newOutput(t, 1<<20, "prefix\nready-one\nready-two\n")
 	re := regexp.MustCompile(`ready`)
 
 	matches, err := o.Grep(re, -1)
@@ -1269,16 +1145,11 @@ func TestOutputGrepLimitValidationAndBudget(t *testing.T) {
 }
 
 func TestOutputGrepLimitCapsZeroLengthMatches(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
 	// One append of 100 newlines, not 100 appends: identical on-disk content and
 	// the same 100 zero-length-match lines for the cap to clamp, but a single
 	// fsync round instead of ~300 (each Append fsyncs the log, re-hashes it, and
 	// fsyncs the meta file + parent dir).
-	appendOutput(t, o, strings.Repeat("\n", 100))
+	o := newOutput(t, 1<<20, strings.Repeat("\n", 100))
 	re := regexp.MustCompile(`^`)
 
 	matches, err := o.GrepLimit(re, 1<<16, 5)
@@ -1291,12 +1162,7 @@ func TestOutputGrepLimitCapsZeroLengthMatches(t *testing.T) {
 }
 
 func TestOutputGrepFinalLineWithoutNewlineOffset(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	appendOutput(t, o, "starting\nalmost ready\nready")
+	o := newOutput(t, 1<<20, "starting\nalmost ready\nready")
 	re := regexp.MustCompile(`^ready$`)
 
 	matches, err := o.Grep(re, 1<<16)
@@ -1312,13 +1178,8 @@ func TestOutputGrepFinalLineWithoutNewlineOffset(t *testing.T) {
 }
 
 func TestOutputGrepLimitSkipsOverlongLine(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
 	overlong := strings.Repeat("x", 8192) + "ready\n"
-	appendOutput(t, o, overlong+"later ready\n")
+	o := newOutput(t, 1<<20, overlong+"later ready\n")
 	re := regexp.MustCompile(`ready`)
 
 	matches, err := o.GrepLimitLineBytes(re, 1024, 10, 64)
@@ -1334,13 +1195,8 @@ func TestOutputGrepLimitSkipsOverlongLine(t *testing.T) {
 }
 
 func TestOutputGrepLineLimitAllowsExactContentWithLF(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
 	line := strings.Repeat("x", 63) + "ready"
-	appendOutput(t, o, line+"\n")
+	o := newOutput(t, 1<<20, line+"\n")
 
 	matches, err := o.GrepLimitLineBytes(regexp.MustCompile(`ready$`), 1024, 10, len(line))
 	if err != nil {
@@ -1352,13 +1208,8 @@ func TestOutputGrepLineLimitAllowsExactContentWithLF(t *testing.T) {
 }
 
 func TestOutputGrepLineLimitAllowsExactContentWithCRLF(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
 	line := strings.Repeat("x", 63) + "ready"
-	appendOutput(t, o, line+"\r\n")
+	o := newOutput(t, 1<<20, line+"\r\n")
 
 	matches, err := o.GrepLimitLineBytes(regexp.MustCompile(`ready$`), 1024, 10, len(line))
 	if err != nil {
@@ -1383,13 +1234,8 @@ func TestOutputGrepLineLimitAllowsExactContentWithFragmentedCRLF(t *testing.T) {
 }
 
 func TestOutputGrepLineLimitSkipsContentBeyondLimit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_A.log")
-	o, err := OpenOutput(path, 1<<20)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
 	line := strings.Repeat("x", 64) + "ready"
-	appendOutput(t, o, line+"\n")
+	o := newOutput(t, 1<<20, line+"\n")
 
 	matches, err := o.GrepLimitLineBytes(regexp.MustCompile(`ready$`), 1024, 10, len(line)-1)
 	if err != nil {
