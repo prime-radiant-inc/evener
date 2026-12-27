@@ -161,15 +161,15 @@ disposable, so anything worth keeping is committed or handed over first.
 The [default system prompt](../../agent/prompts/system.md.tmpl) asks for this:
 
 - **A delegate, before it reports done,** commits what matters, stops processes it
-  started, deletes the temp files, installs and build output it created, and names
-  any ignored file its parent should keep. It leaves its own lane in place.
-- **A parent, once it needs no more follow-up from a delegate,** disposes the
+  started, and names any ignored file its parent should keep. It leaves its own lane
+  in place for the parent to remove.
+- **A parent, once no further work or follow-up needs a delegate,** disposes the
   delegate's lane, with `keep_branch` when the commits are unmerged, after copying
-  out any ignored file the delegate asked it to keep.
-- **A session, for worktrees it created,** removes each one once everything worth
-  keeping is committed, without waiting for the merge. `remove` keeps the branch
-  unless its commits are already upstream and the call passes `delete_branch=true`.
-  `sweep` deletes a kept branch once it merges.
+  out any ignored file worth keeping.
+- **A session, for worktrees it created,** retires each one once no further work or
+  follow-up needs it and everything worth keeping is committed. `remove` keeps the
+  branch unless its commits are already upstream and the call passes
+  `delete_branch=true`. `sweep` deletes a kept branch once it merges.
 
 Deleting an unmerged branch requires upstream verification (`force=true`).
 Squash/rebase merge evidence may justify it; cleanup keeps `force_dirty=false` and

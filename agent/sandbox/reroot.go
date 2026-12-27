@@ -224,10 +224,12 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string, worktreeDirs ...str
 
 // WithReadOnlyRoots returns a copy of rp with dirs added to Spawned.ReadRoots
 // (filtered against Masked), leaving all write roots unchanged. It lets a
-// restricted control env inspect a verified Evener-managed worktree outside
-// the main checkout without granting write access to it.
+// restricted control env — or a workspace-write control env inspecting a path
+// hidden by Bubblewrap's private /tmp or /dev/shm mounts — read a verified
+// Evener-managed worktree outside the main checkout without granting write
+// access to it.
 func (rp ResolvedPolicy) WithReadOnlyRoots(dirs ...string) ResolvedPolicy {
-	if !rp.Enforced() || rp.Spawned.Read != ReadWorktreeOnly || len(dirs) == 0 {
+	if !rp.Enforced() || rp.Mode == ModeReadOnly || len(dirs) == 0 {
 		return rp
 	}
 	rp.Spawned.ReadRoots = filterMasked(dedupeRoots(slices.Concat(rp.Spawned.ReadRoots, dirs)), rp)

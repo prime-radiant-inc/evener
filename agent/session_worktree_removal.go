@@ -126,18 +126,27 @@ func borrowWorktreeRemovalControl(control *execenv.LocalExecutionEnvironment, ma
 
 // worktreeLaneReadRunner returns a GitRunner that grants read-only visibility
 // of lanePath (never its parent holder and never write access) when a
-// restricted control env must run read-only `git -C <lanePath>` inspection
-// checks (status, rev-parse, ls-files, rev-list) on an Evener-managed lane
-// outside mainRoot. All other commands continue through run so cache
-// invalidation stays coherent. In unsandboxed and workspace-write modes it
-// returns run unchanged with zero extra clones.
+// restricted control env — or a workspace-write control env inspecting a lane
+// under a Bubblewrap private mount (/tmp or /dev/shm) — must run read-only
+// `git -C <lanePath>` inspection checks (status, rev-parse, ls-files, rev-list)
+// on an Evener-managed lane outside mainRoot. All other commands continue
+// through run so cache invalidation stays coherent. In unsandboxed mode and for
+// workspace-write lanes outside /tmp and /dev/shm it returns run unchanged with
+// zero extra clones.
 func (s *Session) worktreeLaneReadRunner(ctx context.Context, run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, metaDir, lanePath string, sc worktree.Sidecar) (worktree.GitRunner, func()) {
 	noop := func() {}
-	if control == nil || !sandboxed(control) || control.Sandbox.Mode != sandbox.ModeRestricted {
+	if control == nil || !sandboxed(control) {
+		return run, noop
+	}
+	cleanLane := filepath.Clean(lanePath)
+	hiddenPrivateMount := control.Sandbox.Mode == sandbox.ModeWorkspaceWrite &&
+		(identifier.PathUnder(cleanLane, "/tmp") || identifier.PathUnder(cleanLane, "/dev/shm"))
+	if control.Sandbox.Mode != sandbox.ModeRestricted && !hiddenPrivateMount {
 		return run, noop
 	}
 	mainRoot := control.WorkingDirectory()
-	cleanLane, _, ok := s.managedLaneHolder(mainRoot, metaDir, lanePath, sc)
+	var ok bool
+	cleanLane, _, ok = s.managedLaneHolder(mainRoot, metaDir, lanePath, sc)
 	if !ok {
 		return run, noop
 	}
