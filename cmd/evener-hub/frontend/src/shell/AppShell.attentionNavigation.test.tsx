@@ -1540,6 +1540,12 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     expect(seen[0]?.controller).toBe(record.controller);
     expect(seen[1]?.controller).toBe(record.controller);
     expectOwnerLive(record);
+    await waitFor(() => expect(consumers.subscriptions).toBe(1));
+    const subscriptionsWithTwo = consumers.subscriptions;
+    const unsubscribesWithTwo = consumers.unsubscribes;
+    // The provider owns one shared store subscription; each consumer reads the
+    // same snapshot through context and adds none of its own.
+    expect(subscriptionsWithTwo - unsubscribesWithTwo).toBe(1);
 
     view.rerender(
       <NeedsYouProvider>
@@ -1550,6 +1556,8 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     expect(owners.records).toHaveLength(1);
     expect(record.disposeCalls).toBe(0);
     expectOwnerLive(record);
+    expect(consumers.subscriptions - consumers.unsubscribes).toBe(1);
+    expect(consumers.unsubscribes).toBe(unsubscribesWithTwo);
 
     view.rerender(
       <NeedsYouProvider>
@@ -1561,6 +1569,7 @@ test("additional consumers share the owner and mount or unmount adds no owner su
     expect(seen.at(-1)?.controller).toBe(record.controller);
     expect(owners.records).toHaveLength(1);
     expectOwnerLive(record);
+    expect(consumers.subscriptions - consumers.unsubscribes).toBe(1);
 
     view.unmount();
     view = undefined;
