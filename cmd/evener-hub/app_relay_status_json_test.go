@@ -1,25 +1,24 @@
 package hub
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // The hub stamps four capability answers onto every relayed status frame it
 // forwards for a local thread: the closed-thread set, forkFromTurn, pageBefore
-// and voiceArm. Those answers are the frame's wire contract, and they must not
-// move when the hub stops making them one JSON pass at a time.
+// and voiceArm. Those answers are the frame's wire contract.
 //
-// The want values below are byte-for-byte what a subscriber received from the
-// four-stamper implementation (the fan-out's sequence at f91b487b28): every
-// stamper re-encoded the params map, so the object's keys come out sorted and
-// its values compact. A frame the hub has nothing to add is passed through as
-// the daemon sent it, so those rows keep their original spacing.
-func TestRelayedStatusFrameParamsAreTheSameJSONAsBeforeTheOnePassStamp(t *testing.T) {
+// The want values below are byte-for-byte what a subscriber receives: every
+// stamped frame is re-encoded with sorted keys and compact values, and a frame
+// the hub has nothing to add is passed through as the daemon sent it, keeping
+// its original spacing.
+func TestRelayedStatusFramesCarryTheirCapabilityAnswers(t *testing.T) {
 	thread := appwire.Thread{
 		ID:        "status-json",
 		SessionID: "status-json",
@@ -35,53 +34,114 @@ func TestRelayedStatusFrameParamsAreTheSameJSONAsBeforeTheOnePassStamp(t *testin
 	}
 	client := relayedNotificationClient(t, thread, deliveries, handoff)
 
-	frames := []string{
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":{"send":true,"compact":true,"futureAction":true},"somethingNewer":{"a":1}}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"closed"}}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"closed"},"capabilities":{"send":false}}`,
-		`{"threadId":"status-json","capabilities":{"send":true}}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":null,"capabilities":{"send":true}}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":"not-an-object","capabilities":{"send":true}}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":false}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":null}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"restartRequired"},"capabilities":{"send":true,"forkFromTurn":true}}`,
-		// An open status with no capability set: the old path left this one
-		// untouched (a patch refuses to fabricate a set), so the one-pass stamp
-		// must not add one either.
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"}}`,
+	tests := []struct {
+		name   string
+		params string
+		want   string
+	}{
+		{
+			name:   "active frame keeps daemon capabilities and unknown fields",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":{"send":true,"compact":true,"futureAction":true},"somethingNewer":{"a":1}}`,
+			want:   `{"capabilities":{"compact":true,"forkFromTurn":true,"futureAction":true,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","somethingNewer":{"a":1},"status":{"type":"active"},"threadId":"status-json"}`,
+		},
+		{
+			name:   "closed frame gets the closed-thread set",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"closed"}}`,
+			want:   `{"capabilities":{"changeModel":true,"changeVisionModel":true,"clear":true,"commandInput":true,"compact":true,"fileInput":true,"forkFromTurn":true,"goal":true,"interrupt":false,"pageBefore":true,"queue":true,"rename":true,"send":true,"sharedNotes":true,"shutdown":true,"skillInput":true,"steer":false,"voiceArm":false},"ref":"local:status-json","status":{"type":"closed"},"threadId":"status-json"}`,
+		},
+		{
+			name:   "closed frame replaces a daemon capability set",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"closed"},"capabilities":{"send":false}}`,
+			want:   `{"capabilities":{"changeModel":true,"changeVisionModel":true,"clear":true,"commandInput":true,"compact":true,"fileInput":true,"forkFromTurn":true,"goal":true,"interrupt":false,"pageBefore":true,"queue":true,"rename":true,"send":true,"sharedNotes":true,"shutdown":true,"skillInput":true,"steer":false,"voiceArm":false},"ref":"local:status-json","status":{"type":"closed"},"threadId":"status-json"}`,
+		},
+		{
+			name:   "capability frame without ref gets hub answers",
+			params: `{"threadId":"status-json","capabilities":{"send":true}}`,
+			want:   `{"capabilities":{"forkFromTurn":true,"pageBefore":true,"send":true,"voiceArm":false},"threadId":"status-json"}`,
+		},
+		{
+			name:   "null status gets hub answers",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":null,"capabilities":{"send":true}}`,
+			want:   `{"capabilities":{"forkFromTurn":true,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","status":null,"threadId":"status-json"}`,
+		},
+		{
+			name:   "non-object status passes through untouched",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":"not-an-object","capabilities":{"send":true}}`,
+			want:   `{"threadId":"status-json","ref":"local:status-json","status":"not-an-object","capabilities":{"send":true}}`,
+		},
+		{
+			name:   "non-object capabilities passes through untouched",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":false}`,
+			want:   `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":false}`,
+		},
+		{
+			name:   "null capabilities passes through untouched",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":null}`,
+			want:   `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":null}`,
+		},
+		{
+			name:   "restartRequired clears fork",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"restartRequired"},"capabilities":{"send":true,"forkFromTurn":true}}`,
+			want:   `{"capabilities":{"forkFromTurn":false,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","status":{"type":"restartRequired"},"threadId":"status-json"}`,
+		},
+		{
+			// An open status with no capability set stays untouched: a patch
+			// refuses to fabricate a set, so the stamp must not add one either.
+			name:   "active frame without capabilities passes through untouched",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"}}`,
+			want:   `{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"}}`,
+		},
+		{
+			name:   "idle frame keeps daemon capabilities and gets hub answers",
+			params: `{"threadId":"status-json","ref":"local:status-json","status":{"type":"idle"},"capabilities":{"send":true,"compact":true,"interrupt":true}}`,
+			want:   `{"capabilities":{"compact":true,"forkFromTurn":true,"interrupt":true,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","status":{"type":"idle"},"threadId":"status-json"}`,
+		},
 	}
-	want := []string{
-		`{"capabilities":{"compact":true,"forkFromTurn":true,"futureAction":true,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","somethingNewer":{"a":1},"status":{"type":"active"},"threadId":"status-json"}`,
-		`{"capabilities":{"changeModel":true,"changeVisionModel":true,"clear":true,"commandInput":true,"compact":true,"fileInput":true,"forkFromTurn":true,"goal":true,"interrupt":false,"pageBefore":true,"queue":true,"rename":true,"send":true,"sharedNotes":true,"shutdown":true,"skillInput":true,"steer":false,"voiceArm":false},"ref":"local:status-json","status":{"type":"closed"},"threadId":"status-json"}`,
-		`{"capabilities":{"changeModel":true,"changeVisionModel":true,"clear":true,"commandInput":true,"compact":true,"fileInput":true,"forkFromTurn":true,"goal":true,"interrupt":false,"pageBefore":true,"queue":true,"rename":true,"send":true,"sharedNotes":true,"shutdown":true,"skillInput":true,"steer":false,"voiceArm":false},"ref":"local:status-json","status":{"type":"closed"},"threadId":"status-json"}`,
-		`{"capabilities":{"forkFromTurn":true,"pageBefore":true,"send":true,"voiceArm":false},"threadId":"status-json"}`,
-		`{"capabilities":{"forkFromTurn":true,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","status":null,"threadId":"status-json"}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":"not-an-object","capabilities":{"send":true}}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":false}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"},"capabilities":null}`,
-		`{"capabilities":{"forkFromTurn":false,"pageBefore":true,"send":true,"voiceArm":false},"ref":"local:status-json","status":{"type":"restartRequired"},"threadId":"status-json"}`,
-		`{"threadId":"status-json","ref":"local:status-json","status":{"type":"active"}}`,
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deliveries <- appsource.RelayDelivery{
+				Notification: appwire.Notification{
+					Method: appwire.NotifyThreadStatusChanged,
+					Params: json.RawMessage(tc.params),
+				},
+				Acknowledge: func() { acknowledged <- struct{}{} },
+			}
+			got := testwait.Receive(t, "the relayed status frame", client.Notifications())
+			<-acknowledged
+			if got.Method != appwire.NotifyThreadStatusChanged {
+				t.Fatalf("method = %q", got.Method)
+			}
+			if string(got.Params) != tc.want {
+				t.Errorf("params changed\n got: %s\nwant: %s", got.Params, tc.want)
+			}
+		})
 	}
-	for i, params := range frames {
-		deliveries <- appsource.RelayDelivery{
-			Notification: appwire.Notification{
-				Method: appwire.NotifyThreadStatusChanged,
-				Params: json.RawMessage(params),
-			},
-			Acknowledge: func() { acknowledged <- struct{}{} },
-		}
-		var got appwire.Notification
-		select {
-		case got = <-client.Notifications():
-		case <-time.After(10 * time.Second):
-			t.Fatalf("frame %d: no notification", i)
-		}
-		<-acknowledged
-		if got.Method != appwire.NotifyThreadStatusChanged {
-			t.Fatalf("frame %d: method = %q", i, got.Method)
-		}
-		if string(got.Params) != want[i] {
-			t.Errorf("frame %d params changed\n got: %s\nwant: %s", i, got.Params, want[i])
-		}
+}
+
+// A status frame whose params are absent or cannot be decoded as one JSON
+// object is forwarded exactly as the daemon sent it: the hub stamps only what
+// it can read, and never rewrites or fabricates a payload. The close frame with
+// trailing bytes starts as a valid one, so a decoder that stops after the first
+// value would stamp it.
+func TestStatusCapabilityStampLeavesMalformedParamsUntouched(t *testing.T) {
+	tests := []struct {
+		name   string
+		params []byte
+	}{
+		{name: "nil params", params: nil},
+		{name: "not json", params: []byte(`{invalid json`)},
+		{name: "close frame with trailing bytes", params: []byte(`{"threadId":"t1","ref":"local:t1","status":{"type":"closed"}} trailing`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			original := appwire.Notification{Method: appwire.NotifyThreadStatusChanged, Params: tt.params}
+
+			got := stampStatusCapabilities(original, relayCapabilityAnswers{forkFromTurn: true, pageBefore: true, voiceArm: true})
+
+			if got.Method != original.Method || !bytes.Equal(got.Params, original.Params) {
+				t.Fatalf("stamped frame = %s %q, want it untouched (%q)", got.Method, got.Params, original.Params)
+			}
+		})
 	}
 }
