@@ -64,6 +64,10 @@ In a terminal on the host, as the account that runs the hub:
 evener doctor harnesses
 ```
 
-It flags missing programs and `PATH` differences between your shell and the hub. See also [Troubleshooting](troubleshooting.md).
+The report flags missing programs and compares your shell's `PATH` with
+the one recorded at the last launch failure. For Pi in full MCP mode,
+the check can run `pi --version` in a temporary directory that Evener
+removes afterward. It leaves saved sessions alone. See also
+[Troubleshooting](troubleshooting.md).
 
 Editing the registry yourself? See the [external harness reference](../internal/bundled/skills/operating-evener/references/external-harnesses.md).
