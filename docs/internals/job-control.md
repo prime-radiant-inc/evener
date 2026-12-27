@@ -5,15 +5,18 @@ work. For shell scripting, start with [Automation](../automation.md). For client
 requests, start with [Integrations](../integrations.md): model-facing tools and
 AppWire methods are different interfaces.
 
-This is the exact contract for the shipped runtime on main. The detailed
-sections below preserve tool parameters, ownership rules and terminal outcomes.
+Unless a section says otherwise, the wake and delivery rules here
+describe persistent native sessions. A [hosted ACP child](acp-children.md)
+has no automatic wake. If a shell job remains pending, the child
+should give the parent its ID and status. A [later child run](../../cmd/evener/serve_acp_delegates.go)
+can receive queued notices at prompt start.
 
 ## Choose a lifetime
 
 | Need | Choose | Completion and cleanup |
 | --- | --- | --- |
 | A short shell command | Foreground shell mode | Waits inline, but long work can promote to a managed job. Inspect the returned status and exit code. |
-| Work while the agent continues | Background shell mode | Returns a `job_...` ID. Completion notifies the owner. Session close stops managed processes. |
+| Work while the agent continues | Background shell mode | Returns a `job_...` ID. Completion normally notifies the owner. Session close stops managed processes. |
 | A service that must survive the session | Detached shell mode, where the environment supports it | Returns a PID, not a managed job. The caller owns logs and shutdown. No job notifications or Evener stop control. A sandboxed session with a wrapper cannot detach: use a session-owned background job there, and expect the process to stop with the session. |
 | Another agent's conversation | `delegate` | Returns a stable `dlg_...` ID. A completed run leaves the delegate idle and available for another message. |
 
@@ -308,7 +311,7 @@ This reference contract is not itself the runtime system prompt, but the followi
   jobs and `<delegate-notification delegate_id="dlg_..." kind="report">` for direct delegates.
   Your delegates handle their own children's attention.
 - Use `job_watch` when a condition should notify the watcher. `source` is typed:
-  `self`, granted `parent`, a stable `dlg_...`, or a visible shell `job_...`.
+  `self`, granted `parent`, a native `dlg_...`, or a visible shell `job_...`.
   Delivery is implicit to the creating session. Use output/progress triggers for
   shell sources and event filters for session/delegate sources.
 - Use `job_status(job_id=...)` for metadata-only orientation. A shell target
@@ -322,8 +325,11 @@ This reference contract is not itself the runtime system prompt, but the followi
 
 Tool descriptions should avoid these phrases because they train bad behavior:
 
-- Do not describe `job_watch` as subscribing to job completion. Say: “When output/event/progress conditions happen, deliver a bounded watch notification/frame to the watcher that created the watch.”
-- Do not describe a job-output read as a way to wait. Say: “Completion is notification-driven; do not poll this waiting for a job to finish.”
+- A shell job ID accepts output and progress watches. Describe
+  `job.notification` as an event on a session source. Distinguish
+  these watches from the owner's automatic completion notice.
+- Describe a job output read as a snapshot. It creates no
+  subscription. Explain which session can expect a notice.
 - Do not describe `job_stop` as cleanup. Say: “Request cancellation/stop; retained history/output remains.”
 - Do not say `delegate` resumes an old agent. Say: “Start a fresh stable delegate conversation.”
 - Do not say `delegate_send` has a separate idle-policy knob. Say: “Send a follow-up message to a delegate_id; running delegates receive it live, while idle delegates start their next private run through the same call when resumable.”
@@ -915,7 +921,8 @@ watcher. There is no model-facing `send` object.
 
 Operations:
 
-- `operation="create"` requires `source`, except timers default an omitted source to `self`.
+- `operation="create"` requires `source` for an ordinary watch.
+  Timers default to `self`. Manager hub watches use `hub` instead.
 - `operation="list"` takes no source or watch ID.
 - `operation="inspect"` requires `watch_id`.
 - `operation="clear"` requires `watch_id`.
@@ -925,12 +932,33 @@ Sources:
 | Source | Meaning | Authorization |
 | --- | --- | --- |
 | `self` | This session's public events | Always allowed, subject to loop guards |
-| `parent` | Immediate parent session's public events | Only inside a child created with `delegate(watch_parent:true)` |
-| `dlg_...` | A stable direct delegate's bounded public events | Allowed when the delegate is controllable by this session; binds its current generation and ends with it, recreate for the next run |
-| `job_...` | A concrete shell job's output/progress/events | Allowed when the job is owned by this session or a live descendant session |
+| `parent` | Immediate parent session's public events | Only inside a native child created with `delegate(watch_parent:true)` |
+| `dlg_...` | A running direct native delegate's bounded public events | Allowed when the delegate is controllable by this session; binds its current generation and ends with it, recreate for the next run |
+| `job_...` | A shell job's output or progress | Allowed when the job is owned by this session or a live descendant session |
 
-`job_watch` is not a completion subscription: shell terminal notifications and
-direct-delegate terminal packets are automatic.
+A background shell normally notifies its owner when it finishes.
+[Forwarding events](../../agent/jobs_nested.go) can make a job visible
+to an ancestor without waking that ancestor. Reading a transcript
+creates no watch.
+
+Ask the owner to relay results. For an ACP child, use its report
+or [read retained output](#reading-job-output) by job ID. Only
+[native delegate relationships](../../agent/delegate_tree_watch.go)
+support `parent` and `dlg_...` watches.
+
+To observe shell completions on either session source, include
+`job.notification` in `events`. Recheck your target after registration
+and on every signal, even when the frame names another job.
+The watch skips earlier events and [keys pending frames by
+session](../../agent/watch_fire.go). A later completion can
+replace one you haven't received yet.
+
+A [concrete shell source](../../agent/watch_config.go) rejects
+`events`. Use `output_match` or `progress_interval_ms` for that
+job. A [Manager hub watch](#manager-observation-evidence)
+observes the session's replies and state changes. A direct
+delegate can return a report inline, queue one, or finish
+quietly. See the [outcome table](#status-and-reason-model).
 
 Output-match shape:
 
@@ -979,7 +1007,7 @@ Trigger fields:
 
 - `output_match` is level-triggered: it fires once at attach if the shell job's already-retained output contains a match, then again as appended output matches the regex. It requires a concrete `job_...` source; `output_match` on a session/delegate source fails `invalid_request`.
 - `progress_interval_ms` fires periodically with bounded progress/excerpt metadata even if no match occurred. A tick that carries no new output and no state change since the previous delivered tick is coalesced: the watch keeps its cadence and stays armed, but that tick delivers nothing, because waking the model with nothing new costs a turn and reports nothing it did not already know. The first tick always delivers, and so does any tick after the target produced new output, when the target stops or finalizes, and always on a timer's `repeat_seconds` cadence, which is time rather than output. It is a separate progress trigger, not an event-frame modifier. On a session source `progress_interval_ms` is refused; a timer uses `repeat_seconds`.
-- `events` selects session/job event kinds to include in the watch frame. `events: ["*"]` means all visible event kinds allowed by caller permissions and filtering. The shipped vocabulary is `assistant.tool`, `communicate`, and `job.notification`. Plain assistant prose is an internal transcript/UI event and is not watchable through `job_watch`.
+- `events` selects session event kinds to include in the watch frame. `events: ["*"]` means all visible event kinds allowed by caller permissions and filtering. The shipped vocabulary is `assistant.tool`, `communicate`, and `job.notification`. Plain assistant prose is an internal transcript/UI event and is not watchable through `job_watch`.
 - `event_filter` narrows event watches before any delivery is recorded. In v1 it applies only to `events: ["assistant.tool"]` and supports exact `tool_name` plus `status` (`"ok"` or `"error"`). Non-matching events do not create a delivery, pending row, notification, or observer wake. Assistant-tool frames include the resulting `status` plus the original tool `arguments_json`, so an observer can usually decide from the delivered frame before using audit tools.
 - `every` gates event delivery: `every: N` fires on each Nth occurrence of the watched event kind, for example `events: ["communicate"], every: 3` for every third result-tool message. `every: 1` is the semantic default and reads as unset, whatever `events` contains. `every > 1` is valid only when `events` names exactly one concrete kind; supplying it with zero, multiple, or wildcard (`"*"`) kinds fails `invalid_request`.
 - Session event watches that set `events` use `event_filter` and optional `every` for precision. Combining session `events` with `progress_interval_ms` fails `invalid_request` because periodic progress is a different trigger mode.
@@ -988,8 +1016,8 @@ For cross-session session sources such as `parent`, omitting trigger fields mean
 deliver all bounded public watch frames for that source. A stable delegate
 source records its `dlg_...` identity and binds the exact current private
 generation, so a later run cannot be mistaken for the watched one. For shell
-jobs and `self`, create still requires a meaningful output/event/progress
-condition.
+jobs, create requires an output or progress trigger. For `self`,
+choose session events or a timer.
 
 Observer/sidecar pattern:
 
@@ -1211,7 +1239,7 @@ watch another session receives does not hold the delegate it observes.
   the source is a granted cross-session session source such as `parent`, where the
   default is the bounded public frame stream.
 
-Return shape:
+A new shell watch can return this result.
 
 ```json
 {
@@ -1219,7 +1247,6 @@ Return shape:
   "source": "job_...",
   "watching": true,
   "output_match": "(?i)(ready|blocked|needs input)",
-  "events": ["communicate", "assistant.tool", "job.notification"],
   "progress_interval_ms": 300000,
   "replaced_existing": false,
   "fired": false
@@ -1244,12 +1271,13 @@ stateDiagram-v2
 
 ### `job_status`
 
-`job_status` inspects one typed resource by required `job_id`: shell `job_...`
-or stable delegate `dlg_...`. It is metadata-only orientation: identity,
-lifecycle, timing, resumability, and the transcript ref that names evidence. It
-does not return a delegate terminal packet or acknowledge delegate attention.
+Use `job_list` to find visible work. To inspect one resource,
+pass its shell `job_...` or native delegate `dlg_...` ID as
+`job_id`. For evidence, give the returned `transcript_ref` to
+[`read_transcript`](../tools/transcripts.md). Neither operation
+waits for the job to finish.
 
-Canonical return shape:
+A running shell can return this [status](../../agent/session_tools_job_status_stop.go).
 
 ```json
 {
@@ -1257,38 +1285,54 @@ Canonical return shape:
   "job_id": "job_...",
   "type": "shell",
   "kind": "shell",
+  "description": "Build the command",
   "status": "running",
   "phase": "process_running",
-  "reason": null,
-  "resumable": null,
   "running_for_ms": 12000,
   "quiet_for_ms": 4000,
-  "started_at": "...",
-  "ended_at": null,
-  "last_event_at": "...",
-  "transcript_ref": "job:job_...",
-  "exit_code": null
+  "started_at": "2026-06-23T10:31:14Z",
+  "last_event_at": "2026-06-23T10:31:22Z",
+  "transcript_ref": "job:job_..."
 }
 ```
 
-Canonical behavior:
-
-- A shell returns `id="job_..."`, `type="shell"`, `job_id="job_..."`, `kind="shell"`, observable process `phase`,
-  `job:<job_id>`, output/exit metadata, and the shell status/reason model.
-- A delegate returns `id="dlg_..."`, `type="delegate"`, public lifecycle status, observable `phase`,
-  descriptor metadata (`description` is omitted when identical to `task`), run/latest-activity timing, resumability, and its child
-  session `transcript_ref`. `last_outcome` carries the latest terminal metadata.
-- Quiet/running timing is a supervision hint, not proof of a stall.
-- Completion is notification-driven. `job_status` is for orientation and recovery, not for waiting: it never blocks, and calling it in a loop is the polling anti-pattern.
-- Evener refuses a repeat `job_status` call on a running target when nothing it reports has changed since this session's previous call on it. The comparison is the lifecycle status and phase; a delegate also compares its attention flag and the count of activity reports it has recorded (new progress allows the next read, the passage of time does not). Elapsed clocks such as `running_for_ms` never count. The refusal is an error beginning with the park prefix `evener did not execute this call:` and the status is not returned. The first call on a target, a call after the comparison changed, a call after a notification about the target or after a self-timer wake, a call after any delegate attention report, and any call on a finished target are allowed. Evener adds no wait primitive: an agent with nothing else to do yields its turn quietly with `communicate` (`next="log_quietly_and_end_turn"` and a brief wait note, after an optional `next="send_and_continue"` status message) and the completion wakes it, or sets a `job_watch` with `output_match` to wake on a condition.
-- Reading an owner's terminal shell status consumes that shell's pending terminal
-  notification. Reading delegate status leaves the terminal packet alone.
-  `needs_attention` means the delegate has input it can process. The flag
-  can be true even when `status` is `idle`. Check `last_outcome` separately.
-  A [quiet finish](../subagent-management/11-delegate-resource-model.md#one-exact-finalizer)
+- A shell's `description` falls back to the command, then the task.
+  Treat it as private. Optional fields such as `exit_code` and
+  `reason` can be absent. A terminal shell omits `phase` and
+  replaces running and quiet times with `duration_ms`.
+- Shell quiet time starts at the last observed activity or,
+  without one, at launch. A reloaded terminal record can use
+  `ended_at` for `last_event_at`. A delegate with an open run
+  measures quiet time from its latest observed activity or run
+  start. A long interval alone cannot establish a stall.
+- A delegate returns `id` and `type`. Read its `phase`, `task`,
+  `resumable`, and session `transcript_ref`. The `needs_attention`
+  flag means the delegate has input it can process. It can be
+  true even when `status` is `idle`. Check `last_outcome` for
+  the latest settled run. A [quiet finish](../subagent-management/11-delegate-resource-model.md#one-exact-finalizer)
   can leave the parent with no new report.
-- An unknown or unauthorized typed target fails synchronously and points the
-  caller back to `job_list`.
+
+[Repeated reads](../../agent/wait_shaped.go) of a running target
+can fail with `evener did not execute this call:`. Evener compares
+status and phase. For a delegate it also compares the attention flag
+and activity report count. Elapsed time makes no difference. A
+notification for that job, a self-timer wake, or a changed comparison
+allows a new read. A delegate attention report resets the comparison
+for delegates. Finished work remains readable.
+
+When the owner reads a shell's final status, [the tool
+round](../../agent/session_tool_round.go) can consume the pending
+completion notice. If a transcript writer is attached, Evener first
+checks that it saved the result. A write failure can leave the notice
+pending. An [ACP tool host](../../agent/tools_only.go) without a
+writer skips that check. Reading a child's status as an ancestor does not
+consume that child's notice. Reading delegate status leaves the
+delegate's report alone.
+
+If a lookup fails, check the ID against visible work in `job_list`.
+A transcript reference alone cannot authorize a status read. With
+no independent work left, yield quietly only if this session can
+receive a wake. See [job watches](#job_watch).
 
 A running delegate can return the following fields.
 
@@ -1764,12 +1808,16 @@ Delegate generations never create job records. A shell job record contains:
 }
 ```
 
-A kept within-bound completion arms no completion notification: its tool reply
-already told the caller the job ended. Once that reply is durable in the
-transcript the job's notification is recorded `consumed`, the same settlement a
-terminal `job_status` read gets, so a restore never re-announces it. If the
-process stops before the reply is durable, the record is still `not_armed` and
-the restore arms its notification.
+When a direct shell call keeps a result that fits the foreground
+wait, the tool reply reports completion. The job starts with its notice `not_armed`. In a
+session with a transcript, Evener saves the reply before it records
+`consumed`. Restore suppresses the notice once that record persists.
+If Evener crashes between the two writes, restore can still arm the
+notice and report completion twice.
+
+A [nested shell](../../agent/job_shell.go) in `run_code` can arm a
+notice even when it finishes within that wait. The outer reply can
+omit the result. Only surfaced completions qualify for settlement.
 
 `parent_job_id` links shell-to-shell work. `parent_delegate_id` names the stable
 delegate that caused a shell job; a shell never points at a private delegate
