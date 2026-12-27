@@ -792,6 +792,7 @@ test("a no-token plan's raw sshconn error hides its raw detail until Technical d
     expect(within(dialog).getByRole("alert").textContent).toContain("branch main has uncommitted changes"),
   );
   expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:");
+  expect(dialog.textContent).not.toContain("sshconn:");
   expect(dialog.querySelector("pre code")).toBeNull();
   expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
   await expectFoldedDetail(dialog, "deploy-no-token-diagnostic:beta", rawMessage);
@@ -1430,6 +1431,7 @@ test("a failed operation's structured diagnostic hides its raw detail until Tech
     await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(diagnostic.summary));
     expect(listRowFor("beta").textContent).toContain(diagnostic.summary);
     expect(listRowFor("beta").textContent).not.toContain("sshconn:");
+    expect(listRowFor("beta").textContent).not.toContain("exit status");
     expect(betaSheet.querySelector("pre code")).toBeNull();
     await expectFoldedDetail(betaSheet, "host-operation-diagnostic:beta", diagnostic.detail);
   } finally {
@@ -2570,6 +2572,7 @@ test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behin
   expect(alert.textContent).not.toContain("deploy failed:");
   expect(alert.textContent).not.toContain("exit status 1");
   expect(alert.textContent).not.toContain("permission denied");
+  expect(alert.getAttribute("data-reason")).toBe("unknown");
   expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
   await expectFoldedDetail(dialog, "deploy-error-diagnostic:m5max", rawPushFailure);
 });
