@@ -1,6 +1,7 @@
 package evener_test
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -181,6 +182,9 @@ func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 }
 
 type githubActionsWorkflow struct {
+	Name        string                `yaml:"name"`
+	RunName     string                `yaml:"run-name"`
+	Permissions yaml.Node             `yaml:"permissions"`
 	Env         map[string]string     `yaml:"env"`
 	On          githubActionsTriggers `yaml:"on"`
 	Concurrency struct {
@@ -213,23 +217,40 @@ type githubActionsWorkflowRunTrigger struct {
 }
 
 type githubActionsJob struct {
-	If          string             `yaml:"if"`
-	Environment any                `yaml:"environment"`
-	Env         map[string]string  `yaml:"env"`
-	Needs       any                `yaml:"needs"`
-	RunsOn      string             `yaml:"runs-on"`
-	Permissions map[string]string  `yaml:"permissions"`
-	Steps       []githubActionStep `yaml:"steps"`
+	Name        string            `yaml:"name"`
+	If          string            `yaml:"if"`
+	Environment any               `yaml:"environment"`
+	Env         map[string]string `yaml:"env"`
+	Needs       any               `yaml:"needs"`
+	Outputs     map[string]string `yaml:"outputs"`
+	RunsOn      string            `yaml:"runs-on"`
+	Permissions map[string]string `yaml:"permissions"`
+	Strategy    struct {
+		Matrix map[string]any `yaml:"matrix"`
+	} `yaml:"strategy"`
+	Steps []githubActionStep `yaml:"steps"`
 }
 
 type githubActionStep struct {
-	Name string            `yaml:"name"`
-	ID   string            `yaml:"id"`
-	Uses string            `yaml:"uses"`
-	If   string            `yaml:"if"`
-	Env  map[string]string `yaml:"env"`
-	Run  string            `yaml:"run"`
-	With map[string]any    `yaml:"with"`
+	Name            string            `yaml:"name"`
+	ID              string            `yaml:"id"`
+	Uses            string            `yaml:"uses"`
+	If              string            `yaml:"if"`
+	Env             map[string]string `yaml:"env"`
+	Run             string            `yaml:"run"`
+	With            map[string]any    `yaml:"with"`
+	ContinueOnError bool              `yaml:"continue-on-error"`
+}
+
+type githubActionsAction struct {
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	Inputs      map[string]struct {
+		Description string `yaml:"description"`
+	} `yaml:"inputs"`
+	Runs struct {
+		Steps []githubActionStep `yaml:"steps"`
+	} `yaml:"runs"`
 }
 
 func readWorkflow(t *testing.T, path string) githubActionsWorkflow {
@@ -246,6 +267,40 @@ func readWorkflow(t *testing.T, path string) githubActionsWorkflow {
 		t.Fatalf("%s declares no jobs", path)
 	}
 	return workflow
+}
+
+func readAction(t *testing.T, path string) githubActionsAction {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var action githubActionsAction
+	if err := yaml.Unmarshal(data, &action); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return action
+}
+
+func readActionSteps(t *testing.T, path string) []githubActionStep {
+	t.Helper()
+	action := readAction(t, path)
+	if len(action.Runs.Steps) == 0 {
+		t.Fatalf("%s has no steps", path)
+	}
+	return action.Runs.Steps
+}
+
+// stepWithString returns a step's `with` scalar as text, or "" when unset.
+func stepWithString(step githubActionStep, key string) string {
+	value, ok := step.With[key]
+	if !ok || value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return fmt.Sprint(value)
 }
 
 // firstRepoCommand returns the first git or gh invocation in a run script, or
