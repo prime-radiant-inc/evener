@@ -183,6 +183,33 @@ async function mountComposer(
   return fake;
 }
 
+type QueuedThreadOptions = {
+  revision?: number;
+  capabilities?: Thread["evener"]["capabilities"];
+  activeTurnId?: string | null;
+  preview?: string[];
+  skillNames?: string[][];
+};
+
+function queuedThread(texts: string[], options: QueuedThreadOptions = {}): Partial<Thread> {
+  const activeTurnId = options.activeTurnId === undefined ? "turn_1" : options.activeTurnId;
+  return {
+    evener: {
+      ref: "ref_a",
+      capabilities: options.capabilities ?? FULL_CAPABILITIES,
+      ...(activeTurnId === null ? {} : { activeTurnId }),
+      queue: {
+        revision: options.revision ?? 0,
+        depth: texts.length,
+        ids: texts.map((_, index) => `q${index + 1}`),
+        texts,
+        preview: options.preview ?? texts,
+        ...(options.skillNames === undefined ? {} : { skillNames: options.skillNames }),
+      },
+    },
+  };
+}
+
 beforeEach(() => {
   resetToastStoreForTests();
   globalThis.indexedDB = new IDBFactory();
@@ -908,20 +935,8 @@ test.each(["success", "failure"] as const)(
 test.each(["pointer", "keyboard"] as const)(
   "ordinary %s Send returns focus to Message after successful submission",
   async (activation) => {
-    const fake = await mountComposer("ref_a", {
-      status: { type: "idle" },
-      evener: {
-        ref: "ref_a",
-        mutationStateAuthoritative: true,
-        capabilities: FULL_CAPABILITIES,
-        queue: { revision: 0 },
-      },
-      turns: [],
-    });
-    fake.on("turn/start", (params) => ({
-      turn: { id: "turn_focus", status: "inProgress", itemsView: "full", items: [] },
-      receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),
-    }));
+    const fake = await mountComposer("ref_a", idleFocusThread("ref_a"));
+    acceptFocusSubmission(fake, "turn/start");
     const user = userEvent.setup();
     const message = screen.getByRole("textbox", { name: "Message" }) as HTMLDivElement;
     const send = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
@@ -1389,19 +1404,7 @@ test.each([
 ])(
   "pending submissions preserve draft ownership ($edited, strip $fromStrip, remount $remount)",
   async ({ edited, fromStrip, remount }) => {
-    const fake = await mountComposer(
-      "ref_a",
-      fromStrip
-        ? {
-            evener: {
-              ref: "ref_a",
-              capabilities: FULL_CAPABILITIES,
-              activeTurnId: "turn_1",
-              queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-            },
-          }
-        : {},
-    );
+    const fake = await mountComposer("ref_a", fromStrip ? queuedThread(["queued hello"], { revision: 1 }) : {});
     const method = fromStrip ? "turn/drainAsSteer" : "turn/steer";
     fake.on(method, (params) => ({
       receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),
@@ -1616,14 +1619,7 @@ function startTurn(fake: FakeClient, ref: string, turnId: string): void {
 // (w5-integration-wiring-report.md Concern #2).
 test("text changed while a strip-triggered drain is in flight survives the drain's own success (not cleared) - the same unchanged-since-submit asymmetry as the classic drain path", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-      activeTurnId: "turn_1",
-    },
-  });
+  const fake = await mountComposer("ref_a", queuedThread(["queued hello"]));
   let resolveDrain: (() => void) | undefined;
   fake.on(
     "turn/drainAsSteer",
@@ -1666,21 +1662,13 @@ test("text changed while a strip-triggered drain is in flight survives the drain
 test("queue edit restores inline selections that a nonempty composer drain sends unchanged", async () => {
   const text = "Run /skill-1 and then /skill-2 and /skill-1";
   const skillNames = ["skill-1", "skill-2"];
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
+  const fake = await mountComposer(
+    "ref_a",
+    queuedThread([text, "another queued message"], {
       capabilities: { ...FULL_CAPABILITIES, skillInput: true },
-      queue: {
-        revision: 0,
-        depth: 2,
-        ids: ["q1", "q2"],
-        texts: [text, "another queued message"],
-        preview: [text, "another queued message"],
-        skillNames: [skillNames, []],
-      },
-      activeTurnId: "turn_1",
-    },
-  });
+      skillNames: [skillNames, []],
+    }),
+  );
   fake.on("turn/cancelQueued", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     removedText: text,
@@ -1717,21 +1705,14 @@ test("queue edit restores inline selections that a nonempty composer drain sends
 });
 
 test("editing a selection-only queued entry keeps its selection as a visible chip", async () => {
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
+  const fake = await mountComposer(
+    "ref_a",
+    queuedThread([""], {
       capabilities: { ...FULL_CAPABILITIES, skillInput: true },
-      queue: {
-        revision: 0,
-        depth: 1,
-        ids: ["q1"],
-        texts: [""],
-        preview: ["[skill: probe]"],
-        skillNames: [["probe"]],
-      },
-      activeTurnId: "turn_1",
-    },
-  });
+      preview: ["[skill: probe]"],
+      skillNames: [["probe"]],
+    }),
+  );
   fake.on("turn/cancelQueued", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     removedText: "",
@@ -1758,21 +1739,13 @@ test("editing a selection-only queued entry keeps its selection as a visible chi
 test("queue edit restores inline selections when the composer already holds a draft", async () => {
   const text = "Run /skill-1 and then /skill-2";
   const merged = "already typing\n\nRun /skill-1 and then /skill-2";
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
+  const fake = await mountComposer(
+    "ref_a",
+    queuedThread([text], {
       capabilities: { ...FULL_CAPABILITIES, skillInput: true },
-      queue: {
-        revision: 0,
-        depth: 1,
-        ids: ["q1"],
-        texts: [text],
-        preview: [text],
-        skillNames: [["skill-1", "skill-2"]],
-      },
-      activeTurnId: "turn_1",
-    },
-  });
+      skillNames: [["skill-1", "skill-2"]],
+    }),
+  );
   fake.on("turn/cancelQueued", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     removedText: text,
@@ -1798,26 +1771,15 @@ test("queue edit restores inline selections when the composer already holds a dr
 
 test("clicking Edit on a queued entry whose daemon skillNames slot is null restores the text and still cancels it", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      // A plain queued entry has no skill selection, and the daemon emits a JSON
-      // null slot for it (`slices.Clone(nil)` with no custom marshaler) rather
-      // than an absent field. The restore path must tolerate that shape: the
-      // other strip-edit tests seed no `skillNames` at all, or a non-empty
-      // selection, so neither exercises it.
-      queue: {
-        revision: 0,
-        depth: 1,
-        ids: ["q1"],
-        texts: ["plain queued text"],
-        preview: ["plain queued text"],
-        skillNames: [null] as unknown as string[][],
-      },
-      activeTurnId: "turn_1",
-    },
-  });
+  // A plain queued entry has no skill selection, and the daemon emits a JSON
+  // null slot for it (`slices.Clone(nil)` with no custom marshaler) rather
+  // than an absent field. The restore path must tolerate that shape: the
+  // other strip-edit tests seed no `skillNames` at all, or a non-empty
+  // selection, so neither exercises it.
+  const fake = await mountComposer(
+    "ref_a",
+    queuedThread(["plain queued text"], { skillNames: [null] as unknown as string[][] }),
+  );
   fake.on("turn/cancelQueued", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     removedText: "plain queued text",
@@ -1831,14 +1793,7 @@ test("clicking Edit on a queued entry whose daemon skillNames slot is null resto
 
 test("clicking Edit appends the restored text after a blank line when the composer already has typed text", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued copy"], preview: ["queued copy"] },
-      activeTurnId: "turn_1",
-    },
-  });
+  const fake = await mountComposer("ref_a", queuedThread(["queued copy"]));
   fake.on("turn/cancelQueued", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     removedText: "queued copy",
@@ -1852,14 +1807,7 @@ test("clicking Edit appends the restored text after a blank line when the compos
 
 test("a queued message stays out of the composer until the daemon hands it back, and for good once it has begun", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued copy"], preview: ["queued copy"] },
-      activeTurnId: "turn_1",
-    },
-  });
+  const fake = await mountComposer("ref_a", queuedThread(["queued copy"]));
   const answer = deferred<void>();
   const asked = vi.fn();
   fake.on("turn/cancelQueued", async (params) => {
@@ -1891,14 +1839,7 @@ test("a queued message stays out of the composer until the daemon hands it back,
 
 test("clicking a queued row's cancel button fires turn/cancelQueued with that row's expectedEntryId", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-      activeTurnId: "turn_1",
-    },
-  });
+  const fake = await mountComposer("ref_a", queuedThread(["queued hello"]));
   fake.on("turn/cancelQueued", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
     removedText: "queued hello",
@@ -2047,32 +1988,20 @@ test("the composer's Stop button cancels the row a mid-swap resume moved to the 
   }
 });
 
-test("mobile composer omits the working path and repository without a git lookup", async () => {
-  installMobileViewport();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("local:ref_loc", { cwd: "/home/jesse/repo" }));
-  fake.on("evener/git/head", () => ({ head: "composer-line", originUrl: "git@github.com:owner/repo.git" }));
-  await threadsStore.getState().ensureThread("local:ref_loc");
-  render(
-    <ClientProvider client={fake}>
-      <Toast />
-      <Composer ref="local:ref_loc" source={createTestComposerSource("local:ref_loc")} focused={false} />
-    </ClientProvider>,
-  );
-  await flushPendingTurnsProjectionForTests();
-
-  expect(screen.getByTestId("composer-input-card")).toBeTruthy();
-  expect(screen.queryByTestId("composer-repo-location")).toBeNull();
-  expect(screen.queryByTestId("composer-repo-path")).toBeNull();
-  expect(screen.queryByTestId("composer-repo-link")).toBeNull();
-  expect(fake.calls.some((call) => call.method === "evener/git/head")).toBe(false);
-});
-
-test("mobile finished session with no composer card omits repository metadata", async () => {
-  installMobileViewport();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("local:ref_ended", {
+test.each<[string, string, Partial<Thread>, boolean, (fake: FakeClient) => void]>([
+  [
+    "mobile composer omits the working path and repository without a git lookup",
+    "local:ref_loc",
+    { cwd: "/home/jesse/repo" },
+    true,
+    (fake: FakeClient) => {
+      fake.on("evener/git/head", () => ({ head: "composer-line", originUrl: "git@github.com:owner/repo.git" }));
+    },
+  ],
+  [
+    "mobile finished session with no composer card omits repository metadata",
+    "local:ref_ended",
+    {
       cwd: "/home/jesse/repo",
       status: { type: "closed" },
       evener: {
@@ -2083,42 +2012,37 @@ test("mobile finished session with no composer card omits repository metadata", 
         queue: { revision: 0 },
       },
       turns: [],
-    }),
-  );
-  fake.on("evener/git/head", () => ({ head: "ended-branch", originUrl: "git@github.com:owner/repo.git" }));
-  await threadsStore.getState().ensureThread("local:ref_ended");
-  render(
-    <ClientProvider client={fake}>
-      <Toast />
-      <Composer ref="local:ref_ended" source={createTestComposerSource("local:ref_ended")} focused={false} />
-    </ClientProvider>,
-  );
-  await flushPendingTurnsProjectionForTests();
-
-  expect(screen.queryByTestId("composer-input-card")).toBeNull();
-  expect(screen.queryByTestId("composer-repo-location")).toBeNull();
-  expect(screen.queryByTestId("composer-repo-path")).toBeNull();
-  expect(screen.queryByTestId("composer-repo-link")).toBeNull();
-  expect(fake.calls.some((call) => call.method === "evener/git/head")).toBe(false);
-});
-
-// A source-backed session's cwd is another host's path. This hub must not be
-// asked to resolve a branch there: a local repository that merely shares the
-// path would render as that session's branch.
-test("mobile source-backed session omits repository metadata without a local git lookup", async () => {
+    },
+    false,
+    (fake: FakeClient) => {
+      fake.on("evener/git/head", () => ({ head: "ended-branch", originUrl: "git@github.com:owner/repo.git" }));
+    },
+  ],
+  // A source-backed session's cwd is another host's path. This hub must not be
+  // asked to resolve a branch there: a local repository that merely shares the
+  // path would render as that session's branch.
+  [
+    "mobile source-backed session omits repository metadata without a local git lookup",
+    "remote:ref_remote",
+    { cwd: "/srv/remote/repo", source: "remote" },
+    true,
+    (_fake: FakeClient) => {},
+  ],
+])("%s", async (_case, ref, overrides, cardVisible, prepareGit) => {
   installMobileViewport();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("remote:ref_remote", { cwd: "/srv/remote/repo", source: "remote" }));
-  await threadsStore.getState().ensureThread("remote:ref_remote");
+  fake.on("thread/read", () => readResponse(ref, overrides));
+  prepareGit(fake);
+  await threadsStore.getState().ensureThread(ref);
   render(
     <ClientProvider client={fake}>
       <Toast />
-      <Composer ref="remote:ref_remote" source={createTestComposerSource("remote:ref_remote")} focused={false} />
+      <Composer ref={ref} source={createTestComposerSource(ref)} focused={false} />
     </ClientProvider>,
   );
   await flushPendingTurnsProjectionForTests();
 
-  expect(screen.getByTestId("composer-input-card")).toBeTruthy();
+  expect(screen.queryByTestId("composer-input-card") !== null).toBe(cardVisible);
   expect(screen.queryByTestId("composer-repo-location")).toBeNull();
   expect(screen.queryByTestId("composer-repo-path")).toBeNull();
   expect(screen.queryByTestId("composer-repo-branch")).toBeNull();
@@ -2135,14 +2059,7 @@ test("the Steer control is disabled while a drain it started is in flight", asyn
   const storage = new PausedCommitStorage();
   setMutationStorageForTests(storage);
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-      activeTurnId: "turn_1",
-    },
-  });
+  const fake = await mountComposer("ref_a", queuedThread(["queued hello"]));
   fake.on("turn/drainAsSteer", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thread_a"),
   }));
@@ -2420,12 +2337,8 @@ test("resolving the pending ask announces the composer's restoration via this co
 
 test("the pending rows stay rendered while an ask is pending, with the dock no longer in the composer", async () => {
   const fake = await mountComposer("ref_a", {
+    ...queuedThread(["queued hello"], { activeTurnId: null }),
     status: { type: "idle" },
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-    },
     turns: [],
   });
 

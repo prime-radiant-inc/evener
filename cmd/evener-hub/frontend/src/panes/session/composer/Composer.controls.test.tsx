@@ -100,6 +100,13 @@ afterEach(() => {
   resetWorkspaceStoreForTests();
 });
 
+async function mountExitedComposer(status: "notLoaded" | "ended" | "closed" = "notLoaded") {
+  return mountComposer("ref_a", {
+    status: { type: status },
+    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
+  });
+}
+
 test("Stop replaces Send only for an empty draft", async () => {
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
   const editor = textarea();
@@ -390,10 +397,7 @@ test.each(["notLoaded", "ended", "closed"] as const)(
   "an empty %s follow-up offers its controls before the editor is engaged",
   async (status) => {
     const user = userEvent.setup();
-    await mountComposer("ref_a", {
-      status: { type: status },
-      evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-    });
+    await mountExitedComposer(status);
     const editor = textarea();
     expect(editor.style.minHeight).toBe("1lh");
     expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
@@ -413,10 +417,7 @@ test.each(["notLoaded", "ended", "closed"] as const)(
   "an empty %s follow-up keeps its session actions open when the editor loses focus",
   async (status) => {
     const user = userEvent.setup();
-    await mountComposer("ref_a", {
-      status: { type: status },
-      evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-    });
+    await mountExitedComposer(status);
     await user.click(textarea());
     await user.click(screen.getByRole("button", { name: "Session actions" }));
 
@@ -435,10 +436,7 @@ test.each(["notLoaded", "ended", "closed"] as const)(
 
 test("an empty exited follow-up can pick its next model before entering the editor", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    status: { type: "notLoaded" },
-    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-  });
+  const fake = await mountExitedComposer();
   fake.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5.5" }] }));
   fake.on("thread/model/set", () => ({}));
   expect(textarea().style.minHeight).toBe("1lh");
@@ -462,10 +460,7 @@ test("a phone composer keeps its session menu usable with content", async () => 
   const restoreViewport = installMobileViewport();
   try {
     const user = userEvent.setup();
-    await mountComposer("ref_a", {
-      status: { type: "notLoaded" },
-      evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-    });
+    await mountExitedComposer();
     expect(textarea().style.minHeight).toBe("1lh");
     await user.click(screen.getByRole("button", { name: "Session actions" }));
     expect(screen.queryByRole("menu")).not.toBeNull();
@@ -487,10 +482,7 @@ test("a phone composer keeps its session menu usable with content", async () => 
 
 test("an empty exited follow-up supports keyboard focus through its controls and picker", async () => {
   const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    status: { type: "notLoaded" },
-    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-  });
+  const fake = await mountExitedComposer();
   fake.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5.5" }] }));
   await user.click(textarea());
   await user.tab();
@@ -506,10 +498,7 @@ test("an empty exited follow-up supports keyboard focus through its controls and
 
 test("an empty exited follow-up survives the native blur checkpoint before its next control gains focus", async () => {
   const user = userEvent.setup();
-  await mountComposer("ref_a", {
-    status: { type: "notLoaded" },
-    evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
-  });
+  await mountExitedComposer();
   const editor = textarea();
   await user.click(editor);
   const trigger = screen.getByRole("button", { name: "Session actions" });
@@ -1209,34 +1198,35 @@ test("the composer persists the quote-inserted text as this ref's draft", async 
 // instead, with no separator, so a command lands where it can actually
 // parse even against a non-empty draft.
 
-test("placement 'append' on a seeded draft matches the unqualified default: appended after a blank line", async () => {
+test.each([
+  [
+    "placement 'append' appends after a blank line",
+    "append",
+    "> quoted line\n\n",
+    "my own note\n\n> quoted line\n\n",
+    28,
+  ],
+  [
+    "placement 'prefix' inserts before the existing text with no separator",
+    "prefix",
+    "/p:review ",
+    "/p:review my own note",
+    10,
+  ],
+] as const)("on a seeded draft, %s", async (_case, placement, addition, expected, expectedCursor) => {
   localStorage.setItem(draftStorageKey("ref_a"), "my own note");
   await mountComposer("ref_a");
   const editor = textarea();
   expect(editor.textContent).toBe("my own note");
 
   act(() => {
-    requestQuoteInsert("ref_a", "> quoted line\n\n", "append");
+    requestQuoteInsert("ref_a", addition, placement);
   });
 
-  await waitFor(() => expect(editor.textContent).toBe("my own note\n\n> quoted line\n\n"));
-  expect(editorCursor(editor)).toBe((editor.textContent ?? "").length);
-});
-
-test("placement 'prefix' on a seeded draft inserts the addition BEFORE the existing text, with no separator", async () => {
-  localStorage.setItem(draftStorageKey("ref_a"), "my own note");
-  await mountComposer("ref_a");
-  const editor = textarea();
-  expect(editor.textContent).toBe("my own note");
-
-  act(() => {
-    requestQuoteInsert("ref_a", "/p:review ", "prefix");
-  });
-
-  await waitFor(() => expect(editor.textContent).toBe("/p:review my own note"));
-  // The cursor lands right after the inserted invocation, not at the very
-  // end of the merged text - see Composer.tsx's own comment on the effect.
-  expect(editorCursor(editor)).toBe("/p:review ".length);
+  await waitFor(() => expect(editor.textContent).toBe(expected));
+  // The prefix row's cursor lands right after the inserted invocation, not at
+  // the very end of the merged text - see Composer.tsx's own comment on the effect.
+  expect(editorCursor(editor)).toBe(expectedCursor);
 });
 
 // --- composer-focus seam (composerFocus.ts) ---------------------------------
