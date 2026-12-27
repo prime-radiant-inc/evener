@@ -177,6 +177,15 @@ test("an empty delegate_id counts as absent - no card, the standalone status lin
 
 // --- delegate descriptor: summary ----------------------------------------
 
+test.each([
+  { label: "short prompt", prompt: "Run the full test suite and report back", summary: "Testing delegation" },
+  { label: "long delegated task", prompt: "x".repeat(100), summary: "Testing delegation" },
+])("delegate: summary uses the description for a $label", ({ prompt, summary }) => {
+  const d = toolRendererFor("delegate");
+  const args = JSON.stringify({ prompt });
+  expect(d.summary(delegateItem({ description: "Testing delegation", argumentsJSON: args }))).toBe(summary);
+});
+
 test("delegate: summary is the human description", () => {
   const d = toolRendererFor("delegate");
   const args = JSON.stringify({ prompt: "Run the full test suite and report back" });
