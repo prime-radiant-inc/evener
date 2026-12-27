@@ -1,6 +1,7 @@
 package repoaudit
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,7 +17,11 @@ func writeTestTree(t *testing.T, files map[string]string) string {
 	for rel, content := range files {
 		writeScriptFixture(t, filepath.Join(root, filepath.FromSlash(rel)), content)
 	}
-	gittest.Run(t, root, "init", "-q")
+	git := func(args ...string) { gittest.Run(t, root, args...) }
+	git("init", "-q")
+	// The inventory ignores by the repository's own rules, not by a
+	// developer's global ignore file.
+	git("config", "core.excludesFile", os.DevNull)
 	return root
 }
 
@@ -132,6 +137,7 @@ func TestCopy(t *testing.T) {
 	_ = strings.Contains(err.Error(), "")
 	phrase := "not found"
 	_ = strings.Contains(res.output, phrase)
+	_ = strings.Contains(got.out, "fixture bytes")
 	_ = strings.Contains("not found", err.Error())
 	_ = strings.Contains(res.stderr, "not found")
 	_ = errors.Is(err, ErrNotFound)
@@ -151,6 +157,12 @@ type result struct {
 	output, stderr, payload string
 	Err error
 }
+
+type capture struct {
+	out string
+}
+
+var got capture
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -173,7 +185,7 @@ func matches(err error) bool { return strings.Contains(err.Error(), "not found")
 	// error's prose, and a capture assigned from Output or CombinedOutput. The
 	// second-argument match, a match argument that is an unbound variable or
 	// "", an Output or payload field holding data rather than a command's
-	// capture, the stderr field, errors.Is, the comparison against a variable,
+	// capture (even a field spelled like a capture's name), the stderr field, errors.Is, the comparison against a variable,
 	// and the comparisons with "" stay out.
 	if got := counts.errorText; got != 8 {
 		t.Fatalf("text matches over error or output = %d, want 8", got)

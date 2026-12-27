@@ -267,7 +267,8 @@ func fuzzTargetBodies(file *ast.File, funcs map[string]declaredFunc) []ast.Node 
 // as a preserved fixture payload, is not a command's capture.
 func matchesErrorText(e ast.Expr, captureNames map[string]bool) bool {
 	found := false
-	ast.Inspect(e, func(n ast.Node) bool {
+	var visit func(ast.Node) bool
+	visit = func(n ast.Node) bool {
 		if found {
 			return false
 		}
@@ -276,13 +277,19 @@ func matchesErrorText(e ast.Expr, captureNames map[string]bool) bool {
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" && len(n.Args) == 0 {
 				found = true
 			}
+		case *ast.SelectorExpr:
+			// Only the receiver is read: a field spelled like a capture's
+			// name is not that capture.
+			ast.Inspect(n.X, visit)
+			return false
 		case *ast.Ident:
 			if captureNames[n.Name] {
 				found = true
 			}
 		}
 		return !found
-	})
+	}
+	ast.Inspect(e, visit)
 	return found
 }
 
@@ -490,7 +497,7 @@ var fuzzHomeRatchet = testHygieneRule{
 // testing.md, "Copy Is Not a Test Oracle"; #6550).
 var errorTextRatchet = testHygieneRule{
 	what:   "hardcoded-string matches over error text or captured output in tests",
-	pinned: 1132,
+	pinned: 1126,
 	advice: "Assert a structured identity instead: errors.Is or errors.As against the sentinel or typed error, or the status code or field the message carries.",
 	count:  func(c testHygieneCounts) int { return c.errorText },
 }
