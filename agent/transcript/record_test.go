@@ -4,22 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
+
+	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/schema"
 )
-
-func newRecordWriter(t *testing.T) (*Writer, string) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := NewWriterNoSync(path, sharedFileHeader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = w.Close() })
-	return w, path
-}
 
 func TestRecordReportsOrdinalSeqAndRecordedLength(t *testing.T) {
 	w, path := newRecordWriter(t)
@@ -57,7 +47,7 @@ func TestRecordReportsOrdinalSeqAndRecordedLength(t *testing.T) {
 	if w.RecordedLength() != third.Offset+third.Length || resumed.RecordedLength() != w.RecordedLength() {
 		t.Fatalf("writers disagree on the recorded length: %d, %d", w.RecordedLength(), resumed.RecordedLength())
 	}
-	entries := readSharedFileEntries(t, path)
+	entries := readEntries(t, afero.NewOsFs(), path)
 	if len(entries) != 3 {
 		t.Fatalf("entries = %d, want 3", len(entries))
 	}

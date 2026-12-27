@@ -1,7 +1,6 @@
 package transcript
 
 import (
-	"bytes"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -14,27 +13,6 @@ import (
 	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/llm"
 )
-
-// faultTestHeader returns a minimal valid header. newWriterFS overwrites Kind and
-// FormatVersion, so those are left unset here.
-func faultTestHeader() Header {
-	return Header{
-		SessionID: "fault-cov",
-		CreatedAt: time.Unix(0, 0).UTC(),
-		ProfileID: "openai",
-		Model:     "gpt-5.5",
-	}
-}
-
-// faultPlan builds a 128-byte fault plan that trips a fault on exactly the k-th
-// filesystem operation (index k) and lets every other op succeed. Plan byte 0x01
-// (1 % 4 != 0) means "no fault"; 0x00 (0 % 4 == 0) means "fault", drawing
-// injectable[0] == fault.ErrInjected.
-func faultPlan(k int) []byte {
-	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[k] = 0x00
-	return plan
-}
 
 const faultTranscriptPath = "/session/transcript.jsonl"
 
@@ -97,9 +75,7 @@ func TestNewWriterFS_ErrorArms(t *testing.T) {
 // entry settles is one that reader counts. Indices: entry Sync 2 (fault),
 // rollback Truncate 3 (fault).
 func TestAppendDurable_RetainedEntryAdvancesSequenceAndFailureCount(t *testing.T) {
-	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+2] = 0x00 // entry Sync
-	plan[created+3] = 0x00 // rollback Truncate
+	plan := faultPlan(created+2, created+3) // entry Sync, rollback Truncate
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -129,7 +105,7 @@ func TestAppendDurable_RetainedEntryAdvancesSequenceAndFailureCount(t *testing.T
 		t.Fatalf("Close: %v", err)
 	}
 
-	entries := faultTestEntries(t, base)
+	entries := readEntries(t, base, faultTranscriptPath)
 	if len(entries) != 2 {
 		t.Fatalf("entries a reader sees = %d, want the retained entry and the one after it", len(entries))
 	}
@@ -147,25 +123,6 @@ func TestAppendDurable_RetainedEntryAdvancesSequenceAndFailureCount(t *testing.T
 	}
 }
 
-// faultTestEntries decodes every entry line the transcript holds.
-func faultTestEntries(t *testing.T, fs afero.Fs) []Entry {
-	t.Helper()
-	data, err := afero.ReadFile(fs, faultTranscriptPath)
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte{'\n'})
-	entries := make([]Entry, 0, len(lines))
-	for _, raw := range lines[1:] {
-		entry, err := DecodeEntry(raw)
-		if err != nil {
-			t.Fatalf("decode entry %s: %v", raw, err)
-		}
-		entries = append(entries, entry)
-	}
-	return entries
-}
-
 // The buffered door rolls nothing back, so a sync that fails leaves the whole
 // line in the file — a record every reader of this transcript will see for the
 // rest of the process. The append returns nil (the entry is a record) and
@@ -175,8 +132,7 @@ func faultTestEntries(t *testing.T, fs afero.Fs) []Entry {
 // end. This is the ordinary recordTurn door: the default SyncInterval of 0
 // sends every buffered append through it. Indices: entry Write 0, entry Sync 1 (fault).
 func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
-	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+1] = 0x00 // entry Sync
+	plan := faultPlan(created + 1) // entry Sync
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -207,7 +163,7 @@ func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	entries := faultTestEntries(t, base)
+	entries := readEntries(t, base, faultTranscriptPath)
 	if len(entries) != 2 {
 		t.Fatalf("entries a reader sees = %d, want the unsynced line and the one after it", len(entries))
 	}
@@ -303,10 +259,11 @@ func TestAppendDurable_Faults(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			plan := bytes.Repeat([]byte{0x01}, 128)
-			for _, op := range tc.faultOps {
-				plan[created+op] = 0x00
+			ops := make([]int, len(tc.faultOps))
+			for i, op := range tc.faultOps {
+				ops[i] = created + op
 			}
+			plan := faultPlan(ops...)
 			fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(plan))
 			w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 			if err != nil {
@@ -461,42 +418,6 @@ func memWithFile(t *testing.T, data []byte) afero.Fs {
 		t.Fatalf("seed file: %v", err)
 	}
 	return mem
-}
-
-func TestOpenWriterFS_ValidatesHeaderBeforeTruncatingPartialTail(t *testing.T) {
-	original := []byte(`{"kind":"header","format_version":1}` + "\npartial-tail")
-	mem := memWithFile(t, original)
-
-	w, err := openWriterFS(mem, faultTranscriptPath)
-	if !errors.Is(err, ErrUnsupportedFormat) {
-		t.Fatalf("openWriterFS error = %v, want ErrUnsupportedFormat", err)
-	}
-	if w != nil {
-		t.Fatalf("writer leaked on error path: %+v", w)
-	}
-	got, readErr := afero.ReadFile(mem, faultTranscriptPath)
-	if readErr != nil {
-		t.Fatalf("read unchanged transcript: %v", readErr)
-	}
-	if !bytes.Equal(got, original) {
-		t.Fatalf("invalid transcript was mutated before validation: got %q want %q", got, original)
-	}
-}
-
-func TestOpenWriterFS_NoCompleteLines(t *testing.T) {
-	// A file whose entire content has no newline: recovery cannot find a valid
-	// prefix.
-	mem := memWithFile(t, []byte("no-newline-anywhere"))
-	w, err := openWriterFS(mem, faultTranscriptPath)
-	if err == nil {
-		t.Fatal("expected error for file with no complete lines")
-	}
-	if w != nil {
-		t.Fatalf("writer leaked on error path: %+v", w)
-	}
-	if err.Error() != "transcript has no complete lines" {
-		t.Fatalf("error = %q, want %q", err.Error(), "transcript has no complete lines")
-	}
 }
 
 // TestOpenWriterFS_ErrorArms drives every reopen failure path through one fault
