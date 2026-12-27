@@ -401,31 +401,6 @@ test("Effort, Model, and the mobile rows name the resolved default once launch/r
   expectResolvedDefaultModel("anthropic/claude-sonnet-4-5");
 });
 
-// The visible effort readout names the effort a session started now would run
-// at: once the resolve lands, an unset effort shows the resolved tier itself,
-// not the bare "(default)" it shows before then. The open list keeps marking
-// that tier as the default (expectEffortDefaultNames).
-test("the card's effort readout names the resolved default once launch/resolve lands", async () => {
-  const user = setupUser();
-  const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "anthropic/claude-sonnet-4-5", reasoningEffort: "high" },
-      layers: {},
-      provenance: {},
-    }));
-  });
-  renderSpawn(fake);
-  await settled();
-
-  expect(effortReadout().textContent).not.toBe("");
-  expect(effortReadout().textContent).not.toContain("high");
-
-  await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
-
-  await waitFor(() => expectEffortDefaultNames("high"));
-});
-
 // Access mode is the chip-level face of the launch-config sandbox field
 // (floor §1.8), so it follows the same resolved-default rule: its empty
 // option names the inherited sandbox in the chip's own friendly wording.
