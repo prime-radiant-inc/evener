@@ -2,6 +2,25 @@
 
 Commands for finding out what a session did, and recovering a lost transcript. [Troubleshooting](https://evener.org/docs/troubleshooting.html) lists symptoms and fixes for people.
 
+## Investigate a message before resending it
+
+1. Identify the host, session, and device that submitted the message.
+   Check the transcript and the actual effect, such as the changed file
+   or running job. A saved transcript cannot show an unsent local draft.
+2. If you can read the live queue, distinguish the queue entry ID from
+   the request's `clientMutationId`. Match the latter to recorded input
+   or a receipt. A drain can name several consumed request IDs. A short
+   transcript, identical wording, or an empty queue cannot prove failure.
+3. Separate refusal from lost confirmation. For **Delivery uncertain**,
+   let the original client reconcile. A blind resend under a new ID can
+   repeat the action. Tell your partner what you verified and what
+   remains unknown. Preserve the draft and the device's local storage.
+4. Report the reason for a refusal and where to correct the message.
+   A draft can return even if an earlier attempt could still arrive.
+   In the browser check the original session pane and its
+   pending rows. On iPhone check the waiting card. See
+   [waiting messages](https://evener.org/docs/troubleshooting.html#a-message-is-waiting-or-came-back).
+
 A failed or interrupted call does not show that nothing happened. Check the recorded outcome and the files before repeating anything that writes, spends money or changes a remote host.
 
 ## Separate a failed read from a lost connection
