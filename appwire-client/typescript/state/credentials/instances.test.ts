@@ -1637,25 +1637,46 @@ describe("credential merge races", () => {
     const OTHER: InstanceEntry = { ...WORK, name: "personal" };
     const workModels = [{ id: "work-live-model" }];
     const personalModels = [{ id: "personal-live-model" }];
+    const olderWorkModels = [{ id: "work-older-model" }];
+    const olderPersonalModels = [{ id: "personal-older-model" }];
     const gates = new Map<string, (v: InstanceListResponse) => void>();
     fake.on("evener/instance/refreshModels", (params: { name: string }) => {
       return new Promise<InstanceListResponse>((resolve) => {
         gates.set(params.name, resolve);
       });
     });
-    fake.on("evener/instance/list", () => ({ instances: [WORK, OTHER], availableProviders: [] }));
+    fake.on("evener/instance/list", () => ({
+      instances: [
+        { ...WORK, models: olderWorkModels },
+        { ...OTHER, models: olderPersonalModels },
+      ],
+      availableProviders: [],
+    }));
     await store.getState().fetch();
     const workRefresh = store.getState().refreshModels("work");
     await Promise.resolve();
     const personalRefresh = store.getState().refreshModels("personal");
     await Promise.resolve();
-    // Each answer carries ONLY its own instance's row — the way the
-    // per-instance merge must treat it. If the store replaced the whole
-    // snapshot (or dropped the earlier answer), one row's models would be
-    // missing below.
-    gates.get("personal")?.({ instances: [{ ...OTHER, models: personalModels }], availableProviders: [] });
+    // The hub answers with the full listing. The personal reply arrives first
+    // and carries work's older inventory; the late work reply still carries
+    // personal's older inventory after personal's refresh has landed. Only the
+    // requested instance's models may merge, or the late reply reverts the
+    // finished row.
+    gates.get("personal")?.({
+      instances: [
+        { ...WORK, models: olderWorkModels },
+        { ...OTHER, models: personalModels },
+      ],
+      availableProviders: [],
+    });
     await personalRefresh;
-    gates.get("work")?.({ instances: [{ ...WORK, models: workModels }], availableProviders: [] });
+    gates.get("work")?.({
+      instances: [
+        { ...WORK, models: workModels },
+        { ...OTHER, models: olderPersonalModels },
+      ],
+      availableProviders: [],
+    });
     await workRefresh;
     const byName = new Map(store.getState().instances.map((i) => [i.name, i]));
     expect([...byName.keys()].sort()).toEqual(["personal", "work"]);
@@ -2481,9 +2502,14 @@ describe("credential echo rules", () => {
     fake.on("evener/instance/list", listSpy);
 
     await store.getState().setApiKey("work", "draft");
-    fake.emitNotification({ method: "evener/auth/updated", params: { provider: "anthropic", activeSource: "store" } });
+    // The store's own post-save refresh lands before the foreign change.
     await vi.advanceTimersByTimeAsync(250);
     expect(listSpy).toHaveBeenCalledTimes(1);
+    const before = store.getState().selfRefresh;
+    fake.emitNotification({ method: "evener/auth/updated", params: { provider: "anthropic", activeSource: "store" } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(listSpy).toHaveBeenCalledTimes(2);
+    expect(store.getState().selfRefresh).toBe(before);
   });
 
   test("a same-provider notification with no recent local mutation still refetches", async () => {
@@ -2496,9 +2522,11 @@ describe("credential echo rules", () => {
 
     // An unrelated client mutating the same provider is indistinguishable from
     // an echo by payload alone - only a recent LOCAL mutation suppresses.
+    const before = store.getState().selfRefresh;
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
     await vi.advanceTimersByTimeAsync(250);
     expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(store.getState().selfRefresh).toBe(before);
   });
 
   test("a same-provider change in the echo window after a successful save still refetches", async () => {
@@ -2581,12 +2609,15 @@ describe("credential echo rules", () => {
 
     await store.getState().setApiKey("work", "draft");
     await vi.advanceTimersByTimeAsync(2001);
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    const before = store.getState().selfRefresh;
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
     await vi.advanceTimersByTimeAsync(250);
     // Two refreshes: the store's own post-save refresh (inside the window) and
     // this late echo's - past the window the marker is gone, so a same-provider
     // notification is an unrelated client's change again.
     expect(listSpy).toHaveBeenCalledTimes(2);
+    expect(store.getState().selfRefresh).toBe(before);
   });
 
   test("a failed save does not suppress a later same-provider notification", async () => {
@@ -2603,9 +2634,11 @@ describe("credential echo rules", () => {
     await expect(store.getState().setApiKey("work", "draft")).rejects.toThrow("hub refused the key");
     // A failed mutation broadcasts nothing, so this same-provider notification
     // is an unrelated client's change - it must still refetch.
+    const before = store.getState().selfRefresh;
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
     await vi.advanceTimersByTimeAsync(250);
     expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(store.getState().selfRefresh).toBe(before);
   });
 
   test("a routine pending device poll does not extend the suppression window", async () => {
@@ -2620,9 +2653,11 @@ describe("credential echo rules", () => {
     await store.getState().devicePoll("work", "flow");
     // A pending poll broadcasts nothing; an unrelated same-provider change
     // arriving during the poll loop must still refetch.
+    const before = store.getState().selfRefresh;
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
     await vi.advanceTimersByTimeAsync(250);
     expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(store.getState().selfRefresh).toBe(before);
   });
 
   test("an authorized device poll refreshes the listing even with no caller left to do it", async () => {
@@ -2634,11 +2669,13 @@ describe("credential echo rules", () => {
     const listSpy = vi.fn(() => LISTING);
     fake.on("evener/instance/list", listSpy);
 
+    const before = store.getState().selfRefresh;
     await store.getState().devicePoll("work", "flow");
     // The polling dialog may already be closed by the time authorization
     // lands; the store owns the refresh, so the listing updates anyway.
     await vi.advanceTimersByTimeAsync(250);
     expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(store.getState().selfRefresh).toBeGreaterThan(before);
   });
 
   test("the echo correlation is consumed, not window-wide", async () => {
@@ -2656,15 +2693,20 @@ describe("credential echo rules", () => {
     const listSpy = vi.fn(() => LISTING);
     fake.on("evener/instance/list", listSpy);
 
+    const before = store.getState().selfRefresh;
     await store.getState().setApiKey("work", "draft");
     // The own echo, consumed by the correlation.
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(250);
+    const afterOwn = store.getState().selfRefresh;
+    expect(afterOwn).toBeGreaterThan(before);
+    expect(listSpy).toHaveBeenCalledTimes(1);
     // A second same-provider notification inside the old 2s window is an
     // unrelated client's change: the marker was consumed, so it refetches.
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
-    await vi.advanceTimersByTimeAsync(300);
-    expect(listSpy).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(store.getState().selfRefresh).toBe(afterOwn);
+    expect(listSpy).toHaveBeenCalledTimes(2);
   });
 
   test("an echo that names this page is consumed as its own", async () => {
@@ -2695,11 +2737,13 @@ describe("credential echo rules", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(listSpy).toHaveBeenCalledTimes(1);
     expect(store.getState().selfRefresh).toBeGreaterThan(before);
+    const afterOwn = store.getState().selfRefresh;
 
     // Consumed by identity, not matched window-wide: the marker is gone, so a
     // second same-provider notification is an unrelated client's change again.
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
     await vi.advanceTimersByTimeAsync(250);
+    expect(store.getState().selfRefresh).toBe(afterOwn);
     expect(listSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -2858,8 +2902,10 @@ describe("credential echo rules", () => {
     // Let the reconnect's own restore fetch settle before counting.
     await vi.advanceTimersByTimeAsync(0);
     const before = listSpy.mock.calls.length;
+    const beforeMark = store.getState().selfRefresh;
     second.emitNotification({ method: "evener/auth/updated", params: { provider: "work", activeSource: "store" } });
     await vi.advanceTimersByTimeAsync(250);
+    expect(store.getState().selfRefresh).toBe(beforeMark);
     expect(listSpy.mock.calls.length).toBe(before + 1);
   });
 
