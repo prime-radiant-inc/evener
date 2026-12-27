@@ -776,11 +776,13 @@ test("duplicate next activations share one held page read and make at most one h
   releasePage();
   await Promise.all([first, second]);
   expect(pageOffsets).toEqual([0]);
+  expect(pageLimits).toEqual([50]);
   expect(window.location.pathname).toBe("/s/local%3Ab");
   const b = workspaceStore
     .getState()
     .panes.find((pane) => (pane.params as { ref?: string } | undefined)?.ref === "local:b");
   expect(workspaceStore.getState().focusedPaneId).toBe(b?.id);
+  expect(focusedSessionRef()).toBe("local:b");
   expect(window.history.length).toBe(before + 1);
   controller.dispose();
 });
@@ -1021,6 +1023,7 @@ test("a held next response cannot override focus A to X to A", async () => {
   workspaceStore.getState().focusPane(a);
   releasePage();
   await pending;
+  expect(reads).toEqual([{ offset: 0, limit: 50 }]);
   expect(workspaceStore.getState().focusedPaneId).toBe(a);
   expect(window.location.pathname).toBe(before.path);
   expect(window.history.length).toBe(before.history);

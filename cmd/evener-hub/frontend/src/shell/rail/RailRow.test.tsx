@@ -3092,7 +3092,9 @@ describe("project row", () => {
     render(<RailRow node={projectRailNode(project)} info={info()} actions={acts} />);
     await openMenu(/actions for/i);
     expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Archive project" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "New session" })).toBeTruthy();
+    expect(acts.onDeleteProjectRequest).not.toHaveBeenCalled();
   });
 
   test("menu keeps 'Delete project…' when the summary names only this controller as an owner", async () => {

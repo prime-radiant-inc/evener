@@ -1604,6 +1604,7 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
     );
     await held.locationDemanded(ordinaryRef);
     expect(window.location.pathname).toBe(ordinaryPath);
+    expect(paneFor(sourceRef)).toBe(sourcePane);
     await act(async () => {
       navigate(sourcePath);
     });
@@ -1611,6 +1612,7 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
     await waitFor(() => expect(window.location.pathname).toBe(sourcePath));
     expect(workspaceStore.getState().focusedPaneId).toBe(sourcePane.id);
     expect(paneFor(sourceRef)).toBe(sourcePane);
+    expect(focusedSessionRef()).toBe(sourceRef);
   }
 
   expect(accepted).toEqual([ordinaryPath, sourcePath, ordinaryPath, sourcePath]);
@@ -1638,6 +1640,10 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
   expect(window.location.pathname).toBe(sourcePath);
   expect(window.history.length).toBe(historyBeforeTraversal + 4);
   expect(paneFor(targetRef)).toBeUndefined();
+  expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: sourceRef });
+  expect(focusedSessionRef()).toBe(sourceRef);
+  expect(paneFor(sourceRef)).toBe(sourcePane);
+  expect(currentAttentionEntryToken()).toBeNull();
 });
 
 // --- one shared needs-you owner for the committed shell lifetime ----------
