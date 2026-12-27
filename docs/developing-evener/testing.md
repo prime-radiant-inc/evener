@@ -134,8 +134,10 @@ When the text really is the contract (an enum token, a wire field, a CLI flag,
 a file format), assert it through its structured form, as above. When it is
 copy a person reads, review it in the diff and test the behavior around it.
 The `tests-error-text-ratchet` check of `make lint-repo-audit` holds the test
-files to the number of `strings.Contains` matches over an `Error()` result or
-a captured `Output` they carry today, so a new assertion over prose fails the
+files to the number of assertions that match a hardcoded string against an
+`Error()` result or a captured `Output` they carry today, whether through
+`strings.Contains`, `HasPrefix`, `HasSuffix` or `EqualFold`, or through a
+comparison with a string literal, so a new assertion over prose fails the
 lint; a match that cannot move yet raises the pinned count in
 `internal/devtool/repoaudit/testhygiene.go` with its reason in the commit.
 

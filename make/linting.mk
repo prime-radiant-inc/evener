@@ -380,7 +380,7 @@ lint-shellcheck: SHELL := /bin/bash
 ## trigger: Required CI (via make lint); local pre-merge. Included in make
 ##   lint-changed's quick checks.
 ## requires: shellcheck 0.9.0. Locally, a missing binary fails with a hint to
-##   run make tools-shellcheck; CI's ubuntu-24.04 runners preinstall it.
+##   run make tools-shellcheck; CI installs that pinned version before the gate.
 ## fails-when: shellcheck is not installed or reports an error or warning in
 ##   any tracked .sh file.
 lint-shellcheck:

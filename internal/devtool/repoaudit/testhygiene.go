@@ -71,20 +71,30 @@ func (c *testHygieneCounts) add(file *ast.File) {
 	}
 	stringsAlias, importsStrings := importedAs(file, "strings")
 	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		if !importsStrings || !isPackageCall(call, stringsAlias, "Contains") {
-			return true
-		}
-		if matchesErrorText(call.Args[0]) {
-			c.errorText++
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if importsStrings && len(n.Args) > 0 && isStringFunction(n, stringsAlias) && matchesErrorText(n.Args[0]) {
+				c.errorText++
+			}
+		case *ast.BinaryExpr:
+			if n.Op != token.EQL && n.Op != token.NEQ {
+				break
+			}
+			literal, text := n.X, n.Y
+			if !isStringLiteralExpr(literal) {
+				literal, text = n.Y, n.X
+			}
+			if isStringLiteralExpr(literal) && matchesErrorText(text) {
+				c.errorText++
+			}
 		}
 		return true
 	})
 }
 
+// errorTextFunctions are the strings functions that match a hardcoded phrase
+// against the text passed first; isStringFunction names one of them through
+// the local strings package name.
 // realSleepsOutsideBubbles counts, in file, the wall-clock waits that run on
 // the real clock: every realSleepSites position outside the bodies
 // testing/synctest runs on its virtual clock.
@@ -244,13 +254,29 @@ func isPackageCall(call *ast.CallExpr, pkg, name string) bool {
 	return ok && id.Name == pkg && sel.Sel.Name == name
 }
 
-// isStringLiteral reports whether e is the string literal value.
-func isStringLiteral(e ast.Expr, value string) bool {
-	lit, ok := e.(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
+var errorTextFunctions = map[string]bool{"Contains": true, "EqualFold": true, "HasPrefix": true, "HasSuffix": true}
+
+func isStringFunction(call *ast.CallExpr, stringsAlias string) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
 		return false
 	}
-	unquoted, err := strconv.Unquote(lit.Value)
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == stringsAlias && errorTextFunctions[sel.Sel.Name]
+}
+
+// isStringLiteralExpr reports whether e is a string literal.
+func isStringLiteralExpr(e ast.Expr) bool {
+	lit, ok := e.(*ast.BasicLit)
+	return ok && lit.Kind == token.STRING
+}
+
+// isStringLiteral reports whether e is the string literal value.
+func isStringLiteral(e ast.Expr, value string) bool {
+	if !isStringLiteralExpr(e) {
+		return false
+	}
+	unquoted, err := strconv.Unquote(e.(*ast.BasicLit).Value)
 	return err == nil && unquoted == value
 }
 
@@ -318,13 +344,15 @@ var fuzzHomeRatchet = testHygieneRule{
 }
 
 // errorTextRatchet holds the assertions that match a hardcoded phrase against
-// an error's prose or a command's captured output. The phrase is not a contract:
+// an error's prose or a command's captured output: strings.Contains, HasPrefix,
+// HasSuffix or EqualFold over it, or a comparison of it with a string literal.
+// The phrase is not a contract:
 // the next rewording breaks the test while the behavior holds, and a test
 // written against the message stops checking the behavior (docs/developing-evener/
 // testing.md, "Copy Is Not a Test Oracle"; #6550).
 var errorTextRatchet = testHygieneRule{
-	what:   "strings.Contains matches over error text or captured output in tests",
-	pinned: 1658,
+	what:   "hardcoded-string matches over error text or captured output in tests",
+	pinned: 1897,
 	advice: "Assert a structured identity instead: errors.Is or errors.As against the sentinel or typed error, or the status code or field the message carries.",
 	count:  func(c testHygieneCounts) int { return c.errorText },
 }

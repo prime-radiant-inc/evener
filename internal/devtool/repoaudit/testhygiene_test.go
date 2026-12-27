@@ -71,19 +71,64 @@ func TestFuzzHomeCountCoversOnlyFuzzTargetBodies(t *testing.T) {
 func TestErrorTextCountCoversErrorCallsAndOutputSelectors(t *testing.T) {
 	t.Parallel()
 	root := writeTestTree(t, map[string]string{
-		"pkg/copy_test.go": "package pkg\n\nimport (\n\t\"errors\"\n\t\"os/exec\"\n\t\"strings\"\n\t\"testing\"\n)\n\n" +
-			"func TestCopy(t *testing.T) {\n\terr := do()\n\tcmd := exec.Command(\"true\")\n\tres := result{}\n\t_ = strings.Contains(err.Error(), \"not found\")\n\t_ = strings.Contains(res.Err.Error(), \"not found\")\n" +
-			"\t_ = strings.Contains(cmd.Output(), \"not found\")\n\t_ = strings.Contains(cmd.CombinedOutput(), \"not found\")\n\t_ = strings.Contains(res.output, \"not found\")\n" +
-			"\t_ = strings.Contains(\"not found\", err.Error())\n\t_ = strings.Contains(res.stderr, \"not found\")\n\t_ = errors.Is(err, ErrNotFound)\n" +
-			"\t_ = do().Error() == \"not found\"\n}\n\nfunc do() error { return nil }\n\ntype result struct {\n\toutput, stderr string\n\tErr error\n}\n\nvar ErrNotFound = errors.New(\"not found\")\n",
-		"pkg/helper.go": "package pkg\n\nimport \"strings\"\n\nfunc matches(err error) bool { return strings.Contains(err.Error(), \"not found\") }\n",
+		"pkg/copy_test.go": `package pkg
+
+import (
+	"errors"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestCopy(t *testing.T) {
+	err := do()
+	cmd := exec.Command("true")
+	res := result{}
+	_ = strings.Contains(err.Error(), "not found")
+	_ = strings.Contains(res.Err.Error(), "not found")
+	_ = strings.Contains(cmd.Output(), "not found")
+	_ = strings.Contains(cmd.CombinedOutput(), "not found")
+	_ = strings.Contains(res.output, "not found")
+	_ = strings.HasPrefix(err.Error(), "not found")
+	_ = strings.EqualFold(res.output, "not found")
+	_ = strings.Contains("not found", err.Error())
+	_ = strings.Contains(res.stderr, "not found")
+	_ = errors.Is(err, ErrNotFound)
+	_ = err.Error() == "not found"
+	_ = "not found" != res.Err.Error()
+	_ = err.Error() == wantErr
+	_ = do().Error() == "not found"
+}
+
+func do() error { return nil }
+
+type result struct {
+	output, stderr string
+	Err error
+}
+
+var (
+	ErrNotFound = errors.New("not found")
+	wantErr string
+)
+`,
+		// A non-test file with the same shape is not a test assertion.
+		"pkg/helper.go": `package pkg
+
+import "strings"
+
+func matches(err error) bool { return strings.Contains(err.Error(), "not found") }
+`,
 	})
 	counts, err := countTestHygieneSites(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := counts.errorText; got != 5 {
-		t.Fatalf("text matches over error or output = %d, want 5 (two Error() calls, Output, CombinedOutput and the output field)", got)
+	// Contains x5, HasPrefix, EqualFold, and three literal comparisons count;
+	// the second-argument match, the stderr field, errors.Is, and the
+	// comparison against a variable stay out.
+	if got := counts.errorText; got != 10 {
+		t.Fatalf("text matches over error or output = %d, want 10", got)
 	}
 }
 

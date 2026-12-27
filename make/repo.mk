@@ -38,8 +38,10 @@ tools-gitleaks:
 
 ## Install the CI-pinned shellcheck version from .tool-versions.
 # Shellcheck's release tarballs are named by GOOS and uname architecture
-# (x86_64/aarch64). Download to a TMPDIR scratch file, extract the binary into
-# GOPATH/bin, and retry transient download failures like tools-golangci.
+# (x86_64/aarch64); it ships no darwin.aarch64 tarball, so an arm64 Mac
+# installs the x86_64 binary, which Rosetta runs. Download to a TMPDIR scratch
+# file, extract the binary into GOPATH/bin, and retry transient download
+# failures like tools-golangci.
 tools-shellcheck:
 	@set -eu; \
 	shellcheck=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); \
@@ -47,6 +49,7 @@ tools-shellcheck:
 	goos=$$(go env GOOS); \
 	case "$$goos" in linux|darwin) ;; *) echo "tools-shellcheck: unsupported OS $$goos" >&2; exit 1 ;; esac; \
 	case "$$(go env GOARCH)" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) echo "tools-shellcheck: unsupported architecture $$(go env GOARCH)" >&2; exit 1 ;; esac; \
+	if [ "$$goos" = darwin ] && [ "$$arch" = aarch64 ]; then arch=x86_64; fi; \
 	gopath=$$(go env GOPATH); \
 	mkdir -p "$$gopath/bin"; \
 	attempt=0; for delay in 3 10 30 0; do attempt=$$((attempt+1)); \
