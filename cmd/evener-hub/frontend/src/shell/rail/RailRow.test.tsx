@@ -3087,8 +3087,9 @@ describe("project row", () => {
   // project omits: a present list settles ownership, and it lands on the Rail
   // side of the split, not the row's.
   test("menu offers 'Delete project…' when the summary names a remote owner", async () => {
+    const acts = actions();
     const project = withSources(apiProject(), ["local", "buildbox"]);
-    render(<RailRow node={projectRailNode(project)} info={info()} actions={actions()} />);
+    render(<RailRow node={projectRailNode(project)} info={info()} actions={acts} />);
     await openMenu(/actions for/i);
     expect(screen.getByRole("menuitem", { name: "Delete project…" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "New session" })).toBeTruthy();

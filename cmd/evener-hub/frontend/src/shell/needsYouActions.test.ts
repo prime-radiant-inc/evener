@@ -738,6 +738,7 @@ test("duplicate next activations share one held page read and make at most one h
   let entered!: () => void;
   const pageEntered = new Promise<void>((resolve) => (entered = resolve));
   const pageOffsets: number[] = [];
+  const pageLimits: Array<number | undefined> = [];
   client.on("evener/navigation/read", (params) => {
     if (params.resource === "manifest") {
       return wireSnapshot(
@@ -753,6 +754,7 @@ test("duplicate next activations share one held page read and make at most one h
     }
     if (params.resource === "section") {
       pageOffsets.push(params.offset ?? -1);
+      pageLimits.push(params.limit);
       entered();
       return new Promise((resolve) => {
         releasePage = () =>
@@ -978,6 +980,7 @@ test("a complete self-only page has no next target and is not mistaken for remai
 
 test("a held next response cannot override focus A to X to A", async () => {
   const client = new FakeClient("ready");
+  const reads: Array<{ offset?: number; limit?: number }> = [];
   let releasePage!: () => void;
   let entered!: () => void;
   const pageEntered = new Promise<void>((resolve) => (entered = resolve));
@@ -995,6 +998,7 @@ test("a held next response cannot override focus A to X to A", async () => {
       );
     }
     if (params.resource === "section") {
+      reads.push({ offset: params.offset, limit: params.limit });
       entered();
       return new Promise((resolve) => {
         releasePage = () =>
