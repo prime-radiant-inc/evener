@@ -7,7 +7,6 @@ import type {
 } from "@evener/appwire-client";
 import { ErrorEndpointConflict, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -17,6 +16,7 @@ import { resetExtensionsStoreForTests } from "../../../stores/extensions";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds, toastReasons } from "../../../widgets/toast/toastTestUtils";
+import { connectWithBeta } from "./hostScopeTestUtils";
 import { McpSection } from "./mcp";
 import { useMCPOverview } from "./mcpOAuth";
 import { renderWithToasts } from "./settingsTestUtils";
@@ -71,19 +71,27 @@ function registrationField(dialog: ParentNode, field: string): string {
   return value.textContent ?? "";
 }
 
-function forwardHostMethod(
-  fake: FakeClient,
-  host: string,
-  method: string,
-  handler: (params: unknown) => unknown,
-): void {
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string; params: unknown };
-    expect(forwarded.host).toBe(host);
-    if (forwarded.method === method) return handler(forwarded.params) as never;
-    if (forwarded.method === "evener/launch/getLayer") return { mcpConfigs: [], mcps: [] } as never;
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
-  });
+type User = ReturnType<typeof userEvent.setup>;
+
+async function openRedirectDialog(user: User, action = "sign-in"): Promise<HTMLElement> {
+  await screen.findByText("alpha");
+  await user.click(actionButton("alpha", action));
+  return await screen.findByRole("dialog");
+}
+
+async function completeRedirect(user: User, dialog: HTMLElement, url: string): Promise<void> {
+  await user.type(input(dialog, "#mcp-oauth-redirect-url"), url);
+  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+}
+
+function scriptedReplies(replies: readonly unknown[]): () => never {
+  const queue = [...replies];
+  return () => {
+    const next = queue.shift();
+    if (next instanceof WireError) throw next;
+    if (next === undefined) throw new Error("no scripted OAuth reply");
+    return next as never;
+  };
 }
 
 beforeEach(() => {
@@ -99,21 +107,16 @@ afterEach(() => {
 });
 
 test("shows sign-in only for OAuth-eligible rows and loads a remote host overview through hostRequest", async () => {
-  const fake = connectReadyFakeClient();
-  const forwardedRequests: unknown[] = [];
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string };
-    forwardedRequests.push(params);
-    expect(forwarded.host).toBe("beta");
-    if (forwarded.method === "evener/launch/getLayer") return { mcpConfigs: [], mcps: [] } as never;
-    if (forwarded.method === "evener/mcp/overview") {
-      return overviewOf(
-        server({ name: "eligible-unsigned", oauthState: "unsigned" }),
-        server({ name: "static-http", oauthEligible: false, oauthState: "" }),
-        server({ name: "stdio-remote", transport: "stdio", oauthEligible: false, oauthState: "" }),
-      ) as never;
-    }
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
+  const fake = connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () =>
+        overviewOf(
+          server({ name: "eligible-unsigned", oauthState: "unsigned" }),
+          server({ name: "static-http", oauthEligible: false, oauthState: "" }),
+          server({ name: "stdio-remote", transport: "stdio", oauthEligible: false, oauthState: "" }),
+        ),
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
@@ -123,7 +126,7 @@ test("shows sign-in only for OAuth-eligible rows and loads a remote host overvie
   expect(row("static-http").querySelector("button[data-action]")).toBeNull();
   expect(row("stdio-remote").querySelector("button[data-action]")).toBeNull();
   expect(document.querySelector("[data-section='mcp-discovered']")).not.toBeNull();
-  expect(forwardedRequests).toContainEqual({
+  expect(fake.calls.filter((call) => call.method === "evener/host/request").map((call) => call.params)).toContainEqual({
     host: "beta",
     method: "evener/mcp/overview",
     params: {},
@@ -132,16 +135,20 @@ test("shows sign-in only for OAuth-eligible rows and loads a remote host overvie
 });
 
 test("refreshes the selected host overview on its OAuth completion notification", async () => {
-  const fake = connectReadyFakeClient();
   let overviewCalls = 0;
-  forwardHostMethod(fake, "beta", "evener/mcp/overview", () => {
-    overviewCalls += 1;
-    return overviewOf(
-      server({
-        name: "remote-tool",
-        oauthState: overviewCalls > 1 ? "signed_in" : "unsigned",
-      }),
-    );
+  const fake = connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () => {
+        overviewCalls += 1;
+        return overviewOf(
+          server({
+            name: "remote-tool",
+            oauthState: overviewCalls > 1 ? "signed_in" : "unsigned",
+          }),
+        );
+      },
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
@@ -164,11 +171,15 @@ test("refreshes the selected host overview on its OAuth completion notification"
 });
 
 test("refreshes the selected host overview on its launch-config notification", async () => {
-  const fake = connectReadyFakeClient();
   let overviewCalls = 0;
-  forwardHostMethod(fake, "beta", "evener/mcp/overview", () => {
-    overviewCalls += 1;
-    return overviewOf(server({ name: "remote-tool" }));
+  const fake = connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () => {
+        overviewCalls += 1;
+        return overviewOf(server({ name: "remote-tool" }));
+      },
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
@@ -186,12 +197,16 @@ test("refreshes the selected host overview on its launch-config notification", a
 });
 
 test("refreshes the selected remote host overview after the controller connection recovers", async () => {
-  const fake = connectReadyFakeClient();
   let overviewCalls = 0;
-  forwardHostMethod(fake, "beta", "evener/mcp/overview", () => {
-    overviewCalls += 1;
-    if (overviewCalls === 1) throw new Error("remote read failed while disconnected");
-    return overviewOf(server({ name: "remote-tool", oauthState: "signed_in" }));
+  connectWithBeta({
+    beta: {
+      "evener/launch/getLayer": () => ({ mcpConfigs: [], mcps: [] }),
+      "evener/mcp/overview": () => {
+        overviewCalls += 1;
+        if (overviewCalls === 1) throw new Error("remote read failed while disconnected");
+        return overviewOf(server({ name: "remote-tool", oauthState: "signed_in" }));
+      },
+    },
   });
 
   renderWithToasts(<McpSection host="beta" />);
@@ -249,10 +264,8 @@ test("sign-in sends the row fingerprint, opens the authorize URL, completes with
   });
 
   const dialog = await screen.findByRole("dialog");
-  const redirectInput = input(dialog, "#mcp-oauth-redirect-url");
   const redirectUrl = "http://127.0.0.1:18901/mcp-oauth/callback?code=abc&state=1";
-  await user.type(redirectInput, redirectUrl);
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  await completeRedirect(user, dialog, redirectUrl);
 
   await waitFor(() => expect(completeRequests).toEqual([{ name: "alpha", flowId: "flow-1", redirectUrl }]));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -354,11 +367,8 @@ test("a restart that also requires client registration reopens the client prompt
   renderWithToasts(<McpSection />);
   const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const redirectDialog = await screen.findByRole("dialog");
-  await user.type(input(redirectDialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=1");
-  await user.click(button(redirectDialog, 'button[data-action="oauth-complete"]'));
+  const redirectDialog = await openRedirectDialog(user);
+  await completeRedirect(user, redirectDialog, "http://127.0.0.1:18901/callback?code=1");
 
   await waitFor(() =>
     expect(completeRequests).toEqual([
@@ -416,11 +426,8 @@ test("a renewed client-required response after restart updates the issuer and re
   renderWithToasts(<McpSection />);
   const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=old");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  const dialog = await openRedirectDialog(user);
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=old");
 
   await waitFor(() => expect(loginRequests).toHaveLength(2));
   const clientDialog = await screen.findByRole("dialog");
@@ -445,11 +452,8 @@ test("a restart completion without client registration starts a fresh sign-in", 
   renderWithToasts(<McpSection />);
   const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=old");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  const dialog = await openRedirectDialog(user);
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=old");
 
   await waitFor(() => expect(loginRequests).toHaveLength(2));
   expect(loginRequests[1]).toEqual({
@@ -602,8 +606,7 @@ test("grant scopes sends required scopes and issuer, keeps signed-in actions, an
   ]);
   expect(openedNewTab(anchors).url).toBe("https://auth.example/step-up");
   const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=step");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=step");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
   act(() => {
@@ -826,11 +829,8 @@ test("cancelling a redirect dialog while completion is in flight ignores the lat
   render(<McpSection />);
   const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=1");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  const dialog = await openRedirectDialog(user);
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=1");
   await waitFor(() => expect(fake.calls.some((call) => call.method === "mcpServer/oauth/complete")).toBe(true));
 
   await user.click(button(dialog, 'button[data-action="oauth-cancel"]'));
@@ -860,11 +860,8 @@ test("cancelling a restart login in flight ignores the late response", async () 
   render(<McpSection />);
   const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=1");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  const dialog = await openRedirectDialog(user);
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=1");
   await waitFor(() => expect(loginCalls).toBe(2));
 
   const restartingDialog = await screen.findByRole("dialog");
@@ -894,11 +891,8 @@ test("a restart login keeps the dialog open and row actions locked until it sett
   render(<McpSection />);
   const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=1");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  const dialog = await openRedirectDialog(user);
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=1");
   await waitFor(() => expect(loginCalls).toBe(2));
 
   expect(screen.getByRole("dialog")).toBeTruthy();
@@ -921,97 +915,79 @@ test("a restart login keeps the dialog open and row actions locked until it sett
   );
 });
 
-test("a stale fingerprint refusal closes the client-required dialog and refreshes the row for restart", async () => {
-  const fake = connectReadyFakeClient();
-  let overviewCalls = 0;
-  fake.on("evener/mcp/overview", () => {
-    overviewCalls += 1;
-    return overviewOf(
-      server({
-        name: "alpha",
-        endpointFingerprint: overviewCalls > 1 ? "fingerprint-new" : "fingerprint-old",
-        status: overviewCalls > 1 ? "unavailable" : "available",
-      }),
-    );
-  });
-  const loginRequests: unknown[] = [];
-  fake.on("mcpServer/oauth/login", (params) => {
-    loginRequests.push(params);
-    if (loginRequests.length === 1) return { name: "alpha", clientRequired: true, continuation: "cont-old" };
-    if (loginRequests.length === 2) {
+test.each([
+  [
+    "client-required",
+    "#mcp-oauth-client-id",
+    "cid",
+    "oauth-client-submit",
+    [
+      { name: "alpha", clientRequired: true, continuation: "cont-old" },
+      new WireError("endpoint moved", -32013, { evenerErrorInfo: ErrorEndpointConflict }),
+      { name: "alpha", authUrl: "https://auth.example/new", flowId: "flow-new" },
+    ],
+    3,
+    { name: "alpha", expectedEndpointFingerprint: "fingerprint-new" },
+    ["https://auth.example/new"],
+  ],
+  [
+    "redirect",
+    "#mcp-oauth-redirect-url",
+    "http://127.0.0.1:18901/callback?code=1",
+    "oauth-complete",
+    [
+      { name: "alpha", authUrl: "https://auth.example/flow-1", flowId: "flow-1" },
+      { name: "alpha", authUrl: "https://auth.example/flow-2", flowId: "flow-2" },
+    ],
+    2,
+    { name: "alpha", expectedEndpointFingerprint: "fingerprint-new" },
+    ["https://auth.example/flow-1", "https://auth.example/flow-2"],
+  ],
+] as const)(
+  "a stale fingerprint refusal closes the %s dialog and refreshes the row for restart",
+  async (_dialog, inputSelector, inputValue, submitAction, loginResponses, expectedLoginCount, expectedLoginRequest, expectedHrefs) => {
+    const fake = connectReadyFakeClient();
+    let overviewCalls = 0;
+    fake.on("evener/mcp/overview", () => {
+      overviewCalls += 1;
+      return overviewOf(
+        server({
+          name: "alpha",
+          endpointFingerprint: overviewCalls > 1 ? "fingerprint-new" : "fingerprint-old",
+          status: overviewCalls > 1 ? "unavailable" : "available",
+        }),
+      );
+    });
+    const loginRequests: unknown[] = [];
+    const loginReply = scriptedReplies(loginResponses);
+    fake.on("mcpServer/oauth/login", (params) => {
+      loginRequests.push(params);
+      return loginReply();
+    });
+    fake.on("mcpServer/oauth/complete", () => {
       throw new WireError("endpoint moved", -32013, { evenerErrorInfo: ErrorEndpointConflict });
-    }
-    return { name: "alpha", authUrl: "https://auth.example/new", flowId: "flow-new" };
-  });
-  const anchors = captureNewTabs();
-  render(<McpSection />);
-  const user = userEvent.setup();
+    });
+    const anchors = captureNewTabs();
+    render(<McpSection />);
+    const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const clientDialog = await screen.findByRole("dialog");
-  await user.type(input(clientDialog, "#mcp-oauth-client-id"), "cid");
-  await user.click(button(clientDialog, 'button[data-action="oauth-client-submit"]'));
+    await screen.findByText("alpha");
+    await user.click(actionButton("alpha", "sign-in"));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(input(dialog, inputSelector), inputValue);
+    await user.click(button(dialog, `button[data-action="${submitAction}"]`));
 
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await waitFor(() => expect(overviewCalls).toBe(2));
-  await waitFor(() => expect(row("alpha").getAttribute("data-mcp-status")).toBe("unavailable"));
-  expect(document.querySelector('[data-reason="mcp-oauth-stale-endpoint"]')).not.toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(overviewCalls).toBe(2));
+    await waitFor(() => expect(row("alpha").getAttribute("data-mcp-status")).toBe("unavailable"));
+    expect(document.querySelector('[data-reason="mcp-oauth-stale-endpoint"]')).not.toBeNull();
 
-  await user.click(actionButton("alpha", "sign-in"));
-  await waitFor(() => expect(loginRequests).toHaveLength(3));
-  expect(loginRequests[2]).toEqual({ name: "alpha", expectedEndpointFingerprint: "fingerprint-new" });
-  expect(openedNewTab(anchors).url).toBe("https://auth.example/new");
-});
-
-test("a stale fingerprint refusal closes the redirect dialog and refreshes the row for restart", async () => {
-  const fake = connectReadyFakeClient();
-  let overviewCalls = 0;
-  fake.on("evener/mcp/overview", () => {
-    overviewCalls += 1;
-    return overviewOf(
-      server({
-        name: "alpha",
-        endpointFingerprint: overviewCalls > 1 ? "fingerprint-new" : "fingerprint-old",
-        status: overviewCalls > 1 ? "unavailable" : "available",
-      }),
-    );
-  });
-  const loginRequests: unknown[] = [];
-  fake.on("mcpServer/oauth/login", (params) => {
-    loginRequests.push(params);
-    return {
-      name: "alpha",
-      authUrl: `https://auth.example/flow-${loginRequests.length}`,
-      flowId: `flow-${loginRequests.length}`,
-    };
-  });
-  fake.on("mcpServer/oauth/complete", () => {
-    throw new WireError("endpoint moved", -32013, { evenerErrorInfo: ErrorEndpointConflict });
-  });
-  const anchors = captureNewTabs();
-  render(<McpSection />);
-  const user = userEvent.setup();
-
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=1");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
-
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await waitFor(() => expect(overviewCalls).toBe(2));
-  await waitFor(() => expect(row("alpha").getAttribute("data-mcp-status")).toBe("unavailable"));
-  expect(document.querySelector('[data-reason="mcp-oauth-stale-endpoint"]')).not.toBeNull();
-
-  await user.click(actionButton("alpha", "sign-in"));
-  await waitFor(() => expect(loginRequests).toHaveLength(2));
-  expect(loginRequests[1]).toEqual({ name: "alpha", expectedEndpointFingerprint: "fingerprint-new" });
-  expect(anchors.map((anchor) => anchor.getAttribute("href"))).toEqual([
-    "https://auth.example/flow-1",
-    "https://auth.example/flow-2",
-  ]);
-});
+    await user.click(actionButton("alpha", "sign-in"));
+    await waitFor(() => expect(loginRequests).toHaveLength(expectedLoginCount));
+    expect(loginRequests.at(-1)).toEqual(expectedLoginRequest);
+    expect(anchors.map((anchor) => anchor.getAttribute("href"))).toEqual(expectedHrefs);
+  },
+);
 
 test("a successful redirect retry clears the previous failure notice", async () => {
   const fake = connectReadyFakeClient();
@@ -1182,8 +1158,7 @@ test("renders both grantable pending scopes and persistent denied scope sets dis
   ]);
 
   const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=mixed");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=mixed");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
   act(() => {
@@ -1254,8 +1229,7 @@ test("a Grant scopes restart starts fresh without stale pinned issuer or fingerp
   });
 
   const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=old");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=old");
 
   await waitFor(() => expect(loginRequests).toHaveLength(2));
   expect(loginRequests[1]).toEqual({
@@ -1303,11 +1277,8 @@ test("a restart login failure closes the dialog, surfaces the error, and refresh
   renderWithToasts(<McpSection />);
   const user = userEvent.setup();
 
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "grant-scopes"));
-  const dialog = await screen.findByRole("dialog");
-  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=old");
-  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+  const dialog = await openRedirectDialog(user, "grant-scopes");
+  await completeRedirect(user, dialog, "http://127.0.0.1:18901/callback?code=old");
 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(overviewCalls).toBe(2));

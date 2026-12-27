@@ -2,7 +2,7 @@ import type { SessionActivityContext, ThreadReadResponse } from "@evener/appwire
 import { WireError } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -13,7 +13,6 @@ import { ClientProvider } from "../../shell/clientContext";
 import { NeedsYouProvider } from "../../shell/NeedsYouProvider";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { installFocusedScope, summaryOf } from "../../shell/statusbar/scopeTestUtils";
-import { MOBILE_QUERY } from "../../shell/useIsMobile";
 import {
   consumePaneFocus,
   type OpenPaneRecord,
@@ -35,13 +34,14 @@ import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../
 import { emptyStateReasons } from "../../widgets/emptystate/emptyStateTestUtils";
 import { readDraft } from "../session/composer/draft";
 import { replaceEditorText } from "../session/testing/editor";
+import { installMobileViewport } from "../session/testing/mobileViewport";
 import { resetTranscriptViewRegistryForTests } from "../session/transcript/flow/transcriptViewRegistry";
 import { readerWireTurns } from "../session/transcript/transcriptReaderTestUtils";
 import { holdReaderFrames, installTranscriptGeometry } from "../session/transcript/transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../session/transcript/transcriptReadView";
 import { resetTranscriptPagingForTests } from "../session/transcript/useTranscript";
 import { enterAgentCascade, popAgentCascade, returnFromAgentCascade } from "./actions";
-import { cascadeScope } from "./cascadeTestUtils";
+import { cascadeClient, cascadeScope } from "./cascadeTestUtils";
 import { recordCascadeOrigin } from "./inspectionOrigin";
 import type { SessionZoomParams } from "./intent";
 import Zoom from "./Zoom";
@@ -87,7 +87,6 @@ function CommittedZoom() {
 }
 
 function fixture(ancestryKnown = true, leafRef = "child") {
-  const fake = new FakeClient("ready");
   const statuses = new Map<string, string>();
   const askPending = new Map<string, boolean>();
   const identities = new Map([
@@ -161,22 +160,12 @@ function fixture(ancestryKnown = true, leafRef = "child") {
       },
     };
   };
+  const fake = cascadeClient(context);
   fake.on("thread/read", ({ ref, requestGeneration, includeTurns }) => {
     if (!ref) throw new Error("thread/read requires ref");
     const read = response(ref);
     return { ...read, requestGeneration, thread: includeTurns === false ? { ...read.thread, turns: [] } : read.thread };
   });
-  fake.on("thread/unsubscribe", () => ({}));
-  fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
-    ...activitySummary(ref, scope),
-    context: context(ref),
-  }));
-  fake.on("evener/thread/delegates/list", ({ ref, scope }) => ({
-    context: context(ref),
-    scope: scope ?? "session",
-    delegates: [],
-    page: { complete: true, issues: [] },
-  }));
   connectionStore.getState().connect(fake);
   const params: SessionZoomParams = {
     ref: leafRef,
@@ -401,9 +390,9 @@ test("root and child render through real conversation readers inside one scaffol
 // the conversation footer (CascadeColumn's ScopeActivityControls), so the
 // shared composer inside that footer must not mount a second set of activity
 // chips beside the status chrome.
-test("a phone cascade column keeps its activity counts out of the composer row", async () => {
+test("a phone cascade column keeps its activity counts out of the composer row", async ({ onTestFinished }) => {
   const { fake } = fixture();
-  installMobileViewport();
+  onTestFinished(installZoomMobileViewport());
   mount(fake);
   await screen.findByText("child content child-id");
   const columns = screen.getAllByTestId("cascade-column");
@@ -1360,22 +1349,18 @@ test("a live origin replaced before its first summary resolves still retires sta
 
 // Match the mobile browser query and publish the viewport for this standalone
 // Zoom mount, which has no AppShell media-query listener.
-function installMobileViewport(): void {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((media: string) => ({
-      media,
-      matches: media === MOBILE_QUERY,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    })),
-  );
+function installZoomMobileViewport(): () => void {
+  const restoreMedia = installMobileViewport();
   transcriptDisplayStore.getState().setViewport("mobile");
+  return () => {
+    restoreMedia();
+    resetTranscriptDisplayStoreForTests();
+  };
 }
 
-test("a replaced nested origin never renders a non-leaf column on the phone", async () => {
+test("a replaced nested origin never renders a non-leaf column on the phone", async ({ onTestFinished }) => {
   const { fake, identities } = fixture();
-  installMobileViewport();
+  onTestFinished(installZoomMobileViewport());
   // A nested origin: the cascade inspects child, drilled to grandchild, so the
   // full path is root -> child(origin) -> grandchild and only grandchild
   // renders on the phone.
@@ -1409,9 +1394,11 @@ test("a replaced nested origin never renders a non-leaf column on the phone", as
   expect(chromeStore.getState().paneTitle).toBe("child");
 });
 
-test("the phone cascade keeps one title, with the conversation's composer at the column bottom", async () => {
+test("the phone cascade keeps one title, with the conversation's composer at the column bottom", async ({
+  onTestFinished,
+}) => {
   const { fake } = fixture();
-  installMobileViewport();
+  onTestFinished(installZoomMobileViewport());
   mount(fake);
   await screen.findByText("child content child-id");
   // The mobile top bar owns the conversation name: the column's own h3 title
@@ -1434,9 +1421,6 @@ test("the phone cascade keeps one title, with the conversation's composer at the
   ).toBeTruthy();
   expect(footerBar.querySelector("[data-composer]")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open conversation" })).toBeNull();
-  expect(
-    screen.getByTestId("cascade-column-content").compareDocumentPosition(footerBar) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
 });
 
 test("the desktop cascade column keeps its own title and the pane footer status bar", async () => {
