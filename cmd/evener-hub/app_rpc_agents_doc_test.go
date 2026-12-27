@@ -18,28 +18,29 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
 
+func TestHubRPCAgentsDocGetReportsAMissingFile(t *testing.T) {
+	root := t.TempDir()
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+
+	var got appwire.AgentsDocResponse
+	if err := client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocGet, appwire.EmptyParams{}, &got); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	want := appwire.AgentsDocResponse{Path: filepath.Join(root, "AGENTS.md")}
+	if got != want {
+		t.Fatalf("get = %+v, want %+v", got, want)
+	}
+}
+
 func TestHubRPCAgentsDocGetReportsFileState(t *testing.T) {
 	cases := []struct {
 		name    string
-		setup   func(*testing.T, string)
-		exists  bool
 		content string
 	}{
 		{
-			name:    "missing file reports no document",
-			setup:   func(*testing.T, string) {},
-			exists:  false,
-			content: "",
-		},
-		{
-			name: "existing file returns its content",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# mine\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			},
-			exists:  true,
+			name:    "existing file returns its content",
 			content: "# mine\n",
 		},
 		{
@@ -48,21 +49,16 @@ func TestHubRPCAgentsDocGetReportsFileState(t *testing.T) {
 			// what is worth putting in a prompt: the editor edits the file on disk, and
 			// telling it the file is missing would make "clear the box and save" look
 			// like it never happened.
-			name: "blank file is reported as existing",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("  \n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			},
-			exists:  true,
+			name:    "blank file is reported as existing",
 			content: "  \n",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			tc.setup(t, root)
+			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
@@ -71,7 +67,7 @@ func TestHubRPCAgentsDocGetReportsFileState(t *testing.T) {
 			if err := client.Request(context.Background(), appwire.MethodEvenerSettingsAgentsDocGet, appwire.EmptyParams{}, &got); err != nil {
 				t.Fatalf("get: %v", err)
 			}
-			want := appwire.AgentsDocResponse{Path: filepath.Join(root, "AGENTS.md"), Exists: tc.exists, Content: tc.content}
+			want := appwire.AgentsDocResponse{Path: filepath.Join(root, "AGENTS.md"), Exists: true, Content: tc.content}
 			if got != want {
 				t.Fatalf("get = %+v, want %+v", got, want)
 			}
