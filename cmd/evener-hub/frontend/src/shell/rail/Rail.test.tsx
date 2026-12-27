@@ -919,6 +919,7 @@ describe("resource-backed Rail", () => {
       ]);
       const rowBody = vi.spyOn(railNodeExports, "effectiveSessionState");
       render(<Rail />);
+      expect(screen.getByTestId("rail-row-time").textContent).toBe("now");
       const atRest = rowBody.mock.calls.length;
       // The spy was live for the initial render (the row really did render
       // through it), so a tick's count staying put means the row stayed asleep.
@@ -1837,6 +1838,8 @@ describe("resource-backed Rail", () => {
     act(() => navigationStore.setState({ manifest: resource({ kind: "manifest" }, empty) }));
     expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
     expect(screen.getByText(/no sessions yet/i)).toBeTruthy();
+    expect(screen.getByText("No sessions yet")).toBeTruthy();
+    expect(screen.queryByText(/command line/i)).toBeNull();
   });
   test("shows a visible skeleton for a pending v2 resource until it settles", () => {
     const empty = emptyManifest();
