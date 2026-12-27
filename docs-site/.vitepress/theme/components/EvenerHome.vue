@@ -1,9 +1,8 @@
 <script setup>
 import AccessModes from "./AccessModes.vue";
-import CopyCommand from "./CopyCommand.vue";
 import DemoStage from "./DemoStage.vue";
 import Still from "./Still.vue";
-import { INSTALL } from "./install.mjs";
+import InstallCommand from "./InstallCommand.vue";
 </script>
 
 <template>
@@ -16,7 +15,7 @@ import { INSTALL } from "./install.mjs";
           schedules, memory, a sandbox and a browser workspace. They're designed to work together, on your
           laptop and on every machine you connect to it.
         </p>
-        <CopyCommand :command="INSTALL" />
+        <InstallCommand />
         <p class="ev-fine">
           Free and open source, under the MIT license. For Apple silicon Macs and x64 Linux.
           <a class="ev-nowrap" href="/install.html">Install steps</a>
@@ -169,7 +168,7 @@ import { INSTALL } from "./install.mjs";
         test expects 750. <a href="/docs/getting-started.html">The first-task guide</a> takes you from
         installing Evener to running that test yourself.
       </p>
-      <CopyCommand :command="INSTALL" />
+      <InstallCommand />
       <p class="ev-fine">You'll need to connect a model, and hosted ones may cost money.</p>
     </section>
 

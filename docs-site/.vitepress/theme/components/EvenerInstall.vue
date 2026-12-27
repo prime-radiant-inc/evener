@@ -1,6 +1,6 @@
 <script setup>
 import CopyCommand from "./CopyCommand.vue";
-import { INSTALL } from "./install.mjs";
+import InstallCommand from "./InstallCommand.vue";
 
 const FIRST_TASK =
   "Read this repository and explain how its tests are organized and how to run them. Don't change anything.";
@@ -16,11 +16,7 @@ const FIRST_TASK =
     <ol class="ev-wrap ev-steps">
       <li>
         <h2 id="install">Install it</h2>
-        <p>
-          This runs the installer for the latest tagged release. The guide follows <code>main</code>.
-          You can <a href="/docs/getting-started.html#install-evener">inspect the script or choose a snapshot</a>.
-        </p>
-        <CopyCommand :command="INSTALL" />
+        <InstallCommand />
         <p>Run <code>evener --version</code> to check the installation.</p>
         <p class="ev-fine">
           If you see <samp>command not found</samp>, add <code>~/.local/bin</code> to your
