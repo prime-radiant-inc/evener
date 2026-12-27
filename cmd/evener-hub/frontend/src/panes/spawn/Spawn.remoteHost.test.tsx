@@ -168,6 +168,15 @@ test.each([
         layers: {},
         provenance: {},
       }));
+      // The selected host also resolves a default this controller cannot serve,
+      // so a fallback that survives the switch would install the controller's
+      // first launchable model on the remote draft.
+      f.on("evener/host/request", (params) => {
+        if ((params as HostRequestParams).method === "evener/launch/resolve") {
+          return { effective: { model: "openai/gpt-5.5" }, layers: {}, provenance: {} } as HostForwardedResult;
+        }
+        return routedDiscoveryDefault((params as HostRequestParams).method);
+      });
     });
     window.history.pushState({}, "", dir);
     const mounted = renderSpawn(fake);
