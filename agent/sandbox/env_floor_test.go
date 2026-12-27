@@ -21,6 +21,24 @@ func envValue(env []string, name string) (string, bool) {
 	return "", false
 }
 
+const (
+	npmrcSessionTmp = "/tmp/evener-session-xyz"
+	npmrcRedirected = npmrcSessionTmp + "/.evener-cache/npm"
+)
+
+// overlayFloorPolicy builds the workspace-write overlay policy the cache-floor
+// tests hand ApplyEnvFloor: the given cache roots and probed host facts, with
+// the spawned-process scope the row grants.
+func overlayFloorPolicy(host HostFacts, spawned AccessScope, roots ...string) ResolvedPolicy {
+	return ResolvedPolicy{
+		Mode:          ModeWorkspaceWrite,
+		CacheStrategy: CacheOverlay,
+		CacheRoots:    roots,
+		Spawned:       spawned,
+		resolveHost:   host,
+	}
+}
+
 func TestEnvFloorDropsAgentAndCloudVars(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
@@ -666,6 +684,448 @@ func assertNpmCacheRedirectedInDir(t *testing.T, policy ResolvedPolicy, env []st
 	if got, _ := envValue(out, npmConfigCacheEnv); got != filepath.Join(tmp, ".evener-cache", "npm") {
 		t.Fatalf("npm_config_cache = %q, want it under the session temp", got)
 	}
+}
+
+// npm reads its cache from the spawn's environment, the project/user/global
+// .npmrc files, and defaults under its own home. Each row is a different way
+// npm can find a cache or a config the floor must judge or refuse.
+func TestEnvFloorJudgesNpmrcCaches(t *testing.T) {
+	t.Parallel()
+	tmp := npmrcSessionTmp
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T) npmrcFloorFixture
+	}{
+		{
+			name: "missing project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				worktree := overlayFixtureDir(t)
+				missing := filepath.Join(overlayFixtureDir(t), "missing-npm")
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache="+missing+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.wantJudged = missing
+				return fx
+			},
+		},
+		{
+			name: "existing project npmrc cache with a failing overlay probe redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				worktree := overlayFixtureDir(t)
+				cacheDir := filepath.Join(overlayFixtureDir(t), "npm-cache")
+				if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache="+cacheDir+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.host.OverlayLowerOK = func(root string) bool { return root != cacheDir }
+				fx.roots = append(fx.roots, cacheDir)
+				fx.wantJudged = cacheDir
+				return fx
+			},
+		},
+		{
+			// npm follows a project .npmrc symlink, but the bounded project
+			// reader refuses to follow it. A refusal must not read as an absent
+			// file: the floor cannot know the cache npm will use, so it has to
+			// redirect npm's cache into the session temp instead of judging a
+			// user/global cache npm will not read (#4542 review).
+			name: "symlinked project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "external-npm")
+				writeEnvFloorFile(t, filepath.Join(worktree, "config", "npmrc"), "cache="+external+"\n")
+				if err := os.Symlink(filepath.Join("config", "npmrc"), filepath.Join(worktree, ".npmrc")); err != nil {
+					t.Fatal(err)
+				}
+				fx := homeNpmrcFixture(home, worktree)
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// A user .npmrc the bounded reader refuses (oversized) is not
+			// absent either: npm may read a cache from it, so the floor must
+			// redirect rather than judge the served default.
+			name: "refused oversized user npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				external := filepath.Join(overlayFixtureDir(t), "external-npm")
+				body := "cache=" + external + "\n" + strings.Repeat("# pad\n", goEnvFileLimit/6+1)
+				writeEnvFloorFile(t, filepath.Join(home, ".npmrc"), body)
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// npm expands a leading ~ in a cache value from HOME. A ~-rooted
+			// project cache must be judged at that absolute location, not
+			// dropped as relative and replaced by the served default.
+			name: "tilde project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				projectDir := filepath.Join(worktree, "pkg")
+				writeEnvFloorFile(t, filepath.Join(projectDir, "package.json"), "{}\n")
+				writeEnvFloorFile(t, filepath.Join(projectDir, ".npmrc"), "cache=~/tilde-npm\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.workingDir, fx.sessionDir = projectDir, projectDir
+				fx.wantJudged = filepath.Join(home, "tilde-npm")
+				return fx
+			},
+		},
+		{
+			// npm resolves a relative npm_config_userconfig against its own
+			// confined working directory, which the floor does not resolve. The
+			// effective cache is therefore unknown, not absent: with ~/.npm
+			// served, judging the served default would leave npm writing to
+			// whatever cache that relative file names (#4542 review).
+			name: "relative userconfig npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "relative-npm")
+				writeEnvFloorFile(t, filepath.Join(worktree, "ci.npmrc"), "cache="+external+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "npm_config_userconfig=./ci.npmrc")
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// A user .npmrc hidden behind bwrap's private /tmp is not a served
+			// cache: npm never reads the host file, so it falls back to its
+			// default ~/.npm, which this overlay does not serve. The floor must
+			// treat the hidden config as unknown and redirect to the session
+			// temp.
+			name: "hidden tmp user npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(overlayFixtureDir(t), "served-npm")
+				if err := os.MkdirAll(served, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				config := filepath.Join(envFloorTmpDir(t, "evener-hidden-npmrc-"), "ci.npmrc")
+				writeEnvFloorFile(t, config, "cache="+served+"\n")
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.env = append(fx.env, "npm_config_userconfig="+config)
+				fx.backend = BackendBwrap
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// A project .npmrc replaced by a DenylistAdd mask is not host truth:
+			// bubblewrap shows the spawn an empty file, so npm falls through to
+			// its default ~/.npm, which this overlay does not serve. The floor
+			// must redirect to the session temp directory rather than trust the
+			// masked host value.
+			name: "masked project npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(overlayFixtureDir(t), "served-npm")
+				if err := os.MkdirAll(served, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				worktree := overlayFixtureDir(t)
+				projectConfig := filepath.Join(worktree, ".npmrc")
+				writeEnvFloorFile(t, projectConfig, "cache="+served+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.masked = []string{projectConfig}
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// npm expands ${NAME} and a leading ~ in a configured user/global
+			// config filename before reading it. The floor must follow the same
+			// path: a literal ~/.npmrc naming a served cache is not unknown.
+			name: "tilde userconfig naming a served cache is left alone",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				writeEnvFloorFile(t, filepath.Join(home, ".npmrc"), "cache="+served+"\n")
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.env = append(fx.env, "npm_config_userconfig=~/.npmrc")
+				fx.want = ""
+				fx.wantJudged = served
+				return fx
+			},
+		},
+		{
+			// An absolute configured filename whose ${NAME} segment resolves to
+			// an unserved cache must still redirect.
+			name: "variable userconfig naming an unserved cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				worktree := overlayFixtureDir(t)
+				base := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "var-npm")
+				writeEnvFloorFile(t, filepath.Join(base, "cfg", "npmrc"), "cache="+external+"\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.roots = []string{served}
+				fx.env = append(fx.env, "NPM_CFG=cfg", "npm_config_userconfig="+filepath.Join(base, "${NPM_CFG}", "npmrc"))
+				fx.wantJudged = external
+				return fx
+			},
+		},
+		{
+			// A spawn with no HOME in its environment still expands ~ from the
+			// login user's home, the same home the floor already uses for npm's
+			// default cache. A ~ cache that is not served must be judged at that
+			// absolute location, not dropped as a relative value and replaced by
+			// the served default (#4542 review).
+			name: "tilde project npmrc cache with no HOME redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				login := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				projectDir := filepath.Join(worktree, "pkg")
+				writeEnvFloorFile(t, filepath.Join(projectDir, "package.json"), "{}\n")
+				writeEnvFloorFile(t, filepath.Join(projectDir, ".npmrc"), "cache=~/no-such-npm\n")
+				fx := npmrcFixture(HostFacts{Home: login, LoginHome: login}, worktree, filepath.Join(login, ".npm"))
+				fx.workingDir, fx.sessionDir = projectDir, projectDir
+				fx.wantJudged = filepath.Join(login, "no-such-npm")
+				return fx
+			},
+		},
+		{
+			// A spawn can name its own cache instead of a config file. With no
+			// HOME, npm still expands a leading ~ from the login user's home, so
+			// an unserved ~-rooted npm_config_cache must be redirected like any
+			// other unknown effective cache (#4542 review).
+			name: "tilde npm_config_cache with no HOME redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				login := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				fx := npmrcFixture(HostFacts{Home: login, LoginHome: login}, worktree, filepath.Join(login, ".npm"))
+				fx.env = []string{"npm_config_cache=~/no-such-npm"}
+				fx.wantJudged = filepath.Join(login, "no-such-npm")
+				return fx
+			},
+		},
+		{
+			// npm expands ${NAME} in an environment-provided cache value too. An
+			// unserved cache named that way must be judged at its expanded path,
+			// not left as a relative-looking value the floor cannot place (#4542
+			// review).
+			name: "npm_config_cache variable value redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				worktree := overlayFixtureDir(t)
+				external := filepath.Join(overlayFixtureDir(t), "env-var-npm")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "NPM_CACHE="+external, "npm_config_cache=${NPM_CACHE}")
+				fx.wantJudged = external
+				return fx
+			},
+		},
+		{
+			// npm's last cache setting wins. An earlier unresolvable ~ value must
+			// not mark the whole file unknown when a later value names a served
+			// cache.
+			name: "last npmrc cache value served is left alone",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				config := filepath.Join(overlayFixtureDir(t), "multi-cache-npmrc")
+				writeEnvFloorFile(t, config, "cache=~\ncache="+served+"\n")
+				worktree := overlayFixtureDir(t)
+				fx := npmrcFixture(HostFacts{}, worktree, served)
+				fx.env = []string{"npm_config_userconfig=" + config}
+				fx.want = ""
+				fx.wantJudged = served
+				return fx
+			},
+		},
+		{
+			// A final relative cache value is npm's effective setting even when
+			// an earlier line names a served absolute cache. It resolves against
+			// npm's own working directory, not the overlay's, so the effective
+			// cache is unknown and must be redirected rather than judged served.
+			name: "last relative npmrc cache value redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				served := filepath.Join(home, ".npm")
+				config := filepath.Join(overlayFixtureDir(t), "relative-last-npmrc")
+				writeEnvFloorFile(t, config, "cache="+served+"\ncache=relative/npm\n")
+				worktree := overlayFixtureDir(t)
+				fx := npmrcFixture(HostFacts{}, worktree, served)
+				fx.env = []string{"npm_config_userconfig=" + config}
+				return fx
+			},
+		},
+		{
+			// A global .npmrc the bounded reader refuses is unknown, not absent:
+			// npm may read a cache from it, so the floor must redirect rather
+			// than judge the served default.
+			name: "refused oversized global npmrc cache redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := servedHome(t)
+				external := filepath.Join(overlayFixtureDir(t), "external-npm")
+				global := filepath.Join(overlayFixtureDir(t), "global-npmrc")
+				body := "cache=" + external + "\n" + strings.Repeat("# pad\n", goEnvFileLimit/6+1)
+				writeEnvFloorFile(t, global, body)
+				worktree := overlayFixtureDir(t)
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "npm_config_globalconfig="+global)
+				fx.wantJudged = filepath.Join(home, ".npm")
+				return fx
+			},
+		},
+		{
+			// npm expands a .npmrc value from the environment of the process
+			// that reads it, and a spawn can name its own userconfig. The
+			// per-spawn judge must use that environment, not the host probe's
+			// facts (#4542 review).
+			name: "spawn project variable names the judged cache and redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				worktree := overlayFixtureDir(t)
+				base := filepath.Join(overlayFixtureDir(t), "npm-base")
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache=${NPM_CACHE_DIR}/npm\n")
+				fx := homeNpmrcFixture(home, worktree)
+				fx.env = append(fx.env, "NPM_CACHE_DIR="+base)
+				fx.wantJudged = filepath.Join(base, "npm")
+				return fx
+			},
+		},
+		{
+			// A project .npmrc outranks the user file, so this case needs a
+			// worktree with no project config of its own.
+			name: "spawn userconfig override names the judged cache and redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := homeWithNpm(t)
+				clean := overlayFixtureDir(t)
+				configFile := filepath.Join(overlayFixtureDir(t), "spawn-user-npmrc")
+				spawnCache := filepath.Join(overlayFixtureDir(t), "spawn-npm")
+				writeEnvFloorFile(t, configFile, "cache=${SPAWN_CACHE}\n")
+				fx := homeNpmrcFixture(home, clean)
+				fx.env = append(fx.env, "npm_config_userconfig="+configFile, "SPAWN_CACHE="+spawnCache)
+				fx.wantJudged = spawnCache
+				return fx
+			},
+		},
+		{
+			// A command's own working directory can be an independent nested
+			// package even when the session started at the repository root; the
+			// floor must locate that package's config (#4542 review).
+			name: "nested package working directory names the judged cache and redirects",
+			prepare: func(t *testing.T) npmrcFloorFixture {
+				home := overlayFixtureDir(t)
+				worktree := t.TempDir()
+				rootCache := filepath.Join(overlayFixtureDir(t), "root-npm")
+				packageCache := filepath.Join(overlayFixtureDir(t), "package-npm")
+				for _, dir := range []string{rootCache, packageCache} {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeEnvFloorFile(t, filepath.Join(worktree, ".npmrc"), "cache="+rootCache+"\n")
+				packageDir := filepath.Join(worktree, "packages", "foo")
+				writeEnvFloorFile(t, filepath.Join(packageDir, "package.json"), "{}\n")
+				writeEnvFloorFile(t, filepath.Join(packageDir, ".npmrc"), "cache="+packageCache+"\n")
+				fx := npmrcFixture(HostFacts{Home: home}, worktree, rootCache)
+				fx.env = []string{"HOME=" + home}
+				fx.workingDir = packageDir
+				fx.wantJudged = packageCache
+				return fx
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fx := tc.prepare(t)
+			policy := overlayFloorPolicy(fx.host, AccessScope{}, fx.roots...)
+			policy.Git = GitLayout{WorktreeRoot: fx.worktree}
+			policy.SessionDir = fx.sessionDir
+			policy.Backend = fx.backend
+			policy.MaskedPaths = fx.masked
+			dirs, _ := overlayCacheDirs(fx.env, policy, fx.workingDir)
+			if got := dirs[npmConfigCacheEnv]; got != fx.wantJudged {
+				t.Fatalf("judged npm cache = %q, want %q", got, fx.wantJudged)
+			}
+			out := ApplyEnvFloor(fx.env, policy, SessionDirs{Scratch: "/session-scratch", Tmp: tmp}, fx.workingDir)
+			got, ok := envValue(out, npmConfigCacheEnv)
+			if got != fx.want || ok != (fx.want != "") {
+				t.Fatalf("npm_config_cache = %q (present %t), want %q", got, ok, fx.want)
+			}
+		})
+	}
+}
+
+// npmrcFloorFixture is the policy, environment, .npmrc files and expected
+// result of one row of TestEnvFloorJudgesNpmrcCaches.
+type npmrcFloorFixture struct {
+	host       HostFacts
+	roots      []string
+	env        []string
+	workingDir string
+	worktree   string
+	sessionDir string
+	backend    Backend
+	masked     []string
+	want       string
+	wantJudged string
+}
+
+// npmrcFixture builds a row whose working directory, worktree and session
+// directory start at worktree, with npm's cache redirected to the session temp.
+func npmrcFixture(host HostFacts, worktree string, roots ...string) npmrcFloorFixture {
+	return npmrcFloorFixture{
+		host:       host,
+		roots:      roots,
+		workingDir: worktree,
+		worktree:   worktree,
+		sessionDir: worktree,
+		want:       npmrcRedirected,
+	}
+}
+
+// homeNpmrcFixture is npmrcFixture for a host with the given home whose only
+// served cache root is the home's .npm and whose spawn carries HOME.
+func homeNpmrcFixture(home, worktree string) npmrcFloorFixture {
+	fx := npmrcFixture(HostFacts{Home: home}, worktree, filepath.Join(home, ".npm"))
+	fx.env = []string{"HOME=" + home}
+	return fx
+}
+
+func homeWithNpm(t *testing.T) string {
+	t.Helper()
+	home := overlayFixtureDir(t)
+	if err := os.MkdirAll(filepath.Join(home, ".npm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func writeEnvFloorFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func envFloorTmpDir(t *testing.T, pattern string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 func TestEnvFloorDropsExternalKubeconfigKeepsInternal(t *testing.T) {
