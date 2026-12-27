@@ -1,13 +1,40 @@
 import type { SearchResponse } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { type RenderResult, render, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { act, type RenderResult, render, screen } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
 import { connectionStore } from "../../stores/connection";
 import { ClientProvider } from "../clientContext";
+import { NeedsYouProvider } from "../NeedsYouProvider";
+import { CommandPalette } from "./CommandPalette";
+import { openPalette } from "./paletteController";
 
 export function renderPalette(children: ReactElement): RenderResult {
   const client = connectionStore.getState().client ?? new FakeClient("idle");
   return render(<ClientProvider client={client}>{children}</ClientProvider>);
+}
+
+export interface RenderCommandPaletteOptions {
+  /** Siblings rendered after the palette inside the needs-you provider. */
+  extra?: ReactNode;
+  /** Siblings rendered beside the needs-you provider, outside its tree. */
+  outside?: ReactNode;
+}
+
+export function renderCommandPalette({ extra, outside }: RenderCommandPaletteOptions = {}): RenderResult {
+  const client = connectionStore.getState().client ?? new FakeClient("idle");
+  return render(
+    <ClientProvider client={client}>
+      <NeedsYouProvider>
+        <CommandPalette />
+        {extra}
+      </NeedsYouProvider>
+      {outside}
+    </ClientProvider>,
+  );
+}
+
+export function openedPalette(query?: string): void {
+  act(() => openPalette(query));
 }
 
 export function scriptSearch(response: SearchResponse): void {
