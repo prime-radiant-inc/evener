@@ -364,17 +364,17 @@ func TestWorktreeSwitch_ForeignLockedTargetRefusesNamingReason(t *testing.T) {
 		{
 			name:       "session marker on a lane",
 			lane:       "A",
-			lockReason: worktree.FormatSessionMarker("01FOREIGNSESSIONID0000000"),
+			lockReason: "evener:01FOREIGNSESSIONID0000000",
 		},
 		{
 			name:       "session marker on lane",
 			lane:       "lane",
-			lockReason: worktree.FormatSessionMarker("01FOREIGNSESSIONID0000009"),
+			lockReason: "evener:01FOREIGNSESSIONID0000009",
 		},
 		{
 			name:       "delegate marker on lane",
 			lane:       "lane",
-			lockReason: worktree.FormatDelegateMarker("dlg_01FOREIGNDELEGATE0001", "01FOREIGNPARENTSESSION02"),
+			lockReason: "evener:dlg:dlg_01FOREIGNDELEGATE0001:01FOREIGNPARENTSESSION02",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -541,8 +541,12 @@ func TestWorktreeControlRun_NonLocalEnvErrors(t *testing.T) {
 	}
 }
 
-// TestWorktreeOps_NonLocalEnvRefused covers the lifecycle operations' shared
-// refusal before any git command when the session's env is not local.
+// TestWorktreeOps_NonLocalEnvRefused asserts that create, switch by name and
+// path, remove, list, and sweep each refuse a non-local session environment
+// with the shared local-execution-environment error value and text. Exit is
+// excluded because its own "not in a worktree" check fires first regardless of
+// the current environment type: the saved restore environment it inspects is
+// independent of the current env's type.
 func TestWorktreeOps_NonLocalEnvRefused(t *testing.T) {
 	t.Parallel()
 	r := newScriptedLaneRepo(t).wt()
