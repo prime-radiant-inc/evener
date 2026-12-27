@@ -30,6 +30,33 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
+// envArm is one implementation a folded plain/sandboxed pair pins: the name
+// its subtest carries and the environment it builds.
+type envArm struct {
+	name  string
+	build func(*testing.T) (*LocalExecutionEnvironment, string)
+}
+
+func plainEnvArm() envArm {
+	return envArm{"plain", func(t *testing.T) (*LocalExecutionEnvironment, string) {
+		root := t.TempDir()
+		return NewLocalExecutionEnvironment(root), root
+	}}
+}
+
+func sandboxedEnvArm() envArm {
+	return envArm{"sandboxed", func(t *testing.T) (*LocalExecutionEnvironment, string) {
+		env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
+		return env, worktree
+	}}
+}
+
+// envArms returns the plain and sandboxed environments a folded test runs its
+// body against.
+func envArms() []envArm {
+	return []envArm{plainEnvArm(), sandboxedEnvArm()}
+}
+
 // stubListDirRead interposes on the directory-listing seam the off-sandbox
 // list_dir walk reads through, so a test can drive the exported entry point
 // while counting — or cancelling at — each real listing, and restores the
@@ -124,6 +151,60 @@ func TestListDirBudgetCompletesASmallDirectoryExactlyLikeTheLegacyWalk(t *testin
 	}
 	if budget.TruncatedAt() != 0 {
 		t.Fatalf("a walk that enumerated the whole tree reported truncatedAt=%d, want 0", budget.TruncatedAt())
+	}
+}
+
+// TestListDirBudgetWalkStopsOnceThePageIsFull is the issue's limit=1
+// regression proof for both arms: the walk must stop once it has collected
+// enough entries to answer the page — one page entry plus the one that proves
+// more exist — rather than enumerating the whole subtree. The budget reports
+// directory listings: a completed walk over this fixture lists all 7
+// directories, a limit=1 page must stop after 2 (the root and the first
+// subdirectory) holding the exact legacy prefix.
+func TestListDirBudgetWalkStopsOnceThePageIsFull(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			env, root := arm.build(t)
+			writeListDirTree(t, root)
+			legacy, err := env.ListDirectory(root, 4)
+			if err != nil {
+				t.Fatalf("legacy ListDirectory: %v", err)
+			}
+
+			controlBudget := NewDirListBudget(0, 1000, 0)
+			if _, err := env.ListDirectoryWithBudget(t.Context(), root, 4, controlBudget); err != nil {
+				t.Fatalf("control run: %v", err)
+			}
+			if controlBudget.listings != 7 {
+				t.Fatalf("control run made %d listings, want 7 (every directory in the fixture)", controlBudget.listings)
+			}
+
+			budget := NewDirListBudget(0, 1, 0)
+			got, err := env.ListDirectoryWithBudget(t.Context(), root, 4, budget)
+			if err != nil {
+				t.Fatalf("limit=1 page: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("limit=1 walk collected %d entries, want 2 (the page entry plus the one that proves more exist)", len(got))
+			}
+			if !slices.Equal(got, legacy[:2]) {
+				t.Fatalf("limit=1 walk = %v, want the legacy prefix %v", got, legacy[:2])
+			}
+			if budget.TruncatedAt() != 2 {
+				t.Fatalf("limit=1 walk reported truncatedAt=%d, want 2", budget.TruncatedAt())
+			}
+			if budget.HitWalkCap() {
+				t.Fatal("limit=1 walk reported HitWalkCap()=true, want false")
+			}
+			if budget.listings != 2 {
+				t.Fatalf("limit=1 walk listed %d directories, want 2 (the root and the first subdirectory)", budget.listings)
+			}
+			if budget.listings >= controlBudget.listings {
+				t.Fatalf("limit=1 walk listed %d directories, want fewer than the completed walk's %d", budget.listings, controlBudget.listings)
+			}
+		})
 	}
 }
 
