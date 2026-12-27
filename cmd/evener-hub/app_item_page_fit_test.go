@@ -26,9 +26,7 @@ func TestPackTranscriptItemPageCountLimit(t *testing.T) {
 		Candidates: window,
 		Identity:   identity,
 		Exhausted:  false,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("pack: %v", err)
 	}
@@ -56,13 +54,9 @@ func TestPackTranscriptItemPageCountLimit(t *testing.T) {
 
 func TestPackTranscriptItemPageHonorsSmallerRequestedLimit(t *testing.T) {
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "requested-limit", ProjectionVersion: 1}
-	got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(45)},
-		Identity:   identity,
-		Exhausted:  true,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	}, 3)
+	result := testWindowCandidateResult(testItemCandidates(45))
+	result.Identity = identity
+	got, err := packThreadReadItemCandidates(result, nil, 3)
 	if err != nil {
 		t.Fatalf("pack: %v", err)
 	}
@@ -75,13 +69,9 @@ func TestPackTranscriptItemPageSoftLimit(t *testing.T) {
 	t.Run("enrichment can trim an otherwise fitting page", func(t *testing.T) {
 		identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "incarnation-2", ProjectionVersion: 1}
 		candidates := testItemCandidates(2)
-		withoutEnrichment, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-			Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-			Identity:   identity,
-			Exhausted:  true,
-		}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-			return response, nil
-		})
+		result := testWindowCandidateResult(candidates)
+		result.Identity = identity
+		withoutEnrichment, err := packThreadReadItemCandidates(result, nil)
 		if err != nil {
 			t.Fatalf("baseline pack: %v", err)
 		}
@@ -93,11 +83,7 @@ func TestPackTranscriptItemPageSoftLimit(t *testing.T) {
 			t.Fatalf("baseline unexpectedly reaches soft limit: %d", len(baseline))
 		}
 
-		got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-			Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-			Identity:   identity,
-			Exhausted:  true,
-		}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
+		got, err := packThreadReadItemCandidates(result, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 			for ti := range response.Thread.Turns {
 				for ii := range response.Thread.Turns[ti].Items {
 					response.Thread.Turns[ti].Items[ii].OutputImages = []appwire.OutputImage{{URL: strings.Repeat("u", transcriptRPCResultSoftLimit)}}
@@ -121,13 +107,9 @@ func TestPackTranscriptItemPageSoftLimit(t *testing.T) {
 		candidate := testItemCandidates(1)[0]
 		payloadLength := findTextLengthForResultSize(t, candidate, transcriptRPCResultSoftLimit)
 		candidate.Item.Text = strings.Repeat("x", payloadLength)
-		got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-			Candidates: appitempaging.TranscriptItemWindow{Candidates: []appitempaging.TranscriptItemCandidate{candidate}},
-			Identity:   identity,
-			Exhausted:  true,
-		}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-			return response, nil
-		})
+		result := testWindowCandidateResult([]appitempaging.TranscriptItemCandidate{candidate})
+		result.Identity = identity
+		got, err := packThreadReadItemCandidates(result, nil)
 		if err != nil {
 			t.Fatalf("exact-limit pack: %v", err)
 		}
@@ -144,13 +126,9 @@ func TestPackTranscriptItemPageSoftLimit(t *testing.T) {
 		identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "incarnation-4", ProjectionVersion: 1}
 		candidates := testItemCandidates(1)
 		candidates[0].Item.Text = strings.Repeat("x", transcriptRPCResultSoftLimit)
-		got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-			Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-			Identity:   identity,
-			Exhausted:  true,
-		}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-			return response, nil
-		})
+		result := testWindowCandidateResult(candidates)
+		result.Identity = identity
+		got, err := packThreadReadItemCandidates(result, nil)
 		if err != nil {
 			t.Fatalf("oversized pack: %v", err)
 		}
@@ -162,20 +140,13 @@ func TestPackTranscriptItemPageSoftLimit(t *testing.T) {
 
 func TestPackTranscriptItemPageTurnsListUsesSameRules(t *testing.T) {
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "incarnation-5", ProjectionVersion: 1}
-	result := transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(45)},
-		Identity:   identity,
-		Exhausted:  true,
-	}
-	read, err := packThreadReadItemCandidates(result, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	})
+	result := testWindowCandidateResult(testItemCandidates(45))
+	result.Identity = identity
+	read, err := packThreadReadItemCandidates(result, nil)
 	if err != nil {
 		t.Fatalf("read pack: %v", err)
 	}
-	list, err := packThreadTurnsItemCandidates(result, func(response appwire.ThreadTurnsListResponse) (appwire.ThreadTurnsListResponse, error) {
-		return response, nil
-	})
+	list, err := packThreadTurnsItemCandidates(result, nil)
 	if err != nil {
 		t.Fatalf("list pack: %v", err)
 	}
@@ -200,11 +171,9 @@ func TestPackTranscriptItemPageTurnsListUsesSameRules(t *testing.T) {
 func TestPackTranscriptItemPageIgnoresFixedEnvelopeInSoftLimit(t *testing.T) {
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "incarnation-envelope", ProjectionVersion: 1}
 	candidates := testItemCandidates(appwire.TranscriptItemPageLimit)
-	got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-		Identity:   identity,
-		Exhausted:  true,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
+	result := testWindowCandidateResult(candidates)
+	result.Identity = identity
+	got, err := packThreadReadItemCandidates(result, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		// The grafted envelope is fixed no matter which items the packer keeps.
 		response.Thread.Evener.Diagnostics = &appwire.EvenerDiagnostics{
 			Delegates: []appwire.EvenerDelegateInfo{{
@@ -263,11 +232,9 @@ func TestPackTranscriptItemWrappersValidateFinalResponses(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name+" read", func(t *testing.T) {
-			_, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-				Candidates: appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(1)},
-				Identity:   appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "wrapper-validation", ProjectionVersion: 1},
-				Exhausted:  true,
-			}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
+			result := testWindowCandidateResult(testItemCandidates(1))
+			result.Identity = appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "wrapper-validation", ProjectionVersion: 1}
+			_, err := packThreadReadItemCandidates(result, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 				if test.mutateRead != nil {
 					test.mutateRead(&response)
 				}
@@ -282,11 +249,9 @@ func TestPackTranscriptItemWrappersValidateFinalResponses(t *testing.T) {
 			assertInvalidItemResponseError(t, err)
 		})
 		t.Run(test.name+" list", func(t *testing.T) {
-			_, err := packThreadTurnsItemCandidates(transcriptItemCandidateResult{
-				Candidates: appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(1)},
-				Identity:   appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "wrapper-validation", ProjectionVersion: 1},
-				Exhausted:  true,
-			}, func(response appwire.ThreadTurnsListResponse) (appwire.ThreadTurnsListResponse, error) {
+			result := testWindowCandidateResult(testItemCandidates(1))
+			result.Identity = appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "wrapper-validation", ProjectionVersion: 1}
+			_, err := packThreadTurnsItemCandidates(result, func(response appwire.ThreadTurnsListResponse) (appwire.ThreadTurnsListResponse, error) {
 				if test.mutateList != nil {
 					test.mutateList(&response)
 				}
@@ -330,13 +295,9 @@ func TestPackTranscriptItemPageRejectsOpaqueCursorWithoutIdentity(t *testing.T) 
 
 func TestPackTranscriptItemPageDoesNotMarshalInternalCandidateState(t *testing.T) {
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "incarnation-6", ProjectionVersion: 1}
-	got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(1)},
-		Identity:   identity,
-		Exhausted:  true,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	})
+	result := testWindowCandidateResult(testItemCandidates(1))
+	result.Identity = identity
+	got, err := packThreadReadItemCandidates(result, nil)
 	if err != nil {
 		t.Fatalf("pack: %v", err)
 	}
@@ -415,17 +376,14 @@ func TestPackTranscriptItemWindowFiltersAndBoundsBodies(t *testing.T) {
 // Manager cap and the whole read was refused at any item limit.
 func TestPackTranscriptItemPageOmitsOversizedResolvedAskStamp(t *testing.T) {
 	const callCount = 4000
-	calls := make([]appwire.PendingAskCall, callCount)
-	// Real turn and call ids are UUID-width, which is what makes this stamp
-	// larger than a whole Manager page. Short ids would understate the page and
-	// let the test pass for the wrong reason.
 	const (
 		answerTurn   = "0f1c2b3a-4d5e-4f60-8a91-b2c3d4e5f607"
 		questionTurn = "1a2b3c4d-5e6f-4071-92a3-b4c5d6e7f809"
 	)
-	for i := range calls {
-		calls[i] = appwire.PendingAskCall{TurnID: questionTurn, CallID: fmt.Sprintf("2b3c4d5e-6f70-4182-a3b4-%012x", i)}
-	}
+	// Real turn and call ids are UUID-width, which is what makes this stamp
+	// larger than a whole Manager page. Short ids would understate the page and
+	// let the test pass for the wrong reason.
+	calls := pendingAskCalls(callCount, questionTurn)
 	reply := appwire.ThreadItem{
 		Type: "userMessage",
 		ID:   "answer",
@@ -442,13 +400,9 @@ func TestPackTranscriptItemPageOmitsOversizedResolvedAskStamp(t *testing.T) {
 	candidates := testWindowTurnCandidates(answerTurn, []appwire.ThreadItem{reply})
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "stamp-limit", ProjectionVersion: 1}
 
-	read, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-		Identity:   identity,
-		Exhausted:  true,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	}, 1)
+	result := testWindowCandidateResult(candidates)
+	result.Identity = identity
+	read, err := packThreadReadItemCandidates(result, nil, 1)
 	if err != nil {
 		t.Fatalf("pack default read with a %d-call stamp: %v", callCount, err)
 	}
@@ -497,13 +451,7 @@ func TestPackTranscriptItemPageOmitsSmallStampsBeforeDroppingAnItem(t *testing.T
 	// A call list under the per-item limit, repeated per reply. The ids are
 	// UUID-width so the size is realistic: 60 calls encodes to roughly 6 KiB,
 	// which passes the per-item bound and still adds up across 40 replies.
-	calls := make([]appwire.PendingAskCall, 60)
-	for i := range calls {
-		calls[i] = appwire.PendingAskCall{
-			TurnID: "1a2b3c4d-5e6f-4071-92a3-b4c5d6e7f809",
-			CallID: fmt.Sprintf("2b3c4d5e-6f70-4182-a3b4-%012x", i),
-		}
-	}
+	calls := pendingAskCalls(60, "1a2b3c4d-5e6f-4071-92a3-b4c5d6e7f809")
 	// Bodies alone stay under the 1 MiB soft limit; 40 of them plus 40 stamps
 	// do not. The sizes are chosen so the page crosses the limit only WITH the
 	// call lists, which is the state that must not cost the reader an item.
@@ -526,13 +474,9 @@ func TestPackTranscriptItemPageOmitsSmallStampsBeforeDroppingAnItem(t *testing.T
 	candidates := testWindowTurnCandidates("0f1c2b3a-4d5e-4f60-8a91-b2c3d4e5f607", items)
 	// The candidates must be big enough to cross the soft limit with their
 	// stamps and small enough to fit without them, or this case proves nothing.
-	read, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-		Identity:   appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "small-stamps", ProjectionVersion: 1},
-		Exhausted:  true,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	}, itemCount)
+	result := testWindowCandidateResult(candidates)
+	result.Identity = appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "small-stamps", ProjectionVersion: 1}
+	read, err := packThreadReadItemCandidates(result, nil, itemCount)
 	if err != nil {
 		t.Fatalf("pack item page with %d sub-limit stamps: %v", itemCount, err)
 	}
@@ -581,13 +525,9 @@ func TestPackTranscriptItemPageKeepsCallListsUnderBudget(t *testing.T) {
 		Version: 1,
 	}
 	candidates := testWindowTurnCandidates("0f1c2b3a-4d5e-4f60-8a91-b2c3d4e5f607", []appwire.ThreadItem{reply})
-	read, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-		Identity:   appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "under-budget", ProjectionVersion: 1},
-		Exhausted:  true,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	}, 1)
+	result := testWindowCandidateResult(candidates)
+	result.Identity = appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "under-budget", ProjectionVersion: 1}
+	read, err := packThreadReadItemCandidates(result, nil, 1)
 	if err != nil {
 		t.Fatalf("pack under-budget item page: %v", err)
 	}
@@ -623,10 +563,7 @@ func TestFitManagerReadUnderCapDropsStampAtThePageCap(t *testing.T) {
 	)
 	// 80 calls at UUID width is roughly 7.7 KiB of stamp: under the per-item
 	// limit, and enough to push an otherwise near-cap reply over the top.
-	calls := make([]appwire.PendingAskCall, 80)
-	for i := range calls {
-		calls[i] = appwire.PendingAskCall{TurnID: questionTurn, CallID: fmt.Sprintf("2b3c4d5e-6f70-4182-a3b4-%012x", i)}
-	}
+	calls := pendingAskCalls(80, questionTurn)
 	stampBytes, err := json.Marshal(calls)
 	if err != nil {
 		t.Fatalf("marshal stamp: %v", err)
@@ -724,10 +661,7 @@ func TestPackTranscriptWindowDropsStampBeforeTheReply(t *testing.T) {
 		turnID     = "0f1c2b3a-4d5e-4f60-8a91-b2c3d4e5f607"
 		questionID = "1a2b3c4d-5e6f-4071-92a3-b4c5d6e7f809"
 	)
-	calls := make([]appwire.PendingAskCall, 80)
-	for i := range calls {
-		calls[i] = appwire.PendingAskCall{TurnID: questionID, CallID: fmt.Sprintf("2b3c4d5e-6f70-4182-a3b4-%012x", i)}
-	}
+	calls := pendingAskCalls(80, questionID)
 	stampBytes, err := json.Marshal(calls)
 	if err != nil {
 		t.Fatalf("marshal stamp: %v", err)
@@ -793,10 +727,7 @@ func TestPackTranscriptWindowFitsBodiesAgainstTheStampFreeTurn(t *testing.T) {
 		turnID     = "0f1c2b3a-4d5e-4f60-8a91-b2c3d4e5f607"
 		questionID = "1a2b3c4d-5e6f-4071-92a3-b4c5d6e7f809"
 	)
-	calls := make([]appwire.PendingAskCall, 80)
-	for i := range calls {
-		calls[i] = appwire.PendingAskCall{TurnID: questionID, CallID: fmt.Sprintf("2b3c4d5e-6f70-4182-a3b4-%012x", i)}
-	}
+	calls := pendingAskCalls(80, questionID)
 	replyText := strings.Repeat("pasted ", 10<<10/7+1)[:10<<10]
 	laterText := strings.Repeat("later ", 7<<10/6+1)[:7<<10]
 	reply := appwire.ThreadItem{
@@ -848,10 +779,7 @@ func TestPackTranscriptWindowOmitStampsBeforeWithholdingATurn(t *testing.T) {
 		olderTurn  = "0f1c2b3a-4d5e-4f60-8a91-b2c3d4e5f607"
 		answerTurn = "1a2b3c4d-5e6f-4071-92a3-b4c5d6e7f809"
 	)
-	calls := make([]appwire.PendingAskCall, 80)
-	for i := range calls {
-		calls[i] = appwire.PendingAskCall{TurnID: answerTurn, CallID: fmt.Sprintf("2b3c4d5e-6f70-4182-a3b4-%012x", i)}
-	}
+	calls := pendingAskCalls(80, answerTurn)
 	olderText := strings.Repeat("older ", 5<<10/6+1)[:5<<10]
 	replyText := strings.Repeat("pasted ", 7<<10/7+1)[:7<<10]
 	older := appwire.ThreadItem{Type: "userMessage", ID: "older", Text: olderText, Version: 1}
@@ -874,11 +802,9 @@ func TestPackTranscriptWindowOmitStampsBeforeWithholdingATurn(t *testing.T) {
 	})
 	olderCandidates := testWindowTurnCandidates(olderTurn, []appwire.ThreadItem{older})
 	replyCandidates := testWindowTurnCandidates(answerTurn, []appwire.ThreadItem{reply})
-	for i := range replyCandidates {
-		position := appwire.ThreadItemPosition{Entry: 1, Item: uint32(i)}
-		replyCandidates[i].Position = position
-		replyCandidates[i].Item.Position = &position
-	}
+	renumberCandidates(replyCandidates, func(i int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: 1, Item: uint32(i)}
+	})
 	candidates := testWindowCandidateResult(append(olderCandidates, replyCandidates...))
 	got, err := packThreadTurnsWindowItemCandidates(candidates, nil, options)
 	if err != nil {
@@ -997,10 +923,7 @@ func TestPackTranscriptItemWindowCapsFiftyItemTurnInOrder(t *testing.T) {
 	}
 	var continuations []transcriptWindowContinuation
 	options := testWindowPackOptions(appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn-50"}})
-	options.MintContinuationCursor = func(request transcriptWindowContinuation) (string, error) {
-		continuations = append(continuations, request)
-		return "continue-turn-50", nil
-	}
+	options.MintContinuationCursor = captureContinuationCursor(t, &continuations, "continue-turn-50")
 	got, err := packThreadTurnsWindowItemCandidates(testWindowCandidateResult(testWindowTurnCandidates("turn-50", items)), nil, options)
 	if err != nil {
 		t.Fatalf("pack 50-item turn: %v", err)
@@ -1030,11 +953,9 @@ func TestPackTranscriptItemWindowGroupsInterleavedLogicalTurn(t *testing.T) {
 		{Type: "agentMessage", ID: "b-1", Text: "middle", Version: 1},
 	})
 	candidates := []appitempaging.TranscriptItemCandidate{turnA[0], turnB[0], turnA[1]}
-	for i := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(i)}
-		candidates[i].Position = position
-		candidates[i].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(i int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(i)}
+	})
 	result := testWindowCandidateResult(candidates)
 	result.TurnIDs = []string{"turn-a", "turn-b"}
 	options := testWindowPackOptions(appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 2}})
@@ -1068,11 +989,9 @@ func TestTranscriptWindowContinuationKeepsInterleavedCapWithinLogicalTurn(t *tes
 		{Type: "agentMessage", ID: "b-1", Text: "middle", Version: 1},
 	})
 	candidates := []appitempaging.TranscriptItemCandidate{turnA[0], turnA[1], turnB[0], turnA[2]}
-	for i := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(i)}
-		candidates[i].Position = position
-		candidates[i].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(i int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(i)}
+	})
 	result := testWindowCandidateResult(candidates)
 	result.TurnIDs = []string{"turn-a", "turn-b"}
 	params := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 2}}
@@ -1133,11 +1052,9 @@ func TestTranscriptWindowBackwardContinuationKeepsInterleavedLogicalTurn(t *test
 		{Type: "reasoning", ID: "c-1", Text: strings.Repeat("c", 10_000), Version: 1},
 	})
 	candidates := []appitempaging.TranscriptItemCandidate{turnA[0], turnC[0], turnA[1]}
-	for i := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(i)}
-		candidates[i].Position = position
-		candidates[i].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(i int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(i)}
+	})
 	result := testWindowCandidateResult(candidates)
 	result.TurnIDs = []string{"turn-a", "turn-b", "turn-c"}
 	result.TurnShells = []appwire.Turn{
@@ -1231,11 +1148,9 @@ func testInterleavedLogicalTurnCandidates() []appitempaging.TranscriptItemCandid
 		{Type: "reasoning", ID: "b-1", Text: strings.Repeat("c", 10_000), Version: 1},
 	})
 	candidates := []appitempaging.TranscriptItemCandidate{turnA[0], turnB[0], turnA[1]}
-	for i := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(i)}
-		candidates[i].Position = position
-		candidates[i].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(i int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(i)}
+	})
 	return candidates
 }
 
@@ -1445,11 +1360,9 @@ func TestPackTranscriptItemWindowBudgetMeasuresEncodedTurnsAndTrimsByMode(t *tes
 			Type: "reasoning", ID: fmt.Sprintf("item-%d", i), Text: strings.Repeat(string(rune('a'+i)), 10_000), Version: uint64(i),
 		}})...)
 	}
-	for i := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(i)}
-		candidates[i].Position = position
-		candidates[i].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(i int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(i)}
+	})
 
 	tests := []struct {
 		name         string
@@ -1470,10 +1383,7 @@ func TestPackTranscriptItemWindowBudgetMeasuresEncodedTurnsAndTrimsByMode(t *tes
 		t.Run(test.name, func(t *testing.T) {
 			var continuation transcriptWindowContinuation
 			options := testWindowPackOptions(appwire.ThreadWindowParams{TurnWindow: test.window, WindowBudgetBytes: 1})
-			options.MintContinuationCursor = func(request transcriptWindowContinuation) (string, error) {
-				continuation = request
-				return "window-continuation", nil
-			}
+			options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 			got, err := packThreadTurnsWindowItemCandidates(testWindowCandidateResult(candidates), nil, options)
 			if err != nil {
 				t.Fatalf("pack: %v", err)
@@ -1536,11 +1446,9 @@ func TestPackTranscriptItemWindowKeepsEmptyBoundaryOnServedPage(t *testing.T) {
 			Type: "reasoning", ID: "item-3", Text: strings.Repeat("c", 10_000), Version: 1,
 		}})...,
 	)
-	for index := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(index)}
-		candidates[index].Position = position
-		candidates[index].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(index int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(index)}
+	})
 	result := testWindowCandidateResult(candidates)
 	result.TurnIDs = []string{"turn-1", "turn-2", "turn-3"}
 	var continuation transcriptWindowContinuation
@@ -1548,10 +1456,7 @@ func TestPackTranscriptItemWindowKeepsEmptyBoundaryOnServedPage(t *testing.T) {
 		TurnWindow:        &appwire.ThreadTurnWindow{Latest: 3},
 		WindowBudgetBytes: 1,
 	})
-	options.MintContinuationCursor = func(request transcriptWindowContinuation) (string, error) {
-		continuation = request
-		return "window-continuation", nil
-	}
+	options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 
 	got, err := packThreadTurnsWindowItemCandidates(result, nil, options)
 	if err != nil {
@@ -1581,11 +1486,9 @@ func TestPackTranscriptItemWindowMovesTrailingEmptyTurnWithForwardContinuation(t
 			Type: "reasoning", ID: "item-2", Text: strings.Repeat("b", 10_000), Version: 1,
 		}})...,
 	)
-	for index := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(index)}
-		candidates[index].Position = position
-		candidates[index].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(index int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(index)}
+	})
 	result := testWindowCandidateResult(candidates)
 	result.TurnIDs = []string{"turn-1", "turn-2", "turn-3"}
 	var continuation transcriptWindowContinuation
@@ -1593,10 +1496,7 @@ func TestPackTranscriptItemWindowMovesTrailingEmptyTurnWithForwardContinuation(t
 		TurnWindow:        &appwire.ThreadTurnWindow{Since: "turn-0", Limit: 3},
 		WindowBudgetBytes: 1,
 	})
-	options.MintContinuationCursor = func(request transcriptWindowContinuation) (string, error) {
-		continuation = request
-		return "window-continuation", nil
-	}
+	options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 
 	got, err := packThreadTurnsWindowItemCandidates(result, nil, options)
 	if err != nil {
@@ -1694,11 +1594,9 @@ func testPartialTransferCandidates() []appitempaging.TranscriptItemCandidate {
 			Type: "agentMessage", ID: turnID + "-message", Text: strings.Repeat("x", 4_500), Version: 1,
 		}})...)
 	}
-	for index := range candidates {
-		position := appwire.ThreadItemPosition{Entry: uint64(index + 1)}
-		candidates[index].Position = position
-		candidates[index].Item.Position = &position
-	}
+	renumberCandidates(candidates, func(index int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: uint64(index + 1)}
+	})
 	return candidates
 }
 
@@ -1759,10 +1657,7 @@ func TestPackTranscriptWindowResumesEveryUnservedTurnAfterPartialTransfer(t *tes
 			options := testWindowPackOptions(appwire.ThreadWindowParams{
 				TurnWindow: test.window, WindowBudgetBytes: 1,
 			})
-			options.MintContinuationCursor = func(request transcriptWindowContinuation) (string, error) {
-				continuation = request
-				return "window-continuation", nil
-			}
+			options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 			got, err := packThreadTurnsWindowItemCandidates(testPartialTransferResult(), nil, options)
 			if err != nil {
 				t.Fatalf("pack: %v", err)
@@ -1827,10 +1722,7 @@ func TestPackTranscriptWindowResumesUpstreamTurnsWhenAllDeliveredTurnServed(t *t
 		t.Run(test.name, func(t *testing.T) {
 			var continuation transcriptWindowContinuation
 			options := testWindowPackOptions(appwire.ThreadWindowParams{TurnWindow: test.window})
-			options.MintContinuationCursor = func(request transcriptWindowContinuation) (string, error) {
-				continuation = request
-				return "window-continuation", nil
-			}
+			options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 			got, err := packThreadTurnsWindowItemCandidates(testPartialTransferResult(), nil, options)
 			if err != nil {
 				t.Fatalf("pack: %v", err)
@@ -1872,9 +1764,9 @@ func TestPackTranscriptItemWindowAnchorsEmptyOldestServedTurn(t *testing.T) {
 	filled := testWindowTurnCandidates("turn-filled", []appwire.ThreadItem{{
 		Type: "agentMessage", ID: "item-filled", Text: "visible", Version: 7,
 	}})
-	position := appwire.ThreadItemPosition{Entry: 1}
-	filled[0].Position = position
-	filled[0].Item.Position = &position
+	renumberCandidates(filled, func(int) appwire.ThreadItemPosition {
+		return appwire.ThreadItemPosition{Entry: 1}
+	})
 
 	result := testWindowCandidateResult(filled)
 	result.TurnIDs = []string{"turn-empty", "turn-filled"}
@@ -1891,10 +1783,7 @@ func TestPackTranscriptItemWindowAnchorsEmptyOldestServedTurn(t *testing.T) {
 	options := testWindowPackOptions(appwire.ThreadWindowParams{
 		TurnWindow: &appwire.ThreadTurnWindow{Latest: 7},
 	})
-	options.MintContinuationCursor = func(request transcriptWindowContinuation) (string, error) {
-		continuation = request
-		return "window-continuation", nil
-	}
+	options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 	got, err := packThreadTurnsWindowItemCandidates(result, nil, options)
 	if err != nil {
 		t.Fatalf("pack: %v", err)
@@ -1905,7 +1794,7 @@ func TestPackTranscriptItemWindowAnchorsEmptyOldestServedTurn(t *testing.T) {
 	if continuation.Direction != transcriptWindowContinuationBackward {
 		t.Fatalf("continuation direction = %q, want backward", continuation.Direction)
 	}
-	if continuation.AnchorTurnID != "turn-filled" || continuation.Position != position || continuation.Version != 7 {
+	if continuation.AnchorTurnID != "turn-filled" || continuation.Position != (appwire.ThreadItemPosition{Entry: 1}) || continuation.Version != 7 {
 		t.Fatalf("continuation anchor = %+v at %+v version %d, want the positioned turn after the empty shell",
 			continuation.AnchorTurnID, continuation.Position, continuation.Version)
 	}
@@ -1966,11 +1855,7 @@ func TestSpendTranscriptWindowCursorKeepsTheRequestedViewAndDirection(t *testing
 	for index := range candidates {
 		candidates[index].Item.Version = 1
 	}
-	result := transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-		Identity:   appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "window", ProjectionVersion: 1},
-		Exhausted:  true,
-	}
+	result := testWindowCandidateResult(candidates)
 	params := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"}}
 	identity := result.Identity
 	identity.Incarnation = params.ViewIncarnation(identity.Incarnation, transcriptWindowDefaultItemLimit)
@@ -2050,11 +1935,8 @@ func TestPackTranscriptItemWindowAlwaysServesOneBoundedFragment(t *testing.T) {
 func TestPackTranscriptItemLegacyWrappersKeepExactBytes(t *testing.T) {
 	candidates := testItemCandidates(45)
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "legacy-parity", ProjectionVersion: 1}
-	result := transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-		Identity:   identity,
-		Exhausted:  true,
-	}
+	result := testWindowCandidateResult(candidates)
+	result.Identity = identity
 	selected := append([]appitempaging.TranscriptItemCandidate(nil), candidates[5:]...)
 	selected = appitempaging.NormalizeProjectedItemCompleteness(selected)
 	wantTurns, err := appitempaging.RegroupTurnFragments(selected)
@@ -2189,13 +2071,9 @@ func findTextLengthForResultSize(t *testing.T, candidate appitempaging.Transcrip
 	for low <= high {
 		middle := low + (high-low)/2
 		candidate.Item.Text = strings.Repeat("x", middle)
-		response, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-			Candidates: appitempaging.TranscriptItemWindow{Candidates: []appitempaging.TranscriptItemCandidate{candidate}},
-			Identity:   appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "size-search", ProjectionVersion: 1},
-			Exhausted:  true,
-		}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-			return response, nil
-		})
+		result := testWindowCandidateResult([]appitempaging.TranscriptItemCandidate{candidate})
+		result.Identity = appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "size-search", ProjectionVersion: 1}
+		response, err := packThreadReadItemCandidates(result, nil)
 		if err != nil {
 			t.Fatalf("size search pack: %v", err)
 		}
@@ -2268,10 +2146,7 @@ func TestReadOverlayMergesRunningToolIntoItsRecordedItem(t *testing.T) {
 func TestPackTranscriptItemPageServesStrippedCopyForTheNearestItem(t *testing.T) {
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "nearest-stripped", ProjectionVersion: 1}
 	const questionTurn = "1a2b3c4d-5e6f-4071-92a3-b4c5d6e7f809"
-	calls := make([]appwire.PendingAskCall, 80)
-	for i := range calls {
-		calls[i] = appwire.PendingAskCall{TurnID: questionTurn, CallID: fmt.Sprintf("2b3c4d5e-6f70-4182-a3b4-%012x", i)}
-	}
+	calls := pendingAskCalls(80, questionTurn)
 	// One item whose body alone exceeds the soft target, so stripping the call
 	// list cannot make the page fit. That is the branch that serves the nearest
 	// item even over budget.
@@ -2284,13 +2159,9 @@ func TestPackTranscriptItemPageServesStrippedCopyForTheNearestItem(t *testing.T)
 		ResolvedAskCalls:       calls,
 		ResolvedAskLegacyCount: 2,
 	}
-	got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: appitempaging.TranscriptItemWindow{Candidates: candidates},
-		Identity:   identity,
-		Exhausted:  true,
-	}, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
-		return response, nil
-	})
+	result := testWindowCandidateResult(candidates)
+	result.Identity = identity
+	got, err := packThreadReadItemCandidates(result, nil)
 	if err != nil {
 		t.Fatalf("pack single-item page: %v", err)
 	}
