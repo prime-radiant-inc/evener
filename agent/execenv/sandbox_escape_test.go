@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/gittest"
 )
 
 // This is the M2 adversarial escape suite. It drives the spec's Validation
@@ -399,15 +400,6 @@ func TestEscape_OffModeProvesGuard(t *testing.T) {
 func gitRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	runGitInit(t, root)
+	gittest.Run(t, root, "init", "-q")
 	return root
-}
-
-func runGitInit(t *testing.T, dir string) {
-	t.Helper()
-	cmd := exec.Command("git", "init", "-q")
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
 }
