@@ -481,8 +481,20 @@ answer consuming only legacy questions keep their evidence in the transcript
 and project no stamp, so a client that finds none reads the reply the way it
 did before these fields existed.
 
-How a client renders a recap from this evidence is a separate decision, tracked
-in #6765. This guide states the contract only.
+For the client recap, see [`findAnswerReply`](../../appwire-client/typescript/askShared.ts).
+The recap uses turn links and headers, even when the wire supplies
+`resolvedAskCalls`. A linked reply can answer the turn's only
+successful `ask_user` call in prose. Other tools and rejected calls
+don't count as siblings. With several successful `ask_user` calls,
+the linked reply must start with `[answers]` and answer at least
+one header from this call. If a sibling shares any answered header
+from this call, the client keeps looking.
+
+The search remembers the first unlinked user message that starts
+with `[answers]`. A matching linked reply takes precedence. If
+the search reaches a reply linked only to other turns or runs out
+of items, it falls back to the remembered message. Read the full
+reply for notes that the recap can omit.
 
 A [message from another session](session-input.md#messages-from-other-sessions)
 never settles a question. It waits for the turn that carries the answer.
@@ -549,6 +561,108 @@ publication refuses that fold and emits a warning rather than fabricating a
 source. This may prevent compaction until the underlying source problem is
 resolved. Legacy inputs with no recorded execution identity retain their
 preexisting restoration behavior.
+
+## Posting structured questions
+
+Use a form for a decision with distinct choices. The [agent guide](../../internal/bundled/skills/operating-evener/references/questions.md)
+shows a complete request and reply. The user can answer in prose as
+well. A question belongs in the transcript with the work it concerns.
+A successful call records the question immediately. The answer arrives
+as input on its own path, so the model can yield without keeping a tool
+execution or a browser connection open.
+
+### Who can ask
+
+[Registration](../../agent/session_tool_registry.go) and
+[execution](../../agent/session_tools_ask.go) both check
+`hasHumanPartnerToAsk`. An interactive root can ask, including an
+interactive [full-mode ACP root](acp-harnesses.md) through MCP.
+[An ACP harness](../../agent/tools_only.go) can emit text or call
+more tools after asking. It controls when to yield and handles
+its own replies. The result tool name
+`ask_user` is reserved even when nobody can answer.
+
+A one-shot run normally omits the tool. For a fresh run,
+[`--ask-responder`](../cli.md) attaches a command for this process.
+The saved session remains non-interactive. The [responder loop](../../cmd/evener/run_ask_responder.go)
+reads all pending calls, flattens their questions into one JSON array
+under `questions`, and passes the object to `sh -c` on stdin. It
+submits trimmed stdout as the next user input. Allow up to three
+invocations and two minutes per invocation. A failed command, empty
+reply, or exhausted limit can leave the question unanswered without
+failing the run. Check stderr. Cancellation of the run itself propagates.
+
+Children never register `ask_user`. Check live spawn state, restored
+subagent metadata, and the tools-only child flag. Fork ancestry alone
+does not identify a delegate. A coordinator's delegation allowance
+does not lift this restriction. [Child tool policy](../../agent/subagents.go)
+rejects explicit grants of `ask_user`. The `delegate` schema offers
+no `grant_tools` argument.
+
+### What reaches the session
+
+The [tool schema](../../agent/internal/tool/definitions.go) takes one
+to four questions in `questions`. Each needs `question` and two to
+five options with `label` and `description`. Prefer this batch shape.
+The [registry](../../agent/internal/tool/registry.go) also normalizes
+a single top-level `question` and `options` before validation. Supply
+one form per call. The native provider schema asks for `intent`.
+The registry tolerates its omission at dispatch.
+
+- `header` labels the question. The session can retain an empty header.
+  Clients can supply a numbered label. Distinct headers help clients
+  match a composed answer to its question.
+- `why` states the consequence. `multi_select` allows several choices.
+  `if_unanswered` describes a fallback. It starts no timer.
+- Duplicate labels or multiple recommendations within one question
+  reject that entire call. Other valid calls in the round can succeed.
+  New calls use `description`. When reading old options, the projection
+  also understands `detail`.
+
+### What ends the turn
+
+An accepted call appends questions in order and returns an
+acknowledgment. Several calls can share a round. In a native session,
+a result message in the same round still goes out. With questions
+pending, the agent ends its turn at the round boundary and rests in
+`awaiting`. A denied or invalid call posts nothing. A hook matcher
+uses `AskUserQuestion`. Pre- and post-tool hooks apply. A Stop hook
+cannot force another round at this boundary.
+
+Hold automatic goal continuation and job notification turns while
+a question waits. Keep the wait visible even with a live child.
+Queued user input or an accepted user steer can answer the question
+before the user sees the form. A human note cannot. Check
+`askPending` before acting on an `awaiting` status, which can also
+reflect a request for a free-form answer.
+
+Use [the session's restore logic](../../agent/session_tools_ask.go)
+to reconstruct pending calls from durable evidence. A request alone
+cannot prove success. An interrupted asking round can leave the
+session idle. An old acknowledgment with unreadable arguments can
+restore the wait without a usable question. The wake guard counts
+pending questions.
+
+The server [checks Clear](../../server/appwire_thread_clear.go)
+before it replaces a thread. A pending question in the envelope
+blocks the request as unresolved approval work. Constructing a fresh
+session with empty history tests the replacement alone. It cannot
+establish that the server would allow Clear.
+
+### Changing the question workflow
+
+Preserve the boundaries that keep an answer attributable. If work
+must continue while a decision waits, define how to identify, withdraw,
+and supersede the question before adding concurrent answering. Check
+membership again when answering from navigation. A session summary
+can omit options or entire calls.
+
+Keep evidence links and attachments tied to the decision they explain.
+Check the transcript for earlier answers before asking again. For
+irreversible choices, keep explicit consent separate from suggestions.
+Any future automatic fallback would need an explicit user or project
+setting, off by default. The model cannot authorize one. Route
+credentials through sign-in so they stay out of transcript history.
 
 ## Owners and checks
 

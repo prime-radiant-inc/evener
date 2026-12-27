@@ -220,9 +220,8 @@ function answerForUngated(
   const reply = findAnswerReply(items, items.slice(at + 1), item);
   if (!reply) return undefined;
   if (reply.text.startsWith("[answers]")) {
-    // The composed form always resolves here, even when it parses to nothing
-    // or nothing matches this call's headers (the user edited the draft,
-    // spec §6.1): an attempted composed reply is not free prose to echo.
+    // An edited reply can lose its numbering or matching headers.
+    // Keep the raw answer markup out of the recap.
     const answers = parseAskAnswerLines(reply.text);
     const multiple = questions.length > 1;
     const parts = questions
@@ -239,12 +238,8 @@ function answerForUngated(
       carriesWholeReply: composedReplyCoversCall(reply.text, questions, answers),
     };
   }
-  // A linked reply whose text is not the composed form is the spec's other
-  // reply form - free prose (§4.3: "either the numbered [answers] form ...
-  // or free prose; treat either as the reply to everything you asked") -
-  // and the reply's own words are the answer. The recap's home is one
-  // collapsed row, so only the reply's first line carries, with an
-  // ellipsis when the reply said more.
+  // A linked reply can be prose. Fit its first line in the collapsed
+  // row and mark any additional text with an ellipsis.
   const trimmed = reply.text.trim();
   const [first, ...rest] = trimmed.split("\n");
   const more = rest.some((line) => line.trim() !== "");
@@ -310,16 +305,10 @@ function isAckedAskCall(candidate: ItemModel): boolean {
   );
 }
 
-// What a linked reply naming item's turn can say about THIS call. Without
-// acked sibling calls in the same execution it is this call's answer. With
-// them, free prose names no header and could belong to any sibling, and a
-// composed reply is decisive only through a header it answers that THIS
-// call asks and no sibling also asks (a shared header could belong to
-// either); a composed reply answering only the sibling's headers says
-// nothing about this call. (The wire's link names an execution turn, not a
-// call - the whole heuristic exists because of that granularity, and
-// exposing admission's call-level AskResolution on the wire would replace
-// it with an exact match; see the follow-up issue filed from #5836.)
+// A turn link alone identifies a lone successful call. With siblings, require
+// at least one answered header from this call and reject any match shared
+// with a sibling. This recap uses the turn link and the reply text even
+// when the wire also supplies resolvedAskCalls.
 function linkedReplyAnswersThisCall(items: readonly ItemModel[], item: ItemModel, reply: ItemModel): boolean {
   const siblings = items.filter((i) => i.id !== item.id && i.turnId === item.turnId && isAckedAskCall(i));
   if (siblings.length === 0) return true;
