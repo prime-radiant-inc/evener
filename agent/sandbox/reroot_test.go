@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -21,8 +20,8 @@ func twoLinkedLanes(t *testing.T) (string, string, string) {
 	newRepository(t, main)
 	laneA := main + "-a"
 	laneB := main + "-b"
-	gittest.Run(t, main, "worktree", "add", "-q", laneA)
-	gittest.Run(t, main, "worktree", "add", "-q", laneB)
+	newWorktree(t, main, laneA)
+	newWorktree(t, main, laneB)
 	return main, identifier.ResolveClean(laneA), identifier.ResolveClean(laneB)
 }
 

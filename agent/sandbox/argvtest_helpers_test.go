@@ -29,7 +29,7 @@ func materializeWorkspace(t *testing.T, kind WorkspaceKind) string {
 		main := identifier.ResolveClean(t.TempDir())
 		newRepository(t, main)
 		wt := main + "-wt"
-		gittest.Run(t, main, "worktree", "add", "-q", wt)
+		newWorktree(t, main, wt)
 		return identifier.ResolveClean(wt)
 	default:
 		t.Fatalf("materializeWorkspace: unsupported kind %v", kind)
