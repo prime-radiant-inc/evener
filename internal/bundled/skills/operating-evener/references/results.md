@@ -27,8 +27,9 @@ and omit `output`. A progress message or wait leaves the result due.
   stderr and verify the returned fields.
 - **Missing decision.** Check `EVENER_ALLOWED_DECISIONS` in the
   launching process. The output schema needs an object with a
-  `properties` map. Avoid external schema references. A schema that
-  fails to compile can leave the tool with its default fields. Check
+  `properties` map. Inline definitions. Even a local `#/$defs/…`
+  reference can fail inside the tool schema and leave the tool
+  with its default fields. Check
   the advertised enum and verify the returned choice before routing.
 - **Rejected or missing tool.** Avoid built-in names such as
   `run_code` even when disabled. Try `respond` on a new run. A resumed

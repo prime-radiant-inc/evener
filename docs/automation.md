@@ -64,9 +64,14 @@ printf '%s\n' "$result" | jq -r '.data.summary'
 ```
 
 Check the summary against the source. `--output-schema` constrains
-the result tool's `output` argument. Evener can add fields to the
-printed reply, return text, or replace a reply through a hook. Test
-the fields you use even after a successful exit.
+the result tool's `output` argument. Define fields inline as above.
+A reference such as `#/$defs/summary` can point outside your schema
+once Evener nests it under `output`. If compilation fails, the tool
+can keep its default fields.
+
+Evener can add fields to the printed reply, return text, or replace
+a reply through a hook. Test the fields you use even after a
+successful exit.
 
 For routing, set `EVENER_ALLOWED_DECISIONS` to a list such as
 `review,revise`. Use a self-contained object schema with a

@@ -45,6 +45,11 @@ a clone. Seeding ignores registration errors. The
 [registry](../../agent/internal/tool/registry.go) compiles each
 parameter schema. A reference to an external document can pass the
 draft check but fail [compilation](../../llm/closed_schema.go).
+Even a local reference such as `#/$defs/item` can fail. Evener nests
+the schema under `properties.output`. Without a separate base URI,
+the fragment looks for `$defs` at the tool schema's root. Inline the
+definitions to avoid this dependency.
+
 When seeding loses `communicate`, the final handler can fall back to
 the default schema. A renamed tool can then advertise and accept
 results without the caller's custom fields or decision enum. Even

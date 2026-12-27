@@ -52,8 +52,9 @@ Bare `evener` in a terminal lists the commands and exits 1. An empty piped promp
 `hub`, `doctor`, `migrate` and `harness` return their own nonzero codes. A failed one-shot run prints no final result; keep stderr and inspect the saved session before you retry.
 
 `--output-schema` takes a self-contained JSON Schema object inline.
-A nonempty schema replaces the result tool's `output` schema. Keep
-external references out of it. A schema that Evener can't compile
+A nonempty schema replaces the result tool's `output` schema. Define
+each field inline. External references can fail, and even `#/$defs/…`
+can resolve against the enclosing tool schema. A compile failure
 can leave the tool with its default fields and lose a decision
 requirement. Check the returned fields before acting. To keep custom
 fields on stdout, put them inside `data`. See
