@@ -220,19 +220,8 @@ function textarea(): HTMLDivElement | null {
   return screen.queryByRole("textbox", { name: /message/i }) as HTMLDivElement | null;
 }
 
-// The drain route's entry point: the retired strip's header button is gone,
-// and the composer's own Steer control routes to drain whenever the queue
-// holds depth (decideSteerRoute) - the same single-destination rule the
-// one-rendering change made real.
-function drainButton(): HTMLButtonElement {
-  return composerSteerButton();
-}
-
-// The composer's OWN Steer control, addressed by its stable testid: both this
-// and the drain button above start with "Steer" once a non-empty queue renders
-// both, so an accessible-name query here would be navigating by a string that
-// two different controls share. The names themselves are asserted in
-// Composer.test.tsx's own spoken-name tests.
+// The composer's own Steer control, addressed by its stable testid; its spoken
+// names are asserted in Composer.test.tsx.
 function composerSteerButton(): HTMLButtonElement {
   return screen.getByTestId("composer-steer") as HTMLButtonElement;
 }
@@ -1414,7 +1403,6 @@ test.each([
         : {},
     );
     const method = fromStrip ? "turn/drainAsSteer" : "turn/steer";
-    const actionButton = fromStrip ? drainButton : composerSteerButton;
     fake.on(method, (params) => ({
       receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),
     }));
@@ -1425,15 +1413,15 @@ test.each([
     try {
       await act(async () => {
         replaceEditorText(textarea() as HTMLDivElement, "original message");
-        fireEvent.click(actionButton());
+        fireEvent.click(composerSteerButton());
         await committed;
       });
       if (remount) {
         cleanup();
         render(<Composer ref="ref_a" source={createTestComposerSource("ref_a")} focused={false} />);
       }
-      expect(actionButton().disabled).toBe(true);
-      fireEvent.click(actionButton());
+      expect(composerSteerButton().disabled).toBe(true);
+      fireEvent.click(composerSteerButton());
       if (edited) replaceEditorText(textarea() as HTMLDivElement, "new draft");
       if (edited === "same") replaceEditorText(textarea() as HTMLDivElement, "original message");
     } finally {
@@ -1620,57 +1608,12 @@ function startTurn(fake: FakeClient, ref: string, turnId: string): void {
 
 // --- T3: queue strip wiring --------------------------------------------------
 
-test("the strip's drain-as-steer reads the composer's live text at click time, not a stale snapshot", async () => {
-  const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-      activeTurnId: "turn_1",
-    },
-  });
-  fake.on("turn/drainAsSteer", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-  }));
-
-  await user.type(textarea() as HTMLDivElement, "st");
-  await user.click(drainButton());
-
-  await flushPendingTurnsProjectionForTests();
-  const call = fake.calls.find((c) => c.method === "turn/drainAsSteer");
-  expect(call?.params).toMatchObject({ ref: "ref_a", input: [{ type: "text", text: "st" }] });
-});
-
-test("a successful strip-triggered drain clears the composer's own text and draft", async () => {
-  const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-      activeTurnId: "turn_1",
-    },
-  });
-  fake.on("turn/drainAsSteer", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-  }));
-
-  await user.type(textarea() as HTMLDivElement, "dm");
-  await user.click(drainButton());
-
-  await waitFor(() => expect((textarea() as HTMLDivElement).textContent).toBe(""));
-  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
-});
-
 // Mirrors this file's own "text typed while a send is still in flight
-// survives" idiom (Composer.test.tsx) for the strip-triggered drain path:
-// onDrainSuccess previously cleared the composer's CURRENT text/attachments
-// unconditionally, with no snapshot to compare against (unlike this
-// component's own classic drain, which uses clearIfUnchanged) - so an edit
-// landing while a strip-triggered drain was still in flight would be
-// silently discarded once the drain resolved (w5-integration-wiring-
-// report.md Concern #2).
+// survives" idiom (Composer.test.tsx) for a drain started by the composer's
+// Steer control: onDrainSuccess keeps the composer's current text/attachments
+// when they changed after the click, using the snapshot taken at submit time
+// rather than clearing the live draft when the drain resolves
+// (w5-integration-wiring-report.md Concern #2).
 test("text changed while a strip-triggered drain is in flight survives the drain's own success (not cleared) - the same unchanged-since-submit asymmetry as the classic drain path", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
@@ -1694,10 +1637,11 @@ test("text changed while a strip-triggered drain is in flight survives the drain
   );
 
   await user.type(textarea() as HTMLDivElement, "ab");
-  // The drain's durable write is held, so the edit below lands while the
-  // drain is still in flight, before handleDrain can reach its success.
+  // The composer's Steer click starts a drain-as-steer whose durable write is
+  // held, so the edit below lands while that drain is still in flight, before
+  // handleDrain can reach its success.
   const commit = holdNextWriteTransaction(["outbox", "optimistic", "recovery", "sequences"]);
-  await user.click(drainButton());
+  await user.click(composerSteerButton());
   await commit.reached;
 
   // The user keeps typing while the drain is in flight - a real, synchronous
@@ -1756,7 +1700,7 @@ test("queue edit restores inline selections that a nonempty composer drain sends
       .getAllByTestId("composer-skill-chip")
       .map((chip) => chip.textContent),
   ).toEqual(["/skill-1", "/skill-2", "/skill-1"]);
-  await user.click(drainButton());
+  await user.click(composerSteerButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.filter((call) => call.method === "turn/drainAsSteer")).toHaveLength(1);
   expect(fake.calls.find((call) => call.method === "turn/drainAsSteer")?.params).toEqual(
@@ -2182,40 +2126,12 @@ test("mobile source-backed session omits repository metadata without a local git
   expect(fake.calls.some((call) => call.method === "evener/git/head")).toBe(false);
 });
 
-// --- shared busy gate across Composer and QueueStrip (item 6) ---------------
-// Composer's own busyAction and QueueStrip's drain previously tracked busy
-// state independently, so a user could fire the classic drain (Shift+Enter
-// or this component's own "Steer" button) and QueueStrip's "Steer queue now"
-// button concurrently - both ultimately call the SAME drainAsSteer RPC,
-// neither button disabling the other.
+// --- the Steer in-flight gate ------------------------------------------------
+// The composer's Steer control routes a non-empty queue to drainAsSteer; while
+// that drain's local write is in flight, the control is disabled so a second
+// press cannot start another drainAsSteer RPC.
 
-test("while a strip-triggered drain is in flight, the composer's own classic steer control is also disabled (shared busy gate)", async () => {
-  const storage = new PausedCommitStorage();
-  setMutationStorageForTests(storage);
-  const user = userEvent.setup();
-  const fake = await mountComposer("ref_a", {
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued hello"], preview: ["queued hello"] },
-      activeTurnId: "turn_1",
-    },
-  });
-  fake.on("turn/drainAsSteer", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-  }));
-
-  await user.type(textarea() as HTMLDivElement, "draft");
-  await user.click(drainButton());
-  await storage.commitStarted;
-  expect(composerSteerButton().disabled).toBe(true);
-
-  storage.release();
-  await flushPendingTurnsProjectionForTests();
-  expect(fake.calls.some((c) => c.method === "turn/drainAsSteer")).toBe(true);
-});
-
-test("while the composer's own classic drain is in flight, the strip's Steer-now button is also disabled (shared busy gate)", async () => {
+test("the Steer control is disabled while a drain it started is in flight", async () => {
   const storage = new PausedCommitStorage();
   setMutationStorageForTests(storage);
   const user = userEvent.setup();
@@ -2235,7 +2151,7 @@ test("while the composer's own classic drain is in flight, the strip's Steer-now
   await user.click(composerSteerButton());
 
   await storage.commitStarted;
-  expect(drainButton().disabled).toBe(true);
+  expect(composerSteerButton().disabled).toBe(true);
 
   storage.release();
   await flushPendingTurnsProjectionForTests();
