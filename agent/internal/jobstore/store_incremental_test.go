@@ -783,7 +783,8 @@ func TestStoreLoadSeesAppendedEventDespiteStaleStat(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
-	fs := &staleStatFs{Fs: base}
+	stale := &staleSnapshot{}
+	fs := &statHookFs{Fs: base, name: stale.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	// Prime the cursor on an empty log, which is the worst case: the cursor holds
@@ -795,7 +796,7 @@ func TestStoreLoadSeesAppendedEventDespiteStaleStat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	fs.stale = snapshotInfo(frozen)
+	stale.info = snapshotInfo(frozen)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
@@ -857,38 +858,6 @@ func TestStoreCursorHoldsOnlyDecodedValues(t *testing.T) {
 	if got["count"] != float64(1) {
 		t.Fatalf("decoded count = %v, want the appended 1", got["count"])
 	}
-}
-
-// countingFs counts the bytes a store reads back out of the log, so a test can
-// assert on the work a reload does rather than on how long it takes.
-type countingFs struct {
-	afero.Fs
-	bytesRead *int64
-}
-
-func (c countingFs) Open(name string) (afero.File, error) {
-	f, err := c.Fs.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return countingFile{File: f, bytesRead: c.bytesRead}, nil
-}
-
-type countingFile struct {
-	afero.File
-	bytesRead *int64
-}
-
-func (c countingFile) Read(p []byte) (int, error) {
-	n, err := c.File.Read(p)
-	*c.bytesRead += int64(n)
-	return n, err
-}
-
-func (c countingFile) ReadAt(p []byte, off int64) (int, error) {
-	n, err := c.File.ReadAt(p, off)
-	*c.bytesRead += int64(n)
-	return n, err
 }
 
 // TestStoreReloadReadsOnlyNewBytes is the property the tail cursor exists for,
@@ -1064,7 +1033,8 @@ func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
-	fs := &staleStatFs{Fs: base}
+	stale := &staleSnapshot{}
+	fs := &statHookFs{Fs: base, name: stale.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
@@ -1093,7 +1063,7 @@ func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	fs.stale = snapshotInfo(frozen)
+	stale.info = snapshotInfo(frozen)
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("append under stale stat: %v", err)
 	}

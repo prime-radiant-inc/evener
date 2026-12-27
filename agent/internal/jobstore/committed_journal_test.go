@@ -494,19 +494,20 @@ func TestCommittedJournalLaggedNameKeepsTheAppendEnd(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
-	fs := &staleStatFs{Fs: base}
+	stale := &staleSnapshot{}
+	fs := &statHookFs{Fs: base, name: stale.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	// Freeze the name at the pre-append length while the handle keeps reporting
-	// the truth, which is exactly the divergence staleStatFs models.
+	// the truth, which is exactly the divergence the stale name hook models.
 	frozen, err := base.Stat(path)
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	fs.stale = snapshotInfo(frozen)
+	stale.info = snapshotInfo(frozen)
 	before := mustCommitted(t, s, "CommittedJournal")
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("append under a lagging name: %v", err)
@@ -547,42 +548,6 @@ func TestCommittedJournalLaggedNameKeepsTheAppendEnd(t *testing.T) {
 	}
 }
 
-// handleCountingFs counts bytes read through the WRITER's held handle, which is
-// the path a boundary read's tail search takes.
-//
-// countingFs beside it wraps Open, which is how a load reads; openFs opens the
-// journal through OpenFile and every boundary read goes through that handle, so a
-// search that reads the whole file would be invisible to the older fixture.
-type handleCountingFs struct {
-	afero.Fs
-	bytesRead *int64
-}
-
-func (f handleCountingFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	file, err := f.Fs.OpenFile(name, flag, perm)
-	if err != nil {
-		return nil, err
-	}
-	return handleCountingFile{File: file, bytesRead: f.bytesRead}, nil
-}
-
-type handleCountingFile struct {
-	afero.File
-	bytesRead *int64
-}
-
-func (f handleCountingFile) Read(p []byte) (int, error) {
-	n, err := f.File.Read(p)
-	*f.bytesRead += int64(n)
-	return n, err
-}
-
-func (f handleCountingFile) ReadAt(p []byte, off int64) (int, error) {
-	n, err := f.File.ReadAt(p, off)
-	*f.bytesRead += int64(n)
-	return n, err
-}
-
 // TestCommittedJournalTailSearchReadsBoundedly pins that repairing a torn tail
 // does not read the journal to find one newline.
 //
@@ -598,7 +563,7 @@ func (f handleCountingFile) ReadAt(p []byte, off int64) (int, error) {
 func TestCommittedJournalTailSearchReadsBoundedly(t *testing.T) {
 	t.Parallel()
 	var bytesRead int64
-	fs := handleCountingFs{Fs: afero.NewMemMapFs(), bytesRead: &bytesRead}
+	fs := countingFs{Fs: afero.NewMemMapFs(), bytesRead: &bytesRead}
 	const path = "/jobs.jsonl"
 	s := openMemStoreFs(t, fs, path)
 
@@ -918,55 +883,6 @@ func TestCommittedJournalLeavesAWideNonRecordTailInPlace(t *testing.T) {
 	}
 }
 
-// frozenStatFs serves one frozen metadata snapshot from every stat: the name's
-// and the held handle's alike, which is what a mount whose attributes lag its
-// data reports through both. Reads are never affected — the bytes it hands back
-// are the file's real ones.
-//
-// Freezing both is what keeps the store's identity question answerable: with no
-// Sys on either side, sameJournalFile falls back to length and time, which this
-// fixture holds equal.
-type frozenStatFs struct {
-	afero.Fs
-	frozen atomic.Pointer[snapshotFileInfo]
-}
-
-func (f *frozenStatFs) arm(info os.FileInfo) {
-	snapshot := snapshotInfo(info).(snapshotFileInfo)
-	f.frozen.Store(&snapshot)
-}
-
-func (f *frozenStatFs) Stat(name string) (os.FileInfo, error) {
-	info, err := f.Fs.Stat(name)
-	if err != nil {
-		return nil, err
-	}
-	if frozen := f.frozen.Load(); frozen != nil {
-		return *frozen, nil
-	}
-	return info, nil
-}
-
-func (f *frozenStatFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	file, err := f.Fs.OpenFile(name, flag, perm)
-	if err != nil {
-		return nil, err
-	}
-	return &frozenStatFile{File: file, fs: f}, nil
-}
-
-type frozenStatFile struct {
-	afero.File
-	fs *frozenStatFs
-}
-
-func (f *frozenStatFile) Stat() (os.FileInfo, error) {
-	if frozen := f.fs.frozen.Load(); frozen != nil {
-		return *frozen, nil
-	}
-	return f.File.Stat()
-}
-
 // TestCommittedJournalTruncatesOnlyTheFragmentWhenStatsLagEOF pins that the tail
 // recovery measures the file's real end instead of trusting a reported length.
 //
@@ -985,7 +901,11 @@ func TestCommittedJournalTruncatesOnlyTheFragmentWhenStatsLagEOF(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "jobs.jsonl")
 	base := afero.NewOsFs()
-	fs := &frozenStatFs{Fs: base}
+	// Both the name and the held handle report the pre-batch snapshot: with no
+	// Sys on either side, sameJournalFile falls back to length and time, which
+	// this fixture holds equal.
+	stale := &staleSnapshot{}
+	fs := &statHookFs{Fs: base, name: stale.hook, handle: stale.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
@@ -1020,7 +940,7 @@ func TestCommittedJournalTruncatesOnlyTheFragmentWhenStatsLagEOF(t *testing.T) {
 	if err := os.Truncate(path, int64(cut)); err != nil {
 		t.Fatalf("truncate journal: %v", err)
 	}
-	fs.arm(preBatch)
+	stale.info = snapshotInfo(preBatch)
 
 	repaired := mustCommitted(t, s, "CommittedJournal over a truncated batch")
 	if repaired.Size != preBatch.Size() {
@@ -1061,7 +981,8 @@ func TestCommittedJournalStaleLargerStatKeepsTheGenerationStable(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
-	fs := &staleStatFs{Fs: base}
+	stale := &staleSnapshot{}
+	fs := &statHookFs{Fs: base, name: stale.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	if err := s.AppendBatch([]Event{incrementalTestEvent(0), incrementalTestEvent(1)}); err != nil {
@@ -1073,8 +994,8 @@ func TestCommittedJournalStaleLargerStatKeepsTheGenerationStable(t *testing.T) {
 	}
 	// afero's FileInfo is a live view of the file, so the numbers have to be
 	// copied out before the batch moves them.
-	fs.stale = snapshotInfo(preBatch)
-	staleSize := fs.stale.Size()
+	stale.info = snapshotInfo(preBatch)
+	staleSize := stale.info.Size()
 
 	if err := s.AppendBatch([]Event{incrementalTestEvent(2), incrementalTestEvent(3)}); err != nil {
 		t.Fatalf("append batch under a lagging name: %v", err)
@@ -1205,44 +1126,6 @@ func TestCommittedJournalAbsenceMovesTheGenerationOnce(t *testing.T) {
 	}
 }
 
-// unreachableHandleFs makes the WRITER's held handle fail its stat while the
-// named journal stays perfectly readable.
-//
-// It models a platform or a workload where the descriptor the store appends
-// through cannot be interrogated — fstat failing on a reclaimed handle, a FUSE
-// mount that answers by path only — while the file itself is fine. The bytes are
-// readable, so a reader has everything it needs to describe the content.
-type unreachableHandleFs struct {
-	afero.Fs
-	handleStatErr error
-	// failing turns the handle's stat failure on. openFs stats the handle to
-	// establish its baseline, so the fixture has to open successfully and go blind
-	// afterwards — which is also the realistic order: a handle that becomes
-	// uninterpretable later, not one that never worked.
-	failing atomic.Bool
-}
-
-func (f *unreachableHandleFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	file, err := f.Fs.OpenFile(name, flag, perm)
-	if err != nil {
-		return nil, err
-	}
-	return &unreachableHandleFile{File: file, fs: f, statErr: f.handleStatErr}, nil
-}
-
-type unreachableHandleFile struct {
-	afero.File
-	fs      *unreachableHandleFs
-	statErr error
-}
-
-func (f *unreachableHandleFile) Stat() (os.FileInfo, error) {
-	if f.fs.failing.Load() {
-		return nil, f.statErr
-	}
-	return f.File.Stat()
-}
-
 // TestCommittedJournalStableWhenTheWriterHandleCannotBeSampled pins that a
 // writer-side blind spot does not look like a changing journal.
 //
@@ -1255,13 +1138,22 @@ func (f *unreachableHandleFile) Stat() (os.FileInfo, error) {
 func TestCommittedJournalStableWhenTheWriterHandleCannotBeSampled(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
-	fs := &unreachableHandleFs{Fs: afero.NewMemMapFs(), handleStatErr: os.ErrInvalid}
+	// The handle's stat failure is armed after open so openFs can establish its
+	// baseline: a handle that becomes uninterpretable later, not one that never
+	// worked.
+	var failing atomic.Bool
+	fs := &statHookFs{Fs: afero.NewMemMapFs(), handle: func(info os.FileInfo, err error) (os.FileInfo, error) {
+		if failing.Load() {
+			return nil, os.ErrInvalid
+		}
+		return info, err
+	}}
 	s := openMemStoreFs(t, fs, path)
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	// From here the writer's handle cannot be interrogated; the name can.
-	fs.failing.Store(true)
+	failing.Store(true)
 
 	first := mustCommitted(t, s, "CommittedJournal")
 	// The record is there and the boundary covers it, even though nothing could
@@ -1296,55 +1188,31 @@ func TestCommittedJournalStableWhenTheWriterHandleCannotBeSampled(t *testing.T) 
 	}
 }
 
-// preStatBlindFs makes the WRITER's handle report its post-write stat but fail
-// its pre-write one, which is the shape an append sees when the descriptor is
-// briefly uninterpretable.
-//
-// The store's append seeks to EOF to learn where its bytes begin, and that seek
-// is evidence about the file's length. A fixture that hides only the stat leaves
-// that evidence standing, which is exactly the case the append path must not
-// ignore: the length the seek found can contradict the recorded baseline even
-// when no stat confirms it.
-type preStatBlindFs struct {
-	afero.Fs
+// preStatBlind is a handle stat hook that makes the FIRST sample after arming
+// fail, or report stale attributes when stale is set: the shape an append sees
+// when the descriptor is briefly uninterpretable. Later samples report the
+// truth.
+type preStatBlind struct {
 	// blind is set by the test after the store is open.
 	blind atomic.Bool
 	// stats counts handle samples since blind was turned on.
 	stats atomic.Int64
-	// stalePre, when set, is what the FIRST handle sample after blinding reports
+	// stale, when set, is what the first handle sample after blinding reports
 	// instead of failing: metadata from before the write the test made. That is
 	// the attribute-caching shape, and it is the harder one — the sample EXISTS
 	// and agrees with the recorded baseline, so only the append's own EOF seek
 	// contradicts it.
-	stalePre os.FileInfo
+	stale os.FileInfo
 }
 
-func (f *preStatBlindFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	file, err := f.Fs.OpenFile(name, flag, perm)
-	if err != nil {
-		return nil, err
-	}
-	return &preStatBlindFile{File: file, fs: f}, nil
-}
-
-type preStatBlindFile struct {
-	afero.File
-	fs *preStatBlindFs
-}
-
-func (f *preStatBlindFile) Stat() (os.FileInfo, error) {
-	if f.fs.blind.Load() {
-		// The FIRST handle stat after blinding is the append's pre-write sample. It
-		// either fails or reports the stale attributes the test supplied; later ones
-		// report the truth.
-		if f.fs.stats.Add(1) == 1 {
-			if f.fs.stalePre != nil {
-				return f.fs.stalePre, nil
-			}
-			return nil, os.ErrInvalid
+func (b *preStatBlind) hook(info os.FileInfo, err error) (os.FileInfo, error) {
+	if b.blind.Load() && b.stats.Add(1) == 1 {
+		if b.stale != nil {
+			return b.stale, nil
 		}
+		return nil, os.ErrInvalid
 	}
-	return f.File.Stat()
+	return info, err
 }
 
 // TestCommittedJournalAppendAfterTruncationWithBlindPreStatMovesTheGeneration
@@ -1360,7 +1228,8 @@ func (f *preStatBlindFile) Stat() (os.FileInfo, error) {
 func TestCommittedJournalAppendAfterTruncationWithBlindPreStatMovesTheGeneration(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
-	fs := &preStatBlindFs{Fs: afero.NewMemMapFs()}
+	blind := &preStatBlind{}
+	fs := &statHookFs{Fs: afero.NewMemMapFs(), handle: blind.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	for i := range 4 {
@@ -1381,7 +1250,7 @@ func TestCommittedJournalAppendAfterTruncationWithBlindPreStatMovesTheGeneration
 	truncateJournal(t, fs.Fs, path, int64(cut+1))
 
 	// From here the append's pre-write handle stat fails.
-	fs.blind.Store(true)
+	blind.blind.Store(true)
 	if err := s.Append(incrementalTestEvent(9)); err != nil {
 		t.Fatalf("append after truncation: %v", err)
 	}
@@ -1407,7 +1276,8 @@ func TestCommittedJournalPartialBatchTruncationKeepsSurvivingRows(t *testing.T) 
 	t.Parallel()
 	const path = "/jobs.jsonl"
 	base := afero.NewMemMapFs()
-	fs := &staleStatFs{Fs: base}
+	stale := &staleSnapshot{}
+	fs := &statHookFs{Fs: base, name: stale.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	if err := s.Append(incrementalTestEvent(0)); err != nil {
@@ -1420,7 +1290,7 @@ func TestCommittedJournalPartialBatchTruncationKeepsSurvivingRows(t *testing.T) 
 		t.Fatalf("stat: %v", err)
 	}
 	staleSize := frozen.Size()
-	fs.stale = snapshotInfo(frozen)
+	stale.info = snapshotInfo(frozen)
 
 	batch := []Event{incrementalTestEvent(1), incrementalTestEvent(2)}
 	if err := s.AppendBatch(batch); err != nil {
@@ -1479,7 +1349,8 @@ func TestCommittedJournalPartialBatchTruncationKeepsSurvivingRows(t *testing.T) 
 func TestCommittedJournalAppendAfterTruncationWithStalePreStatMovesTheGeneration(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
-	fs := &preStatBlindFs{Fs: afero.NewMemMapFs()}
+	blind := &preStatBlind{}
+	fs := &statHookFs{Fs: afero.NewMemMapFs(), handle: blind.hook}
 	s := openMemStoreFs(t, fs, path)
 
 	for i := range 4 {
@@ -1495,7 +1366,7 @@ func TestCommittedJournalAppendAfterTruncationWithStalePreStatMovesTheGeneration
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	fs.stalePre = snapshotInfo(frozen)
+	blind.stale = snapshotInfo(frozen)
 
 	raw, err := afero.ReadFile(fs.Fs, path)
 	if err != nil {
@@ -1507,7 +1378,7 @@ func TestCommittedJournalAppendAfterTruncationWithStalePreStatMovesTheGeneration
 	}
 	truncateJournal(t, fs.Fs, path, int64(cut+1))
 
-	fs.blind.Store(true)
+	blind.blind.Store(true)
 	if err := s.Append(incrementalTestEvent(9)); err != nil {
 		t.Fatalf("append after truncation: %v", err)
 	}

@@ -106,15 +106,6 @@ func incrementalTestEvent(i int) Event {
 	}
 }
 
-// staleStatFs answers every Stat with the metadata the file had when the fs was
-// armed, standing in for a mount whose attributes lag behind its data (NFS
-// attribute caching being the everyday example). The bytes it hands back on read
-// are always current — only the metadata lies.
-type staleStatFs struct {
-	afero.Fs
-	stale os.FileInfo
-}
-
 // snapshotFileInfo copies the metadata VALUES out of a FileInfo. afero's
 // in-memory FileInfo is a live view of the file it names — its Size() tracks
 // later writes — so a stale-metadata fixture has to hold its own copy.
@@ -136,13 +127,103 @@ func (i snapshotFileInfo) ModTime() time.Time { return i.mod }
 func (i snapshotFileInfo) IsDir() bool        { return false }
 func (i snapshotFileInfo) Sys() any           { return nil }
 
-func (f *staleStatFs) Stat(name string) (os.FileInfo, error) {
+// statHook modifies a Stat answer, receiving the underlying information and
+// error before deciding what to report.
+type statHook func(info os.FileInfo, err error) (os.FileInfo, error)
+
+// statHookFs lets a test replace what the file's name and its held handles
+// report through independent hooks while the bytes it serves stay the file's
+// own, standing in for a mount whose attributes lag, lie or cannot be
+// interrogated at all.
+type statHookFs struct {
+	afero.Fs
+	name   statHook
+	handle statHook
+}
+
+func (f *statHookFs) Stat(name string) (os.FileInfo, error) {
 	info, err := f.Fs.Stat(name)
+	if f.name != nil {
+		return f.name(info, err)
+	}
+	return info, err
+}
+
+func (f *statHookFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := f.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}
-	if f.stale != nil {
-		return f.stale, nil
+	return &statHookFile{File: file, stat: f.handle}, nil
+}
+
+type statHookFile struct {
+	afero.File
+	stat statHook
+}
+
+func (f *statHookFile) Stat() (os.FileInfo, error) {
+	info, err := f.File.Stat()
+	if f.stat != nil {
+		return f.stat(info, err)
+	}
+	return info, err
+}
+
+// staleSnapshot holds the metadata a stat hook keeps reporting after the file
+// has moved on; while info is nil the hook reports the file's own answer.
+type staleSnapshot struct {
+	info os.FileInfo
+}
+
+func (s *staleSnapshot) hook(info os.FileInfo, err error) (os.FileInfo, error) {
+	if err != nil {
+		return nil, err
+	}
+	if s.info != nil {
+		return s.info, nil
 	}
 	return info, nil
+}
+
+// countingFs counts the bytes a test reads back out of the journal through
+// both the handles opened by path that a load reads and the writer's held
+// handle that a boundary read uses, so a test can assert on the work a reload
+// does rather than on how long it takes.
+type countingFs struct {
+	afero.Fs
+	bytesRead *int64
+}
+
+func (c countingFs) Open(name string) (afero.File, error) {
+	f, err := c.Fs.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return countingFile{File: f, bytesRead: c.bytesRead}, nil
+}
+
+func (c countingFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := c.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return countingFile{File: f, bytesRead: c.bytesRead}, nil
+}
+
+type countingFile struct {
+	afero.File
+	bytesRead *int64
+}
+
+func (c countingFile) Read(p []byte) (int, error) {
+	n, err := c.File.Read(p)
+	*c.bytesRead += int64(n)
+	return n, err
+}
+
+func (c countingFile) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.File.ReadAt(p, off)
+	*c.bytesRead += int64(n)
+	return n, err
 }
