@@ -354,30 +354,34 @@ test.each([
   {
     sessionRef: "ref_a",
     name: "total 7, done 1, cancelled 5, remaining 1",
+    listed: [] as Task[],
     tasks: { total: 7, done: 1, cancelled: 5, remaining: 1 },
     label: "1 of 7 tasks left",
   },
   {
     sessionRef: "ref_cancelled",
     name: "total 7, done 1, cancelled 5 with remaining omitted",
+    listed: [] as Task[],
     tasks: { total: 7, done: 1, cancelled: 5 },
     label: "1 of 7 tasks left",
   },
   {
     sessionRef: "ref_remaining",
     name: "total 7, done 1, remaining 5 with cancelled omitted",
+    listed: [] as Task[],
     tasks: { total: 7, done: 1, remaining: 5 },
     label: "5 of 7 tasks left",
   },
   {
     sessionRef: "ref_a",
-    name: "total 20, done 16 with remaining omitted",
+    name: "total 20, done 16 with a listed task",
+    listed: [TASKS_DATA[0]],
     tasks: { total: 20, done: 16 },
     label: "4 of 20 tasks left",
   },
-])('task body head shows "$label" for $name with no progress bar', async ({ sessionRef, tasks, label }) => {
+])('task body head shows "$label" for $name with no progress bar', async ({ sessionRef, listed, tasks, label }) => {
   const fake = connectReadyFakeClient();
-  fake.on("evener/tasks/list", () => ({ data: [] }));
+  fake.on("evener/tasks/list", () => ({ data: listed }));
   const model = testModel({ tasks });
 
   render(<TasksPanelBody sessionRef={sessionRef} model={model} />);
