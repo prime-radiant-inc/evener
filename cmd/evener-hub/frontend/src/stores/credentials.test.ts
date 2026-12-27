@@ -1,10 +1,9 @@
 import type {
-  AuthStatusResponse,
-  AuthTestResponse,
   HostForwardedResult,
   HostRequestParams,
   InstanceEntry,
   InstanceListResponse,
+  MethodName,
 } from "@evener/appwire-client";
 import { CONNECTION_REPLACED_ERROR, friendlyErrorMessage, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
@@ -15,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import {
+  type CredentialsStoreState,
   connectionGeneration,
   credentialsStore,
   devicePollOnHost,
@@ -688,19 +688,76 @@ describe("host-partitioned instance lists (component 07b)", () => {
 });
 
 describe("auth RPCs: thin proxies, no local state mutation", () => {
-  test("testCredentials() sends the exact configured instance name and returns the typed safe response", async () => {
+  test.each<[string, MethodName, unknown, Record<string, unknown>, (state: CredentialsStoreState) => Promise<unknown>]>(
+    [
+      [
+        "testCredentials() sends the exact configured instance name and returns the typed safe response",
+        "evener/auth/test",
+        { provider: "custom / team-east", status: "success", message: "Credentials verified." },
+        { provider: "custom / team-east" },
+        (state) => state.testCredentials("custom / team-east"),
+      ],
+      [
+        "clearStoredKey() calls evener/auth/apiKey/clear and returns its response",
+        "evener/auth/apiKey/clear",
+        { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+        { provider: "work", originClientId: "test-tab" },
+        (state) => state.clearStoredKey("work"),
+      ],
+      [
+        "logout() calls evener/auth/logout",
+        "evener/auth/logout",
+        {
+          removed: true,
+          status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
+        },
+        { provider: "work", originClientId: "test-tab" },
+        (state) => state.logout("work"),
+      ],
+      [
+        "loginStart() calls evener/auth/login/start",
+        "evener/auth/login/start",
+        { provider: "work", flowId: "flow-1", url: "https://auth.example.com/start" },
+        { provider: "work" },
+        (state) => state.loginStart("work"),
+      ],
+      [
+        "loginComplete() calls evener/auth/login/complete",
+        "evener/auth/login/complete",
+        {
+          status: { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+        },
+        { provider: "work", flowId: "flow-1", redirectUrl: "https://redirect", originClientId: "test-tab" },
+        (state) => state.loginComplete("work", "flow-1", "https://redirect"),
+      ],
+      [
+        "deviceStart() calls evener/auth/device/start",
+        "evener/auth/device/start",
+        {
+          provider: "work",
+          flowId: "flow-2",
+          userCode: "ABCD-EFGH",
+          verificationUrl: "https://verify",
+          intervalSeconds: 5,
+        },
+        { provider: "work" },
+        (state) => state.deviceStart("work"),
+      ],
+      [
+        "devicePoll() calls evener/auth/device/poll",
+        "evener/auth/device/poll",
+        { state: "pending" },
+        { provider: "work", flowId: "flow-2", originClientId: "test-tab" },
+        (state) => state.devicePoll("work", "flow-2"),
+      ],
+    ],
+  )("%s", async (_name, method, response, params, invoke) => {
     const fake = connectReadyFakeClient();
-    const response: AuthTestResponse = {
-      provider: "custom / team-east",
-      status: "success",
-      message: "Credentials verified.",
-    };
-    fake.on("evener/auth/test", (params) => {
-      expect(params).toEqual({ provider: "custom / team-east" });
+    fake.on(method, ((received: unknown) => {
+      expect(received).toEqual(params);
       return response;
-    });
-
-    await expect(credentialsStore.getState().testCredentials("custom / team-east")).resolves.toEqual(response);
+    }) as never);
+    await expect(invoke(credentialsStore.getState())).resolves.toEqual(response);
   });
 
   test("setApiKey() calls evener/auth/apiKey/set and returns its response", async () => {
@@ -715,181 +772,131 @@ describe("auth RPCs: thin proxies, no local state mutation", () => {
     expect(JSON.stringify(credentialsStore.getState())).not.toContain("sk-secret");
   });
 
-  test("clearStoredKey() calls evener/auth/apiKey/clear and returns its response", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/auth/apiKey/clear", (params) => {
-      expect(params).toEqual({ provider: "work", originClientId: "test-tab" });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true };
-    });
-    const result = await credentialsStore.getState().clearStoredKey("work");
-    expect(result.activeSource).toBe("oauth");
-    expect(result.hasStoredOAuth).toBe(true);
-  });
-
-  test("logout() calls evener/auth/logout", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/auth/logout", (params) => {
-      expect(params).toEqual({ provider: "work", originClientId: "test-tab" });
-      return {
-        removed: true,
-        status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
-      };
-    });
-    const result = await credentialsStore.getState().logout("work");
-    expect(result.removed).toBe(true);
-  });
-
   // A destructive action carries the endpoint the caller showed the user, so
   // the hub can refuse a name that now resolves elsewhere rather than clearing
   // or removing a replacement's credentials/configuration. A caller shown no
   // endpoint sends nothing, rather than an empty-string assertion.
-  test("remove() forwards the expected endpoint fingerprint when given one", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({ name: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" });
-      return { instances: [], availableProviders: [] };
-    });
-    expect(await credentialsStore.getState().remove("work", "fp-work")).toBe(true);
-  });
-
-  test("clearStoredKey() forwards the expected endpoint fingerprint when given one", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/auth/apiKey/clear", (params) => {
-      expect(params).toEqual({ provider: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true };
-    });
-    await credentialsStore.getState().clearStoredKey("work", "fp-work");
-  });
-
-  test("logout() forwards the expected endpoint fingerprint when given one", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/auth/logout", (params) => {
-      expect(params).toEqual({ provider: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" });
-      return {
+  test.each<
+    [string, MethodName, Record<string, unknown>, unknown, unknown, (state: CredentialsStoreState) => Promise<unknown>]
+  >([
+    [
+      "remove() forwards the expected endpoint fingerprint when given one",
+      "evener/instance/remove",
+      { name: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" },
+      { instances: [], availableProviders: [] },
+      true,
+      (state) => state.remove("work", "fp-work"),
+    ],
+    [
+      "clearStoredKey() forwards the expected endpoint fingerprint when given one",
+      "evener/auth/apiKey/clear",
+      { provider: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" },
+      { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+      { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+      (state) => state.clearStoredKey("work", "fp-work"),
+    ],
+    [
+      "logout() forwards the expected endpoint fingerprint when given one",
+      "evener/auth/logout",
+      { provider: "work", expectedEndpointFingerprint: "fp-work", originClientId: "test-tab" },
+      {
         removed: true,
         status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
-      };
-    });
-    await credentialsStore.getState().logout("work", "fp-work");
-  });
-
-  test("the destructive wrappers omit the fingerprint when none was captured", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({ name: "work", originClientId: "test-tab" });
-      return { instances: [], availableProviders: [] };
-    });
-    fake.on("evener/auth/apiKey/clear", (params) => {
-      expect(params).toEqual({ provider: "work", originClientId: "test-tab" });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true };
-    });
-    fake.on("evener/auth/logout", (params) => {
-      expect(params).toEqual({ provider: "work", originClientId: "test-tab" });
-      return {
+      },
+      {
         removed: true,
         status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
-      };
-    });
-    await credentialsStore.getState().remove("work");
-    // An empty string is "shown no endpoint" too, not an empty assertion.
-    await credentialsStore.getState().clearStoredKey("work", "");
-    await credentialsStore.getState().logout("work", "");
+      },
+      (state) => state.logout("work", "fp-work"),
+    ],
+  ])("%s", async (_name, method, params, response, want, invoke) => {
+    const fake = connectReadyFakeClient();
+    fake.on(method, ((received: unknown) => {
+      expect(received).toEqual(params);
+      return response;
+    }) as never);
+    await expect(invoke(credentialsStore.getState())).resolves.toEqual(want);
   });
 
-  test("loginStart() calls evener/auth/login/start", async () => {
+  test.each<
+    [string, MethodName, Record<string, unknown>, unknown, unknown, (state: CredentialsStoreState) => Promise<unknown>]
+  >([
+    [
+      "remove() omits the fingerprint when none was captured",
+      "evener/instance/remove",
+      { name: "work", originClientId: "test-tab" },
+      { instances: [], availableProviders: [] },
+      true,
+      (state) => state.remove("work"),
+    ],
+    [
+      "clearStoredKey() omits the fingerprint when none was captured",
+      "evener/auth/apiKey/clear",
+      { provider: "work", originClientId: "test-tab" },
+      { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+      { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+      (state) => state.clearStoredKey("work", ""),
+    ],
+    [
+      "logout() omits the fingerprint when none was captured",
+      "evener/auth/logout",
+      { provider: "work", originClientId: "test-tab" },
+      {
+        removed: true,
+        status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
+      },
+      {
+        removed: true,
+        status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
+      },
+      (state) => state.logout("work", ""),
+    ],
+  ])("%s", async (_name, method, params, response, want, invoke) => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/auth/login/start", (params) => {
-      expect(params).toEqual({ provider: "work" });
-      return { provider: "work", flowId: "flow-1", url: "https://auth.example.com/start" };
-    });
-    const result = await credentialsStore.getState().loginStart("work");
-    expect(result.url).toBe("https://auth.example.com/start");
+    fake.on(method, ((received: unknown) => {
+      expect(received).toEqual(params);
+      return response;
+    }) as never);
+    await expect(invoke(credentialsStore.getState())).resolves.toEqual(want);
   });
 
-  test("loginComplete() calls evener/auth/login/complete", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/auth/login/complete", (params) => {
-      expect(params).toEqual({
-        provider: "work",
-        flowId: "flow-1",
-        redirectUrl: "https://redirect",
-        originClientId: "test-tab",
-      });
-      return {
-        status: { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
-      };
-    });
-    const result = await credentialsStore.getState().loginComplete("work", "flow-1", "https://redirect");
-    expect(result.status.signedIn).toBe(true);
-  });
-
-  test("deviceStart() calls evener/auth/device/start", async () => {
-    const fake = connectReadyFakeClient();
-    fake.on("evener/auth/device/start", (params) => {
-      expect(params).toEqual({ provider: "work" });
-      return {
-        provider: "work",
-        flowId: "flow-2",
-        userCode: "ABCD-EFGH",
-        verificationUrl: "https://verify",
+  test.each<[string, MethodName, Record<string, unknown>, unknown, () => Promise<unknown>]>([
+    [
+      "deviceStartOnHost() routes evener/auth/device/start through evener/host/request for the selected host",
+      "evener/auth/device/start",
+      { provider: "codex" },
+      {
+        provider: "codex",
+        flowId: "flow-remote",
+        userCode: "REMOTE-CODE",
+        verificationUrl: "https://verify.example/codex",
         intervalSeconds: 5,
-      };
-    });
-    const result = await credentialsStore.getState().deviceStart("work");
-    expect(result.userCode).toBe("ABCD-EFGH");
-  });
-
-  test("devicePoll() calls evener/auth/device/poll", async () => {
+      },
+      () => deviceStartOnHost("beta", "codex"),
+    ],
+    [
+      "devicePollOnHost() routes evener/auth/device/poll through evener/host/request for the selected host",
+      "evener/auth/device/poll",
+      { provider: "codex", flowId: "flow-remote" },
+      { state: "authorized" },
+      () => devicePollOnHost("beta", "codex", "flow-remote"),
+    ],
+  ])("%s", async (_name, method, params, response, invoke) => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/auth/device/poll", (params) => {
-      expect(params).toEqual({ provider: "work", flowId: "flow-2", originClientId: "test-tab" });
-      return { state: "pending" };
-    });
-    const result = await credentialsStore.getState().devicePoll("work", "flow-2");
-    expect(result.state).toBe("pending");
-  });
-
-  test("deviceStartOnHost() routes evener/auth/device/start through evener/host/request for the selected host", async () => {
-    const fake = connectReadyFakeClient();
-    const REMOTE_DEVICE_START = {
-      provider: "codex",
-      flowId: "flow-remote",
-      userCode: "REMOTE-CODE",
-      verificationUrl: "https://verify.example/codex",
-      intervalSeconds: 5,
-    };
     const forwarded: HostRequestParams[] = [];
-    fake.on("evener/host/request", (params) => {
-      forwarded.push(params);
-      return REMOTE_DEVICE_START;
+    fake.on("evener/host/request", (received) => {
+      forwarded.push(received);
+      return response as HostForwardedResult;
     });
 
-    const result = await deviceStartOnHost("beta", "codex");
+    const result = await invoke();
 
     // Both the host AND the method are on the wire, so the hub forwards the
-    // start to the host that must actually run the login.
-    expect(forwarded).toEqual([{ host: "beta", method: "evener/auth/device/start", params: { provider: "codex" } }]);
-    expect(result.userCode).toBe("REMOTE-CODE");
-    // A host-scoped start must not ALSO issue the plain, controller-scoped call.
-    expect(fake.calls.some((call) => call.method === "evener/auth/device/start")).toBe(false);
-  });
-
-  test("devicePollOnHost() routes evener/auth/device/poll through evener/host/request for the selected host", async () => {
-    const fake = connectReadyFakeClient();
-    const REMOTE_POLL = { state: "authorized" };
-    const forwarded: HostRequestParams[] = [];
-    fake.on("evener/host/request", (params) => {
-      forwarded.push(params);
-      return REMOTE_POLL;
-    });
-
-    const result = await devicePollOnHost("beta", "codex", "flow-remote");
-
-    expect(forwarded).toEqual([
-      { host: "beta", method: "evener/auth/device/poll", params: { provider: "codex", flowId: "flow-remote" } },
-    ]);
-    expect(result.state).toBe("authorized");
-    expect(fake.calls.some((call) => call.method === "evener/auth/device/poll")).toBe(false);
+    // call to the host that must actually run it.
+    expect(forwarded).toEqual([{ host: "beta", method, params }]);
+    expect(result).toEqual(response);
+    // A host-scoped call must not ALSO issue the plain, controller-scoped one.
+    expect(fake.calls.some((call) => call.method === method)).toBe(false);
   });
 
   test("a pending device poll does not discard an in-flight model refresh", async () => {
