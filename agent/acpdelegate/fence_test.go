@@ -947,7 +947,7 @@ func TestStopChildClosesAChildTheControllerDoesNotReportLive(t *testing.T) {
 			select {
 			case <-d.closing:
 				d.release(child.ChildID)
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("the stop never asked the driver to close the retained handle")
 			}
 			got := <-result

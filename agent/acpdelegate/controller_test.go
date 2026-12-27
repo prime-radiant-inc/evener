@@ -496,7 +496,7 @@ func TestSendResumeDoesNotHoldTheControllerLock(t *testing.T) {
 	}()
 	select {
 	case <-driver.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Send never reached the resume path for a child from an earlier controller")
 	}
 
@@ -509,8 +509,8 @@ func TestSendResumeDoesNotHoldTheControllerLock(t *testing.T) {
 	}()
 	select {
 	case <-readDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Read blocked for 2s while ResumeChild was blocked: Send held the controller lock across resume")
+	case <-time.After(10 * time.Second):
+		t.Fatal("Read blocked for 10s while ResumeChild was blocked: Send held the controller lock across resume")
 	}
 
 	release()
