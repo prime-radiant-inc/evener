@@ -6,69 +6,48 @@
 // answer comes from the client area.
 test("a trigger whose only overlap with the rail is the scrollbar strip is hidden", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
   // The rail's border box runs 100..400, and 16 of that at the bottom is a
   // horizontal scrollbar: the client area really ends at 384.
   const RAIL_BOTTOM = 400;
   const SCROLLBAR = 16;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 100, 300, RAIL_BOTTOM - 100);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, 100, 300, RAIL_BOTTOM - 100),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    clientHeights: { "rail-port": () => RAIL_BOTTOM - 100 - SCROLLBAR },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return RAIL_BOTTOM - 100 - SCROLLBAR;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  const callbacks = new Map<Element, MutationCallback>();
-  class CapturingMutationObserver {
-    constructor(private readonly callback: MutationCallback) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    disconnect(): void {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
+  const callbacks = captureMutations();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 900 });
-    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
-    scroller.scrollTop = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    const onRailChange = callbacks.get(scroller);
-    if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
-    // The trigger now spans 388..416: entirely past the 384 of client area,
-    // and overlapping the border box only where the scrollbar is drawn.
-    triggerTop = 388;
-    act(() => {
-      const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(record, "target", { value: scroller });
-      onRailChange([record], {} as MutationObserver);
-    });
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 900 });
+  Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
+  scroller.scrollTop = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  const onRailChange = callbacks.get(scroller);
+  if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
+  // The trigger now spans 388..416: entirely past the 384 of client area,
+  // and overlapping the border box only where the scrollbar is drawn.
+  triggerTop = 388;
+  act(() => {
+    const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(record, "target", { value: scroller });
+    onRailChange([record], {} as MutationObserver);
+  });
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // Focus has to go back to the trigger, but focusing an element the reader
@@ -79,70 +58,52 @@ test("a trigger whose only overlap with the rail is the scrollbar strip is hidde
 // wanted it and the browser never scrolls anything.
 test("a layout dismissal focuses the trigger without letting the rail scroll", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 100, 300, 300);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, 100, 300, 300),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  const callbacks = new Map<Element, MutationCallback>();
-  class CapturingMutationObserver {
-    constructor(private readonly callback: MutationCallback) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    disconnect(): void {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
+  const callbacks = captureMutations();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
-    scroller.scrollTop = 200;
-    const trigger = screen.getByRole("button", { name: "Actions" });
-    const focus = vi.spyOn(trigger, "focus");
-    await user.click(trigger);
-    expect(screen.getByRole("menu")).toBeTruthy();
-    const onRailChange = callbacks.get(scroller);
-    if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
-    focus.mockClear();
-    const offsetBefore = scroller.scrollTop;
-    // The insertion pushes the trigger past the scrollport's 100..400 while
-    // the offset never moves.
-    triggerTop = 500;
-    act(() => {
-      const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(record, "target", { value: scroller });
-      onRailChange([record], {} as MutationObserver);
-    });
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-    // The trigger takes focus back, and the focus that does it is the one that
-    // cannot scroll: the scope's later restore finds it already focused and
-    // moves nothing, which is what keeps the rail where the reader left it.
-    expect(document.activeElement).toBe(trigger);
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-    expect(scroller.scrollTop).toBe(offsetBefore);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+  scroller.scrollTop = 200;
+  const trigger = screen.getByRole("button", { name: "Actions" });
+  const focus = vi.spyOn(trigger, "focus");
+  await user.click(trigger);
+  expect(screen.getByRole("menu")).toBeTruthy();
+  const onRailChange = callbacks.get(scroller);
+  if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
+  focus.mockClear();
+  const offsetBefore = scroller.scrollTop;
+  // The insertion pushes the trigger past the scrollport's 100..400 while
+  // the offset never moves.
+  triggerTop = 500;
+  act(() => {
+    const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(record, "target", { value: scroller });
+    onRailChange([record], {} as MutationObserver);
+  });
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+  // The trigger takes focus back, and the focus that does it is the one that
+  // cannot scroll: the scope's later restore finds it already focused and
+  // moves nothing, which is what keeps the rail where the reader left it.
+  expect(document.activeElement).toBe(trigger);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(scroller.scrollTop).toBe(offsetBefore);
 });
 
 // A box that shrinks can hide the trigger with nothing else to announce it. A
@@ -153,65 +114,44 @@ test("a layout dismissal focuses the trigger without letting the rail scroll", a
 // visibility question is asked on.
 test("a rail scrollport that shrinks past the trigger dismisses without moving the rail", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const RAIL_TOP = 100;
   // The trigger sits near the bottom of a 300px rail: the last row the reader
   // can see. Its box never changes; the rail around it does.
   let railHeight = 300;
   const triggerTop = 100 + railHeight - 40;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, RAIL_TOP, 300, railHeight);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, RAIL_TOP, 300, railHeight),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    clientHeights: { "rail-port": () => railHeight },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
   // The client area is the box: no border, no scrollbar in this rail.
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return railHeight;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    scroller.scrollTop = 200;
-    const offsetBefore = scroller.scrollTop;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  scroller.scrollTop = 200;
+  const offsetBefore = scroller.scrollTop;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The chip arrives above the rail and takes 60px out of its box. The row
-    // the trigger is on now ends past the client bottom; nothing scrolled.
-    railHeight = 240;
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(scroller.scrollTop).toBe(offsetBefore);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The chip arrives above the rail and takes 60px out of its box. The row
+  // the trigger is on now ends past the client bottom; nothing scrolled.
+  railHeight = 240;
+  resize.fire();
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(scroller.scrollTop).toBe(offsetBefore);
 });
 
 // The dismissal question is "did LAYOUT hide a trigger that was in sight at
@@ -225,82 +165,61 @@ test("a rail scrollport that shrinks past the trigger dismisses without moving t
 // classified, the last VISIBLE baseline has to stand.
 test("a placement frame that runs before the rail's observer still dismisses for a clipped trigger", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const RAIL_TOP = 100;
   let railHeight = 300;
   // The trigger sits in the rail's last visible row - 360..388 of a 100..400
   // client area - and its own box never changes.
   const triggerTop = RAIL_TOP + 300 - 40;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, RAIL_TOP, 300, railHeight);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, RAIL_TOP, 300, railHeight),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    clientHeights: { "rail-port": () => railHeight },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return railHeight;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    scroller.scrollTop = 200;
-    const offsetBefore = scroller.scrollTop;
-    const trigger = screen.getByRole("button", { name: "Actions" });
-    const focus = vi.spyOn(trigger, "focus");
-    await user.click(trigger);
-    expect(screen.getByRole("menu")).toBeTruthy();
-    focus.mockClear();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  scroller.scrollTop = 200;
+  const offsetBefore = scroller.scrollTop;
+  const trigger = screen.getByRole("button", { name: "Actions" });
+  const focus = vi.spyOn(trigger, "focus");
+  await user.click(trigger);
+  expect(screen.getByRole("menu")).toBeTruthy();
+  focus.mockClear();
 
-    // A window event queues the after-layout frame. The window's own height
-    // does not change, and the rail still shows the trigger when the resize
-    // handler places the popup - so this frame is the one that will run after
-    // the chip beneath it.
-    fireEvent(window, new Event("resize"));
+  // A window event queues the after-layout frame. The window's own height
+  // does not change, and the rail still shows the trigger when the resize
+  // handler places the popup - so this frame is the one that will run after
+  // the chip beneath it.
+  fireEvent(window, new Event("resize"));
 
-    // The Needs You chip arrives above the rail and takes 60px out of its
-    // client area. Nothing scrolled and the viewport is untouched; the trigger
-    // is now past the client bottom. The PENDING placement frame runs first,
-    // before the rail's observer has said anything at all.
-    railHeight = 240;
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // The Needs You chip arrives above the rail and takes 60px out of its
+  // client area. Nothing scrolled and the viewport is untouched; the trigger
+  // is now past the client bottom. The PENDING placement frame runs first,
+  // before the rail's observer has said anything at all.
+  railHeight = 240;
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The observer now delivers the rail's new box - the first notification
-    // that can name the change - and it is layout's, so the menu dismisses.
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-    expect(scroller.scrollTop).toBe(offsetBefore);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The observer now delivers the rail's new box - the first notification
+  // that can name the change - and it is layout's, so the menu dismisses.
+  resize.fire();
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(scroller.scrollTop).toBe(offsetBefore);
 });
 
 // The other half of the same rule, and the one that keeps it from dismissing on
@@ -310,77 +229,54 @@ test("a placement frame that runs before the rail's observer still dismisses for
 // preserved against layout's change would otherwise turn into a dismissal.
 test("a viewport shrink that clips the trigger keeps the menu open when the placement runs first", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const RAIL_TOP = 100;
   let railHeight = 400;
   // The trigger keeps its place in the rail's content; the client area closes
   // upward past it when the window shrinks.
   const triggerTop = RAIL_TOP + 400 - 40;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, RAIL_TOP, 300, railHeight);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, RAIL_TOP, 300, railHeight),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    clientHeights: { "rail-port": () => railHeight },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return railHeight;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The reader shortens the window and the rail with it. The placement that
-    // follows runs before the observer, and records the trigger as gone - by
-    // the viewport's doing, which is what keeps the menu.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
-    railHeight = 200;
-    fireEvent(window, new Event("resize"));
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // The reader shortens the window and the rail with it. The placement that
+  // follows runs before the observer, and records the trigger as gone - by
+  // the viewport's doing, which is what keeps the menu.
+  setWindowSize({ innerHeight: 600 });
+  railHeight = 200;
+  fireEvent(window, new Event("resize"));
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The box deliveries that follow are the same viewport move, one and two
-    // passes later. Neither may be read as layout hiding the trigger.
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // The box deliveries that follow are the same viewport move, one and two
+  // passes later. Neither may be read as layout hiding the trigger.
+  resize.fire();
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
+  resize.fire();
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // Still clamped into the window the reader now has.
-    const popupTop = Number.parseFloat(screen.getByRole("menu").style.top);
-    expect(popupTop).toBeGreaterThanOrEqual(0);
-    expect(popupTop + 120).toBeLessThanOrEqual(600);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Still clamped into the window the reader now has.
+  const popupTop = Number.parseFloat(screen.getByRole("menu").style.top);
+  expect(popupTop).toBeGreaterThanOrEqual(0);
+  expect(popupTop + 120).toBeLessThanOrEqual(600);
 });
 
 // The other half of that rule, and the one that keeps it from being a
@@ -392,8 +288,7 @@ test("a viewport shrink that clips the trigger keeps the menu open when the plac
 // layout change nothing announced dismisses.
 test("a window resize that shortens the rail keeps the menu and clamps it", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const RAIL_TOP = 100;
   let railHeight = 400;
   // The trigger stays where it is in the rail's content. The rail's client area
@@ -401,64 +296,44 @@ test("a window resize that shortens the rail keeps the menu and clamps it", asyn
   // rail it would never leave the client area and this fixture would prove
   // nothing.
   const triggerTop = 100 + railHeight - 40;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, RAIL_TOP, 300, railHeight);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, RAIL_TOP, 300, railHeight),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    clientHeights: { "rail-port": () => railHeight },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return railHeight;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    scroller.scrollTop = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  scroller.scrollTop = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The reader shortens the window. The rail loses the same 200px, so the row
-    // the trigger is on falls below the rail's client area - and the window's
-    // own height changed by that amount, which is the statement that the
-    // resize, not an arrival, is what did it.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
-    railHeight = 200;
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
+  // The reader shortens the window. The rail loses the same 200px, so the row
+  // the trigger is on falls below the rail's client area - and the window's
+  // own height changed by that amount, which is the statement that the
+  // resize, not an arrival, is what did it.
+  setWindowSize({ innerHeight: 600 });
+  railHeight = 200;
+  resize.fire();
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // Clamped inside the window rather than left where the trigger was: the
-    // popup has to be somewhere the reader can still act on it.
-    const popupTop = Number.parseFloat(screen.getByRole("menu").style.top);
-    expect(popupTop).toBeGreaterThanOrEqual(0);
-    expect(popupTop + 120).toBeLessThanOrEqual(600);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // Clamped inside the window rather than left where the trigger was: the
+  // popup has to be somewhere the reader can still act on it.
+  const popupTop = Number.parseFloat(screen.getByRole("menu").style.top);
+  expect(popupTop).toBeGreaterThanOrEqual(0);
+  expect(popupTop + 120).toBeLessThanOrEqual(600);
 });
 
 // A pinch zoom moves the trigger out of the visual viewport and caps the
@@ -471,64 +346,34 @@ test("a window resize that shortens the rail keeps the menu and clamps it", asyn
 // out.
 test("a pinch zoom that caps the popup leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 1200 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  stubWindowSize({ innerHeight: 1200 });
+  const fakeViewport = stubVisualViewport({ width: 800, height: 400 });
   // The trigger sits at 300, inside the 0..400 the reader sees.
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The reader pinches, and the visible region shrinks under the trigger: the
-    // trigger is now past the visible bottom, and the narrow cap makes the
-    // popup wrap. The resize path re-places the popup there.
-    fakeViewport.width = 120;
-    fakeViewport.height = 200;
-    fakeViewport.dispatchEvent(new Event("resize"));
-    flush();
+  // The reader pinches, and the visible region shrinks under the trigger: the
+  // trigger is now past the visible bottom, and the narrow cap makes the
+  // popup wrap. The resize path re-places the popup there.
+  fakeViewport.width = 120;
+  fakeViewport.height = 200;
+  fakeViewport.dispatchEvent(new Event("resize"));
+  flush();
 
-    // The popup's own box changed with the cap, and the observer reports it.
-    const popup = screen.getByRole("menu");
-    act(() => {
-      FiringResizeObserver.callback?.([{ target: popup } as unknown as ResizeObserverEntry], {} as ResizeObserver);
-    });
-    flush();
+  // The popup's own box changed with the cap, and the observer reports it.
+  const popup = screen.getByRole("menu");
+  resize.fire([{ target: popup } as unknown as ResizeObserverEntry]);
+  flush();
 
-    // Still open: the viewport moved, and a viewport move re-anchors.
-    expect(screen.getByRole("menu")).toBeTruthy();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Still open: the viewport moved, and a viewport move re-anchors.
+  expect(screen.getByRole("menu")).toBeTruthy();
 });
 
 // The visible viewport can be a panned sub-rect of the layout viewport.
@@ -537,32 +382,15 @@ test("a pinch zoom that caps the popup leaves the menu open", async () => {
 // clamped against layout area nobody can see.
 test("a panned visual viewport places the menu in layout coordinates", async () => {
   const user = userEvent.setup();
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 400;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 500, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubVisualViewport({ width: 800, height: 400, offsetTop: 400 });
+  stubMenuLayout({
+    trigger: () => box(100, 500, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // The trigger sits 100 into the visible region, which starts at 400.
-    expect(screen.getByRole("menu").style.top).toBe("532px"); // 500 + 28 + 4
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  }
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // The trigger sits 100 into the visible region, which starts at 400.
+  expect(screen.getByRole("menu").style.top).toBe("532px"); // 500 + 28 + 4
 });
 
 // One window resize can reach the widget twice: the observer delivers the rail
@@ -572,66 +400,41 @@ test("a panned visual viewport places the menu in layout coordinates", async () 
 // resize that kept it open on the first.
 test("a second box delivery from one window resize leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const RAIL_TOP = 100;
   let railHeight = 400;
   // The trigger keeps its own place while the rail's client area closes over
   // it, exactly as a rail row does when the window shrinks.
   const triggerTop = 360;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, RAIL_TOP, 300, railHeight);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "rail-port": () => box(0, RAIL_TOP, 300, railHeight) },
+    clientHeights: { "rail-port": () => railHeight },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return railHeight;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The reader shortens the window by 200 and the rail with it, so the row
-    // the trigger is on falls below the rail's client area.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
-    railHeight = 200;
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // The reader shortens the window by 200 and the rail with it, so the row
+  // the trigger is on falls below the rail's client area.
+  setWindowSize({ innerHeight: 600 });
+  railHeight = 200;
+  resize.fire();
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The popup's own box, re-placed beside the shorter rail, is the second
-    // delivery of the same resize.
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The popup's own box, re-placed beside the shorter rail, is the second
+  // delivery of the same resize.
+  resize.fire();
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 });
 
 // The dismissal must not scroll the page through a SECOND path. Focusing the
@@ -641,91 +444,68 @@ test("a second box delivery from one window resize leaves the menu open", async 
 // live layout change can leave offscreen. The scope's plain focus() would then
 // scroll the rail or page to it during a dismissal nobody asked to navigate.
 test("a layout dismissal does not scroll back to a recorded control that left the screen", async () => {
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // Inside the scroller's 0..300 client area at the open, because the case this
   // test drives is an insertion pushing the trigger OUT of it: a trigger that
   // began outside was never in sight, and its dismissal is the viewport's to
   // excuse rather than this change's to make.
   let triggerTop = 260;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "owning-scroller") return box(0, 0, 300, 300);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "owning-scroller": () => box(0, 0, 300, 300) },
+    clientHeights: { "owning-scroller": 300 },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "owning-scroller") return 300;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  const callbacks = new Map<Element, MutationCallback>();
-  class CapturingMutationObserver {
-    constructor(private readonly callback: MutationCallback) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    disconnect(): void {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
+  const callbacks = captureMutations();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Button type="button">Remembered control</Button>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
-    scroller.scrollTop = 200;
-    scroller.scrollTo = vi.fn();
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Button type="button">Remembered control</Button>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+  scroller.scrollTop = 200;
+  scroller.scrollTo = vi.fn();
 
-    // The reader's focus is on another control, not the trigger, exactly as a
-    // pointer click on the trigger leaves it.
-    const remembered = screen.getByRole("button", { name: "Remembered control" });
-    remembered.focus();
-    expect(document.activeElement).toBe(remembered);
-    const rememberedFocus = vi.spyOn(remembered, "focus");
-    const trigger = screen.getByRole("button", { name: "Actions" });
-    // A pointer press on the trigger opens the menu WITHOUT focusing it: the
-    // browser's own focus move is on mousedown, and the widget's portal takes
-    // focus from there, so the scope records the control focus was on before.
-    fireEvent.click(trigger);
-    expect(screen.getByRole("menu")).toBeTruthy();
-    const triggerFocus = vi.spyOn(trigger, "focus");
+  // The reader's focus is on another control, not the trigger, exactly as a
+  // pointer click on the trigger leaves it.
+  const remembered = screen.getByRole("button", { name: "Remembered control" });
+  remembered.focus();
+  expect(document.activeElement).toBe(remembered);
+  const rememberedFocus = vi.spyOn(remembered, "focus");
+  const trigger = screen.getByRole("button", { name: "Actions" });
+  // A pointer press on the trigger opens the menu WITHOUT focusing it: the
+  // browser's own focus move is on mousedown, and the widget's portal takes
+  // focus from there, so the scope records the control focus was on before.
+  fireEvent.click(trigger);
+  expect(screen.getByRole("menu")).toBeTruthy();
+  const triggerFocus = vi.spyOn(trigger, "focus");
 
-    // A live insertion pushes the trigger past the scrollport's 300px while the
-    // offset never moves. The dismissal gives focus back - and the control it
-    // was recorded from is one the reader has scrolled past.
-    triggerTop = 500;
-    const onRailChange = callbacks.get(scroller);
-    if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
-    act(() => {
-      const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(record, "target", { value: scroller });
-      onRailChange([record], {} as MutationObserver);
-    });
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
+  // A live insertion pushes the trigger past the scrollport's 300px while the
+  // offset never moves. The dismissal gives focus back - and the control it
+  // was recorded from is one the reader has scrolled past.
+  triggerTop = 500;
+  const onRailChange = callbacks.get(scroller);
+  if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
+  act(() => {
+    const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(record, "target", { value: scroller });
+    onRailChange([record], {} as MutationObserver);
+  });
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 
-    // The trigger takes focus without scrolling, and the recorded control -
-    // possibly offscreen - is restored without scrolling too.
-    expect(triggerFocus).toHaveBeenCalledWith({ preventScroll: true });
-    // Non-vacuous: the scope really did restore to the recorded control, so the
-    // "every call carried preventScroll" below is a statement about a call that
-    // happened, not an empty list.
-    expect(rememberedFocus).toHaveBeenCalled();
-    expect(rememberedFocus.mock.calls.every(([options]) => options?.preventScroll === true)).toBe(true);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The trigger takes focus without scrolling, and the recorded control -
+  // possibly offscreen - is restored without scrolling too.
+  expect(triggerFocus).toHaveBeenCalledWith({ preventScroll: true });
+  // Non-vacuous: the scope really did restore to the recorded control, so the
+  // "every call carried preventScroll" below is a statement about a call that
+  // happened, not an empty list.
+  expect(rememberedFocus).toHaveBeenCalled();
+  expect(rememberedFocus.mock.calls.every(([options]) => options?.preventScroll === true)).toBe(true);
 });
 
 // Escape is a deliberate navigation, not a layout event: the reader asked to
@@ -752,58 +532,46 @@ test("Escape still restores focus with the ordinary restore", async () => {
 // see. The reader's own scroll is the other case, and keeps the ordinary close.
 test("a correction that clips the trigger dismisses without scrolling the rail back", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // Inside the rail's 0..200 client area at the open, because the case this
   // test drives is a correction that carries the trigger OUT of it. A trigger
   // already outside was never in sight, and a correction is not allowed to
   // dismiss one the viewport had already taken - that is the resize path this
   // widget exists to survive.
   let triggerTop = 150;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 0, 300, 200);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "rail-port": () => box(0, 0, 300, 200) },
+    clientHeights: { "rail-port": 200 },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return 200;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    scroller.scrollTop = 340;
-    const trigger = screen.getByRole("button", { name: "Actions" });
-    const focus = vi.spyOn(trigger, "focus");
-    await user.click(trigger);
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  scroller.scrollTop = 340;
+  const trigger = screen.getByRole("button", { name: "Actions" });
+  const focus = vi.spyOn(trigger, "focus");
+  await user.click(trigger);
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // A live update removes content, so the rail's range contracts from 400 to
-    // 100 and the browser pulls the offset back to the endpoint it now allows.
-    // The trigger, held where it was on screen for a moment, ends above the
-    // rail's client area once the correction lands. Nothing the reader did.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 300 });
-    scroller.scrollTop = 100;
-    triggerTop = -40;
-    fireEvent.scroll(scroller);
-    flush();
+  // A live update removes content, so the rail's range contracts from 400 to
+  // 100 and the browser pulls the offset back to the endpoint it now allows.
+  // The trigger, held where it was on screen for a moment, ends above the
+  // rail's client area once the correction lands. Nothing the reader did.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 300 });
+  scroller.scrollTop = 100;
+  triggerTop = -40;
+  fireEvent.scroll(scroller);
+  flush();
 
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
 });
 
 // The mirror of that dismissal, and the reason "is it visible now" cannot make
@@ -822,87 +590,65 @@ test("a correction that clips the trigger dismisses without scrolling the rail b
 // follows a resize from the one that follows nothing at all.
 test("a scroll correction after a resize clipped the trigger leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The rail's box runs 100..(100 + railHeight); the trigger sits at 360, in
   // sight until the window shrinks.
   const RAIL_TOP = 100;
   let railHeight = 400;
   const triggerTop = 360;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, RAIL_TOP, 300, railHeight);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 20, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, RAIL_TOP, 300, railHeight),
+      "rail-row": () => box(0, 20, 300, 40),
+    },
+    clientHeights: { "rail-port": () => railHeight },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return railHeight;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
   // Both observers stay silent. The shrink reaches the widget through the
   // window's own resize, and the anchoring correction through the scroll the
   // browser emits for it - which is the whole path under test.
-  class SilentResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", SilentResizeObserver);
-  class SilentMutationObserver {
-    observe() {}
-    disconnect() {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", SilentMutationObserver);
+  captureResize();
+  captureMutations();
   const { flush } = captureFrames();
-  try {
-    const view = render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    // 340 of scroll in a 400px box: the offset sits inside the range, so the
-    // correction below is an anchoring adjustment and not a clamp.
-    scroller.scrollTop = 340;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  const view = render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  // 340 of scroll in a 400px box: the offset sits inside the range, so the
+  // correction below is an anchoring adjustment and not a clamp.
+  scroller.scrollTop = 340;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The reader shortens the window and the rail with it, so the trigger falls
-    // below the rail's client area. The menu stays - and this is the placement
-    // that records the trigger as already out of sight.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
-    railHeight = 200;
-    fireEvent(window, new Event("resize"));
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // The reader shortens the window and the rail with it, so the trigger falls
+  // below the rail's client area. The menu stays - and this is the placement
+  // that records the trigger as already out of sight.
+  setWindowSize({ innerHeight: 600 });
+  railHeight = 200;
+  fireEvent(window, new Event("resize"));
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // A live row arrives ABOVE the anchored row. The browser holds the anchored
-    // row still on screen and moves the offset by the row's height, so the
-    // trigger - below both - does not move at all. Inserted into the DOM for
-    // real, so nothing about this sequence is a handler call.
-    const railRow = screen.getByTestId("rail-row");
-    const arriving = document.createElement("div");
-    arriving.textContent = "Session that just went live";
-    railRow.before(arriving);
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1240 });
-    scroller.scrollTop = 380;
-    fireEvent.scroll(scroller);
-    flush();
+  // A live row arrives ABOVE the anchored row. The browser holds the anchored
+  // row still on screen and moves the offset by the row's height, so the
+  // trigger - below both - does not move at all. Inserted into the DOM for
+  // real, so nothing about this sequence is a handler call.
+  const railRow = screen.getByTestId("rail-row");
+  const arriving = document.createElement("div");
+  arriving.textContent = "Session that just went live";
+  railRow.before(arriving);
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1240 });
+  scroller.scrollTop = 380;
+  fireEvent.scroll(scroller);
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    view.unmount();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  view.unmount();
 });
 
 import { dirname } from "node:path";
@@ -918,11 +664,17 @@ import { Dialog } from "../dialog";
 import { appendPopout } from "../internal/popoutTestUtils";
 import { Textarea } from "../textarea";
 import { Menu, type MenuItem } from "./index";
-
-// jsdom's DOMRect derives the edges from the box, so a scenario states only the
-// four numbers it actually cares about and the arithmetic lives in one place.
-const box = (left: number, top: number, width: number, height: number): DOMRect =>
-  new DOMRect(left, top, width, height);
+import {
+  box,
+  captureFrames,
+  captureMutations,
+  captureResize,
+  setWindowSize,
+  stubMenuLayout,
+  stubPopupLayoutBox,
+  stubVisualViewport,
+  stubWindowSize,
+} from "./menuTestUtils";
 
 function items(overrides?: Partial<Record<string, Partial<MenuItem>>>): MenuItem[] {
   const base: MenuItem[] = [
@@ -1257,43 +1009,37 @@ test("a document scroll closes the menu", async () => {
 // browser's, which is why a window-bounds check kept it open.
 test("a corrected scroll whose trigger the rail has clipped dismisses the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 100, 300, 300);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, 100, 300, 300),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
-    scroller.scrollTop = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // The browser corrects the offset to hold the row it anchored (its content
-    // position moved by exactly what the offset gave back) - but the trigger
-    // has been pushed ABOVE the 100..400 scrollport, behind the header.
-    scroller.scrollTop = 176;
-    triggerTop = 60;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+  scroller.scrollTop = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // The browser corrects the offset to hold the row it anchored (its content
+  // position moved by exactly what the offset gave back) - but the trigger
+  // has been pushed ABOVE the 100..400 scrollport, behind the header.
+  scroller.scrollTop = 176;
+  triggerTop = 60;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // Inside the LAYOUT window is not inside what a zoomed reader is looking at. A
@@ -1305,58 +1051,41 @@ test("a corrected scroll whose trigger the rail has clipped dismisses the menu",
 // popup that stayed open there would hold keyboard focus on rows off the screen.
 test("a corrected scroll whose trigger left the visual viewport dismisses the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 1200 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
+  stubWindowSize({ innerHeight: 1200 });
   // A zoomed page: 1200 of layout viewport, 400 of it visible.
-  fakeViewport.width = 800;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  stubVisualViewport({ width: 800, height: 400 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 0, 300, 800);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, 0, 300, 800),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 800 });
-    scroller.scrollTop = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // A row arrives above the trigger, pushing it 200 further down the content,
-    // and the browser gives back 24 of offset to hold the row it anchored - the
-    // steady one, whose place in the content grew by exactly that much. The
-    // correction is the browser's, and it leaves the trigger 500 down a page
-    // whose visible region ends at 400.
-    scroller.scrollTop = 224;
-    triggerTop = 500;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 800 });
+  scroller.scrollTop = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // A row arrives above the trigger, pushing it 200 further down the content,
+  // and the browser gives back 24 of offset to hold the row it anchored - the
+  // steady one, whose place in the content grew by exactly that much. The
+  // correction is the browser's, and it leaves the trigger 500 down a page
+  // whose visible region ends at 400.
+  scroller.scrollTop = 224;
+  triggerTop = 500;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // The same correction with the trigger still inside the visible region. This is
@@ -1365,106 +1094,81 @@ test("a corrected scroll whose trigger left the visual viewport dismisses the me
 // updates the correction exists to survive.
 test("a corrected scroll whose trigger is still inside the visual viewport re-anchors", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 1200 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  stubWindowSize({ innerHeight: 1200 });
+  stubVisualViewport({ width: 800, height: 400 });
   let triggerTop = 100;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 0, 300, 800);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 20, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, 0, 300, 800),
+      "rail-row": () => box(0, 20, 300, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 800 });
-    scroller.scrollTop = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("132px"); // 100 + 28 + 4
-    // The same anchoring adjustment, with the trigger still 140 down the 400 the
-    // reader can see: the popup follows it rather than closing.
-    scroller.scrollTop = 224;
-    triggerTop = 140;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.getByRole("menu").style.top).toBe("172px"); // 140 + 28 + 4
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 800 });
+  scroller.scrollTop = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("132px"); // 100 + 28 + 4
+  // The same anchoring adjustment, with the trigger still 140 down the 400 the
+  // reader can see: the popup follows it rather than closing.
+  scroller.scrollTop = 224;
+  triggerTop = 140;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.getByRole("menu").style.top).toBe("172px"); // 140 + 28 + 4
 });
 
 test("a taller viewport that clamps an ancestor's scroll leaves the menu open and re-anchored", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
+  stubWindowSize({ innerHeight: 400 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    // The rail near its end: 300 of scroll in a 200px box, so 300 is the
-    // furthest the reader can be and that is where they left it.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  // The rail near its end: 300 of scroll in a 200px box, so 300 is the
+  // furthest the reader can be and that is where they left it.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The window gets taller and the rail with it, so the content below the
-    // offset shrinks: the maximum drops to 200 and 300 is past the end. The
-    // browser pulls the offset back to that maximum and the trigger, whose own
-    // row did not move, is held in view by the correction.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
-    fireEvent(window, new Event("resize"));
-    flush();
-    const anchoredTop = screen.getByRole("menu").style.top;
+  // The window gets taller and the rail with it, so the content below the
+  // offset shrinks: the maximum drops to 200 and 300 is past the end. The
+  // browser pulls the offset back to that maximum and the trigger, whose own
+  // row did not move, is held in view by the correction.
+  setWindowSize({ innerHeight: 800 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+  fireEvent(window, new Event("resize"));
+  flush();
+  const anchoredTop = screen.getByRole("menu").style.top;
 
-    scroller.scrollTop = 200;
-    triggerTop = 280;
-    fireEvent.scroll(scroller);
-    flush();
+  scroller.scrollTop = 200;
+  triggerTop = 280;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // Still open, and following the trigger the correction carried.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("312px"); // 280 + 28 + 4
-    expect(anchoredTop).toBe("332px");
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Still open, and following the trigger the correction carried.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("312px"); // 280 + 28 + 4
+  expect(anchoredTop).toBe("332px");
 });
 
 // A clamp does not need the WINDOW to grow. The rail's list gets taller when
@@ -1475,52 +1179,44 @@ test("a taller viewport that clamps an ancestor's scroll leaves the menu open an
 // correcting an invalid position, not the reader leaving.
 test("a scroller that grows with the window unchanged clamps without closing the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The trigger's own row sits inside the list that clamps, so it moves UP by
   // the correction: the content above it shrank, which is what un-stuck the
   // offset in the first place.
   let triggerTop = 400;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    // The rail at its end: 300 of scroll in a 200px box, so the offset is
-    // 300 and that is where the reader left it.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  // The rail at its end: 300 of scroll in a 200px box, so the offset is
+  // 300 and that is where the reader left it.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The chip above the list disappears and the list grows: 400 of content in
-    // the same box, so 300 is past the end and the browser pulls it back to the
-    // new maximum of 200. No window resize anywhere.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 400 });
-    triggerTop = 390;
-    scroller.scrollTop = 200;
-    fireEvent.scroll(scroller);
-    flush();
+  // The chip above the list disappears and the list grows: 400 of content in
+  // the same box, so 300 is past the end and the browser pulls it back to the
+  // new maximum of 200. No window resize anywhere.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 400 });
+  triggerTop = 390;
+  scroller.scrollTop = 200;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // Still open. The trigger really did move - a confirmed clamp carries the
-    // content, and therefore the trigger - so the popup follows it instead of
-    // the menu reading the movement as the reader leaving.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("422px"); // 390 + 28 + TRIGGER_GAP
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Still open. The trigger really did move - a confirmed clamp carries the
+  // content, and therefore the trigger - so the popup follows it instead of
+  // the menu reading the movement as the reader leaving.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("422px"); // 390 + 28 + TRIGGER_GAP
 });
 
 // A scroller emits `scroll` when a LIVE list grows above the reader too, and
@@ -1533,49 +1229,41 @@ test("a scroller that grows with the window unchanged clamps without closing the
 // by exactly as much as the trigger moved inside the content.
 test("a live row arriving above the trigger anchors the scroll and leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The trigger's own screen position: the browser's adjustment exists to hold
   // it still, so it does not move.
   const triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    // The rail scrolled past Live: 300 of 300 available in a 200px box.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  // The rail scrolled past Live: 300 of 300 available in a 200px box.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
-    // A session enters Live above the visible area. The rail's content grows by
-    // the 40px the row takes, and the browser moves the offset by the same 40
-    // to keep the pinned section where the reader is looking: 340 of a new
-    // 360. Inside the range, with no clamp and no resize anywhere.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 560 });
-    scroller.scrollTop = 340;
-    fireEvent.scroll(scroller);
-    flush();
+  // A session enters Live above the visible area. The rail's content grows by
+  // the 40px the row takes, and the browser moves the offset by the same 40
+  // to keep the pinned section where the reader is looking: 340 of a new
+  // 360. Inside the range, with no clamp and no resize anywhere.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 560 });
+  scroller.scrollTop = 340;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // The trigger never left the reader's screen, so the menu is still theirs -
-    // still open, and still sitting on the trigger.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("332px");
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The trigger never left the reader's screen, so the menu is still theirs -
+  // still open, and still sitting on the trigger.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("332px");
 });
 
 // The row and the offset are read at different precisions: `offsetTop` is an
@@ -1586,33 +1274,22 @@ test("a live row arriving above the trigger anchors the scroll and leaves the me
 // part of the row, so the reader keeps their place.
 test("a fractional anchoring adjustment does not read as a swipe", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
   const ROW = 44;
   // A 100px leading block above five 44px rows: 320 of content in a 120px
   // scrollport, so the reader can reach 200.
   let leading = 100;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? ROW : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: ROW, top: (index) => Math.round(leading + index * ROW) },
+    },
   });
   // offsetTop reports WHOLE pixels - that is the whole difficulty. The
   // fractional leading block the browser actually laid out arrives here
   // rounded, and it is the offset that carries the half.
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return Math.round(leading + index * ROW);
-  });
   const { flush } = captureFrames();
   const five: MenuItem[] = [
     { id: "rename", label: "Rename", onSelect: vi.fn() },
@@ -1621,43 +1298,38 @@ test("a fractional anchoring adjustment does not read as a swipe", async () => {
     { id: "delete", label: "Delete", onSelect: vi.fn() },
     { id: "pin", label: "Pin", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={five} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Archive" });
-    const popup = screen.getByRole("menu");
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: leading + 5 * ROW });
-    focused.focus();
-    expect(document.activeElement).toBe(focused);
-    // Archive spans 188..232. The reader is at 196, so the visible area runs
-    // 196..316 and the row's first 8px are above it - clipped, and left there
-    // deliberately.
-    popup.scrollTop = 196;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(196);
+  render(<Menu trigger="Actions" items={five} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Archive" });
+  const popup = screen.getByRole("menu");
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: leading + 5 * ROW });
+  focused.focus();
+  expect(document.activeElement).toBe(focused);
+  // Archive spans 188..232. The reader is at 196, so the visible area runs
+  // 196..316 and the row's first 8px are above it - clipped, and left there
+  // deliberately.
+  popup.scrollTop = 196;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(196);
 
-    // A live update inserts 36.5 above it. The browser gives back exactly that
-    // 36.5 of offset to hold the view, and `offsetTop` reports the row's own
-    // move as 36 - the nearest whole pixel - while the offset carries the .5.
-    // Half a pixel is the entire difference between the two looks, and the
-    // visible interval moves by that half: 8px clipped becomes 7.5px. Only a
-    // comparison that reads both at the same precision can see that as the same
-    // view; an exact one calls it a swipe, rebases the earlier look onto
-    // 159.5, finds the row fully visible there and 7.5px clipped now, and
-    // scrolls back to a row the reader had scrolled past.
-    leading = 63.5;
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: leading + 5 * ROW });
-    popup.scrollTop = 159.5;
-    fireEvent.scroll(popup);
-    flush();
+  // A live update inserts 36.5 above it. The browser gives back exactly that
+  // 36.5 of offset to hold the view, and `offsetTop` reports the row's own
+  // move as 36 - the nearest whole pixel - while the offset carries the .5.
+  // Half a pixel is the entire difference between the two looks, and the
+  // visible interval moves by that half: 8px clipped becomes 7.5px. Only a
+  // comparison that reads both at the same precision can see that as the same
+  // view; an exact one calls it a swipe, rebases the earlier look onto
+  // 159.5, finds the row fully visible there and 7.5px clipped now, and
+  // scrolls back to a row the reader had scrolled past.
+  leading = 63.5;
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: leading + 5 * ROW });
+  popup.scrollTop = 159.5;
+  fireEvent.scroll(popup);
+  flush();
 
-    // The reader keeps the offset they chose, and focus stays on their row.
-    expect(popup.scrollTop).toBe(159.5);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reader keeps the offset they chose, and focus stays on their row.
+  expect(popup.scrollTop).toBe(159.5);
+  expect(document.activeElement).toBe(focused);
 });
 
 // A clamp can move the row and the offset up by the same amount, and then the
@@ -1677,27 +1349,17 @@ test("a fractional anchoring adjustment does not read as a swipe", async () => {
 // different numbers in both looks; relative to the row, the two are identical.
 test("a clamp that moves the row and the offset together keeps the reader's place", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
   const rowHeight = 44;
   // The leading Stop/Steer block, which a turn's end shrinks.
   let leadingRows = 88;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? rowHeight : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return leadingRows + Array.prototype.indexOf.call(this.parentElement.children, this) * rowHeight;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: rowHeight, top: (index) => leadingRows + index * rowHeight },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -1706,35 +1368,30 @@ test("a clamp that moves the row and the offset together keeps the reader's plac
     { id: "delete", label: "Delete", onSelect: vi.fn() },
     { id: "pin", label: "Pin", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Rename" });
-    const popup = screen.getByRole("menu");
-    // 88 + four rows of 44 = 264 of content in a 120px scrollport.
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 264 });
-    focused.focus();
-    expect(document.activeElement).toBe(focused);
-    // The reader scrolls to the end, 144 of 144, and Rename's top is clipped.
-    popup.scrollTop = 144;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(144);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Rename" });
+  const popup = screen.getByRole("menu");
+  // 88 + four rows of 44 = 264 of content in a 120px scrollport.
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 264 });
+  focused.focus();
+  expect(document.activeElement).toBe(focused);
+  // The reader scrolls to the end, 144 of 144, and Rename's top is clipped.
+  popup.scrollTop = 144;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(144);
 
-    // A turn ends: 44px of leading content goes, every row moves up with it, and
-    // the offset is past the new maximum of 100 - so the browser clamps it.
-    leadingRows = 44;
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 220 });
-    popup.scrollTop = 100;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // A turn ends: 44px of leading content goes, every row moves up with it, and
+  // the offset is past the new maximum of 100 - so the browser clamps it.
+  leadingRows = 44;
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 220 });
+  popup.scrollTop = 100;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // The same 12..44 of Rename is on screen as before the update.
-    expect(popup.scrollTop).toBe(100);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The same 12..44 of Rename is on screen as before the update.
+  expect(popup.scrollTop).toBe(100);
+  expect(document.activeElement).toBe(focused);
 });
 
 // The reader's scroll and the list change race, and the list change can win.
@@ -1746,24 +1403,14 @@ test("a clamp that moves the row and the offset together keeps the reader's plac
 // from the actions they were reaching for.
 test("a list change that lands before the popup's scroll event leaves the reader alone", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   // Four rows: three 44px rows in a 120px scrollport would allow only 12px of
@@ -1779,31 +1426,26 @@ test("a list change that lands before the popup's scroll event leaves the reader
     const extra: MenuItem[] = added ? [{ id: "delete", label: "Delete", onSelect: vi.fn() }] : [];
     return <Menu trigger="Actions" items={[...three, ...extra]} />;
   }
-  try {
-    const view = render(<WithDelete added={false} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Overview" });
-    expect(document.activeElement).toBe(focused);
-    const popup = screen.getByRole("menu");
+  const view = render(<WithDelete added={false} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Overview" });
+  expect(document.activeElement).toBe(focused);
+  const popup = screen.getByRole("menu");
 
-    // The reader swipes down to the lower actions and the offset lands on 40.
-    // The popup's own `scroll` event has NOT been delivered yet: that ordering
-    // is the whole point, so it is forced here by not firing it.
-    popup.scrollTop = 40;
+  // The reader swipes down to the lower actions and the offset lands on 40.
+  // The popup's own `scroll` event has NOT been delivered yet: that ordering
+  // is the whole point, so it is forced here by not firing it.
+  popup.scrollTop = 40;
 
-    // A session update adds Delete, below everything, so it is appended after
-    // the swipe. The list change re-runs the effect at the new offset.
-    view.rerender(<WithDelete added />);
-    flush();
+  // A session update adds Delete, below everything, so it is appended after
+  // the swipe. The list change re-runs the effect at the new offset.
+  view.rerender(<WithDelete added />);
+  flush();
 
-    // The reader keeps the place they swiped to: their row and the scrollport
-    // are exactly as they were, and nothing above them changed.
-    expect(popup.scrollTop).toBe(40);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reader keeps the place they swiped to: their row and the scrollport
+  // are exactly as they were, and nothing above them changed.
+  expect(popup.scrollTop).toBe(40);
+  expect(document.activeElement).toBe(focused);
 });
 
 // A Live session moving from Idle to Working crosses the row the browser is
@@ -1824,8 +1466,7 @@ test("a list change that lands before the popup's scroll event leaves the reader
 // reader can see.
 test("a live row changing bands leaves the menu open on its trigger", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The rail as it actually nests: a Live SECTION wrapper holding the band's
   // heading and the row the browser anchors on. The wrapper and the heading are
   // fixed in the CONTENT - the rows move between bands inside the section, so
@@ -1837,68 +1478,63 @@ test("a live row changing bands leaves the menu open on its trigger", async () =
   let headingTop = -40;
   let witnessTop = 120;
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "live-section") return box(100, sectionTop, 200, 200);
-    if (this.getAttribute("data-testid") === "live-heading") return box(100, headingTop, 200, 20);
-    if (this.getAttribute("data-testid") === "live-row") return box(100, witnessTop, 200, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "live-section": () => box(100, sectionTop, 200, 200),
+      "live-heading": () => box(100, headingTop, 200, 20),
+      "live-row": () => box(100, witnessTop, 200, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <div data-testid="live-section">
-          <div data-testid="live-heading">Live</div>
-          <div data-testid="live-row">Live session</div>
-        </div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 340;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <div data-testid="live-section">
+        <div data-testid="live-heading">Live</div>
+        <div data-testid="live-row">Live session</div>
+      </div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 340;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
-    // The session crosses from Idle into Working. Nothing changes height, so the
-    // trigger sits at exactly the same place in the CONTENT - but the browser
-    // holds the row it anchored at the same place on SCREEN, and gives back 24
-    // of offset to do it. The trigger slides down those 24 on screen, and the
-    // section wrapper and its heading - both fixed in the content - slide down
-    // with the offset so that their own content positions stay exactly where
-    // they were. Only the row inside the section explains the offset.
-    scroller.scrollTop = 316;
-    triggerTop = 324;
-    sectionTop = 124;
-    headingTop = -16;
-    fireEvent.scroll(scroller);
-    flush();
+  // The session crosses from Idle into Working. Nothing changes height, so the
+  // trigger sits at exactly the same place in the CONTENT - but the browser
+  // holds the row it anchored at the same place on SCREEN, and gives back 24
+  // of offset to do it. The trigger slides down those 24 on screen, and the
+  // section wrapper and its heading - both fixed in the content - slide down
+  // with the offset so that their own content positions stay exactly where
+  // they were. Only the row inside the section explains the offset.
+  scroller.scrollTop = 316;
+  triggerTop = 324;
+  sectionTop = 124;
+  headingTop = -16;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // Still on screen and still the reader's: nothing they did moved it.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("356px"); // 324 + 28 + TRIGGER_GAP
+  // Still on screen and still the reader's: nothing they did moved it.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("356px"); // 324 + 28 + TRIGGER_GAP
 
-    // The reading above must not turn into "a scroll never dismisses". The
-    // reader drags the rail 40px: the content is untouched, so every row -
-    // including the one the browser held still a moment ago - moves up the
-    // screen by 40 while its place in the content stays put, and the trigger
-    // slides out from under the popup.
-    scroller.scrollTop = 356;
-    triggerTop = 284;
-    witnessTop = 80;
-    headingTop = -56;
-    sectionTop = 84;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reading above must not turn into "a scroll never dismisses". The
+  // reader drags the rail 40px: the content is untouched, so every row -
+  // including the one the browser held still a moment ago - moves up the
+  // screen by 40 while its place in the content stays put, and the trigger
+  // slides out from under the popup.
+  scroller.scrollTop = 356;
+  triggerTop = 284;
+  witnessTop = 80;
+  headingTop = -56;
+  sectionTop = 84;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // The rail's session rows carry the Actions trigger, so the trigger sits INSIDE
@@ -1911,72 +1547,66 @@ test("a live row changing bands leaves the menu open on its trigger", async () =
 // trigger's own subtree excluded.
 test("a band change inside the trigger's own section leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The heading is above the scrollport, exactly as it is once the reader has
   // scrolled past it: it cannot speak for the row the browser is holding.
   let headingTop = -40;
   let witnessTop = 120;
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "live-heading") return box(100, headingTop, 200, 20);
-    if (this.getAttribute("data-testid") === "live-row") return box(100, witnessTop, 200, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "live-heading": () => box(100, headingTop, 200, 20),
+      "live-row": () => box(100, witnessTop, 200, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <div data-testid="live-section">
-          <div data-testid="live-heading">Live</div>
-          <div data-testid="live-row">Live session</div>
-          <div data-testid="trigger-row">
-            <Menu trigger="Actions" items={items()} />
-          </div>
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <div data-testid="live-section">
+        <div data-testid="live-heading">Live</div>
+        <div data-testid="live-row">Live session</div>
+        <div data-testid="trigger-row">
+          <Menu trigger="Actions" items={items()} />
         </div>
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 340;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+      </div>
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 340;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
-    // The session in the row above crosses from Idle into Working. Nothing
-    // changes height, so the trigger keeps its place in the CONTENT - but the
-    // browser holds its anchor at the same place on SCREEN and gives back 24 of
-    // offset to do it. Only the row it held explains that: its own content
-    // position moved by exactly the offset the browser gave back.
-    scroller.scrollTop = 316;
-    triggerTop = 324;
-    headingTop = -16;
-    fireEvent.scroll(scroller);
-    flush();
+  // The session in the row above crosses from Idle into Working. Nothing
+  // changes height, so the trigger keeps its place in the CONTENT - but the
+  // browser holds its anchor at the same place on SCREEN and gives back 24 of
+  // offset to do it. Only the row it held explains that: its own content
+  // position moved by exactly the offset the browser gave back.
+  scroller.scrollTop = 316;
+  triggerTop = 324;
+  headingTop = -16;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // Still the reader's: nothing they did moved it, and the popup followed the
-    // trigger to where it now sits.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("356px"); // 324 + 28 + 4
+  // Still the reader's: nothing they did moved it, and the popup followed the
+  // trigger to where it now sits.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("356px"); // 324 + 28 + 4
 
-    // The reading above must not turn into "a scroll never dismisses". The
-    // reader drags the rail 40px: content untouched, so the trigger and the row
-    // the browser held a moment ago both move up the screen with their places
-    // in the content exactly where they were.
-    scroller.scrollTop = 356;
-    triggerTop = 284;
-    witnessTop = 80;
-    headingTop = -56;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reading above must not turn into "a scroll never dismisses". The
+  // reader drags the rail 40px: content untouched, so the trigger and the row
+  // the browser held a moment ago both move up the screen with their places
+  // in the content exactly where they were.
+  scroller.scrollTop = 356;
+  triggerTop = 284;
+  witnessTop = 80;
+  headingTop = -56;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // A rail does not stand still: rows arrive and leave on every update, so the
@@ -1992,8 +1622,7 @@ test("a band change inside the trigger's own section leaves the menu open", asyn
 // stays, so a survivor-only set stays non-empty - and stale.
 test("a live update that replaces the anchored row still leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
   // The row the browser holds still sits at 120 on screen. It is replaced by a
   // DIFFERENT element after the first update, so only a set retaken then can
@@ -2004,24 +1633,15 @@ test("a live update that replaces the anchored row still leaves the menu open", 
   // the row being held.
   const anchorTop = 120;
   let survivorTop = 160;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "anchor-row") return box(100, anchorTop, 200, 40);
-    if (this.getAttribute("data-testid") === "survivor-row") return box(100, survivorTop, 200, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "anchor-row": () => box(100, anchorTop, 200, 40),
+      "survivor-row": () => box(100, survivorTop, 200, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
   function Rail({ anchorLabel }: { anchorLabel: string }) {
     return (
@@ -2039,50 +1659,42 @@ test("a live update that replaces the anchored row still leaves the menu open", 
       </div>
     );
   }
-  try {
-    const view = render(<Rail anchorLabel="First live session" />);
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 340;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  const view = render(<Rail anchorLabel="First live session" />);
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 340;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // First update: the row the browser was holding ends and a DIFFERENT row
-    // arrives in the same slot. Nothing changes height, so nothing scrolls and
-    // the trigger does not move. The pane reports the reflow, and the placement
-    // pass is where a settled baseline is recorded - the pass that has to take
-    // a fresh set, because the row now in that slot has never been in one.
-    view.rerender(<Rail anchorLabel="Second live session" />);
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // First update: the row the browser was holding ends and a DIFFERENT row
+  // arrives in the same slot. Nothing changes height, so nothing scrolls and
+  // the trigger does not move. The pane reports the reflow, and the placement
+  // pass is where a settled baseline is recorded - the pass that has to take
+  // a fresh set, because the row now in that slot has never been in one.
+  view.rerender(<Rail anchorLabel="Second live session" />);
+  resize.fire();
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // Second update: a session changes bands across the row the browser is
-    // holding NOW - the replacement - and corrects the offset by 24 to hold it
-    // still. The trigger's place in the content does not change, and the
-    // surviving row does not move either, so the replacement is the only
-    // element that explains those 24. A set carried over from the survivors
-    // reads this as a reader's scroll and closes the menu.
-    scroller.scrollTop = 316;
-    triggerTop = 324;
-    // The browser holds the anchor exactly where it is on screen (120), which
-    // is its content position moving by the 24 the offset gave back. A session
-    // arriving between the two rows pushes the survivor DOWN to 200, so its
-    // content position rises by 16 while the offset falls by 24.
-    survivorTop = 200;
-    fireEvent.scroll(scroller);
-    flush();
+  // Second update: a session changes bands across the row the browser is
+  // holding NOW - the replacement - and corrects the offset by 24 to hold it
+  // still. The trigger's place in the content does not change, and the
+  // surviving row does not move either, so the replacement is the only
+  // element that explains those 24. A set carried over from the survivors
+  // reads this as a reader's scroll and closes the menu.
+  scroller.scrollTop = 316;
+  triggerTop = 324;
+  // The browser holds the anchor exactly where it is on screen (120), which
+  // is its content position moving by the 24 the offset gave back. A session
+  // arriving between the two rows pushes the survivor DOWN to 200, so its
+  // content position rises by 16 while the offset falls by 24.
+  survivorTop = 200;
+  fireEvent.scroll(scroller);
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("356px"); // 324 + 28 + TRIGGER_GAP
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("356px"); // 324 + 28 + TRIGGER_GAP
 });
 
 // The mirror of the reading above, and the reason it cannot be one-directional:
@@ -2094,49 +1706,41 @@ test("a live update that replaces the anchored row still leaves the menu open", 
 // reader scrolling and takes the menu away on a live update they did not cause.
 test("a live row leaving above the trigger anchors the scroll and leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    // The rail scrolled deep into Live: 340 of 400 available in a 200px box, so
-    // the offset sits well inside the range rather than at its end.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 340;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  // The rail scrolled deep into Live: 340 of 400 available in a 200px box, so
+  // the offset sits well inside the range rather than at its end.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 340;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
-    // A session ends and its Live row leaves above the visible area. The rail's
-    // content shrinks by the 40 the row took, and the browser lowers the offset
-    // by the same 40 to hold the pinned section still: 300 of a new 360. The
-    // previous offset of 340 was inside that range too, so the browser is not
-    // correcting an invalid position - this is anchoring, and only the
-    // direction of the offset change separates it from a reader's scroll.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 560 });
-    scroller.scrollTop = 300;
-    fireEvent.scroll(scroller);
-    flush();
+  // A session ends and its Live row leaves above the visible area. The rail's
+  // content shrinks by the 40 the row took, and the browser lowers the offset
+  // by the same 40 to hold the pinned section still: 300 of a new 360. The
+  // previous offset of 340 was inside that range too, so the browser is not
+  // correcting an invalid position - this is anchoring, and only the
+  // direction of the offset change separates it from a reader's scroll.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 560 });
+  scroller.scrollTop = 300;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // The trigger is exactly where the reader left it, so the menu stays.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("332px");
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The trigger is exactly where the reader left it, so the menu stays.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("332px");
 });
 
 // A rail scrolls SIDEWAYS when a deeply nested row is wider than it is. The row
@@ -2149,56 +1753,48 @@ test("a live row leaving above the trigger anchors the scroll and leaves the men
 // sideways to a legal place is still the reader.
 test("a horizontal clamp from a vanished wide row leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 0, 300, 600);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 800 });
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    elements: { "rail-port": () => box(0, 0, 300, 600) },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    // The box above is 600 tall with no border, so the client area is that
-    // whole height: a browser cannot report a client area smaller than its
-    // border box, and a 300px one would put the trigger at y=300 outside the
-    // rail before anything horizontal happened.
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
-    // The rail is 300 wide and its widest row makes 500 of content, so 200 is
-    // the furthest inline offset - and that is where the reader left it.
-    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
-    scroller.scrollLeft = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // The wide row disappears, so the rail's inline range falls to 80 and the
-    // browser pulls scrollLeft back to it. The trigger never moved and the
-    // vertical offset is untouched throughout.
-    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 380 });
-    scroller.scrollLeft = 80;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // A reader scrolling sideways to a place that was already legal is not a
-    // clamp: the offset arrives from inside the range, so the reading that
-    // separates them cannot excuse it.
-    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
-    scroller.scrollLeft = 120;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  // The box above is 600 tall with no border, so the client area is that
+  // whole height: a browser cannot report a client area smaller than its
+  // border box, and a 300px one would put the trigger at y=300 outside the
+  // rail before anything horizontal happened.
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+  // The rail is 300 wide and its widest row makes 500 of content, so 200 is
+  // the furthest inline offset - and that is where the reader left it.
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
+  scroller.scrollLeft = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // The wide row disappears, so the rail's inline range falls to 80 and the
+  // browser pulls scrollLeft back to it. The trigger never moved and the
+  // vertical offset is untouched throughout.
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 380 });
+  scroller.scrollLeft = 80;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // A reader scrolling sideways to a place that was already legal is not a
+  // clamp: the offset arrives from inside the range, so the reading that
+  // separates them cannot excuse it.
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
+  scroller.scrollLeft = 120;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // The other side of that reading, and the one that keeps this a fix rather than
@@ -2214,49 +1810,41 @@ test("a horizontal clamp from a vanished wide row leaves the menu open", async (
 // keyboard focus through a scroll the reader did make.
 test("an inline clamp does not excuse a vertical scroll the reader made", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 0, 300, 600);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "rail-port": () => box(0, 0, 300, 600) },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
-    scroller.scrollLeft = 200;
-    scroller.scrollTop = 100;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
+  scroller.scrollLeft = 200;
+  scroller.scrollTop = 100;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The wide row goes: the inline range falls to 80, so 200 is past it and
-    // 80 is the endpoint. In the same moment the reader scrolls 40 down, so the
-    // trigger rises 40 on screen while its place in the content grows by 100 -
-    // no correction explains that, and the vertical range was never clamped.
-    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 380 });
-    scroller.scrollLeft = 80;
-    scroller.scrollTop = 140;
-    triggerTop = 260;
-    fireEvent.scroll(scroller);
-    flush();
+  // The wide row goes: the inline range falls to 80, so 200 is past it and
+  // 80 is the endpoint. In the same moment the reader scrolls 40 down, so the
+  // trigger rises 40 on screen while its place in the content grows by 100 -
+  // no correction explains that, and the vertical range was never clamped.
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 380 });
+  scroller.scrollLeft = 80;
+  scroller.scrollTop = 140;
+  triggerTop = 260;
+  fireEvent.scroll(scroller);
+  flush();
 
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // The other pairing of those two axes, and the one the clamp-first reading got
@@ -2270,53 +1858,45 @@ test("an inline clamp does not excuse a vertical scroll the reader made", async 
 // place that was already legal.
 test("an inline drag in the same event as a vertical clamp dismisses the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The browser holds the row the trigger is on exactly where it is on screen
   // while it gives back the vertical offset, which is what makes the clamp a
   // clamp - and also what makes the anchoring branch below it agree.
   const triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 0, 300, 600);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "rail-port": () => box(0, 0, 300, 600) },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
-    scroller.scrollTop = 500;
-    // 200 is the furthest inline offset the rail allows, and that is where the
-    // reader left it, so the next inline offset is judged against 200.
-    scroller.scrollLeft = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto", overflowX: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 300 });
+  scroller.scrollTop = 500;
+  // 200 is the furthest inline offset the rail allows, and that is where the
+  // reader left it, so the next inline offset is judged against 200.
+  scroller.scrollLeft = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The rail's list gets SHORTER, so its vertical range falls from 600 to
-    // 200 and the browser pulls 500 back to the new endpoint. In the same
-    // moment the reader drags 80 sideways - to 120, which the rail allowed
-    // before the event and still allows, so the inline half is theirs.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 800 });
-    scroller.scrollTop = 200;
-    scroller.scrollLeft = 120;
-    fireEvent.scroll(scroller);
-    flush();
+  // The rail's list gets SHORTER, so its vertical range falls from 600 to
+  // 200 and the browser pulls 500 back to the new endpoint. In the same
+  // moment the reader drags 80 sideways - to 120, which the rail allowed
+  // before the event and still allows, so the inline half is theirs.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 800 });
+  scroller.scrollTop = 200;
+  scroller.scrollLeft = 120;
+  fireEvent.scroll(scroller);
+  flush();
 
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // A live update can move the trigger twice before any scroll is classified, and
@@ -2329,70 +1909,50 @@ test("an inline drag in the same event as a vertical clamp dismisses the menu", 
 // comparison, the offset step looks like a reader's scroll, and the menu closes.
 test("a clamp after a live insertion still leaves the menu open and re-anchored", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The trigger's screen position, moved by the first insertion and then held
   // still by the browser's correction.
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   // The menu follows the first insertion through this observer: no scroll
   // event is emitted for it, which is the whole difficulty.
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
-    // A session enters Live INSIDE the visible area: the trigger slides 40
-    // down the content, and the offset is untouched. The pane reports a reflow
-    // and the popup follows to 340 + 28 + 4.
-    triggerTop = 340;
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu").style.top).toBe("372px");
+  // A session enters Live INSIDE the visible area: the trigger slides 40
+  // down the content, and the offset is untouched. The pane reports a reflow
+  // and the popup follows to 340 + 28 + 4.
+  triggerTop = 340;
+  resize.fire();
+  flush();
+  expect(screen.getByRole("menu").style.top).toBe("372px");
 
-    // Now a second session enters ABOVE the visible area. The content grows by
-    // 40, and the browser moves the offset by the same 40 so the trigger stays
-    // where the reader is looking: 340 of a new 580.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 580 });
-    scroller.scrollTop = 340;
-    fireEvent.scroll(scroller);
-    flush();
+  // Now a second session enters ABOVE the visible area. The content grows by
+  // 40, and the browser moves the offset by the same 40 so the trigger stays
+  // where the reader is looking: 340 of a new 580.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 580 });
+  scroller.scrollTop = 340;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // The correction is the browser's, not the reader's: the menu is still
-    // open and still on its trigger.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("372px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The correction is the browser's, not the reader's: the menu is still
+  // open and still on its trigger.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("372px");
 });
 
 // The dismissal above is right, and it is right for one reason: the trigger was
@@ -2406,83 +1966,55 @@ test("a clamp after a live insertion still leaves the menu open and re-anchored"
 // arriving through the mutation path instead of the resize one.
 test("a rail content change after a resize clipped the row leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const RAIL_TOP = 100;
   let railHeight = 400;
   // The trigger keeps its own screen position throughout: the viewport moved
   // under it, and then a text node changed. Nothing moved it.
   const triggerTop = 360;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, RAIL_TOP, 300, railHeight);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "rail-port": () => box(0, RAIL_TOP, 300, railHeight) },
+    clientHeights: { "rail-port": () => railHeight },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return railHeight;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  const callbacks = new Map<Element, MutationCallback>();
-  class CapturingMutationObserver {
-    constructor(private readonly callback: MutationCallback) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    disconnect(): void {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
+  const callbacks = captureMutations();
   // Every box stays silent: the resize reaches the widget through the window's
   // own event, and the mutation is the only other notification this test hands
   // it. What the boxes would have said is already in the resize handler.
-  class SilentResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", SilentResizeObserver);
+  captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    const onRailChange = callbacks.get(screen.getByTestId("rail-port"));
-    if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  const onRailChange = callbacks.get(screen.getByTestId("rail-port"));
+  if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
 
-    // The reader shortens the window by 200 and the rail with it, so the row
-    // the trigger sits on falls below the rail's client area. The menu stays
-    // open and re-anchors - the placement pass that does it is the one that
-    // records the trigger as already out of sight.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
-    railHeight = 200;
-    fireEvent(window, new Event("resize"));
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // The reader shortens the window by 200 and the rail with it, so the row
+  // the trigger sits on falls below the rail's client area. The menu stays
+  // open and re-anchors - the placement pass that does it is the one that
+  // records the trigger as already out of sight.
+  setWindowSize({ innerHeight: 600 });
+  railHeight = 200;
+  fireEvent(window, new Event("resize"));
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The rail's timestamp update for the row that just changed, arriving after
-    // the resize. The trigger is hidden, and it was hidden when the popup was
-    // placed: no layout change of this update's did that.
-    act(() => {
-      const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(record, "target", { value: screen.getByTestId("rail-port") });
-      onRailChange([record], {} as MutationObserver);
-    });
-    flush();
+  // The rail's timestamp update for the row that just changed, arriving after
+  // the resize. The trigger is hidden, and it was hidden when the popup was
+  // placed: no layout change of this update's did that.
+  act(() => {
+    const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(record, "target", { value: screen.getByTestId("rail-port") });
+    onRailChange([record], {} as MutationObserver);
+  });
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
 });
 
 // The half of that reading a window resize cannot stand in for. A PINCH ZOOM
@@ -2497,82 +2029,44 @@ test("a rail content change after a resize clipped the row leaves the menu open"
 // a gesture that is supposed to keep it.
 test("a rail content change after a pinch zoom clipped the row leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  stubWindowSize({ innerHeight: 800 });
+  const fakeViewport = stubVisualViewport({ width: 800, height: 400 });
   // The trigger sits at 300: inside the 0..400 the reader sees at the open, and
   // outside the 0..200 the zoom leaves them. The rail's own client area runs
   // 0..600 throughout, so the rail clips nothing either side of the gesture.
   const triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 0, 300, 600);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "rail-port": () => box(0, 0, 300, 600) },
+    clientHeights: { "rail-port": 600 },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("data-testid") === "rail-port") return 600;
-    return this.tagName === "UL" ? 120 : 0;
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  const callbacks = new Map<Element, MutationCallback>();
-  class CapturingMutationObserver {
-    constructor(private readonly callback: MutationCallback) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    disconnect(): void {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
-  class SilentResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", SilentResizeObserver);
+  const callbacks = captureMutations();
+  captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    const onRailChange = callbacks.get(screen.getByTestId("rail-port"));
-    if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  const onRailChange = callbacks.get(screen.getByTestId("rail-port"));
+  if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
 
-    // The reader pinches, and the visible region shrinks under the trigger. The
-    // queued re-placement has NOT run when the next record arrives.
-    fakeViewport.width = 800;
-    fakeViewport.height = 200;
-    fakeViewport.dispatchEvent(new Event("resize"));
-    act(() => {
-      const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(record, "target", { value: screen.getByTestId("rail-port") });
-      onRailChange([record], {} as MutationObserver);
-    });
-    flush();
+  // The reader pinches, and the visible region shrinks under the trigger. The
+  // queued re-placement has NOT run when the next record arrives.
+  fakeViewport.width = 800;
+  fakeViewport.height = 200;
+  fakeViewport.dispatchEvent(new Event("resize"));
+  act(() => {
+    const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(record, "target", { value: screen.getByTestId("rail-port") });
+    onRailChange([record], {} as MutationObserver);
+  });
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
 });
 
 // A content change can carry the trigger out of sight with no scroll behind it.
@@ -2584,66 +2078,48 @@ test("a rail content change after a pinch zoom clipped the row leaves the menu o
 // after the change itself, and it separates the two answers a change has.
 test("a rail content change that clips the trigger dismisses the menu without scrolling the rail", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 100, 300, 300);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, 100, 300, 300),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  const callbacks = new Map<Element, MutationCallback>();
-  class CapturingMutationObserver {
-    constructor(private readonly callback: MutationCallback) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    disconnect(): void {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
+  const callbacks = captureMutations();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
-    scroller.scrollTop = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    const onRailChange = callbacks.get(scroller);
-    if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
-    const offsetBefore = scroller.scrollTop;
-    // A live session arrives below the anchored row and pushes the trigger out
-    // of the scrollport, which ends at 400. The offset does not move: this is
-    // the change the browser makes no correction for, and the popup's own
-    // re-anchoring pass would otherwise follow the trigger behind the header.
-    triggerTop = 500;
-    act(() => {
-      const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(record, "target", { value: scroller });
-      onRailChange([record], {} as MutationObserver);
-    });
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-    // Dismissed, and the rail's own offset is where the reader left it - the
-    // menu's dismissal is never allowed to move the page under them.
-    expect(scroller.scrollTop).toBe(offsetBefore);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+  scroller.scrollTop = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  const onRailChange = callbacks.get(scroller);
+  if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
+  const offsetBefore = scroller.scrollTop;
+  // A live session arrives below the anchored row and pushes the trigger out
+  // of the scrollport, which ends at 400. The offset does not move: this is
+  // the change the browser makes no correction for, and the popup's own
+  // re-anchoring pass would otherwise follow the trigger behind the header.
+  triggerTop = 500;
+  act(() => {
+    const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(record, "target", { value: scroller });
+    onRailChange([record], {} as MutationObserver);
+  });
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+  // Dismissed, and the rail's own offset is where the reader left it - the
+  // menu's dismissal is never allowed to move the page under them.
+  expect(scroller.scrollTop).toBe(offsetBefore);
 });
 
 // The other direction, so the answer is not "a rail content change dismisses":
@@ -2651,60 +2127,42 @@ test("a rail content change that clips the trigger dismisses the menu without sc
 // live update the menu has to survive and follow.
 test("a rail content change that leaves the trigger visible re-anchors the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "rail-port") return box(0, 100, 300, 300);
-    if (this.getAttribute("data-testid") === "rail-row") return box(0, 120, 300, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: {
+      "rail-port": () => box(0, 100, 300, 300),
+      "rail-row": () => box(0, 120, 300, 40),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  const callbacks = new Map<Element, MutationCallback>();
-  class CapturingMutationObserver {
-    constructor(private readonly callback: MutationCallback) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    disconnect(): void {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
+  const callbacks = captureMutations();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="rail-port" style={{ overflowY: "auto" }}>
-        <div data-testid="rail-row">Steady live session</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("rail-port");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
-    scroller.scrollTop = 200;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
-    const onRailChange = callbacks.get(scroller);
-    if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
-    // The insertion pushes the trigger 40 down the screen, still well inside
-    // the scrollport's 100..400: the menu follows it and stays open.
-    triggerTop = 340;
-    act(() => {
-      const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(record, "target", { value: scroller });
-      onRailChange([record], {} as MutationObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu").style.top).toBe("372px"); // 340 + 28 + 4
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="rail-port" style={{ overflowY: "auto" }}>
+      <div data-testid="rail-row">Steady live session</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("rail-port");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+  scroller.scrollTop = 200;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+  const onRailChange = callbacks.get(scroller);
+  if (onRailChange === undefined) throw new Error("the menu observed no mutation for the rail scroller");
+  // The insertion pushes the trigger 40 down the screen, still well inside
+  // the scrollport's 100..400: the menu follows it and stays open.
+  triggerTop = 340;
+  act(() => {
+    const record = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(record, "target", { value: scroller });
+    onRailChange([record], {} as MutationObserver);
+  });
+  flush();
+  expect(screen.getByRole("menu").style.top).toBe("372px"); // 340 + 28 + 4
 });
 
 // The other side of that reading, and the one that keeps this a fix rather than
@@ -2722,84 +2180,65 @@ test("a rail content change that leaves the trigger visible re-anchors the menu"
 // offset is a lower bound: it grew, and the content explains at least that much.
 test("a refresh that inserts on both sides of the anchor still leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
   // The row the browser holds: 120 on screen before the correction and 120
   // after it, so its place in the content rises by exactly the 24 the offset
   // gives back. That is the evidence the unequal trigger movement is paid for
   // by something the browser held, rather than by the insertion alone.
   const anchorTop = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "anchor-row") return box(100, anchorTop, 200, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "anchor-row": () => box(100, anchorTop, 200, 40) },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   // The pane's own layout notification, fired by hand: this is the reflow pass
   // that must refresh the recorded content position while the offset stays put.
-  class FiringResizeObserver {
-    static callback: ResizeObserverCallback | null = null;
-    constructor(callback: ResizeObserverCallback) {
-      FiringResizeObserver.callback = callback;
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", FiringResizeObserver);
+  const resize = captureResize();
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <div data-testid="anchor-row">Pinned section</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <div data-testid="anchor-row">Pinned section</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // A refresh inserts 40px above the visible area with the offset untouched:
-    // the trigger slides 40 deeper into the content while the browser holds the
-    // anchor where it was. The menu follows, and this is the pass that must
-    // refresh the recorded content position - nothing has scrolled yet, so the
-    // position from before it would be stale from here on.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 620 });
-    triggerTop = 260;
-    act(() => {
-      FiringResizeObserver.callback?.([], {} as ResizeObserver);
-    });
-    flush();
-    expect(screen.getByRole("menu").style.top).toBe("292px"); // 260 + 28 + TRIGGER_GAP
+  // A refresh inserts 40px above the visible area with the offset untouched:
+  // the trigger slides 40 deeper into the content while the browser holds the
+  // anchor where it was. The menu follows, and this is the pass that must
+  // refresh the recorded content position - nothing has scrolled yet, so the
+  // position from before it would be stale from here on.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 620 });
+  triggerTop = 260;
+  resize.fire();
+  flush();
+  expect(screen.getByRole("menu").style.top).toBe("292px"); // 260 + 28 + TRIGGER_GAP
 
-    // Now the browser's adjustment: it raises the offset by 24 to hold the
-    // anchor, so 324 of a new 620. The trigger moves 40 deeper into the content
-    // in total, so it slides a further 16 DOWN the screen (260 -> 276) while the
-    // offset gives back 24 - the 16 arrived between the anchor and the trigger,
-    // below the row the browser held. That is what makes the two numbers differ:
-    // 40 of content movement against a 24 step. A classifier that required them
-    // to be EQUAL would dismiss this, and so would one reading from the STALE
-    // position, where 40 moved against a 24 step with the refresh missing. Only
-    // "the content explains at least the step" from the refreshed position keeps
-    // the menu open.
-    scroller.scrollTop = 324;
-    triggerTop = 276;
-    fireEvent.scroll(scroller);
-    flush();
+  // Now the browser's adjustment: it raises the offset by 24 to hold the
+  // anchor, so 324 of a new 620. The trigger moves 40 deeper into the content
+  // in total, so it slides a further 16 DOWN the screen (260 -> 276) while the
+  // offset gives back 24 - the 16 arrived between the anchor and the trigger,
+  // below the row the browser held. That is what makes the two numbers differ:
+  // 40 of content movement against a 24 step. A classifier that required them
+  // to be EQUAL would dismiss this, and so would one reading from the STALE
+  // position, where 40 moved against a 24 step with the refresh missing. Only
+  // "the content explains at least the step" from the refreshed position keeps
+  // the menu open.
+  scroller.scrollTop = 324;
+  triggerTop = 276;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // Nobody dragged the rail: the trigger did not leave the screen, and the
-    // popup followed the 16 it moved beyond the offset step.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("308px"); // 276 + 28 + TRIGGER_GAP
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Nobody dragged the rail: the trigger did not leave the screen, and the
+  // popup followed the 16 it moved beyond the offset step.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("308px"); // 276 + 28 + TRIGGER_GAP
 });
 
 // An insertion of its own moves every row below it, so it can make the trigger's
@@ -2811,95 +2250,79 @@ test("a refresh that inserts on both sides of the anchor still leaves the menu o
 // one must close.
 test("a reader's scroll is not excused by a row arriving below the anchor", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
   // The row the browser was holding. A reader's drag slides it UP the screen and
   // leaves its place in the content alone, which is the opposite of a
   // correction: the browser holds a row still on screen while the content moves
   // under it. This row reports nothing the reader did not do.
   let anchorTop = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.getAttribute("data-testid") === "anchor-row") return box(100, anchorTop, 200, 40);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    elements: { "anchor-row": () => box(100, anchorTop, 200, 40) },
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <div data-testid="anchor-row">Pinned section</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <div data-testid="anchor-row">Pinned section</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // A 40px live row arrives BELOW the anchor and above the trigger, and the
-    // reader drags 12px down the rail in the same pass. The trigger's place in
-    // the content grows by the row's 40 - the drag adds nothing to a content
-    // position - while the offset grows by 12. "Grew by at least as much" is
-    // satisfied by exactly the 40 an insertion produces on its own, and 12 of
-    // reader is hidden inside it. The row that was held moved 0 in the content
-    // while sliding 12 up the screen, so nothing the browser held accounts for
-    // the offset, and the menu goes.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 640 });
-    scroller.scrollTop = 312;
-    triggerTop = 328;
-    anchorTop = 108;
-    fireEvent.scroll(scroller);
-    flush();
+  // A 40px live row arrives BELOW the anchor and above the trigger, and the
+  // reader drags 12px down the rail in the same pass. The trigger's place in
+  // the content grows by the row's 40 - the drag adds nothing to a content
+  // position - while the offset grows by 12. "Grew by at least as much" is
+  // satisfied by exactly the 40 an insertion produces on its own, and 12 of
+  // reader is hidden inside it. The row that was held moved 0 in the content
+  // while sliding 12 up the screen, so nothing the browser held accounts for
+  // the offset, and the menu goes.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 640 });
+  scroller.scrollTop = 312;
+  triggerTop = 328;
+  anchorTop = 108;
+  fireEvent.scroll(scroller);
+  flush();
 
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 test("a scroll of the trigger's scroller that moves the trigger still closes the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 560 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 560 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The reader drags the rail down 40px. Nothing above the trigger changed,
-    // so the trigger slides up the screen by those 40.
-    scroller.scrollTop = 340;
-    triggerTop = 260;
-    fireEvent.scroll(scroller);
-    flush();
+  // The reader drags the rail down 40px. Nothing above the trigger changed,
+  // so the trigger slides up the screen by those 40.
+  scroller.scrollTop = 340;
+  triggerTop = 260;
+  fireEvent.scroll(scroller);
+  flush();
 
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // The correction can land a fraction short of the endpoint the whole-pixel
@@ -2911,45 +2334,37 @@ test("a scroll of the trigger's scroller that moves the trigger still closes the
 // a reader scrolling to the end never was.
 test("a clamp that lands a fraction short of the endpoint still leaves the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 400;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 500 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // The chip above the list disappears, so 500 of content becomes 400 in the
-    // same 200px box: 300 is past the new 200, and the browser lands at 199.5
-    // instead of 200 because its own endpoint is fractional.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 400 });
-    scroller.scrollTop = 199.5;
-    triggerTop = 390;
-    fireEvent.scroll(scroller);
-    flush();
+  // The chip above the list disappears, so 500 of content becomes 400 in the
+  // same 200px box: 300 is past the new 200, and the browser lands at 199.5
+  // instead of 200 because its own endpoint is fractional.
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 400 });
+  scroller.scrollTop = 199.5;
+  triggerTop = 390;
+  fireEvent.scroll(scroller);
+  flush();
 
-    // Still open, and following the trigger the correction moved.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("422px"); // 390 + 28 + 4
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Still open, and following the trigger the correction moved.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("422px"); // 390 + 28 + 4
 });
 
 // A row that was fully hidden stays fully hidden however it grows. The reader
@@ -2961,31 +2376,21 @@ test("a clamp that lands a fraction short of the endpoint still leaves the menu 
 // to a row that was never on screen while the reader was reading Archive.
 test("a label that wraps above a fully hidden focused row does not pull the reader back", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let overviewHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
-  });
-  stubPopupLayoutBox(window, 160, 120);
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index === 0 ? overviewHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const rows = Array.prototype.slice.call(this.parentElement.children) as HTMLElement[];
-    const index = rows.indexOf(this);
-    let top = 0;
-    for (let i = 0; i < index; i += 1) top += i === 0 ? overviewHeight : 44;
-    return top;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, 120),
+      rows: {
+        height: (index) => (index === 0 ? overviewHeight : 44),
+        top: (index) => {
+          let top = 0;
+          for (let i = 0; i < index; i += 1) top += i === 0 ? overviewHeight : 44;
+          return top;
+        },
+      },
+    },
   });
   const { flush } = captureFrames();
   // Five 44px rows in a 120px scrollport give 100px of scroll range, so the
@@ -2999,33 +2404,28 @@ test("a label that wraps above a fully hidden focused row does not pull the read
     { id: "delete", label: "Delete", onSelect: vi.fn() },
     { id: "pin", label: "Pin", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={five} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // Focus stays on Overview, at 0..44. The reader scrolls down to 100, which
-    // puts all of Overview above the scrollport.
-    const first = screen.getByRole("menuitem", { name: "Overview" });
-    expect(document.activeElement).toBe(first);
-    const popup = screen.getByRole("menu");
-    popup.scrollTop = 100;
-    // A reader's scroll always emits the event, so the widget sees it.
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(100);
+  render(<Menu trigger="Actions" items={five} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // Focus stays on Overview, at 0..44. The reader scrolls down to 100, which
+  // puts all of Overview above the scrollport.
+  const first = screen.getByRole("menuitem", { name: "Overview" });
+  expect(document.activeElement).toBe(first);
+  const popup = screen.getByRole("menu");
+  popup.scrollTop = 100;
+  // A reader's scroll always emits the event, so the widget sees it.
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(100);
 
-    // The activity count arrives and wraps the Overview label. Overview is 60px
-    // now, so it spans -60..0 above the scrollport: still nothing visible.
-    overviewHeight = 60;
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 801 });
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The activity count arrives and wraps the Overview label. Overview is 60px
+  // now, so it spans -60..0 above the scrollport: still nothing visible.
+  overviewHeight = 60;
+  setWindowSize({ innerHeight: 801 });
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // The reader stays where they were, reading the lower actions.
-    expect(popup.scrollTop).toBe(100);
-    expect(document.activeElement).toBe(first);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reader stays where they were, reading the lower actions.
+  expect(popup.scrollTop).toBe(100);
+  expect(document.activeElement).toBe(first);
 });
 
 // A shrinking scrollport does not hide more of a row that was never visible in
@@ -3037,24 +2437,14 @@ test("a label that wraps above a fully hidden focused row does not pull the read
 // down to a row they deliberately left.
 test("an equally hidden row is not revealed when the scrollport shrinks", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let popupHeight = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, popupHeight);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return popupHeight;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, popupHeight),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -3063,33 +2453,28 @@ test("an equally hidden row is not revealed when the scrollport shrinks", async 
     { id: "archive", label: "Archive", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const last = screen.getByRole("menuitem", { name: "Delete" });
-    last.focus();
-    expect(document.activeElement).toBe(last);
-    const popup = screen.getByRole("menu");
-    // The reader goes to the top of the list. Delete spans 132..176, so all of
-    // it is below a 120px scrollport: 44 of 44 pixels hidden.
-    popup.scrollTop = 0;
-    // A reader's scroll always emits the event, so the widget sees it.
-    fireEvent.scroll(popup);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const last = screen.getByRole("menuitem", { name: "Delete" });
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  const popup = screen.getByRole("menu");
+  // The reader goes to the top of the list. Delete spans 132..176, so all of
+  // it is below a 120px scrollport: 44 of 44 pixels hidden.
+  popup.scrollTop = 0;
+  // A reader's scroll always emits the event, so the widget sees it.
+  fireEvent.scroll(popup);
 
-    // The window shrinks and the scrollport with it, to 100. Delete is still
-    // beyond the end, still entirely hidden.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
-    popupHeight = 100;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The window shrinks and the scrollport with it, to 100. Delete is still
+  // beyond the end, still entirely hidden.
+  setWindowSize({ innerHeight: 700 });
+  popupHeight = 100;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Not revealed: no pixel of the row changed from visible to hidden.
-    expect(popup.scrollTop).toBe(0);
-    expect(document.activeElement).toBe(last);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Not revealed: no pixel of the row changed from visible to hidden.
+  expect(popup.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(last);
 });
 
 // A viewport resize re-anchors the menu to the trigger's new rect. It used to
@@ -3101,24 +2486,18 @@ test("an equally hidden row is not revealed when the scrollport shrinks", async 
 test("a viewport resize re-anchors the menu instead of closing it", async () => {
   const user = userEvent.setup();
   let triggerTop = 400;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("432px"); // 400 + 28 + TRIGGER_GAP
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("432px"); // 400 + 28 + TRIGGER_GAP
 
-    triggerTop = 200;
-    fireEvent(window, new Event("resize"));
+  triggerTop = 200;
+  fireEvent(window, new Event("resize"));
 
-    expect(screen.getByRole("menu").style.top).toBe("232px"); // 200 + 28 + TRIGGER_GAP
-  } finally {
-    vi.restoreAllMocks();
-  }
+  expect(screen.getByRole("menu").style.top).toBe("232px"); // 200 + 28 + TRIGGER_GAP
 });
 
 // --- the software keyboard is not a dismiss gesture -----------------------
@@ -3143,41 +2522,33 @@ test("a keyboard-dismissal resize leaves the composer's menu open and re-anchore
   // viewport (400) with the new rect overflows and flips to 376. Only the
   // fresh measurement gives 532, so this test fails on either stale input.
   let triggerTop = 300;
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 400 });
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  try {
-    render(<ComposerLikeSurface />);
+  render(<ComposerLikeSurface />);
 
-    const editor = screen.getByRole("textbox", { name: "Message" });
-    await user.click(editor);
-    expect(document.activeElement).toBe(editor);
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  await user.click(editor);
+  expect(document.activeElement).toBe(editor);
 
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // The focus move that dismisses the Android keyboard: the editor the
-    // person was typing in no longer has focus, and a menu item has it.
-    expect(document.activeElement).not.toBe(editor);
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
-    expect(screen.getByRole("menu").style.top).toBe("176px"); // flipped above
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // The focus move that dismisses the Android keyboard: the editor the
+  // person was typing in no longer has focus, and a menu item has it.
+  expect(document.activeElement).not.toBe(editor);
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
+  expect(screen.getByRole("menu").style.top).toBe("176px"); // flipped above
 
-    // The keyboard is gone: the layout viewport grew by its height, the
-    // composer moved down with it, and the browser reports both.
-    triggerTop = 500;
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-    fireEvent(window, new Event("resize"));
+  // The keyboard is gone: the layout viewport grew by its height, the
+  // composer moved down with it, and the browser reports both.
+  triggerTop = 500;
+  setWindowSize({ innerHeight: 800 });
+  fireEvent(window, new Event("resize"));
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("532px"); // fits below again
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("532px"); // fits below again
 });
 
 // The negative direction: the menu is still live after that resize, and a
@@ -3202,33 +2573,6 @@ test("an outside press still closes the menu after a keyboard-dismissal resize",
   expect(screen.queryByRole("menu")).toBeNull();
 });
 
-// A frame the component will see once, with the position it computed inside
-// the frame: rAF is captured rather than awaited so the test drives the exact
-// moment the widget re-measures, instead of racing a timer.
-function captureFrames(): { flush: () => void } {
-  const pending = new Map<number, FrameRequestCallback>();
-  let nextHandle = 0;
-  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    nextHandle += 1;
-    pending.set(nextHandle, callback);
-    return nextHandle;
-  });
-  // A frame the widget cancels must never run, or a test could not tell
-  // "cancelled" from "ran and happened to agree".
-  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((handle) => {
-    pending.delete(handle);
-  });
-  return {
-    flush: () => {
-      act(() => {
-        const callbacks = [...pending.values()];
-        pending.clear();
-        for (const callback of callbacks) callback(0);
-      });
-    },
-  };
-}
-
 // A visual viewport can shrink while the LAYOUT viewport does not - desktop
 // pinch zoom is the everyday case, and the keyboard inset is the same shape.
 // Placement that flips and clamps against innerHeight then uses an area the
@@ -3238,39 +2582,20 @@ function captureFrames(): { flush: () => void } {
 // here; only the visual viewport is.
 test("a visual viewport smaller than the layout viewport is what the popup flips against", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    // The trigger ends at 328: below it a 120px popup would reach 452.
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 800 });
+  stubVisualViewport({ width: 800, height: 400 });
+  // The trigger ends at 328: below it a 120px popup would reach 452.
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    // Only the visible viewport is 400 tall, so 452 is offscreen and the popup
-    // flips above: 300 - 4 - 120 = 176. Clamping against innerHeight's 800
-    // would have left it at 332 and put the bottom of the popup out of sight.
-    expect(screen.getByRole("menu").style.top).toBe("176px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Only the visible viewport is 400 tall, so 452 is offscreen and the popup
+  // flips above: 300 - 4 - 120 = 176. Clamping against innerHeight's 800
+  // would have left it at 332 and put the bottom of the popup out of sight.
+  expect(screen.getByRole("menu").style.top).toBe("176px");
 });
 
 // Placement is in layout-viewport coordinates, but the visible region can be
@@ -3279,30 +2604,18 @@ test("a visual viewport smaller than the layout viewport is what the popup flips
 // come back out translated, or it lands somewhere the reader is not looking.
 test("a scrolled visual viewport places the popup in the reader's visible region", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
+  stubWindowSize({ innerHeight: 800 });
   // The pan is one a browser can reach: a 400px visual viewport inside an 800px
   // layout viewport cannot be offset by more than 400, because the visible
   // region is contained in the layout one. 600 would put the region's bottom at
   // 1000 in an 800px document.
-  fakeViewport.offsetTop = 400;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    // The trigger sits NEAR THE BOTTOM of the scrolled-in region (400..800):
-    // only 10px are left below it, so a 384px popup overflows the visible area
-    // even though the taller layout viewport would hold it above the trigger.
-    if (this.tagName === "BUTTON") return box(100, 762, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 384);
-    return box(0, 0, 0, 0);
+  stubVisualViewport({ width: 800, height: 400, offsetTop: 400 });
+  // The trigger sits NEAR THE BOTTOM of the scrolled-in region (400..800):
+  // only 10px are left below it, so a 384px popup overflows the visible area
+  // even though the taller layout viewport would hold it above the trigger.
+  stubMenuLayout({
+    trigger: () => box(100, 762, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 384) },
   });
   // A menu TALLER than the visible region: pinch-zoomed, a long menu cannot
   // fit either side, so placement clamps. That is the only case where the
@@ -3310,21 +2623,14 @@ test("a scrolled visual viewport places the popup in the reader's visible region
   // the visible edge, and pinning to the layout edge puts it offscreen. The
   // popup is measured at the 384 the height cap leaves it, which is the box the
   // widget itself writes before measuring.
-  stubPopupLayoutBox(window, 160, 384);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    // Local: trigger top 362, bottom 390. Neither side fits a 384px popup in a
-    // 400px region, so it clamps to the visible top edge (local 8) = 408.
-    // Against the LAYOUT viewport, flipping "fits" at 762 - 4 - 384 = 374 - a
-    // region the reader is not looking at, 34px above the answer.
-    expect(screen.getByRole("menu").style.top).toBe("408px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Local: trigger top 362, bottom 390. Neither side fits a 384px popup in a
+  // 400px region, so it clamps to the visible top edge (local 8) = 408.
+  // Against the LAYOUT viewport, flipping "fits" at 762 - 4 - 384 = 374 - a
+  // region the reader is not looking at, 34px above the answer.
+  expect(screen.getByRole("menu").style.top).toBe("408px");
 });
 
 // --- iOS resizes only the VISUAL viewport ----------------------------------
@@ -3334,56 +2640,37 @@ test("a scrolled visual viewport places the popup in the reader's visible region
 // coordinates it measured while the keyboard was still up.
 test("the keyboard restoring the document's pan re-anchors the menu and a reader scroll still closes it", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 400;
-  fakeViewport.height = 484;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 328;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  const fakeViewport = stubVisualViewport({ width: 400, height: 484, offsetTop: 328 });
   vi.stubGlobal("scrollY", 328);
   const { flush } = captureFrames();
   let triggerTop = 398;
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 812 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 812 });
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  try {
-    render(<ComposerLikeSurface />);
-    await user.click(screen.getByRole("textbox"));
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("430px");
+  render(<ComposerLikeSurface />);
+  await user.click(screen.getByRole("textbox"));
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("430px");
 
-    // WebKit restores the pan it applied to reveal the active editor. It
-    // delivers a document scroll between the visual viewport events.
-    triggerTop = 726;
-    fakeViewport.height = 812;
-    fakeViewport.offsetTop = 0;
-    vi.stubGlobal("scrollY", 0);
-    fakeViewport.dispatchEvent(new Event("resize"));
-    fireEvent.scroll(document);
-    fakeViewport.dispatchEvent(new Event("scroll"));
-    flush();
+  // WebKit restores the pan it applied to reveal the active editor. It
+  // delivers a document scroll between the visual viewport events.
+  triggerTop = 726;
+  fakeViewport.height = 812;
+  fakeViewport.offsetTop = 0;
+  vi.stubGlobal("scrollY", 0);
+  fakeViewport.dispatchEvent(new Event("resize"));
+  fireEvent.scroll(document);
+  fakeViewport.dispatchEvent(new Event("scroll"));
+  flush();
 
-    expect(screen.getByRole("menu").style.top).toBe("602px");
-    expect(screen.getAllByRole("menuitem")[0]).toBe(document.activeElement);
-    triggerTop -= 20;
-    vi.stubGlobal("scrollY", 20);
-    fireEvent.scroll(document);
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu").style.top).toBe("602px");
+  expect(screen.getAllByRole("menuitem")[0]).toBe(document.activeElement);
+  triggerTop -= 20;
+  vi.stubGlobal("scrollY", 20);
+  fireEvent.scroll(document);
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // The visual viewport can also SCROLL without resizing: iOS moves it under a
@@ -3393,68 +2680,44 @@ test("the keyboard restoring the document's pan re-anchors the menu and a reader
 // that can bring the popup back to the trigger.
 test("a visual-viewport scroll with no resize re-anchors the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 400;
-  fakeViewport.height = 400;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  const fakeViewport = stubVisualViewport({ width: 400, height: 400 });
   const { flush } = captureFrames();
   let triggerTop = 300;
   // A 400px visible area whose top later sits 100px down ends at 500, so a
   // 400px layout viewport could never report that pan. 600 contains it, and the
   // placement still reads the visual viewport's own 400px height - the point of
   // this fixture is the SCROLL, not the size.
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 600 });
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   // No ResizeObserver: this case must work through the visual viewport alone.
-  class SilentResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", SilentResizeObserver);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("176px"); // flipped above
+  captureResize();
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("176px"); // flipped above
 
-    // The frame the listener scheduled drains FIRST, with the footer still
-    // where it was: it measures the old position and that is all it can know.
-    fakeViewport.dispatchEvent(new Event("scroll"));
-    flush();
-    expect(screen.getByRole("menu").style.top).toBe("176px"); // unchanged
+  // The frame the listener scheduled drains FIRST, with the footer still
+  // where it was: it measures the old position and that is all it can know.
+  fakeViewport.dispatchEvent(new Event("scroll"));
+  flush();
+  expect(screen.getByRole("menu").style.top).toBe("176px"); // unchanged
 
-    // Only now does the inset land and the footer slide down - after the
-    // frame, with no resize and no window scroll to announce it.
-    triggerTop = 500;
-    fakeViewport.offsetTop = 100;
+  // Only now does the inset land and the footer slide down - after the
+  // frame, with no resize and no window scroll to announce it.
+  triggerTop = 500;
+  fakeViewport.offsetTop = 100;
 
-    // A second scroll notification is what the settled viewport reports.
-    fakeViewport.dispatchEvent(new Event("scroll"));
-    flush();
+  // A second scroll notification is what the settled viewport reports.
+  fakeViewport.dispatchEvent(new Event("scroll"));
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // The layout viewport stayed short (this is a scroll, not a resize), so
-    // the trigger at 500 no longer fits below it and the popup flips above:
-    // 500 - 4 - 120 = 376. The point is that it moved off 176 at all.
-    expect(screen.getByRole("menu").style.top).toBe("376px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // The layout viewport stayed short (this is a scroll, not a resize), so
+  // the trigger at 500 no longer fits below it and the popup flips above:
+  // 500 - 4 - 120 = 376. The point is that it moved off 176 at all.
+  expect(screen.getByRole("menu").style.top).toBe("376px");
 });
 
 // A trigger does not have to be near the visible area to be an honest trigger.
@@ -3466,38 +2729,29 @@ test("a visual-viewport scroll with no resize re-anchors the menu", async () => 
 // the window - because its TOP cleared the margin.
 test("a trigger the window shrinks past still gets a popup inside the visible region", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // fits below at 800px tall
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // fits below at 800px tall
 
-    // The window shrinks and the rail row stays where it is. No scroll follows:
-    // scrolling the rail is not something a window resize does.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 500 });
-    triggerTop = 700;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The window shrinks and the rail row stays where it is. No scroll follows:
+  // scrolling the rail is not something a window resize does.
+  setWindowSize({ innerHeight: 500 });
+  triggerTop = 700;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Neither side fits a 120px popup (below is 732, above is 576 and would end
-    // at 696 in a 500px window), so the clamp wins: 500 - 120 - 8 = 372, on
-    // screen and under the keyboard focus.
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("372px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Neither side fits a 120px popup (below is 732, above is 576 and would end
+  // at 696 in a 500px window), so the clamp wins: 500 - 120 - 8 = 372, on
+  // screen and under the keyboard focus.
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("372px");
 });
 
 // --- the trigger moves after the resize event ------------------------------
@@ -3589,16 +2843,13 @@ test("a desktop resize that lands before the layout settles still ends on the tr
 // as well as observing boxes.
 test("a trigger that only moves, with its box unchanged, is still followed after layout", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
   let triggerTop = 300;
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    // Same 40x28 box at every position: nothing about its SIZE changes.
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 400 });
+  // Same 40x28 box at every position: nothing about its SIZE changes.
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   // Records what gets observed, so the test can fire only what a pane reflow
   // would fire: a notification about an ANCESTOR of the trigger. Firing the
   // trigger's own callback would not prove the pure-translation case, because
@@ -3616,50 +2867,44 @@ test("a trigger that only moves, with its box unchanged, is still followed after
   }
   vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("176px"); // flipped above
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("176px"); // flipped above
 
-    // The window grows, and the resize reaches the widget WHILE THE TRIGGER IS
-    // STILL at its old position - which is what Dockview's deferred layout
-    // means: this handler's measurement is of the pre-layout box.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-    fireEvent(window, new Event("resize"));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // measured the old rect
+  // The window grows, and the resize reaches the widget WHILE THE TRIGGER IS
+  // STILL at its old position - which is what Dockview's deferred layout
+  // means: this handler's measurement is of the pre-layout box.
+  setWindowSize({ innerHeight: 800 });
+  fireEvent(window, new Event("resize"));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // measured the old rect
 
-    // The frame the resize scheduled runs FIRST, still before the pane has
-    // reflowed - Dockview's layout frame was queued from its own observer and
-    // can land after this one. Measuring here must not be the last word.
-    flush();
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // still the old rect
+  // The frame the resize scheduled runs FIRST, still before the pane has
+  // reflowed - Dockview's layout frame was queued from its own observer and
+  // can land after this one. Measuring here must not be the last word.
+  flush();
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // still the old rect
 
-    // The trigger itself must be observed, and so must the boxes around it -
-    // the pane is what changes size when the footer only translates.
-    const observedTags = [...observed.keys()].map((element) => element.tagName);
-    expect(observedTags).toContain("BUTTON");
-    expect(observedTags).toContain("DIV");
+  // The trigger itself must be observed, and so must the boxes around it -
+  // the pane is what changes size when the footer only translates.
+  const observedTags = [...observed.keys()].map((element) => element.tagName);
+  expect(observedTags).toContain("BUTTON");
+  expect(observedTags).toContain("DIV");
 
-    // Dockview finishes its layout: the footer moves, its SIZE does not, and
-    // no window event fires. Nothing about the trigger changed, so only the
-    // pane box around it can report this.
-    triggerTop = 500;
-    const paneCallbacks = [...observed]
-      .filter(([element]) => element.tagName !== "BUTTON" && element.tagName !== "UL")
-      .map(([, callback]) => callback);
-    expect(paneCallbacks.length).toBeGreaterThan(0);
-    act(() => {
-      for (const callback of paneCallbacks) callback();
-    });
-    flush();
+  // Dockview finishes its layout: the footer moves, its SIZE does not, and
+  // no window event fires. Nothing about the trigger changed, so only the
+  // pane box around it can report this.
+  triggerTop = 500;
+  const paneCallbacks = [...observed]
+    .filter(([element]) => element.tagName !== "BUTTON" && element.tagName !== "UL")
+    .map(([, callback]) => callback);
+  expect(paneCallbacks.length).toBeGreaterThan(0);
+  act(() => {
+    for (const callback of paneCallbacks) callback();
+  });
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("532px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("532px");
 });
 
 // A caller that changes the item set changes the popup's HEIGHT without
@@ -3669,19 +2914,11 @@ test("a trigger that only moves, with its box unchanged, is still followed after
 // its asynchronously-sized panel).
 test("a change to the popup's own height re-anchors an upward-opening menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
+  stubWindowSize({ innerHeight: 400 });
   let popupHeight = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, popupHeight);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? popupHeight : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: { rect: () => box(0, 0, 160, popupHeight) },
   });
   const observers = new Map<Element, () => void>();
   class RecordingResizeObserver {
@@ -3694,30 +2931,24 @@ test("a change to the popup's own height re-anchors an upward-opening menu", asy
   }
   vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("176px"); // 300 - 4 - 120
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("176px"); // 300 - 4 - 120
 
-    // The caller adds an entry: the popup grows to 200px. The trigger has not
-    // moved and its box is unchanged, so ONLY the popup's own observation
-    // fires. Firing the trigger's as well would re-measure anything, and the
-    // test would pass with the popup unobserved.
-    popupHeight = 200;
-    const popupCallback = [...observers].find(([element]) => element.tagName === "UL")?.[1];
-    act(() => {
-      popupCallback?.();
-    });
-    flush();
+  // The caller adds an entry: the popup grows to 200px. The trigger has not
+  // moved and its box is unchanged, so ONLY the popup's own observation
+  // fires. Firing the trigger's as well would re-measure anything, and the
+  // test would pass with the popup unobserved.
+  popupHeight = 200;
+  const popupCallback = [...observers].find(([element]) => element.tagName === "UL")?.[1];
+  act(() => {
+    popupCallback?.();
+  });
+  flush();
 
-    // 300 - 4 - 200: the grown popup now clears its trigger instead of
-    // keeping the 176px top its old height had earned.
-    expect(screen.getByRole("menu").style.top).toBe("96px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // 300 - 4 - 200: the grown popup now clears its trigger instead of
+  // keeping the 176px top its old height had earned.
+  expect(screen.getByRole("menu").style.top).toBe("96px");
 });
 
 // A frame queued by a resize measures once more after layout. If the menu
@@ -3728,16 +2959,13 @@ test("a change to the popup's own height re-anchors an upward-opening menu", asy
 // reopening re-measures.
 test("a placement frame queued by a resize cannot re-place the popup during its exit", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
   const originalGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
   let triggerTop = 300;
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 400 });
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   // jsdom runs no animations, so without this the popup unmounts in the same
   // commit it closes and there is nothing left for a stray frame to move. This
   // stands in a running exit and finishes it by hand.
@@ -3763,7 +2991,7 @@ test("a placement frame queued by a resize cannot re-place the popup during its 
 
     // A resize places the popup at the rect it can measure right now, and
     // queues a frame to measure again once layout has settled.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    setWindowSize({ innerHeight: 800 });
     fireEvent(window, new Event("resize"));
     expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
@@ -3791,9 +3019,6 @@ test("a placement frame queued by a resize cannot re-place the popup during its 
     await user.click(screen.getByRole("button", { name: "Actions" }));
     expect(screen.getByRole("menu").style.top).toBe("532px"); // 500 + 28 + 4
   } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
     if (originalGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", originalGetAnimations);
     else Reflect.deleteProperty(Element.prototype, "getAnimations");
   }
@@ -3807,34 +3032,28 @@ test("a placement frame queued by a resize cannot re-place the popup during its 
 // when the cap decided the popup's width, which the measured width reports.
 test("a menu with room for its label keeps the rows on one line", async () => {
   const user = userEvent.setup();
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 220, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(20, 300, 40, 28),
+    popup: { rect: () => box(0, 0, 220, 120) },
   });
   // 220px of natural width against a viewport far wider than the cap.
-  stubPopupLayoutBox(window, 220, 120);
-  try {
-    render(
-      <Menu
-        trigger="Actions"
-        items={[{ id: "archive", label: "Archive all ten sessions in this workspace", onSelect: vi.fn() }]}
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(
+    <Menu
+      trigger="Actions"
+      items={[{ id: "archive", label: "Archive all ten sessions in this workspace", onSelect: vi.fn() }]}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    const popup = screen.getByRole("menu");
-    expect(popup.style.maxInlineSize).toBe(`${window.innerWidth - 16}px`);
-    expect(popup.className).not.toContain("popupNarrow");
-    // That predicate reads a measured width, and an out-of-flow box with
-    // `width: auto` shrink-to-fits into whatever its offsets leave - so with
-    // `auto` the measurement would always report the cap and every menu would
-    // wrap. jsdom resolves no CSS-module rules, so the stylesheet states the
-    // requirement the predicate rests on.
-    const _here = dirname(fileURLToPath(import.meta.url));
-  } finally {
-    vi.restoreAllMocks();
-  }
+  const popup = screen.getByRole("menu");
+  expect(popup.style.maxInlineSize).toBe(`${window.innerWidth - 16}px`);
+  expect(popup.className).not.toContain("popupNarrow");
+  // That predicate reads a measured width, and an out-of-flow box with
+  // `width: auto` shrink-to-fits into whatever its offsets leave - so with
+  // `auto` the measurement would always report the cap and every menu would
+  // wrap. jsdom resolves no CSS-module rules, so the stylesheet states the
+  // requirement the predicate rests on.
+  const _here = dirname(fileURLToPath(import.meta.url));
 });
 
 // A cap does not have to be narrow to matter. At a 196px visible width the
@@ -3844,44 +3063,25 @@ test("a menu with room for its label keeps the rows on one line", async () => {
 // having applied, not the cap being narrower than the floor.
 test("a width cap at or above the popup's floor still lets a long label wrap", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 196;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 400, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerWidth: 800 });
+  stubVisualViewport({ width: 196, height: 800 });
+  stubMenuLayout({
+    trigger: () => box(20, 300, 40, 28),
+    popup: { rect: () => box(0, 0, 400, 120) },
   });
-  stubPopupLayoutBox(window, 400, 120);
-  try {
-    render(
-      <Menu
-        trigger="Actions"
-        items={[{ id: "archive", label: "Archive all ten sessions in this workspace", onSelect: vi.fn() }]}
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(
+    <Menu
+      trigger="Actions"
+      items={[{ id: "archive", label: "Archive all ten sessions in this workspace", onSelect: vi.fn() }]}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    const popup = screen.getByRole("menu");
-    // 196 - 16 = 180: the cap equals the floor, so the floor does not yield -
-    // but the popup IS capped, and the row has to be able to wrap.
-    expect(popup.style.maxInlineSize).toBe("180px");
-    expect(popup.className).toContain("popupNarrow");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-  }
+  const popup = screen.getByRole("menu");
+  // 196 - 16 = 180: the cap equals the floor, so the floor does not yield -
+  // but the popup IS capped, and the row has to be able to wrap.
+  expect(popup.style.maxInlineSize).toBe("180px");
+  expect(popup.className).toContain("popupNarrow");
 });
 
 // A popup can be TALLER than the area the reader can see. Its stylesheet caps
@@ -3893,42 +3093,23 @@ test("a width cap at or above the popup's floor still lets a long label wrap", a
 // reader does inside the popup. The cap has to be the visible height.
 test("a popup taller than the visible viewport is capped to it so its last action can scroll in", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
   // A 900px layout viewport, a 300px visible one: 3x zoom.
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 300;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 400);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 900 });
+  stubVisualViewport({ width: 800, height: 300 });
+  stubMenuLayout({
+    trigger: () => box(100, 100, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 400) },
   });
   // A 400px popup against a 300px visible viewport. It is a real element whose
   // height and its own cap both come from the widget, so this stubs the natural
   // size only: whatever the widget caps it to is what gets measured.
-  stubPopupLayoutBox(window, 160, 400);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    const popup = screen.getByRole("menu");
-    // 300 - 2*8: inside the visible area with its own edge margins, which is
-    // what makes the bottom of its scrollport reachable.
-    expect(popup.style.maxBlockSize).toBe("284px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  const popup = screen.getByRole("menu");
+  // 300 - 2*8: inside the visible area with its own edge margins, which is
+  // what makes the bottom of its scrollport reachable.
+  expect(popup.style.maxBlockSize).toBe("284px");
 });
 
 // The same zoom can make the visible viewport NARROWER than the popup's own
@@ -3939,56 +3120,34 @@ test("a popup taller than the visible viewport is capped to it so its last actio
 // which lets the min-width yield and the labels wrap.
 test("a popup wider than the visible viewport is capped to it so its labels wrap", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
+  stubWindowSize({ innerWidth: 800, innerHeight: 800 });
   // Zoomed in far enough that only 160px of the layout viewport is visible -
   // narrower than the popup's own 180px minimum.
-  fakeViewport.width = 160;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 400, 120);
-    return box(0, 0, 0, 0);
+  stubVisualViewport({ width: 160, height: 800 });
+  stubMenuLayout({
+    trigger: () => box(20, 300, 40, 28),
+    popup: { rect: () => box(0, 0, 400, 120) },
   });
-  stubPopupLayoutBox(window, 400, 120);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    const popup = screen.getByRole("menu");
-    // 160 - 2*8: inside the visible area with the same edge margins the height
-    // cap keeps, and narrow enough that min-width no longer governs.
-    expect(popup.style.maxBlockSize).toBe("784px");
-    expect(popup.style.maxInlineSize).toBe("144px");
-    // The cap only binds if the stylesheet's 180px floor yields to it: max-width
-    // cannot beat min-width in CSS, so a popup left at 180 would still be wider
-    // than the 160px the reader can see. Both halves are asserted because either
-    // one alone leaves the popup off the right edge.
-    expect(popup.style.minWidth).toBe("0px"); // jsdom normalises the unit
-    // Capping alone would clip the label: `.item` is nowrap, so it runs past
-    // the 144px scrollport and reading it needs a horizontal scroll. The row
-    // has to wrap instead, which is what makes the cap worth having. jsdom does
-    // not resolve CSS-module rules, so the two halves are asserted separately:
-    // the popup carries the class, and the module gives that class the rule.
-    expect(popup.className).toContain("popupNarrow");
-    const _here = dirname(fileURLToPath(import.meta.url));
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  const popup = screen.getByRole("menu");
+  // 160 - 2*8: inside the visible area with the same edge margins the height
+  // cap keeps, and narrow enough that min-width no longer governs.
+  expect(popup.style.maxBlockSize).toBe("784px");
+  expect(popup.style.maxInlineSize).toBe("144px");
+  // The cap only binds if the stylesheet's 180px floor yields to it: max-width
+  // cannot beat min-width in CSS, so a popup left at 180 would still be wider
+  // than the 160px the reader can see. Both halves are asserted because either
+  // one alone leaves the popup off the right edge.
+  expect(popup.style.minWidth).toBe("0px"); // jsdom normalises the unit
+  // Capping alone would clip the label: `.item` is nowrap, so it runs past
+  // the 144px scrollport and reading it needs a horizontal scroll. The row
+  // has to wrap instead, which is what makes the cap worth having. jsdom does
+  // not resolve CSS-module rules, so the two halves are asserted separately:
+  // the popup carries the class, and the module gives that class the rule.
+  expect(popup.className).toContain("popupNarrow");
+  const _here = dirname(fileURLToPath(import.meta.url));
 });
 
 // Shrinking the window shrinks the popup's scrollport. If the reader is on a
@@ -3999,54 +3158,39 @@ test("a popup wider than the visible viewport is capped to it so its labels wrap
 // and Delete's bottom is 132, so the minimal reveal lands at 132 - 60.
 test("a shrink that shortens the popup scrolls its focused row back into view", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let popupHeight = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, popupHeight);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return popupHeight;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, popupHeight),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const reveal = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // The reader moves down to the last row.
-    const last = screen.getByRole("menuitem", { name: "Delete" });
-    last.focus();
-    expect(document.activeElement).toBe(last);
-    const popup = screen.getByRole("menu");
-    expect(popup.scrollTop).toBe(0);
-    reveal.mockClear();
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // The reader moves down to the last row.
+  const last = screen.getByRole("menuitem", { name: "Delete" });
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  const popup = screen.getByRole("menu");
+  expect(popup.scrollTop).toBe(0);
+  reveal.mockClear();
 
-    // The window shrinks and the popup's scrollport with it. The popup is now
-    // short enough that Delete - the row holding focus - is below it.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-    popupHeight = 60;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The window shrinks and the popup's scrollport with it. The popup is now
+  // short enough that Delete - the row holding focus - is below it.
+  setWindowSize({ innerHeight: 400 });
+  popupHeight = 60;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    expect(popup.scrollTop).toBe(72);
-    // Not scrollIntoView: on a zoomed page it answers the same question in the
-    // VISUAL viewport and can pan the page toward where the popup used to be.
-    expect(reveal).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(last);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(popup.scrollTop).toBe(72);
+  // Not scrollIntoView: on a zoomed page it answers the same question in the
+  // VISUAL viewport and can pan the page toward where the popup used to be.
+  expect(reveal).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(last);
 });
 
 // A narrower popup wraps its labels, and a wrapped label makes every row
@@ -4056,21 +3200,8 @@ test("a shrink that shortens the popup scrolls its focused row back into view", 
 // scrollTop.
 test("a zoom that narrows the popup wraps labels and keeps the focused row in view", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  stubWindowSize({ innerWidth: 800, innerHeight: 800 });
+  const fakeViewport = stubVisualViewport({ width: 800, height: 800 });
   // A popup with room for its label, then the same popup under a cap that
   // forces the break. The popup stays 120px tall in both cases, so only the cap
   // distinguishes them - and the break is modelled where it really happens, in
@@ -4079,55 +3210,39 @@ test("a zoom that narrows the popup wraps labels and keeps the focused row in vi
   // pin nothing but the class name.
   let popupWidth = 220;
   let rowHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, popupWidth, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? popupWidth : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? rowHeight : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * rowHeight;
+  stubMenuLayout({
+    trigger: () => box(20, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, popupWidth, 120),
+      rows: { height: { anyLi: () => rowHeight }, top: (index) => index * rowHeight },
+    },
   });
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    expect(popup.className).not.toContain("popupNarrow");
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  expect(popup.className).not.toContain("popupNarrow");
 
-    // The reader is on the last row, which is below the 120px scrollport.
-    const last = screen.getByRole("menuitem", { name: "Delete" });
-    last.focus();
-    expect(document.activeElement).toBe(last);
-    expect(popup.scrollTop).toBe(0);
+  // The reader is on the last row, which is below the 120px scrollport.
+  const last = screen.getByRole("menuitem", { name: "Delete" });
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  expect(popup.scrollTop).toBe(0);
 
-    // Pinch zoom: the visible width no longer fits the popup, so the cap now
-    // decides its width and the labels wrap: each row takes a second line, so
-    // Delete moves from 88..132 to 120..180. The popup's own box height does
-    // NOT change.
-    fakeViewport.width = 200;
-    popupWidth = 184;
-    rowHeight = 60;
-    fakeViewport.dispatchEvent(new Event("resize"));
-    flush();
+  // Pinch zoom: the visible width no longer fits the popup, so the cap now
+  // decides its width and the labels wrap: each row takes a second line, so
+  // Delete moves from 88..132 to 120..180. The popup's own box height does
+  // NOT change.
+  fakeViewport.width = 200;
+  popupWidth = 184;
+  rowHeight = 60;
+  fakeViewport.dispatchEvent(new Event("resize"));
+  flush();
 
-    expect(popup.className).toContain("popupNarrow");
-    // Delete now spans 120..180; a 120px scrollport from 0 ends at 120.
-    expect(popup.scrollTop).toBe(60);
-    expect(document.activeElement).toBe(last);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(popup.className).toContain("popupNarrow");
+  // Delete now spans 120..180; a 120px scrollport from 0 ends at 120.
+  expect(popup.scrollTop).toBe(60);
+  expect(document.activeElement).toBe(last);
 });
 
 // The row held focus, the reader scrolled AWAY from it, and then the viewport
@@ -4138,26 +3253,16 @@ test("a zoom that narrows the popup wraps labels and keeps the focused row in vi
 // only the scrollport changed size.
 test("a focused row the reader scrolled away from is not pulled back by a taller viewport", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // Four 44px rows in a 120px scrollport: End focuses the fourth (132..176),
   // which is below the scrollport by 56px.
   let popupHeight = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, popupHeight);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return popupHeight;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, popupHeight),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -4166,36 +3271,31 @@ test("a focused row the reader scrolled away from is not pulled back by a taller
     { id: "archive", label: "Archive", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const last = screen.getByRole("menuitem", { name: "Delete" });
-    const popup = screen.getByRole("menu");
-    // The reader is on the last row, out of sight below the scrollport: 176 is
-    // its bottom and a 120px scrollport from 0 ends at 120.
-    last.focus();
-    expect(document.activeElement).toBe(last);
-    // They scroll back up by hand, to the top of the list. Focus stays on
-    // Delete, out of sight below, because that is where they left it.
-    popup.scrollTop = 0;
-    // A reader's scroll always emits the event, so the widget sees it.
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(0);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const last = screen.getByRole("menuitem", { name: "Delete" });
+  const popup = screen.getByRole("menu");
+  // The reader is on the last row, out of sight below the scrollport: 176 is
+  // its bottom and a 120px scrollport from 0 ends at 120.
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  // They scroll back up by hand, to the top of the list. Focus stays on
+  // Delete, out of sight below, because that is where they left it.
+  popup.scrollTop = 0;
+  // A reader's scroll always emits the event, so the widget sees it.
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(0);
 
-    // The window is a little taller, and the popup's scrollport with it - still
-    // not enough to reach Delete at 132..176.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 880 });
-    popupHeight = 140;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The window is a little taller, and the popup's scrollport with it - still
+  // not enough to reach Delete at 132..176.
+  setWindowSize({ innerHeight: 880 });
+  popupHeight = 140;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // The reader is not yanked back down: nothing above them moved.
-    expect(popup.scrollTop).toBe(0);
-    expect(document.activeElement).toBe(last);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reader is not yanked back down: nothing above them moved.
+  expect(popup.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(last);
 });
 
 // A zoom can leave the cap fractional - 180.25 for this visual viewport - while
@@ -4204,43 +3304,27 @@ test("a focused row the reader scrolled away from is not pulled back by a taller
 // of its cap counts as capped.
 test("a fractional width cap still wraps the labels it forces to the break", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
+  stubWindowSize({ innerWidth: 800 });
   // 196.25 - 16 = 180.25: the cap, while the rounded measurement reports 180.
-  fakeViewport.width = 196.25;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 400, 120);
-    return box(0, 0, 0, 0);
+  stubVisualViewport({ width: 196.25, height: 800 });
+  stubMenuLayout({
+    trigger: () => box(20, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 400, 120),
+      layout: { width: 180 },
+    },
   });
-  stubPopupLayoutBox(window, 180, 120);
-  try {
-    render(
-      <Menu
-        trigger="Actions"
-        items={[{ id: "archive", label: "Archive all ten sessions in this workspace", onSelect: vi.fn() }]}
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(
+    <Menu
+      trigger="Actions"
+      items={[{ id: "archive", label: "Archive all ten sessions in this workspace", onSelect: vi.fn() }]}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    const popup = screen.getByRole("menu");
-    expect(popup.style.maxInlineSize).toBe("180.25px");
-    expect(popup.className).toContain("popupNarrow");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-  }
+  const popup = screen.getByRole("menu");
+  expect(popup.style.maxInlineSize).toBe("180.25px");
+  expect(popup.className).toContain("popupNarrow");
 });
 
 // The case a cap-flip guard misses: the popup is ALREADY capped and
@@ -4250,73 +3334,44 @@ test("a fractional width cap still wraps the labels it forces to the break", asy
 // changing says anything happened.
 test("a second narrowing still keeps the focused row in view when the popup is already capped", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 260;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
+  stubWindowSize({ innerWidth: 800, innerHeight: 800 });
+  const fakeViewport = stubVisualViewport({ width: 260, height: 800 });
   // Capped from the start (244 <= 260 - 16). The narrowing below takes it to
   // 204, still capped, still 120px tall.
   let popupWidth = 244;
   // The row grows when wrapping adds a line, so the narrowing below moves
   // Delete's offset inside the popup without changing the popup's box.
   let rowHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, popupWidth, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? popupWidth : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? rowHeight : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * rowHeight;
+  stubMenuLayout({
+    trigger: () => box(20, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, popupWidth, 120),
+      rows: { height: { anyLi: () => rowHeight }, top: (index) => index * rowHeight },
+    },
   });
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    expect(popup.className).toContain("popupNarrow");
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  expect(popup.className).toContain("popupNarrow");
 
-    const last = screen.getByRole("menuitem", { name: "Delete" });
-    last.focus();
-    expect(document.activeElement).toBe(last);
-    expect(popup.scrollTop).toBe(0);
+  const last = screen.getByRole("menuitem", { name: "Delete" });
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  expect(popup.scrollTop).toBe(0);
 
-    // Narrowed again: another line wraps above Delete, so its bottom moves
-    // from 132 to 176. The popup is no taller, and it was already wrapping.
-    rowHeight = 60;
-    fakeViewport.width = 220;
-    popupWidth = 204;
-    fakeViewport.dispatchEvent(new Event("resize"));
-    flush();
+  // Narrowed again: another line wraps above Delete, so its bottom moves
+  // from 132 to 176. The popup is no taller, and it was already wrapping.
+  rowHeight = 60;
+  fakeViewport.width = 220;
+  popupWidth = 204;
+  fakeViewport.dispatchEvent(new Event("resize"));
+  flush();
 
-    expect(popup.className).toContain("popupNarrow");
-    // Delete now spans 120..180; a 120px scrollport from 0 ends at 120.
-    expect(popup.scrollTop).toBe(60);
-    expect(document.activeElement).toBe(last);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(popup.className).toContain("popupNarrow");
+  // Delete now spans 120..180; a 120px scrollport from 0 ends at 120.
+  expect(popup.scrollTop).toBe(60);
+  expect(document.activeElement).toBe(last);
 });
 
 // A cap tall enough for three 44px rows, and the reader on the third one, which
@@ -4340,63 +3395,49 @@ function CountingOverviewMenu({ counted }: { counted: boolean }) {
 
 test("a label that wraps above the focused row reveals it, without any item or popup size changing", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The popup's scrollport is 140px in both cases: its own box never changes.
   const PORT = 140;
   // The first row is 44px, or 88px once its label wraps onto a second line.
   // Later rows sit after it, so a wrap ABOVE them translates them down.
   let overviewHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) === 0 ? overviewHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index === 0 ? 0 : overviewHeight + (index - 1) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: {
+        height: (index) => (index === 0 ? overviewHeight : 44),
+        top: (index) => (index === 0 ? 0 : overviewHeight + (index - 1) * 44),
+      },
+    },
   });
   const { flush } = captureFrames();
-  try {
-    const view = render(<CountingOverviewMenu counted={false} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // Delete spans 88..132 inside a 140px scrollport: fully visible.
-    const last = screen.getByRole("menuitem", { name: "Delete" });
-    last.focus();
-    expect(document.activeElement).toBe(last);
-    const popup = screen.getByRole("menu");
-    expect(popup.scrollTop).toBe(0);
+  const view = render(<CountingOverviewMenu counted={false} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // Delete spans 88..132 inside a 140px scrollport: fully visible.
+  const last = screen.getByRole("menuitem", { name: "Delete" });
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  const popup = screen.getByRole("menu");
+  expect(popup.scrollTop).toBe(0);
 
-    // An activity count arrives on Overview's label and it wraps. Delete moves
-    // to 132..176, below the scrollport - and nothing else about the menu
-    // changed: same ids, same popup box, same cap.
-    overviewHeight = 88;
-    view.rerender(<CountingOverviewMenu counted />);
-    // The content change is delivered to the observer before the next frame,
-    // not inside the render that caused it; drain that delivery, then the frame
-    // it queues.
-    await act(async () => {});
-    flush();
+  // An activity count arrives on Overview's label and it wraps. Delete moves
+  // to 132..176, below the scrollport - and nothing else about the menu
+  // changed: same ids, same popup box, same cap.
+  overviewHeight = 88;
+  view.rerender(<CountingOverviewMenu counted />);
+  // The content change is delivered to the observer before the next frame,
+  // not inside the render that caused it; drain that delivery, then the frame
+  // it queues.
+  await act(async () => {});
+  flush();
 
-    // Delete's bottom is 176 and the scrollport ends at 140.
-    expect(popup.scrollTop).toBe(176 - PORT);
-    expect(document.activeElement).toBe(last);
-    // Enter still invokes the row the reader is on, which is now in sight.
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Delete's bottom is 176 and the scrollport ends at 140.
+  expect(popup.scrollTop).toBe(176 - PORT);
+  expect(document.activeElement).toBe(last);
+  // Enter still invokes the row the reader is on, which is now in sight.
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // A list change can push a row that SURVIVED out of the scrollport: a turn
@@ -4413,29 +3454,19 @@ test("a label that wraps above the focused row reveals it, without any item or p
 // top, out of the actions they were reading.
 test("a wrap that brings part of a hidden row into view leaves the reader's scroll alone", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
   // Four rows; the first is 44px, or 60px once its label wraps.
   let firstHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) === 0 ? firstHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index === 0 ? 0 : firstHeight + (index - 1) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: {
+        height: (index) => (index === 0 ? firstHeight : 44),
+        top: (index) => (index === 0 ? 0 : firstHeight + (index - 1) * 44),
+      },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -4444,35 +3475,29 @@ test("a wrap that brings part of a hidden row into view leaves the reader's scro
     { id: "rename", label: "Rename", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const first = screen.getByRole("menuitem", { name: "Overview" });
-    // Focus stays on Overview, and the reader scrolls to 50: the row spans
-    // 0..44, so all 44 of its pixels are above a scrollport starting at 50.
-    expect(document.activeElement).toBe(first);
-    const popup = screen.getByRole("menu");
-    popup.scrollTop = 50;
-    // A reader's scroll always emits the event, so the widget sees it.
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(50);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const first = screen.getByRole("menuitem", { name: "Overview" });
+  // Focus stays on Overview, and the reader scrolls to 50: the row spans
+  // 0..44, so all 44 of its pixels are above a scrollport starting at 50.
+  expect(document.activeElement).toBe(first);
+  const popup = screen.getByRole("menu");
+  popup.scrollTop = 50;
+  // A reader's scroll always emits the event, so the widget sees it.
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(50);
 
-    // The popup narrows and Overview's label wraps. The row is 60px now, so it
-    // spans 0..60 and the scrollport at 50 shows its last 10px. Nothing the
-    // reader did moved; layout brought part of the row INTO view.
-    firstHeight = 60;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The popup narrows and Overview's label wraps. The row is 60px now, so it
+  // spans 0..60 and the scrollport at 50 shows its last 10px. Nothing the
+  // reader did moved; layout brought part of the row INTO view.
+  firstHeight = 60;
+  stubWindowSize({ innerWidth: 600 });
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // They stay where they were, reading the lower actions.
-    expect(popup.scrollTop).toBe(50);
-    expect(document.activeElement).toBe(first);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // They stay where they were, reading the lower actions.
+  expect(popup.scrollTop).toBe(50);
+  expect(document.activeElement).toBe(first);
 });
 
 // A row can go from fully in sight to clipped while SHOWING MORE of itself.
@@ -4484,32 +3509,24 @@ test("a wrap that brings part of a hidden row into view leaves the reader's scro
 // scrollport, so revealing it can put the whole action back on screen.
 test("a focused row that wraps until it is clipped is revealed", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 56;
   // Archive, the row holding focus, is the second one: 44px, or 56px once its
   // label wraps onto a second line.
   let archiveHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) === 1 ? archiveHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    let top = 0;
-    for (let i = 0; i < index; i += 1) top += i === 1 ? archiveHeight : 44;
-    return top;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: {
+        height: (index) => (index === 1 ? archiveHeight : 44),
+        top: (index) => {
+          let top = 0;
+          for (let i = 0; i < index; i += 1) top += i === 1 ? archiveHeight : 44;
+          return top;
+        },
+      },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -4518,35 +3535,29 @@ test("a focused row that wraps until it is clipped is revealed", async () => {
     { id: "rename", label: "Rename", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Archive" });
-    focused.focus();
-    const popup = screen.getByRole("menu");
-    expect(document.activeElement).toBe(focused);
-    // The reader scrolls to 40. Archive spans 44..88 in a 56px scrollport from
-    // 40, which ends at 96: fully visible, 8px to spare.
-    popup.scrollTop = 40;
-    // A reader's scroll always emits the event, so the widget sees it.
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(40);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Archive" });
+  focused.focus();
+  const popup = screen.getByRole("menu");
+  expect(document.activeElement).toBe(focused);
+  // The reader scrolls to 40. Archive spans 44..88 in a 56px scrollport from
+  // 40, which ends at 96: fully visible, 8px to spare.
+  popup.scrollTop = 40;
+  // A reader's scroll always emits the event, so the widget sees it.
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(40);
 
-    // The label wraps. Archive is 44..100 at the same offset, so 4px of it now
-    // sit past the scrollport - and the pixels showing went UP, 44 to 52.
-    archiveHeight = 56;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The label wraps. Archive is 44..100 at the same offset, so 4px of it now
+  // sit past the scrollport - and the pixels showing went UP, 44 to 52.
+  archiveHeight = 56;
+  stubWindowSize({ innerWidth: 600 });
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Revealed by the least scroll that fits the whole row: 100 - 56.
-    expect(popup.scrollTop).toBe(44);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Revealed by the least scroll that fits the whole row: 100 - 56.
+  expect(popup.scrollTop).toBe(44);
+  expect(document.activeElement).toBe(focused);
 });
 
 // Native focus scrolling answers a different question from the one this widget
@@ -4557,29 +3568,22 @@ test("a focused row that wraps until it is clipped is revealed", async () => {
 // scroll, exactly as a recovered replacement focus does.
 test("keyboard navigation reveals an oversized row from its own start", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 56;
   const OVERSIZED = 100;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) === 1 ? OVERSIZED : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    let top = 0;
-    for (let i = 0; i < index; i += 1) top += i === 1 ? OVERSIZED : 44;
-    return top;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: {
+        height: (index) => (index === 1 ? OVERSIZED : 44),
+        top: (index) => {
+          let top = 0;
+          for (let i = 0; i < index; i += 1) top += i === 1 ? OVERSIZED : 44;
+          return top;
+        },
+      },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -4588,33 +3592,28 @@ test("keyboard navigation reveals an oversized row from its own start", async ()
     { id: "rename", label: "Rename", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    // Archive spans 44..144 inside a 56px scrollport, so no offset shows it
-    // whole. The reader works down to Rename, the row below it, which the
-    // browser's own focus scroll brings into the scrollport - leaving the popup
-    // at 132, with Archive's start 88px above it. jsdom performs no native
-    // focus scroll, so that position is written directly: the question this
-    // test asks is whether the widget moves the popup ITSELF when focus
-    // returns to the oversized row, and a scroll left by the browser is the
-    // state it has to answer from.
-    await user.keyboard("{ArrowDown}");
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
-    popup.scrollTop = 132;
-    flush();
-    await user.keyboard("{ArrowUp}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Archive" }));
-    // Revealed to its own start, which is the end that carries the label. The
-    // least scroll that fits its END would put that start at -44.
-    expect(popup.scrollTop).toBe(44);
-    flush();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  // Archive spans 44..144 inside a 56px scrollport, so no offset shows it
+  // whole. The reader works down to Rename, the row below it, which the
+  // browser's own focus scroll brings into the scrollport - leaving the popup
+  // at 132, with Archive's start 88px above it. jsdom performs no native
+  // focus scroll, so that position is written directly: the question this
+  // test asks is whether the widget moves the popup ITSELF when focus
+  // returns to the oversized row, and a scroll left by the browser is the
+  // state it has to answer from.
+  await user.keyboard("{ArrowDown}");
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
+  popup.scrollTop = 132;
+  flush();
+  await user.keyboard("{ArrowUp}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Archive" }));
+  // Revealed to its own start, which is the end that carries the label. The
+  // least scroll that fits its END would put that start at -44.
+  expect(popup.scrollTop).toBe(44);
+  flush();
 });
 
 // A row that grows downward does not take anything away from the reader. They
@@ -4632,30 +3631,20 @@ test("keyboard navigation reveals an oversized row from its own start", async ()
 // scrollport would pass a fixture built that way.
 test("a partly visible focused row that grows does not pull the reader away", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
   // Three turn rows above Overview, which starts at 132.
   const CONTROLS = 132;
   let overviewHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index === 3 ? overviewHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index === 3 ? CONTROLS : index * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: {
+        height: (index) => (index === 3 ? overviewHeight : 44),
+        top: (index) => (index === 3 ? CONTROLS : index * 44),
+      },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -4665,35 +3654,30 @@ test("a partly visible focused row that grows does not pull the reader away", as
     { id: "overview", label: "Overview", onSelect: vi.fn() },
     { id: "archive", label: "Archive", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Overview" });
-    focused.focus();
-    const popup = screen.getByRole("menu");
-    expect(document.activeElement).toBe(focused);
-    // 132 + 44 + 120 = 296 of content in a 120px scrollport, so the reader can
-    // reach 176. At 32 the scrollport runs 32..152 and Overview - 132..176 -
-    // shows its first 20px at the bottom edge.
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 296 });
-    popup.scrollTop = 32;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(32);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Overview" });
+  focused.focus();
+  const popup = screen.getByRole("menu");
+  expect(document.activeElement).toBe(focused);
+  // 132 + 44 + 120 = 296 of content in a 120px scrollport, so the reader can
+  // reach 176. At 32 the scrollport runs 32..152 and Overview - 132..176 -
+  // shows its first 20px at the bottom edge.
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 296 });
+  popup.scrollTop = 32;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(32);
 
-    // The activity count arrives and Overview is 60px: 132..192, still the same
-    // first 20px on screen, with the new line below the fold.
-    overviewHeight = 60;
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 801 });
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The activity count arrives and Overview is 60px: 132..192, still the same
+  // first 20px on screen, with the new line below the fold.
+  overviewHeight = 60;
+  setWindowSize({ innerHeight: 801 });
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Stop and Steer are where the reader left them.
-    expect(popup.scrollTop).toBe(32);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Stop and Steer are where the reader left them.
+  expect(popup.scrollTop).toBe(32);
+  expect(document.activeElement).toBe(focused);
 });
 
 // A shrinking list does not move a reader. A local session stops: Stop and
@@ -4706,8 +3690,7 @@ test("a partly visible focused row that grows does not pull the reader away", as
 // scrolls back to it, taking the lower actions away.
 test("a list that shrinks under the offset does not pull the reader back to its row", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
   const ROW = 44;
   // Every number below comes from these two, so the fixture cannot describe a
@@ -4720,22 +3703,12 @@ test("a list that shrinks under the offset does not pull the reader back to its 
   // content is 176, so the maximum offset falls to 56, and the browser pulls
   // the offset back by 132.
   const MAX_AFTER = 4 * ROW - PORT; // 56
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? ROW : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index * ROW;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: ROW, top: (index) => index * ROW },
+    },
   });
   const { flush } = captureFrames();
   const rename: MenuItem = { id: "rename", label: "Rename", onSelect: vi.fn() };
@@ -4756,42 +3729,37 @@ test("a list that shrinks under the offset does not pull the reader back to its 
       : [...turn, rename, duplicate, remove, archive, pin];
     return <Menu trigger="Actions" items={entries} />;
   }
-  try {
-    const view = render(<SessionMenu ended={false} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const row = screen.getByRole("menuitem", { name: "Rename" });
-    row.focus();
-    const popup = screen.getByRole("menu");
-    expect(document.activeElement).toBe(row);
-    // Seven rows of 44 = 308 in a 120px port, so 188 is the furthest the offset
-    // can go and the reader is there. Rename spans 88..132, entirely ABOVE that
-    // view at 188..308 - they are looking at the actions below it.
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 7 * ROW });
-    popup.scrollTop = MAX_BEFORE;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(MAX_BEFORE);
+  const view = render(<SessionMenu ended={false} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const row = screen.getByRole("menuitem", { name: "Rename" });
+  row.focus();
+  const popup = screen.getByRole("menu");
+  expect(document.activeElement).toBe(row);
+  // Seven rows of 44 = 308 in a 120px port, so 188 is the furthest the offset
+  // can go and the reader is there. Rename spans 88..132, entirely ABOVE that
+  // view at 188..308 - they are looking at the actions below it.
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 7 * ROW });
+  popup.scrollTop = MAX_BEFORE;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(MAX_BEFORE);
 
-    // The turn ends: Stop, Steer and Delete all leave, so the content is 176
-    // and the maximum falls from 188 to 56. The browser pulls the offset back
-    // the whole 132 while Rename moved up only 88, to 0 - the two did NOT
-    // travel together, which is also what a swipe looks like. Read at the
-    // offsets each look was actually taken at, the row was off the top of the
-    // view both times: 88..132 above 188..308, and 0..44 above 56..176. So
-    // nothing was lost and the reader keeps the place they were reading.
-    // Reading the earlier look at the later offset instead would call the row
-    // fully visible before and clipped after, and scroll back to it.
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 4 * ROW });
-    popup.scrollTop = MAX_AFTER;
-    view.rerender(<SessionMenu ended />);
-    flush();
+  // The turn ends: Stop, Steer and Delete all leave, so the content is 176
+  // and the maximum falls from 188 to 56. The browser pulls the offset back
+  // the whole 132 while Rename moved up only 88, to 0 - the two did NOT
+  // travel together, which is also what a swipe looks like. Read at the
+  // offsets each look was actually taken at, the row was off the top of the
+  // view both times: 88..132 above 188..308, and 0..44 above 56..176. So
+  // nothing was lost and the reader keeps the place they were reading.
+  // Reading the earlier look at the later offset instead would call the row
+  // fully visible before and clipped after, and scroll back to it.
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 4 * ROW });
+  popup.scrollTop = MAX_AFTER;
+  view.rerender(<SessionMenu ended />);
+  flush();
 
-    // The reader keeps the place they were reading.
-    expect(popup.scrollTop).toBe(MAX_AFTER);
-    expect(document.activeElement).toBe(row);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reader keeps the place they were reading.
+  expect(popup.scrollTop).toBe(MAX_AFTER);
+  expect(document.activeElement).toBe(row);
 });
 
 // A row that shrinks is not automatically a row the reader can still read. When
@@ -4803,27 +3771,18 @@ test("a list that shrinks under the offset does not pull the reader back to its 
 // the row's old height.
 test("an unwrapped row with a shortened scrollport is still revealed", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let focusedHeight = 60;
   let portHeight = 120;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, portHeight);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return portHeight;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) === 0 ? focusedHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index === 0 ? 100 : 100 + focusedHeight + (index - 1) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, portHeight),
+      rows: {
+        height: (index) => (index === 0 ? focusedHeight : 44),
+        top: (index) => (index === 0 ? 100 : 100 + focusedHeight + (index - 1) * 44),
+      },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -4832,39 +3791,34 @@ test("an unwrapped row with a shortened scrollport is still revealed", async () 
     { id: "rename", label: "Rename", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Overview" });
-    focused.focus();
-    const popup = screen.getByRole("menu");
-    expect(document.activeElement).toBe(focused);
-    // Overview spans 100..160 in a 120px port scrolled to 110: its first 10px
-    // are above the view and the rest of it, 10..60, is on screen.
-    popup.scrollTop = 110;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(110);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Overview" });
+  focused.focus();
+  const popup = screen.getByRole("menu");
+  expect(document.activeElement).toBe(focused);
+  // Overview spans 100..160 in a 120px port scrolled to 110: its first 10px
+  // are above the view and the rest of it, 10..60, is on screen.
+  popup.scrollTop = 110;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(110);
 
-    // One resize does both: the label unwraps (60 -> 44) AND the port tightens
-    // to 30. The scrollport now stops at content 140, so of the 10..44 the row
-    // still contains, the reader can read only 10..40 - 4px of what they could
-    // read a moment ago are gone, cut by the scrollport rather than by the
-    // unwrap.
-    focusedHeight = 44;
-    portHeight = 30;
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 801 });
-    fireEvent(window, new Event("resize"));
-    flush();
+  // One resize does both: the label unwraps (60 -> 44) AND the port tightens
+  // to 30. The scrollport now stops at content 140, so of the 10..44 the row
+  // still contains, the reader can read only 10..40 - 4px of what they could
+  // read a moment ago are gone, cut by the scrollport rather than by the
+  // unwrap.
+  focusedHeight = 44;
+  portHeight = 30;
+  setWindowSize({ innerHeight: 801 });
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Revealed to the row's own top, because 44px of row cannot fit in a 30px
-    // scrollport. A guard that suppresses the reveal whenever the row shrank
-    // leaves the reader at 110, looking at a row cut short.
-    expect(popup.scrollTop).toBe(100);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Revealed to the row's own top, because 44px of row cannot fit in a 30px
+  // scrollport. A guard that suppresses the reveal whenever the row shrank
+  // leaves the reader at 110, looking at a row cut short.
+  expect(popup.scrollTop).toBe(100);
+  expect(document.activeElement).toBe(focused);
 });
 
 // A row that loses height is not a row that got hidden. The reader focused
@@ -4876,28 +3830,18 @@ test("an unwrapped row with a shortened scrollport is still revealed", async () 
 // scrollport clips no more of the row than it did before.
 test("a focused row that unwraps above the scrollport keeps the reader's offset", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
   let overviewHeight = 60;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) === 0 ? overviewHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    return index === 0 ? 0 : overviewHeight + (index - 1) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: {
+        height: (index) => (index === 0 ? overviewHeight : 44),
+        top: (index) => (index === 0 ? 0 : overviewHeight + (index - 1) * 44),
+      },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -4906,33 +3850,27 @@ test("a focused row that unwraps above the scrollport keeps the reader's offset"
     { id: "rename", label: "Rename", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Overview" });
-    focused.focus();
-    const popup = screen.getByRole("menu");
-    expect(document.activeElement).toBe(focused);
-    // Overview is 0..60 and the reader scrolls to 35, so 25 of its pixels show.
-    popup.scrollTop = 35;
-    // A reader's scroll always emits the event, so the widget sees it.
-    fireEvent.scroll(popup);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Overview" });
+  focused.focus();
+  const popup = screen.getByRole("menu");
+  expect(document.activeElement).toBe(focused);
+  // Overview is 0..60 and the reader scrolls to 35, so 25 of its pixels show.
+  popup.scrollTop = 35;
+  // A reader's scroll always emits the event, so the widget sees it.
+  fireEvent.scroll(popup);
 
-    // The window widens and the label unwraps: Overview is 0..44, and the same
-    // 35px offset leaves 9 pixels of it on screen.
-    overviewHeight = 44;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The window widens and the label unwraps: Overview is 0..44, and the same
+  // 35px offset leaves 9 pixels of it on screen.
+  overviewHeight = 44;
+  stubWindowSize({ innerWidth: 900 });
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Nothing was hidden that was not already: the reader keeps their offset.
-    expect(popup.scrollTop).toBe(35);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Nothing was hidden that was not already: the reader keeps their offset.
+  expect(popup.scrollTop).toBe(35);
+  expect(document.activeElement).toBe(focused);
 });
 
 // A popup that loses rows loses scroll range with them, and the browser pulls
@@ -4944,31 +3882,21 @@ test("a focused row that unwraps above the scrollport keeps the reader's offset"
 // the reveal scrolls back to it, taking the actions the reader reached for.
 test("a clamp leaves an already hidden focused row hidden", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 120;
   const rowHeight = 44;
   // A leading group sits above Rename - the Stop/Steer block a turn's end takes
   // away - and it is 100px of it that disappears.
   let leadingRows = 0;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? rowHeight : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: rowHeight, top: (index) => leadingRows + index * rowHeight },
+    },
   });
   // Every row sits below the leading group, whose disappearance is what shrinks
   // the content and clamps the offset.
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return leadingRows + Array.prototype.indexOf.call(this.parentElement.children, this) * rowHeight;
-  });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
     { id: "rename", label: "Rename", onSelect: vi.fn() },
@@ -4976,39 +3904,34 @@ test("a clamp leaves an already hidden focused row hidden", async () => {
     { id: "archive", label: "Archive", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    // Four 44px rows under a 300px leading group: 476 of content in a 120px
-    // scrollport, so the reader can be at 356 and that is the end of the range.
-    // Rename spans 300..344 there, entirely above the scrollport.
-    leadingRows = 300;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Rename" });
-    const popup = screen.getByRole("menu");
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 476 });
-    focused.focus();
-    expect(document.activeElement).toBe(focused);
-    popup.scrollTop = 356;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(356);
+  render(<Menu trigger="Actions" items={four} />);
+  // Four 44px rows under a 300px leading group: 476 of content in a 120px
+  // scrollport, so the reader can be at 356 and that is the end of the range.
+  // Rename spans 300..344 there, entirely above the scrollport.
+  leadingRows = 300;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Rename" });
+  const popup = screen.getByRole("menu");
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 476 });
+  focused.focus();
+  expect(document.activeElement).toBe(focused);
+  popup.scrollTop = 356;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(356);
 
-    // The turn ends, the Stop group above leaves, and the content shrinks by
-    // 100. Rename moves up with it to 200..244, the range ends at 256, and the
-    // browser clamps the offset to that - so the row is still entirely hidden.
-    leadingRows = 200;
-    Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 376 });
-    popup.scrollTop = 256;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The turn ends, the Stop group above leaves, and the content shrinks by
+  // 100. Rename moves up with it to 200..244, the range ends at 256, and the
+  // browser clamps the offset to that - so the row is still entirely hidden.
+  leadingRows = 200;
+  Object.defineProperty(popup, "scrollHeight", { configurable: true, value: 376 });
+  popup.scrollTop = 256;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Still at the clamp, not scrolled back: no pixel of Rename came into view
-    // that the reader had not already scrolled past.
-    expect(popup.scrollTop).toBe(256);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Still at the clamp, not scrolled back: no pixel of Rename came into view
+  // that the reader had not already scrolled past.
+  expect(popup.scrollTop).toBe(256);
+  expect(document.activeElement).toBe(focused);
 });
 
 // The row focus lands on at OPEN is a row nobody has chosen yet: FocusScope
@@ -5020,24 +3943,14 @@ test("a clamp leaves an already hidden focused row hidden", async () => {
 // it moves the popup's own scroll.
 test("the row focus lands on at open is brought into the popup's view", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 56;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   // Stop and Steer are already disabled - an action is in flight - so FocusScope
@@ -5049,23 +3962,18 @@ test("the row focus lands on at open is brought into the popup's view", async ()
     { id: "overview", label: "Overview", onSelect: vi.fn() },
     { id: "archive", label: "Archive", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={busy} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    flush();
+  render(<Menu trigger="Actions" items={busy} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  flush();
 
-    const focused = screen.getByRole("menuitem", { name: "Overview" });
-    expect(document.activeElement).toBe(focused);
-    const popup = screen.getByRole("menu");
-    // Revealed by the least scroll that fits it: 132 - 56.
-    expect(popup.scrollTop).toBe(76);
-    // Enter invokes the row the reader can now see.
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  const focused = screen.getByRole("menuitem", { name: "Overview" });
+  expect(document.activeElement).toBe(focused);
+  const popup = screen.getByRole("menu");
+  // Revealed by the least scroll that fits it: 132 - 56.
+  expect(popup.scrollTop).toBe(76);
+  // Enter invokes the row the reader can now see.
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // A row can wrap taller than the whole scrollport, and then no offset shows all
@@ -5075,30 +3983,22 @@ test("the row focus lands on at open is brought into the popup's view", async ()
 // reveal keeps: the row's own top, with the rest reachable by scrolling.
 test("a focused row taller than the scrollport keeps its start in view", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 56;
   let archiveHeight = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) === 1 ? archiveHeight : 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    const index = Array.prototype.indexOf.call(this.parentElement.children, this);
-    let top = 0;
-    for (let i = 0; i < index; i += 1) top += i === 1 ? archiveHeight : 44;
-    return top;
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: {
+        height: (index) => (index === 1 ? archiveHeight : 44),
+        top: (index) => {
+          let top = 0;
+          for (let i = 0; i < index; i += 1) top += i === 1 ? archiveHeight : 44;
+          return top;
+        },
+      },
+    },
   });
   const { flush } = captureFrames();
   const four: MenuItem[] = [
@@ -5107,34 +4007,28 @@ test("a focused row taller than the scrollport keeps its start in view", async (
     { id: "rename", label: "Rename", onSelect: vi.fn() },
     { id: "delete", label: "Delete", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={four} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const focused = screen.getByRole("menuitem", { name: "Archive" });
-    focused.focus();
-    const popup = screen.getByRole("menu");
-    expect(document.activeElement).toBe(focused);
-    // Archive spans 44..88 inside a scrollport from 40 to 96: fully in sight.
-    popup.scrollTop = 40;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(40);
+  render(<Menu trigger="Actions" items={four} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const focused = screen.getByRole("menuitem", { name: "Archive" });
+  focused.focus();
+  const popup = screen.getByRole("menu");
+  expect(document.activeElement).toBe(focused);
+  // Archive spans 44..88 inside a scrollport from 40 to 96: fully in sight.
+  popup.scrollTop = 40;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(40);
 
-    // The label wraps and the row is 100px - taller than the scrollport. Its
-    // start is at 44 and its end at 144, so no offset can show it whole.
-    archiveHeight = 100;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The label wraps and the row is 100px - taller than the scrollport. Its
+  // start is at 44 and its end at 144, so no offset can show it whole.
+  archiveHeight = 100;
+  stubWindowSize({ innerWidth: 600 });
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // The START is on screen. Fitting the end (144 - 56 = 88) would put the
-    // label at -44, above the scrollport, so the row's own top wins.
-    expect(popup.scrollTop).toBe(44);
-    expect(document.activeElement).toBe(focused);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The START is on screen. Fitting the end (144 - 56 = 88) would put the
+  // label at -44, above the scrollport, so the row's own top wins.
+  expect(popup.scrollTop).toBe(44);
+  expect(document.activeElement).toBe(focused);
 });
 
 // The popup's own scroll event is the only thing that tells the reveal where
@@ -5153,26 +4047,17 @@ test("a focused row taller than the scrollport keeps its start in view", async (
 // still invokes it.
 test("a scrollport that shrinks while the reader swipes is still judged", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
+  stubWindowSize({ innerHeight: 400 });
   // The popup's own height: a capped SessionMenu whose cap tightens as the
   // keyboard inset grows. Its rows are untouched.
   let portHeight = 200;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return portHeight;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
+  stubMenuLayout({
+    trigger: () => box(100, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, 120),
+      layout: { height: () => portHeight },
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   const five: MenuItem[] = [
@@ -5182,61 +4067,46 @@ test("a scrollport that shrinks while the reader swipes is still judged", async 
     { id: "delete", label: "Delete", onSelect: vi.fn() },
     { id: "pin", label: "Pin", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={five} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const overview = screen.getByRole("menuitem", { name: "Overview" });
-    overview.focus();
-    const popup = screen.getByRole("menu");
-    expect(document.activeElement).toBe(overview);
+  render(<Menu trigger="Actions" items={five} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const overview = screen.getByRole("menuitem", { name: "Overview" });
+  overview.focus();
+  const popup = screen.getByRole("menu");
+  expect(document.activeElement).toBe(overview);
 
-    // Overview spans 0..44 of the content and the popup shows 200 of it, so all
-    // 44 pixels of the row are on screen at offset 0.
-    expect(popup.scrollTop).toBe(0);
-    // In one undelivered frame the reader swipes 5px down AND the cap tightens
-    // from 200 to 30. The row's top is exactly where it was - content position
-    // 0, the reader's swipe moved the offset under it - so a guard that watches
-    // only the top treats this as a purely reader's scroll. Judged at the
-    // reader's own new offset it is not: the row ends at 44 and the scrollport
-    // now stops at 35, so 9px of the label - the bottom of the action Enter
-    // invokes - went out of sight when the cap tightened.
-    popup.scrollTop = 5;
-    portHeight = 30;
-    flush();
-    fireEvent(window, new Event("resize"));
-    flush();
+  // Overview spans 0..44 of the content and the popup shows 200 of it, so all
+  // 44 pixels of the row are on screen at offset 0.
+  expect(popup.scrollTop).toBe(0);
+  // In one undelivered frame the reader swipes 5px down AND the cap tightens
+  // from 200 to 30. The row's top is exactly where it was - content position
+  // 0, the reader's swipe moved the offset under it - so a guard that watches
+  // only the top treats this as a purely reader's scroll. Judged at the
+  // reader's own new offset it is not: the row ends at 44 and the scrollport
+  // now stops at 35, so 9px of the label - the bottom of the action Enter
+  // invokes - went out of sight when the cap tightened.
+  popup.scrollTop = 5;
+  portHeight = 30;
+  flush();
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Revealed to the row's own top, because 44px of row cannot fit in a 30px
-    // scrollport and the beginning is what the reader reads first. A guard that
-    // returned on the unchanged top also saved this clipped frame as the
-    // baseline, so no later pass could have recovered it.
-    expect(popup.scrollTop).toBe(0);
-    expect(document.activeElement).toBe(overview);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Revealed to the row's own top, because 44px of row cannot fit in a 30px
+  // scrollport and the beginning is what the reader reads first. A guard that
+  // returned on the unchanged top also saved this clipped frame as the
+  // baseline, so no later pass could have recovered it.
+  expect(popup.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(overview);
 });
 
 test("a swipe the popup has not reported yet is not undone by rows arriving above", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubWindowSize({ innerHeight: 400 });
+  stubMenuLayout({
+    trigger: () => box(100, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, 120),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   const six: MenuItem[] = [
@@ -5256,59 +4126,44 @@ test("a swipe the popup has not reported yet is not undone by rows arriving abov
       : [];
     return <Menu trigger="Actions" items={[...leading, ...six]} />;
   }
-  try {
-    const view = render(<GrowingMenu turning={false} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const overview = screen.getByRole("menuitem", { name: "Overview" });
-    overview.focus();
-    expect(document.activeElement).toBe(overview);
-    const popup = screen.getByRole("menu");
-    // Six 44px rows in a 120px scrollport: the reader can reach 144, and does -
-    // to the lower actions, away from Overview. The popup's `scroll` event is
-    // deliberately NOT fired: this is the window before a scroll is reported,
-    // where the widget's recorded look is still the pre-swipe one.
-    popup.scrollTop = 144;
+  const view = render(<GrowingMenu turning={false} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const overview = screen.getByRole("menuitem", { name: "Overview" });
+  overview.focus();
+  expect(document.activeElement).toBe(overview);
+  const popup = screen.getByRole("menu");
+  // Six 44px rows in a 120px scrollport: the reader can reach 144, and does -
+  // to the lower actions, away from Overview. The popup's `scroll` event is
+  // deliberately NOT fired: this is the window before a scroll is reported,
+  // where the widget's recorded look is still the pre-swipe one.
+  popup.scrollTop = 144;
 
-    // A turn starts. Stop and Steer arrive ABOVE Overview, which moves to
-    // 88..132 with the popup's port unchanged. At 144 the reader cannot see it,
-    // and they could not see it at 144 before the insertion either - it was at
-    // 0..44 - so layout hid nothing they had.
-    view.rerender(<GrowingMenu turning />);
-    flush();
+  // A turn starts. Stop and Steer arrive ABOVE Overview, which moves to
+  // 88..132 with the popup's port unchanged. At 144 the reader cannot see it,
+  // and they could not see it at 144 before the insertion either - it was at
+  // 0..44 - so layout hid nothing they had.
+  view.rerender(<GrowingMenu turning />);
+  flush();
 
-    expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
-    expect(document.activeElement).toBe(overview);
-    // The reader's place, not the row's: revealing Overview here would scroll
-    // back to 88 and take the lower actions away from them.
-    expect(popup.scrollTop).toBe(144);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
+  expect(document.activeElement).toBe(overview);
+  // The reader's place, not the row's: revealing Overview here would scroll
+  // back to 88 and take the lower actions away from them.
+  expect(popup.scrollTop).toBe(144);
 });
 
 test("a row inserted above the focused row leaves it in view", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerHeight: 400 });
+  stubMenuLayout({
+    trigger: () => box(100, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, 120),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   // Rows are 44px and the popup is a fixed 120px: three rows fit, and it stays
   // exactly that size when two more arrive above them.
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
-  });
   const { flush } = captureFrames();
   function GrowingMenu({ turning }: { turning: boolean }) {
     const leading: MenuItem[] = turning
@@ -5319,31 +4174,26 @@ test("a row inserted above the focused row leaves it in view", async () => {
       : [];
     return <Menu trigger="Actions" items={[...leading, ...items()]} />;
   }
-  try {
-    const view = render(<GrowingMenu turning={false} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // Delete is the third row (88..132) and the reader has scrolled it into a
-    // 120px scrollport: the least scroll that shows it is 132 - 120.
-    const last = screen.getByRole("menuitem", { name: "Delete" });
-    last.focus();
-    expect(document.activeElement).toBe(last);
-    const popup = screen.getByRole("menu");
-    popup.scrollTop = 12;
-    expect(popup.scrollTop).toBe(12);
+  const view = render(<GrowingMenu turning={false} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // Delete is the third row (88..132) and the reader has scrolled it into a
+  // 120px scrollport: the least scroll that shows it is 132 - 120.
+  const last = screen.getByRole("menuitem", { name: "Delete" });
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  const popup = screen.getByRole("menu");
+  popup.scrollTop = 12;
+  expect(popup.scrollTop).toBe(12);
 
-    // A turn starts. Stop and Steer arrive ABOVE Delete, so it moves to
-    // 176..220 while the popup stays 160x120 and its cap is unchanged.
-    view.rerender(<GrowingMenu turning />);
-    flush();
+  // A turn starts. Stop and Steer arrive ABOVE Delete, so it moves to
+  // 176..220 while the popup stays 160x120 and its cap is unchanged.
+  view.rerender(<GrowingMenu turning />);
+  flush();
 
-    expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
-    // Delete survived by key and still holds focus - and is back in view.
-    expect(document.activeElement).toBe(last);
-    expect(popup.scrollTop).toBe(220 - 120);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
+  // Delete survived by key and still holds focus - and is back in view.
+  expect(document.activeElement).toBe(last);
+  expect(popup.scrollTop).toBe(220 - 120);
 });
 
 // Revealing the focused row is only ever an answer to a scrollport that got
@@ -5356,23 +4206,13 @@ test("a row inserted above the focused row leaves it in view", async () => {
 // popup back toward the row that still holds focus.
 test("a row inserted below the focused row leaves the reader's scroll where they put it", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubWindowSize({ innerHeight: 400 });
+  stubMenuLayout({
+    trigger: () => box(100, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, 120),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   // Five 44px rows in a 120px scrollport give 100px of scroll range, so the
@@ -5388,43 +4228,35 @@ test("a row inserted below the focused row leaves the reader's scroll where they
     const extra: MenuItem[] = trailing ? [{ id: "turn-stop", label: "Stop", onSelect: vi.fn() }] : [];
     return <Menu trigger="Actions" items={[...five, ...extra]} />;
   }
-  try {
-    const view = render(<GrowingBelow trailing={false} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // Focus stays on the first row, and the reader scrolls down to the last.
-    const first = screen.getByRole("menuitem", { name: "Rename" });
-    expect(document.activeElement).toBe(first);
-    const popup = screen.getByRole("menu");
-    popup.scrollTop = 40;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(40);
+  const view = render(<GrowingBelow trailing={false} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // Focus stays on the first row, and the reader scrolls down to the last.
+  const first = screen.getByRole("menuitem", { name: "Rename" });
+  expect(document.activeElement).toBe(first);
+  const popup = screen.getByRole("menu");
+  popup.scrollTop = 40;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(40);
 
-    // A turn starts under the menu: Stop arrives BELOW Delete, so the row
-    // holding focus does not move at all.
-    view.rerender(<GrowingBelow trailing />);
-    flush();
+  // A turn starts under the menu: Stop arrives BELOW Delete, so the row
+  // holding focus does not move at all.
+  view.rerender(<GrowingBelow trailing />);
+  flush();
 
-    expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
-    expect(document.activeElement).toBe(first);
-    // Still where the reader put it: nothing above their row moved.
-    expect(popup.scrollTop).toBe(40);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menuitem", { name: "Stop" })).toBeTruthy();
+  expect(document.activeElement).toBe(first);
+  // Still where the reader put it: nothing above their row moved.
+  expect(popup.scrollTop).toBe(40);
 });
 
 test("a position-only placement leaves the reader's scroll where they put it", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
+  stubWindowSize({ innerHeight: 400 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const reveal = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
   const { flush } = captureFrames();
   // Five 44px rows in a 120px scrollport, so the 40px offset the reader takes
@@ -5434,29 +4266,24 @@ test("a position-only placement leaves the reader's scroll where they put it", a
     { id: "archive", label: "Archive", onSelect: vi.fn() },
     { id: "pin", label: "Pin", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={rows} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // Focus stays on the first row; the reader scrolls down to the last one.
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
-    const popup = screen.getByRole("menu");
-    popup.scrollTop = 40;
-    fireEvent.scroll(popup);
-    reveal.mockClear();
+  render(<Menu trigger="Actions" items={rows} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // Focus stays on the first row; the reader scrolls down to the last one.
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
+  const popup = screen.getByRole("menu");
+  popup.scrollTop = 40;
+  fireEvent.scroll(popup);
+  reveal.mockClear();
 
-    // The trigger moves and the popup follows - the popup's own height does
-    // not change, so nothing has been hidden.
-    triggerTop = 200;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // The trigger moves and the popup follows - the popup's own height does
+  // not change, so nothing has been hidden.
+  triggerTop = 200;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    expect(screen.getByRole("menu").style.top).toBe("232px"); // followed
-    expect(popup.scrollTop).toBe(40); // still where the reader put it
-    expect(reveal).not.toHaveBeenCalled();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu").style.top).toBe("232px"); // followed
+  expect(popup.scrollTop).toBe(40); // still where the reader put it
+  expect(reveal).not.toHaveBeenCalled();
 });
 
 // A wider popup is not a moved row. An activity count on a label BELOW the
@@ -5466,26 +4293,14 @@ test("a position-only placement leaves the reader's scroll where they put it", a
 // focused row and takes the reader's own place in the list away from them.
 test("a width-only change leaves the reader's scroll where they put it", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerWidth: 800, innerHeight: 800 });
   let popupWidth = 160;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 100, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, popupWidth, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? popupWidth : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * 44;
+  stubMenuLayout({
+    trigger: () => box(20, 100, 40, 28),
+    popup: {
+      rect: () => box(0, 0, popupWidth, 120),
+      rows: { height: 44, top: (index) => index * 44 },
+    },
   });
   const { flush } = captureFrames();
   // Five 44px rows in a 120px scrollport give 100px of scroll range, so the
@@ -5496,31 +4311,25 @@ test("a width-only change leaves the reader's scroll where they put it", async (
     { id: "archive", label: "Archive", onSelect: vi.fn() },
     { id: "pin", label: "Pin", onSelect: vi.fn() },
   ];
-  try {
-    render(<Menu trigger="Actions" items={rows} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // Focus stays on the first row, and the reader scrolls down to the last.
-    const first = screen.getByRole("menuitem", { name: "Rename" });
-    expect(document.activeElement).toBe(first);
-    const popup = screen.getByRole("menu");
-    popup.scrollTop = 40;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(40);
+  render(<Menu trigger="Actions" items={rows} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // Focus stays on the first row, and the reader scrolls down to the last.
+  const first = screen.getByRole("menuitem", { name: "Rename" });
+  expect(document.activeElement).toBe(first);
+  const popup = screen.getByRole("menu");
+  popup.scrollTop = 40;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(40);
 
-    // A label further down the list widens the popup. No row's top or height
-    // changes, and the scrollport is exactly as tall as it was.
-    popupWidth = 200;
-    fireEvent(window, new Event("resize"));
-    flush();
+  // A label further down the list widens the popup. No row's top or height
+  // changes, and the scrollport is exactly as tall as it was.
+  popupWidth = 200;
+  fireEvent(window, new Event("resize"));
+  flush();
 
-    // Still where the reader put it: nothing they can see moved.
-    expect(popup.scrollTop).toBe(40);
-    expect(document.activeElement).toBe(first);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Still where the reader put it: nothing they can see moved.
+  expect(popup.scrollTop).toBe(40);
+  expect(document.activeElement).toBe(first);
 });
 
 // The popup grows out of the corner nearest its trigger, so the motion reads as
@@ -5532,43 +4341,24 @@ test("a width-only change leaves the reader's scroll where they put it", async (
 // from the wrong edge and appear to come out of the trigger's top.
 test("a panned visual viewport still grows the popup out of its trigger's edge", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 800;
+  stubWindowSize({ innerHeight: 800 });
   // 740 inside an 800-tall layout viewport, so the 60px pan below is a
   // position the browser can actually reach: the visible region's bottom sits
   // at 800 (60 + 740) and never past the layout viewport's own edge.
-  fakeViewport.height = 740;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 60;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubVisualViewport({ width: 800, height: 740, offsetTop: 60 });
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
 
-    const popup = screen.getByRole("menu");
-    // Placed below the trigger in layout coordinates (332), which is 272 in the
-    // visible viewport's. Either way it is below 300, so it grows from its top
-    // left corner, not its bottom.
-    expect(popup.style.top).toBe("332px");
-    expect(popup.style.transformOrigin).toBe("left top");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  const popup = screen.getByRole("menu");
+  // Placed below the trigger in layout coordinates (332), which is 272 in the
+  // visible viewport's. Either way it is below 300, so it grows from its top
+  // left corner, not its bottom.
+  expect(popup.style.top).toBe("332px");
+  expect(popup.style.transformOrigin).toBe("left top");
 });
 
 // Watching for a mutation is how a translated trigger reports itself, but the
@@ -5596,12 +4386,10 @@ function ComposerBesideTranscript({ tokens }: { tokens: string[] }) {
 test("a transcript streaming beside the composer does not re-place the open menu", async () => {
   const user = userEvent.setup();
   const triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   // The widget's own mutation callback, captured so the test can hand it the
   // record a streaming token produces. Counting geometry reads would not work:
   // React's own rerender reads rects for reasons that have nothing to do with
@@ -5609,21 +4397,7 @@ test("a transcript streaming beside the composer does not re-place the open menu
   // The widget registers two observers - one on the trigger's own layout
   // context, one on the popup's content - so the capture keys them by the
   // element they watch rather than by registration order.
-  const captured: { byTarget: Map<Element, MutationCallback> } = { byTarget: new Map() };
-  class CapturingMutationObserver {
-    private callback: MutationCallback;
-    constructor(callback: MutationCallback) {
-      this.callback = callback;
-    }
-    observe(target: Element) {
-      captured.byTarget.set(target, this.callback);
-    }
-    disconnect() {}
-    takeRecords(): MutationRecord[] {
-      return [];
-    }
-  }
-  vi.stubGlobal("MutationObserver", CapturingMutationObserver);
+  const mutations = captureMutations();
   // What the filter changes is whether a frame is SCHEDULED - re-measuring an
   // unmoved trigger lands on the same position either way, so the position
   // cannot tell the two apart.
@@ -5632,87 +4406,82 @@ test("a transcript streaming beside the composer does not re-place the open menu
     scheduled.push(callback);
     return scheduled.length;
   });
-  try {
-    const { rerender } = render(<ComposerBesideTranscript tokens={TRANSCRIPT_TOKENS.slice(0, 1)} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px");
-    // The observer on the trigger's own layout context: the outermost ancestor
-    // inside the body, which is the one whose filter decides whether a
-    // streaming record re-measures the trigger.
-    const wrapper = screen.getByRole("button", { name: "Actions" }).parentElement;
-    if (wrapper === null) throw new Error("the trigger has no wrapper");
-    let layoutContext: Element = wrapper;
-    while (layoutContext.parentElement !== null && layoutContext.parentElement !== document.body) {
-      layoutContext = layoutContext.parentElement;
-    }
-    const callback = captured.byTarget.get(layoutContext);
-    if (callback === undefined)
-      throw new Error("the menu registered no mutation observer for the trigger's layout context");
-    const record = (target: Node) => {
-      const next = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
-      Object.defineProperty(next, "target", { value: target });
-      return next;
-    };
-    // The widget coalesces placement into one frame, so a request made while
-    // one is already pending never reaches requestAnimationFrame. Running the
-    // pending frame is what makes the NEXT case's count mean anything.
-    const drain = () => {
-      act(() => {
-        for (const callback of scheduled.splice(0)) callback(0);
-      });
-    };
-    drain();
-
-    // A token arrives inside the transcript's own scroller, beside the
-    // composer. Nothing outside that scroller is laid out by it, so no frame.
-    const transcript = screen.getByTestId("transcript");
-
-    act(() => {
-      callback([record(transcript)], {} as MutationObserver);
-    });
-    expect(scheduled.length).toBe(0);
-
-    // A token streamed INTO the transcript is the same shape as the heading
-    // below - a text node changing in place - and still must not re-measure,
-    // because its scroller is somebody else's. The filter's answer does not
-    // depend on the node type, only on where the node sits.
-    const token = transcript.firstElementChild?.firstChild ?? null;
-    if (token === null) throw new Error("the transcript has no text node");
-    act(() => {
-      callback([record(token)], {} as MutationObserver);
-    });
-    expect(scheduled.length).toBe(0);
-    drain();
-
-    // A HEADING above the trigger can be renamed in place: another tab's
-    // session gets a longer title, the heading wraps, and the trigger moves
-    // down with no node inserted, removed or resized anywhere. The record's
-    // target is the text node itself, which is why the filter starts its walk
-    // at that node's parent - a Text node has no parentElement of its own.
-    const heading = screen.getByTestId("heading");
-    const text = heading.firstChild;
-    if (text === null) throw new Error("the heading has no text node");
-    act(() => {
-      callback([record(text)], {} as MutationObserver);
-    });
-    expect(scheduled.length).toBe(1);
-    drain();
-
-    // The same callback DOES schedule from a record that could move the
-    // trigger: the composer's own wrapper is not inside any other scroller.
-    act(() => {
-      callback([record(wrapper)], {} as MutationObserver);
-    });
-    expect(scheduled.length).toBe(1);
-
-    // And streaming never leaves the popup anywhere but its placed position.
-    rerender(<ComposerBesideTranscript tokens={TRANSCRIPT_TOKENS.slice(0, 2)} />);
-    await act(async () => {});
-    expect(screen.getByRole("menu").style.top).toBe("332px");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
+  const { rerender } = render(<ComposerBesideTranscript tokens={TRANSCRIPT_TOKENS.slice(0, 1)} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px");
+  // The observer on the trigger's own layout context: the outermost ancestor
+  // inside the body, which is the one whose filter decides whether a
+  // streaming record re-measures the trigger.
+  const wrapper = screen.getByRole("button", { name: "Actions" }).parentElement;
+  if (wrapper === null) throw new Error("the trigger has no wrapper");
+  let layoutContext: Element = wrapper;
+  while (layoutContext.parentElement !== null && layoutContext.parentElement !== document.body) {
+    layoutContext = layoutContext.parentElement;
   }
+  const callback = mutations.get(layoutContext);
+  if (callback === undefined)
+    throw new Error("the menu registered no mutation observer for the trigger's layout context");
+  const record = (target: Node) => {
+    const next = { addedNodes: [], removedNodes: [] } as unknown as MutationRecord;
+    Object.defineProperty(next, "target", { value: target });
+    return next;
+  };
+  // The widget coalesces placement into one frame, so a request made while
+  // one is already pending never reaches requestAnimationFrame. Running the
+  // pending frame is what makes the NEXT case's count mean anything.
+  const drain = () => {
+    act(() => {
+      for (const callback of scheduled.splice(0)) callback(0);
+    });
+  };
+  drain();
+
+  // A token arrives inside the transcript's own scroller, beside the
+  // composer. Nothing outside that scroller is laid out by it, so no frame.
+  const transcript = screen.getByTestId("transcript");
+
+  act(() => {
+    callback([record(transcript)], {} as MutationObserver);
+  });
+  expect(scheduled.length).toBe(0);
+
+  // A token streamed INTO the transcript is the same shape as the heading
+  // below - a text node changing in place - and still must not re-measure,
+  // because its scroller is somebody else's. The filter's answer does not
+  // depend on the node type, only on where the node sits.
+  const token = transcript.firstElementChild?.firstChild ?? null;
+  if (token === null) throw new Error("the transcript has no text node");
+  act(() => {
+    callback([record(token)], {} as MutationObserver);
+  });
+  expect(scheduled.length).toBe(0);
+  drain();
+
+  // A HEADING above the trigger can be renamed in place: another tab's
+  // session gets a longer title, the heading wraps, and the trigger moves
+  // down with no node inserted, removed or resized anywhere. The record's
+  // target is the text node itself, which is why the filter starts its walk
+  // at that node's parent - a Text node has no parentElement of its own.
+  const heading = screen.getByTestId("heading");
+  const text = heading.firstChild;
+  if (text === null) throw new Error("the heading has no text node");
+  act(() => {
+    callback([record(text)], {} as MutationObserver);
+  });
+  expect(scheduled.length).toBe(1);
+  drain();
+
+  // The same callback DOES schedule from a record that could move the
+  // trigger: the composer's own wrapper is not inside any other scroller.
+  act(() => {
+    callback([record(wrapper)], {} as MutationObserver);
+  });
+  expect(scheduled.length).toBe(1);
+
+  // And streaming never leaves the popup anywhere but its placed position.
+  rerender(<ComposerBesideTranscript tokens={TRANSCRIPT_TOKENS.slice(0, 2)} />);
+  await act(async () => {});
+  expect(screen.getByRole("menu").style.top).toBe("332px");
 });
 
 // The record above is handed to the widget's own callback, which proves what
@@ -5724,24 +4493,20 @@ test("a transcript streaming beside the composer does not re-place the open menu
 // down while every observed box keeps its size.
 test("a heading renamed in place above the trigger moves the open popup with it", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let pinnedTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON" && this.textContent === "Pinned actions") return box(100, pinnedTop, 40, 28);
-    if (this.tagName === "BUTTON") return box(0, 0, 80, 24);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 100, 40);
+  stubMenuLayout({
+    trigger: {
+      match: (el) => el.tagName === "BUTTON" && el.textContent === "Pinned actions",
+      rect: () => box(100, pinnedTop, 40, 28),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
+    custom: (el) => (el.tagName === "BUTTON" ? box(0, 0, 80, 24) : undefined),
+    fallback: () => box(0, 0, 100, 40),
   });
-  stubPopupLayoutBox(window, 160, 120);
   // Every box observer stays silent: the heading's box does not change either,
   // because its wrapper keeps the height the wrapped text needs.
-  class SilentResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", SilentResizeObserver);
+  captureResize();
   const { flush } = captureFrames();
   function RenamedAbove({ title }: { title: string }) {
     return (
@@ -5751,37 +4516,31 @@ test("a heading renamed in place above the trigger moves the open popup with it"
       </div>
     );
   }
-  try {
-    const { rerender } = render(<RenamedAbove title="Pinned" />);
-    // Open and place FIRST, so the popup's position cannot come from measuring
-    // a trigger that had already moved.
-    await user.click(screen.getByRole("button", { name: "Pinned actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+  const { rerender } = render(<RenamedAbove title="Pinned" />);
+  // Open and place FIRST, so the popup's position cannot come from measuring
+  // a trigger that had already moved.
+  await user.click(screen.getByRole("button", { name: "Pinned actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
-    // The heading is renamed to a longer title and wraps, pushing the trigger
-    // down. The text node's value changes in place - no node is added, removed
-    // or resized - and the trigger keeps its own 40x28 box.
-    const heading = screen.getByTestId("heading");
-    const text = heading.firstChild;
-    if (text === null) throw new Error("the heading has no text node");
-    pinnedTop = 380;
-    act(() => {
-      text.nodeValue = "Pinned sessions, all of them";
-    });
-    rerender(<RenamedAbove title="Pinned sessions, all of them" />);
-    // A real observer delivers its records as a microtask after the mutation,
-    // and the widget answers them by scheduling a frame. Both steps have to
-    // run: the first is what a child-list-only registration never produces.
-    await act(async () => {});
-    flush();
+  // The heading is renamed to a longer title and wraps, pushing the trigger
+  // down. The text node's value changes in place - no node is added, removed
+  // or resized - and the trigger keeps its own 40x28 box.
+  const heading = screen.getByTestId("heading");
+  const text = heading.firstChild;
+  if (text === null) throw new Error("the heading has no text node");
+  pinnedTop = 380;
+  act(() => {
+    text.nodeValue = "Pinned sessions, all of them";
+  });
+  rerender(<RenamedAbove title="Pinned sessions, all of them" />);
+  // A real observer delivers its records as a microtask after the mutation,
+  // and the widget answers them by scheduling a frame. Both steps have to
+  // run: the first is what a child-list-only registration never produces.
+  await act(async () => {});
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("412px"); // 380 + 28 + 4
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("412px"); // 380 + 28 + 4
 });
 
 // --- a layout change above the trigger moves it without resizing anything ---
@@ -5815,52 +4574,42 @@ function PinnedSectionUnderLive({ liveRows }: { liveRows: typeof LIVE_ROWS }) {
 
 test("a row inserted above the trigger moves the open popup with it", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // The pinned section's own top in the rail scroller; the trigger keeps a
   // fixed 28px height and a fixed 40px width wherever the section puts it.
   let pinnedTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON" && this.textContent === "Pinned actions") return box(100, pinnedTop, 40, 28);
-    if (this.tagName === "BUTTON") return box(0, 0, 80, 24);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 100, 40);
+  stubMenuLayout({
+    trigger: {
+      match: (el) => el.tagName === "BUTTON" && el.textContent === "Pinned actions",
+      rect: () => box(100, pinnedTop, 40, 28),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
+    custom: (el) => (el.tagName === "BUTTON" ? box(0, 0, 80, 24) : undefined),
+    fallback: () => box(0, 0, 100, 40),
   });
-  stubPopupLayoutBox(window, 160, 120);
   // Every observer this widget registers stays silent: that is the case. Firing
   // one here would be the fix arranging its own notification, not a pane
   // reflow reporting itself.
-  class SilentResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal("ResizeObserver", SilentResizeObserver);
+  captureResize();
   const { flush } = captureFrames();
-  try {
-    const { rerender } = render(<PinnedSectionUnderLive liveRows={[]} />);
-    // Open and place FIRST. A test that adds the row before opening passes
-    // against the unfixed code, because placement then measures the moved
-    // trigger at open time.
-    await user.click(screen.getByRole("button", { name: "Pinned actions" }));
-    expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
+  const { rerender } = render(<PinnedSectionUnderLive liveRows={[]} />);
+  // Open and place FIRST. A test that adds the row before opening passes
+  // against the unfixed code, because placement then measures the moved
+  // trigger at open time.
+  await user.click(screen.getByRole("button", { name: "Pinned actions" }));
+  expect(screen.getByRole("menu").style.top).toBe("332px"); // 300 + 28 + 4
 
-    // A session enters Live above it, and the pinned section slides down. No
-    // window resize, no scroll, and every observed box keeps its size.
-    pinnedTop = 380;
-    rerender(<PinnedSectionUnderLive liveRows={LIVE_ROWS} />);
-    // An observer's records are delivered before the next frame, not inside the
-    // render that caused them; drain that delivery, then the frame it queues.
-    await act(async () => {});
-    flush();
+  // A session enters Live above it, and the pinned section slides down. No
+  // window resize, no scroll, and every observed box keeps its size.
+  pinnedTop = 380;
+  rerender(<PinnedSectionUnderLive liveRows={LIVE_ROWS} />);
+  // An observer's records are delivered before the next frame, not inside the
+  // render that caused them; drain that delivery, then the frame it queues.
+  await act(async () => {});
+  flush();
 
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByRole("menu").style.top).toBe("412px"); // 380 + 28 + 4
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(screen.getByRole("menu").style.top).toBe("412px"); // 380 + 28 + 4
 });
 
 // --- the menu follows its item set, not a snapshot -------------------------
@@ -5924,41 +4673,36 @@ test("removing the focused Find action does not arm Stop for the next Enter", as
     ];
     return <Menu trigger="Actions" items={list} />;
   }
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  try {
-    render(<WorkingSessionMenu />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // The menu opens on its first row, Stop; one step reaches Find - the action
-    // the reader is about to choose.
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
+  stubWindowSize({ innerHeight: 800 });
+  render(<WorkingSessionMenu />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // The menu opens on its first row, Stop; one step reaches Find - the action
+  // the reader is about to choose.
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
 
-    // A resize crosses the threshold and the caller drops Find. Focus stays in
-    // the menu, and no row is armed for the next Enter.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-    fireEvent(window, new Event("resize"));
-    expect(screen.queryByRole("menuitem", { name: "Find in session…" })).toBeNull();
-    // Focus stayed in the menu. Deliberately a containment check, not a
-    // position one: both the buggy and the fixed behavior keep focus inside the
-    // popup, and the difference between them is only whether the row it landed
-    // on is armed. The Enter below is therefore the assertion that decides
-    // this test - a position check here would pass on the bug.
-    const popup = screen.getByRole("menu");
-    expect(popup.contains(document.activeElement)).toBe(true);
+  // A resize crosses the threshold and the caller drops Find. Focus stays in
+  // the menu, and no row is armed for the next Enter.
+  setWindowSize({ innerHeight: 400 });
+  fireEvent(window, new Event("resize"));
+  expect(screen.queryByRole("menuitem", { name: "Find in session…" })).toBeNull();
+  // Focus stayed in the menu. Deliberately a containment check, not a
+  // position one: both the buggy and the fixed behavior keep focus inside the
+  // popup, and the difference between them is only whether the row it landed
+  // on is armed. The Enter below is therefore the assertion that decides
+  // this test - a position check here would pass on the bug.
+  const popup = screen.getByRole("menu");
+  expect(popup.contains(document.activeElement)).toBe(true);
 
-    // The Enter the reader meant for Find. It must interrupt nothing.
-    await user.keyboard("{Enter}");
+  // The Enter the reader meant for Find. It must interrupt nothing.
+  await user.keyboard("{Enter}");
 
-    expect(onStop).not.toHaveBeenCalled();
-    expect(onFind).not.toHaveBeenCalled();
-    // Still open, so the reader can see what is on offer and choose.
-    expect(popup.contains(screen.getByRole("menu"))).toBe(true);
-  } finally {
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  expect(onStop).not.toHaveBeenCalled();
+  expect(onFind).not.toHaveBeenCalled();
+  // Still open, so the reader can see what is on offer and choose.
+  expect(popup.contains(screen.getByRole("menu"))).toBe(true);
 });
 
 // The other half: a replacement is not chosen for the reader, but it IS still
@@ -5981,28 +4725,23 @@ test("an arrow after the focused action is removed arms the row it lands on", as
     ];
     return <Menu trigger="Actions" items={list} />;
   }
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  try {
-    render(<WorkingSessionMenu />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
+  stubWindowSize({ innerHeight: 800 });
+  render(<WorkingSessionMenu />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
 
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-    fireEvent(window, new Event("resize"));
-    expect(document.activeElement).toBe(screen.getByRole("menu"));
+  setWindowSize({ innerHeight: 400 });
+  fireEvent(window, new Event("resize"));
+  expect(document.activeElement).toBe(screen.getByRole("menu"));
 
-    // The reader chooses. ArrowDown from the menu is its first item, and the
-    // Enter after it is about the row they are now looking at.
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
-    await user.keyboard("{Enter}");
-    expect(onStop).toHaveBeenCalledOnce();
-  } finally {
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // The reader chooses. ArrowDown from the menu is its first item, and the
+  // Enter after it is about the row they are now looking at.
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
+  await user.keyboard("{Enter}");
+  expect(onStop).toHaveBeenCalledOnce();
 });
 
 // The other arrow, from the same state. Landing on the FIRST enabled row going
@@ -6026,23 +4765,18 @@ test("ArrowUp from the focused menu lands on the last enabled row", async () => 
     ];
     return <Menu trigger="Actions" items={list} />;
   }
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  try {
-    render(<WorkingSessionMenu />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
+  stubWindowSize({ innerHeight: 800 });
+  render(<WorkingSessionMenu />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
 
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-    fireEvent(window, new Event("resize"));
-    expect(document.activeElement).toBe(screen.getByRole("menu"));
+  setWindowSize({ innerHeight: 400 });
+  fireEvent(window, new Event("resize"));
+  expect(document.activeElement).toBe(screen.getByRole("menu"));
 
-    await user.keyboard("{ArrowUp}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
-  } finally {
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  await user.keyboard("{ArrowUp}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
 });
 
 // With the menu open and "Pin this session…" focused, a caller that drops an
@@ -6250,76 +4984,61 @@ test("Tab from the focused popup lands on an enabled row and keeps Escape reacha
     ];
     return <Menu trigger="Actions" items={list} />;
   }
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // Four 44px rows in a 56px scrollport, so the row a Tab lands on has to be
   // scrolled to before Enter can invoke something the reader cannot see.
   const PORT = 56;
   const ROW = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: ROW, top: (index) => index * ROW },
+    },
   });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? ROW : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * ROW;
-  });
-  try {
-    render(
-      <div>
-        <WorkingSessionMenu />
-        <button type="button">Elsewhere</button>
-      </div>,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
-    const popup = screen.getByRole("menu");
-    // Find is the second row (44..88) in a 56px port: focus brought it in by
-    // the least scroll that fits it.
-    expect(popup.scrollTop).toBe(32);
+  render(
+    <div>
+      <WorkingSessionMenu />
+      <button type="button">Elsewhere</button>
+    </div>,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
+  const popup = screen.getByRole("menu");
+  // Find is the second row (44..88) in a 56px port: focus brought it in by
+  // the least scroll that fits it.
+  expect(popup.scrollTop).toBe(32);
 
-    // The resize drops Find. The recovery puts focus on the popup itself, and
-    // neither activation key may reach the row that took Find's place.
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-    fireEvent(window, new Event("resize"));
-    expect(document.activeElement).toBe(popup);
-    await user.keyboard("{Enter}");
-    await user.keyboard(" ");
-    expect(onStop).not.toHaveBeenCalled();
-    expect(onFind).not.toHaveBeenCalled();
-    // Inert is not unhandled: Space is still consumed there, so the browser
-    // does not scroll the popup under the reader (dispatch reports false for
-    // a cancelled default).
-    expect(fireEvent.keyDown(popup, { key: " " })).toBe(false);
-    expect(screen.getByRole("menu")).toBeTruthy();
+  // The resize drops Find. The recovery puts focus on the popup itself, and
+  // neither activation key may reach the row that took Find's place.
+  setWindowSize({ innerHeight: 400 });
+  fireEvent(window, new Event("resize"));
+  expect(document.activeElement).toBe(popup);
+  await user.keyboard("{Enter}");
+  await user.keyboard(" ");
+  expect(onStop).not.toHaveBeenCalled();
+  expect(onFind).not.toHaveBeenCalled();
+  // Inert is not unhandled: Space is still consumed there, so the browser
+  // does not scroll the popup under the reader (dispatch reports false for
+  // a cancelled default).
+  expect(fireEvent.keyDown(popup, { key: " " })).toBe(false);
+  expect(screen.getByRole("menu")).toBeTruthy();
 
-    // Shift+Tab wraps backwards to the LAST enabled row, which is what a
-    // backwards step from the popup means. It stays inside the popup and is
-    // revealed there: Archive spans 88..132 in a 56px port at 32.
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Archive" }));
-    expect(popup.contains(document.activeElement)).toBe(true);
-    expect(popup.scrollTop).toBe(76);
+  // Shift+Tab wraps backwards to the LAST enabled row, which is what a
+  // backwards step from the popup means. It stays inside the popup and is
+  // revealed there: Archive spans 88..132 in a 56px port at 32.
+  await user.keyboard("{Shift>}{Tab}{/Shift}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Archive" }));
+  expect(popup.contains(document.activeElement)).toBe(true);
+  expect(popup.scrollTop).toBe(76);
 
-    // Focus is on an item again, so the trap holds and Escape reaches the
-    // menu's own handler.
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions" }));
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  // Focus is on an item again, so the trap holds and Escape reaches the
+  // menu's own handler.
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions" }));
 });
 
 // The forward direction, in the state where a plain browser Tab would land on
@@ -6344,60 +5063,45 @@ test("Tab from the focused popup goes forward to the first enabled row and revea
     ];
     return <Menu trigger="Actions" items={list} />;
   }
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT = 56;
   const ROW = 44;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, PORT);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 160, PORT),
+      rows: { height: ROW, top: (index) => index * ROW },
+    },
   });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT;
-    return this.tagName === "LI" ? ROW : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 160 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName !== "LI" || !this.parentElement) return 0;
-    return Array.prototype.indexOf.call(this.parentElement.children, this) * ROW;
-  });
-  try {
-    render(
-      <div>
-        <WorkingSessionMenu />
-        <button type="button">Elsewhere</button>
-      </div>,
-    );
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
-    const popup = screen.getByRole("menu");
-    // The reader scrolls to the lower rows, and the widget records that as
-    // theirs - so a row above the offset is one only a reveal may bring back.
-    popup.scrollTop = 88;
-    fireEvent.scroll(popup);
-    expect(popup.scrollTop).toBe(88);
+  render(
+    <div>
+      <WorkingSessionMenu />
+      <button type="button">Elsewhere</button>
+    </div>,
+  );
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Find in session…" }));
+  const popup = screen.getByRole("menu");
+  // The reader scrolls to the lower rows, and the widget records that as
+  // theirs - so a row above the offset is one only a reveal may bring back.
+  popup.scrollTop = 88;
+  fireEvent.scroll(popup);
+  expect(popup.scrollTop).toBe(88);
 
-    // Find leaves the list, and the recovery puts focus on the popup itself.
-    fireEvent(window, new Event("resize"));
-    expect(screen.queryByRole("menuitem", { name: "Find in session…" })).toBeNull();
-    expect(document.activeElement).toBe(popup);
+  // Find leaves the list, and the recovery puts focus on the popup itself.
+  fireEvent(window, new Event("resize"));
+  expect(screen.queryByRole("menuitem", { name: "Find in session…" })).toBeNull();
+  expect(document.activeElement).toBe(popup);
 
-    await user.keyboard("{Tab}");
-    // The first enabled row, focused and back inside the popup's view: Stop
-    // spans 0..44 and the offset was 88.
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
-    expect(popup.contains(document.activeElement)).toBe(true);
-    expect(popup.scrollTop).toBe(0);
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  await user.keyboard("{Tab}");
+  // The first enabled row, focused and back inside the popup's view: Stop
+  // spans 0..44 and the offset was 88.
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop" }));
+  expect(popup.contains(document.activeElement)).toBe(true);
+  expect(popup.scrollTop).toBe(0);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 test("ArrowDown on the closed trigger opens the menu and focuses the first item", async () => {
@@ -6415,48 +5119,42 @@ test("ArrowDown on the closed trigger opens the menu and focuses the first item"
 // row's OWN box answers the same question for everything it contains.
 test("the witness scan reads no geometry inside a row that is off the scrollport", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // Every box read is recorded by class, so the assertion below sees a buried
   // leaf being measured rather than only the row that contains it.
   const measured: string[] = [];
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    measured.push(this.className);
-    if (this.tagName === "BUTTON") return box(100, 300, 40, 28);
-    // The buried row sits entirely above the 0..120 scrollport the popup's
-    // scroller describes, so nothing inside it can be what the browser holds.
-    if (this.getAttribute("data-testid") === "buried") return box(0, -400, 200, 400);
-    if (this.getAttribute("data-testid") === "live-heading") return box(0, 20, 200, 20);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  // The buried row sits entirely above the 0..120 scrollport the popup's
+  // scroller describes, so nothing inside it can be what the browser holds.
+  stubMenuLayout({
+    trigger: () => box(100, 300, 40, 28),
+    elements: {
+      buried: () => box(0, -400, 200, 400),
+      "live-heading": () => box(0, 20, 200, 20),
+    },
+    popup: { rect: () => box(0, 0, 160, 120) },
+    onMeasure: (el) => measured.push(el.className),
   });
-  stubPopupLayoutBox(window, 160, 120);
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <div data-testid="buried">
-          {Array.from({ length: 40 }, (_, i) => `buried ${i}`).map((label) => (
-            <div key={label} className="buried-leaf">
-              {label}
-            </div>
-          ))}
-        </div>
-        <div data-testid="live-heading">Live</div>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // The offscreen row itself may be measured - that is the read that prunes
-    // it. Its forty descendants must not be.
-    expect(measured).not.toContain("buried-leaf");
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <div data-testid="buried">
+        {Array.from({ length: 40 }, (_, i) => `buried ${i}`).map((label) => (
+          <div key={label} className="buried-leaf">
+            {label}
+          </div>
+        ))}
+      </div>
+      <div data-testid="live-heading">Live</div>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // The offscreen row itself may be measured - that is the read that prunes
+  // it. Its forty descendants must not be.
+  expect(measured).not.toContain("buried-leaf");
 });
 
 // A zoomed-in viewport can cap the popup narrower than the space its own insets
@@ -6472,25 +5170,17 @@ test("the witness scan reads no geometry inside a row that is off the scrollport
 // popup would alternate between the two sizes on every ResizeObserver callback.
 test("the popup and row insets yield when the visible width is narrower than them", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // 52px of viewport is the case: 36px of cap, 4 + 12 of inset, 4 for a glyph.
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 52 });
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    // And the widget yields them at this width - the popup's own inset to zero
-    // and the row's to the smallest token that still separates text from the
-    // popup's edge.
-    expect(popup.style.getPropertyValue("--menu-inline-pad")).toBe("0px");
-    expect(popup.style.getPropertyValue("--menu-row-inline-pad")).toBe("var(--space-1)");
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  stubWindowSize({ innerWidth: 52 });
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  // And the widget yields them at this width - the popup's own inset to zero
+  // and the row's to the smallest token that still separates text from the
+  // popup's edge.
+  expect(popup.style.getPropertyValue("--menu-inline-pad")).toBe("0px");
+  expect(popup.style.getPropertyValue("--menu-row-inline-pad")).toBe("var(--space-1)");
 });
 
 // The same rows, on the other axis. A label caught between a cap narrower than
@@ -6500,50 +5190,28 @@ test("the popup and row insets yield when the visible width is narrower than the
 // pinch-zoomed page where the reader put it.
 test("a row whose start is out of reach is brought back by the popup's own horizontal scroll", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT_WIDTH = 36;
   // The row's own box FITS the 36px port - it is 30 wide - while its start sits
   // 54 along content that runs to 96. A glyph wider than the row pushes the
   // popup's scroll width past its client width without the row's border box
   // ever being wider than the popup, and that pair is what reports the overflow.
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 30, 28);
-    if (this.tagName === "UL") return box(0, 300, PORT_WIDTH, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, 300, 30, 28),
+    popup: {
+      rect: () => box(0, 300, PORT_WIDTH, 120),
+      rows: { height: 44, top: 0, width: 30, left: 54 },
+    },
+    scrollWidth: 96,
+    clientWidth: () => PORT_WIDTH,
   });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT_WIDTH;
-    return this.tagName === "LI" ? 30 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "LI" ? 54 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    return 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 96 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? PORT_WIDTH : 0;
-  });
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    // Vertically whole, so only the horizontal branch can have moved it, and
-    // the start - not the far end - is what comes back.
-    expect(popup.scrollTop).toBe(0);
-    expect(popup.scrollLeft).toBe(54);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  // Vertically whole, so only the horizontal branch can have moved it, and
+  // the start - not the far end - is what comes back.
+  expect(popup.scrollTop).toBe(0);
+  expect(popup.scrollLeft).toBe(54);
 });
 
 // The other direction, and the reason the reveal reads the POPUP's overflow
@@ -6553,45 +5221,23 @@ test("a row whose start is out of reach is brought back by the popup's own horiz
 // horizontal scroll away every time a label grew.
 test("a row readable from its start keeps the reader's own horizontal scroll", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT_WIDTH = 36;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 30, 28);
-    if (this.tagName === "UL") return box(0, 300, PORT_WIDTH, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, 300, 30, 28),
+    popup: {
+      rect: () => box(0, 300, PORT_WIDTH, 120),
+      rows: { height: 44, top: 0, width: 30, left: 10 },
+    },
+    scrollWidth: 96,
+    clientWidth: () => PORT_WIDTH,
   });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT_WIDTH;
-    return this.tagName === "LI" ? 30 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "LI" ? 10 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    return 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 96 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? PORT_WIDTH : 0;
-  });
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    // The row starts 10 in from the content's start with 26 to spare, so its
-    // opening words are on screen and the popup's scroll stays where the
-    // reader had it.
-    expect(screen.getByRole("menu").scrollLeft).toBe(0);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  // The row starts 10 in from the content's start with 26 to spare, so its
+  // opening words are on screen and the popup's scroll stays where the
+  // reader had it.
+  expect(screen.getByRole("menu").scrollLeft).toBe(0);
 });
 
 // The reader's own horizontal drag, on the axis the reveal also uses. A capped
@@ -6602,48 +5248,26 @@ test("a row readable from its start keeps the reader's own horizontal scroll", a
 // glyph unreachable, one notch per drag.
 test("a reader's own horizontal drag survives the popup's scroll event", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT_WIDTH = 36;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 30, 28);
-    if (this.tagName === "UL") return box(0, 300, PORT_WIDTH, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, 300, 30, 28),
+    popup: {
+      rect: () => box(0, 300, PORT_WIDTH, 120),
+      rows: { height: 44, top: 0, width: 30, left: 10 },
+    },
+    scrollWidth: 96,
+    clientWidth: () => PORT_WIDTH,
   });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT_WIDTH;
-    return this.tagName === "LI" ? 30 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "LI" ? 10 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    return 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 96 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? PORT_WIDTH : 0;
-  });
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    // The reader drags to the far end - 60 - and the browser reports it. The
-    // row is vertically whole and its own box never changed, so nothing but
-    // the reader moved: the offset is theirs to keep.
-    popup.scrollLeft = 60;
-    fireEvent.scroll(popup);
-    expect(popup.scrollLeft).toBe(60);
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  // The reader drags to the far end - 60 - and the browser reports it. The
+  // row is vertically whole and its own box never changed, so nothing but
+  // the reader moved: the offset is theirs to keep.
+  popup.scrollLeft = 60;
+  fireEvent.scroll(popup);
+  expect(popup.scrollLeft).toBe(60);
 });
 
 // A drag is followed by passes that change nothing. The reader drags a capped
@@ -6656,67 +5280,34 @@ test("a reader's own horizontal drag survives the popup's scroll event", async (
 // ALREADY out of view when that look was taken.
 test("a placement pass after the reader's drag does not pull them back", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const PORT_WIDTH = 36;
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 400;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 30, 28);
-    if (this.tagName === "UL") return box(0, 300, PORT_WIDTH, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return PORT_WIDTH;
-    return this.tagName === "LI" ? 30 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "LI" ? 10 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-    return 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 96 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? PORT_WIDTH : 0;
+  const fakeViewport = stubVisualViewport({ width: 400, height: 800 });
+  stubMenuLayout({
+    trigger: () => box(100, 300, 30, 28),
+    popup: {
+      rect: () => box(0, 300, PORT_WIDTH, 120),
+      rows: { height: 44, top: 0, width: 30, left: 10 },
+    },
+    scrollWidth: 96,
+    clientWidth: () => PORT_WIDTH,
   });
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    // The reader drags to the far end and the browser reports it.
-    popup.scrollLeft = 60;
-    fireEvent.scroll(popup);
-    expect(popup.scrollLeft).toBe(60);
-    // The visual viewport pans. The popup's own geometry is unchanged and the
-    // trigger is still where it was, so this pass has nothing to repair.
-    fakeViewport.offsetTop = 40;
-    act(() => {
-      fakeViewport.dispatchEvent(new Event("scroll"));
-    });
-    flush();
-    expect(screen.getByRole("menu").scrollLeft).toBe(60);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  // The reader drags to the far end and the browser reports it.
+  popup.scrollLeft = 60;
+  fireEvent.scroll(popup);
+  expect(popup.scrollLeft).toBe(60);
+  // The visual viewport pans. The popup's own geometry is unchanged and the
+  // trigger is still where it was, so this pass has nothing to repair.
+  fakeViewport.offsetTop = 40;
+  act(() => {
+    fakeViewport.dispatchEvent(new Event("scroll"));
+  });
+  flush();
+  expect(screen.getByRole("menu").scrollLeft).toBe(60);
 });
 
 // A classic vertical scrollbar is part of the popup's OUTER width and none of
@@ -6728,8 +5319,7 @@ test("a placement pass after the reader's drag does not pull them back", async (
 // reads is the one the reader can see, which is the client width.
 test("a scrollbar's width does not make a reader's drag look like a reveal", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   // 96 of content in a 60-wide popup of which 36 is client width: 24 of that
   // outer width is the scrollbar. The focused row starts at 70, so at the
   // reader's offset of 20 the start is out of view at 36 of visible width and
@@ -6738,63 +5328,35 @@ test("a scrollbar's width does not make a reader's drag look like a reveal", asy
   const POPUP_OUTER_WIDTH = 60;
   const PORT_WIDTH = POPUP_OUTER_WIDTH - SCROLLBAR_WIDTH;
   const ROW_START = 70;
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
-  fakeViewport.width = 400;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, 300, 30, 28);
-    if (this.tagName === "UL") return box(0, 300, PORT_WIDTH, 120);
-    return box(0, 0, 0, 0);
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return 120;
-    return this.tagName === "LI" ? 44 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "UL") return POPUP_OUTER_WIDTH;
-    return this.tagName === "LI" ? ROW_START : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "LI" ? ROW_START : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? 96 : 0;
-  });
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return this.tagName === "UL" ? PORT_WIDTH : 0;
+  const fakeViewport = stubVisualViewport({ width: 400, height: 800 });
+  stubMenuLayout({
+    trigger: () => box(100, 300, 30, 28),
+    popup: {
+      rect: () => box(0, 300, PORT_WIDTH, 120),
+      layout: { width: () => POPUP_OUTER_WIDTH },
+      rows: { height: 44, width: ROW_START, left: ROW_START },
+    },
+    scrollWidth: 96,
+    clientWidth: () => PORT_WIDTH,
   });
   const { flush } = captureFrames();
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    // The reader drags sideways past the start of the label and the browser
-    // reports it. Nothing about the geometry changed - they moved the view.
-    popup.scrollLeft = 20;
-    fireEvent.scroll(popup);
-    expect(popup.scrollLeft).toBe(20);
-    // The visual viewport pans, so the popup is placed again with its own
-    // geometry untouched. The start was already out of the reader's view when
-    // this pass began, so the reveal is not this pass's to make.
-    fakeViewport.offsetTop = 40;
-    act(() => {
-      fakeViewport.dispatchEvent(new Event("scroll"));
-    });
-    flush();
-    expect(screen.getByRole("menu").scrollLeft).toBe(20);
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  // The reader drags sideways past the start of the label and the browser
+  // reports it. Nothing about the geometry changed - they moved the view.
+  popup.scrollLeft = 20;
+  fireEvent.scroll(popup);
+  expect(popup.scrollLeft).toBe(20);
+  // The visual viewport pans, so the popup is placed again with its own
+  // geometry untouched. The start was already out of the reader's view when
+  // this pass began, so the reveal is not this pass's to make.
+  fakeViewport.offsetTop = 40;
+  act(() => {
+    fakeViewport.dispatchEvent(new Event("scroll"));
+  });
+  flush();
+  expect(screen.getByRole("menu").scrollLeft).toBe(20);
 });
 
 // The popup's measured width decides whether its cap applied, and the insets
@@ -6806,44 +5368,28 @@ test("a scrollbar's width does not make a reader's drag look like a reveal", asy
 // fixture holds the width fixed and moves only the measurement.
 test("a cap that lands between the two inset widths does not change the insets it measured", async () => {
   const user = userEvent.setup();
-  const originalInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
-  const fakeViewport = new EventTarget() as EventTarget & {
-    width: number;
-    height: number;
-    offsetLeft: number;
-    offsetTop: number;
-  };
+  stubWindowSize({ innerWidth: 800 });
   // 256 of visible width leaves 240 of cap: wider than the popup's reduced form
   // (226) and narrower than its roomy one (250), which is exactly the window
   // where a padding-driven class alternates.
-  fakeViewport.width = 256;
-  fakeViewport.height = 800;
-  fakeViewport.offsetLeft = 0;
-  fakeViewport.offsetTop = 0;
-  vi.stubGlobal("visualViewport", fakeViewport);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(20, 300, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 240, 120);
-    return box(0, 0, 0, 0);
+  stubVisualViewport({ width: 256, height: 800 });
+  stubMenuLayout({
+    trigger: () => box(20, 300, 40, 28),
+    popup: {
+      rect: () => box(0, 0, 240, 120),
+      layout: { width: 250 },
+    },
   });
   // First pass: the roomy width, 250, against a 240 cap - capped, so the class
   // goes on. Second pass would measure 226 if the class moved the insets.
-  stubPopupLayoutBox(window, 250, 120);
-  try {
-    render(<Menu trigger="Actions" items={items()} />);
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const popup = screen.getByRole("menu");
-    expect(popup.className).toContain("popupNarrow");
-    // The insets are the widget's, and they are still the ROOMY ones: the cap
-    // applied to a width that the padding had nothing to do with.
-    expect(popup.style.getPropertyValue("--menu-inline-pad")).toBe("");
-    expect(popup.style.getPropertyValue("--menu-row-inline-pad")).toBe("");
-  } finally {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (originalInnerWidth) Object.defineProperty(window, "innerWidth", originalInnerWidth);
-  }
+  render(<Menu trigger="Actions" items={items()} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const popup = screen.getByRole("menu");
+  expect(popup.className).toContain("popupNarrow");
+  // The insets are the widget's, and they are still the ROOMY ones: the cap
+  // applied to a width that the padding had nothing to do with.
+  expect(popup.style.getPropertyValue("--menu-inline-pad")).toBe("");
+  expect(popup.style.getPropertyValue("--menu-row-inline-pad")).toBe("");
 });
 
 // A slow drag is still a drag. A trackpad advances the rail one CSS pixel per
@@ -6856,40 +5402,32 @@ test("a cap that lands between the two inset widths does not change the insets i
 // open and focus trapped in it.
 test("a one-pixel rail scroll dismisses the menu", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   let triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 340;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // One pixel, and the trigger slides one pixel UP the screen as it does for
-    // a real scroll: its place in the content is unchanged, which is what makes
-    // this the reader leaving rather than the browser holding the view.
-    scroller.scrollTop = 341;
-    triggerTop = 299;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.queryByRole("menu")).toBeNull();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 340;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // One pixel, and the trigger slides one pixel UP the screen as it does for
+  // a real scroll: its place in the content is unchanged, which is what makes
+  // this the reader leaving rather than the browser holding the view.
+  scroller.scrollTop = 341;
+  triggerTop = 299;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 // The direction requirement must not swallow the case it was written for: a
@@ -6898,42 +5436,34 @@ test("a one-pixel rail scroll dismisses the menu", async () => {
 // leaving. 36.5 of adjustment against a 36.5 move in the content.
 test("a fractional correction that carries the content still keeps the menu open", async () => {
   const user = userEvent.setup();
-  const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+  stubWindowSize({ innerHeight: 800 });
   const triggerTop = 300;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(100, triggerTop, 40, 28);
-    if (this.tagName === "UL") return box(0, 0, 160, 120);
-    return box(0, 0, 0, 0);
+  stubMenuLayout({
+    trigger: () => box(100, triggerTop, 40, 28),
+    popup: { rect: () => box(0, 0, 160, 120) },
   });
-  stubPopupLayoutBox(window, 160, 120);
   const { flush } = captureFrames();
-  try {
-    render(
-      <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
-        <Menu trigger="Actions" items={items()} />
-      </div>,
-    );
-    const scroller = screen.getByTestId("owning-scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
-    scroller.scrollTop = 340;
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    expect(screen.getByRole("menu")).toBeTruthy();
-    // A live row arrives above the trigger and the browser gives back exactly
-    // what that row took. The trigger holds its place ON SCREEN - that is what
-    // holding the view still means - so the offset and its content position
-    // move by the same fractional amount, and the reading is a correction
-    // rather than a swipe. `offsetTop` reports whole pixels, which is why this
-    // needs a tolerance at all.
-    scroller.scrollTop = 376.5;
-    fireEvent.scroll(scroller);
-    flush();
-    expect(screen.getByRole("menu")).toBeTruthy();
-  } finally {
-    vi.restoreAllMocks();
-    if (originalInnerHeight) Object.defineProperty(window, "innerHeight", originalInnerHeight);
-  }
+  render(
+    <div data-testid="owning-scroller" style={{ overflowY: "auto" }}>
+      <Menu trigger="Actions" items={items()} />
+    </div>,
+  );
+  const scroller = screen.getByTestId("owning-scroller");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 340;
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu")).toBeTruthy();
+  // A live row arrives above the trigger and the browser gives back exactly
+  // what that row took. The trigger holds its place ON SCREEN - that is what
+  // holding the view still means - so the offset and its content position
+  // move by the same fractional amount, and the reading is a correction
+  // rather than a swipe. `offsetTop` reports whole pixels, which is why this
+  // needs a tolerance at all.
+  scroller.scrollTop = 376.5;
+  fireEvent.scroll(scroller);
+  flush();
+  expect(screen.getByRole("menu")).toBeTruthy();
 });
 
 // jsdom does not evaluate real CSS animations or media queries - see the
@@ -7181,18 +5711,6 @@ test("a scroll in an unrelated popout container leaves the menu open", () => {
   }
 });
 
-// jsdom performs no layout: supplies the untransformed layout box the Menu
-// measures its popup by (offsetWidth/offsetHeight) for the UL in `win`.
-function stubPopupLayoutBox(win: Window & typeof globalThis, width: number, height: number) {
-  const isPopup = (el: HTMLElement) => el.tagName === "UL";
-  vi.spyOn(win.HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-    return isPopup(this) ? width : 0;
-  });
-  vi.spyOn(win.HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return isPopup(this) ? height : 0;
-  });
-}
-
 // The popup animates in from a scaled-down keyframe in the commit that
 // measures it, and a rect reports the box after transforms. Placement must
 // come from the untransformed layout box: the two are given different widths
@@ -7228,15 +5746,16 @@ test("a navigation key in an open menu does not reach the enclosing row", async 
 test("places the popup from its untransformed layout box, not its mid-animation rect", () => {
   const SETTLED_WIDTH = 200;
   const ANIMATING_WIDTH = 192; // scale(0.96)
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    // Its far edge exactly EDGE_MARGIN inside the viewport: close enough that
-    // left-aligning the popup overflows, so the flip is still the answer, and
-    // far enough that the right-aligned popup keeps its own margin.
-    if (this.tagName === "BUTTON") return box(window.innerWidth - 48, 20, 40, 20);
-    if (this.tagName === "UL") return box(0, 20, ANIMATING_WIDTH, 20);
-    return box(0, 0, 0, 0);
+  // Its far edge exactly EDGE_MARGIN inside the viewport: close enough that
+  // left-aligning the popup overflows, so the flip is still the answer, and
+  // far enough that the right-aligned popup keeps its own margin.
+  stubMenuLayout({
+    trigger: () => box(window.innerWidth - 48, 20, 40, 20),
+    popup: {
+      rect: () => box(0, 20, ANIMATING_WIDTH, 20),
+      layout: { width: () => SETTLED_WIDTH, height: 100 },
+    },
   });
-  stubPopupLayoutBox(window, SETTLED_WIDTH, 100);
   render(<Menu trigger="Actions" items={items()} />);
   fireEvent.click(screen.getByRole("button", { name: "Actions" }));
   // Near the right edge the popup right-aligns to the trigger, so its own width
@@ -7250,14 +5769,12 @@ test("places the popup from its untransformed layout box, not its mid-animation 
 // menu near its bottom-right corner very differently from the opener's.
 test("places a popout menu from the popout window's own viewport", () => {
   const { frame, doc, win } = appendPopout();
-  Object.defineProperty(win, "innerWidth", { configurable: true, value: 600 });
-  Object.defineProperty(win, "innerHeight", { configurable: true, value: 150 });
-  vi.spyOn(win.HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.tagName === "BUTTON") return box(450, 20, 140, 125);
-    if (this.tagName === "UL") return box(0, 0, 200, 120);
-    return box(0, 0, 0, 0);
+  stubWindowSize({ innerWidth: 600, innerHeight: 150 }, win);
+  stubMenuLayout({
+    win,
+    trigger: () => box(450, 20, 140, 125),
+    popup: { rect: () => box(0, 0, 200, 120) },
   });
-  stubPopupLayoutBox(win, 200, 120);
   const view = render(createPortal(<Menu trigger="Actions" items={items()} />, doc.body));
   try {
     const trigger = doc.querySelector("button");
