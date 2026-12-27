@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { Cadence, type CadenceState, stateFamily } from "../cadence";
+import { Cadence, type CadenceState } from "../cadence";
 import rawCadenceStyles from "../cadence/cadence.module.css";
 import { requireClass } from "../internal/requireClass";
 import { StatusDot, SubagentDot } from "./index";
@@ -135,9 +135,16 @@ test("marks its state as data-state, so a state can be read without its accessib
 });
 
 // One table now: Cadence owns the state -> family map and StatusDot reads it.
-// Rendering both glyphs for every state proves they land in the same family,
-// so a private copy that drifts cannot come back unnoticed.
+// Rendering both glyphs against the expected family literals proves they agree
+// and that the shared map still lands each state in its token family.
 const FAMILY_NAMES = ["alive", "attention", "danger", "neutral"] as const;
+const EXPECTED_FAMILIES: Record<CadenceState, (typeof FAMILY_NAMES)[number]> = {
+  idle: "neutral",
+  working: "alive",
+  "needs-you": "attention",
+  failed: "danger",
+  ended: "neutral",
+};
 
 function familyOf(element: Element, families: Record<(typeof FAMILY_NAMES)[number], string>): string {
   const matches = FAMILY_NAMES.filter((name) => element.classList.contains(families[name]));
@@ -153,7 +160,7 @@ test("Cadence and StatusDot agree on the state -> family map", () => {
     const cadence = render(<Cadence state={state} frameTimes={[]} now={0} />);
     const cadenceFamily = familyOf(screen.getByTestId("cadence-dot"), cadenceStyles);
     cadence.unmount();
-    expect(dotFamily).toBe(stateFamily(state));
-    expect(cadenceFamily).toBe(stateFamily(state));
+    expect(dotFamily).toBe(EXPECTED_FAMILIES[state]);
+    expect(cadenceFamily).toBe(EXPECTED_FAMILIES[state]);
   }
 });
