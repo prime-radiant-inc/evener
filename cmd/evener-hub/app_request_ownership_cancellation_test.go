@@ -22,6 +22,55 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// projectDeleteCancellationFixture is one resolved project with its session
+// state, resume locks, web server and a committed deletion record, for the
+// cancellation paths that retry an existing project deletion.
+type projectDeleteCancellationFixture struct {
+	workDir  string
+	project  identifier.Project
+	stateDir string
+	locks    *hubcore.ResumeLocks
+	web      *WebServer
+}
+
+func newProjectDeleteCancellationFixture(t *testing.T, sessionIDs ...string) *projectDeleteCancellationFixture {
+	t.Helper()
+	root, workDir := t.TempDir(), t.TempDir()
+	project, err := identifier.ResolveProject(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(root, "projects", project.ID)
+	for _, id := range sessionIDs {
+		buildRPCSessionWithWorkingDir(t, stateDir, id, workDir)
+	}
+	locks := hubcore.NewResumeLocks()
+	web := NewWebServer(testWebConfig(t, hubcore.WebConfig{
+		StateDir:         root,
+		LaunchConfigRoot: t.TempDir(),
+		PluginRoot:       t.TempDir(),
+		Past:             closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*"))),
+		ResumeLocks:      locks,
+		CredsStore:       newTestCredentialsStore(t),
+	}))
+	// Begin only after construction: this is request-driven retry, not
+	// startup's intentionally background cleanup.
+	targets := make([]hubcore.DeletionTarget, 0, len(sessionIDs))
+	for _, id := range sessionIDs {
+		targets = append(targets, hubcore.DeletionTarget{Ref: "local:" + id, ThreadID: id})
+	}
+	if _, err := web.cfg.DeletionStore.Begin(project.ID, targets); err != nil {
+		t.Fatal(err)
+	}
+	return &projectDeleteCancellationFixture{
+		workDir:  workDir,
+		project:  project,
+		stateDir: stateDir,
+		locks:    locks,
+		web:      web,
+	}
+}
+
 // Dispatch through the registered RPC route, not Client.Request: a canceled
 // client can return while the server handler remains parked behind Resume.
 func TestHubRPCCanceledActionDoesNotWaitForExplicitResume(t *testing.T) {
@@ -191,31 +240,10 @@ func TestHubRPCForkCanceledAliasWaitReleasesAcquiredPrefix(t *testing.T) {
 
 func TestHubRPCProjectDeleteCanceledAliasWaitReleasesAcquiredPrefix(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		root, workDir := t.TempDir(), t.TempDir()
-		project, err := identifier.ResolveProject(workDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stateDir := filepath.Join(root, "projects", project.ID)
 		first, second := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
-		buildRPCSessionWithWorkingDir(t, stateDir, first, workDir)
-		buildRPCSessionWithWorkingDir(t, stateDir, second, workDir)
-		locks := hubcore.NewResumeLocks()
-		web := NewWebServer(testWebConfig(t, hubcore.WebConfig{
-			StateDir:         root,
-			LaunchConfigRoot: t.TempDir(),
-			PluginRoot:       t.TempDir(),
-			Past:             closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*"))),
-			ResumeLocks:      locks,
-			CredsStore:       newTestCredentialsStore(t),
-		}))
-		// Begin only after construction: this is request-driven retry, not
-		// startup's intentionally background cleanup.
-		if _, err := web.cfg.DeletionStore.Begin(project.ID, []hubcore.DeletionTarget{
-			{Ref: "local:" + first, ThreadID: first}, {Ref: "local:" + second, ThreadID: second},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		f := newProjectDeleteCancellationFixture(t, first, second)
+		workDir, project, stateDir := f.workDir, f.project, f.stateDir
+		locks, web := f.locks, f.web
 		blocked := locks.For(second)
 		blocked.Lock()
 		release := sync.OnceFunc(blocked.Unlock)
@@ -294,30 +322,10 @@ func TestHubRPCProjectDeleteCanceledAliasWaitReleasesAcquiredPrefix(t *testing.T
 // as done when it never ran.
 func TestHubRPCProjectDeleteRetryCanceledPropagatesCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		root, workDir := t.TempDir(), t.TempDir()
-		project, err := identifier.ResolveProject(workDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stateDir := filepath.Join(root, "projects", project.ID)
 		first, second := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
-		buildRPCSessionWithWorkingDir(t, stateDir, first, workDir)
-		buildRPCSessionWithWorkingDir(t, stateDir, second, workDir)
-		locks := hubcore.NewResumeLocks()
-		web := NewWebServer(testWebConfig(t, hubcore.WebConfig{
-			StateDir:         root,
-			LaunchConfigRoot: t.TempDir(),
-			PluginRoot:       t.TempDir(),
-			Past:             closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*"))),
-			ResumeLocks:      locks,
-			CredsStore:       newTestCredentialsStore(t),
-		}))
-		// A committed record selects the existing-deletion resume path.
-		if _, err := web.cfg.DeletionStore.Begin(project.ID, []hubcore.DeletionTarget{
-			{Ref: "local:" + first, ThreadID: first}, {Ref: "local:" + second, ThreadID: second},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		f := newProjectDeleteCancellationFixture(t, first, second)
+		workDir, project := f.workDir, f.project
+		locks, web := f.locks, f.web
 		if _, ok := web.cfg.DeletionStore.DeletingProject(project.ID); !ok {
 			t.Fatal("fixture did not commit a deletion record for the retry path")
 		}
@@ -366,29 +374,9 @@ func TestHubRPCProjectDeleteRetryCanceledPropagatesCancellation(t *testing.T) {
 // cleanupProjectDeletion removes session artifacts, exactly as the fresh path
 // and sessionDelete already do.
 func TestProjectDeleteRetryCanceledAfterOwnershipReportsError(t *testing.T) {
-	root, workDir := t.TempDir(), t.TempDir()
-	project, err := identifier.ResolveProject(workDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", project.ID)
 	id := projectDeleteCanonicalSessionIDs[0]
-	buildRPCSessionWithWorkingDir(t, stateDir, id, workDir)
-	locks := hubcore.NewResumeLocks()
-	web := NewWebServer(testWebConfig(t, hubcore.WebConfig{
-		StateDir:         root,
-		LaunchConfigRoot: t.TempDir(),
-		PluginRoot:       t.TempDir(),
-		Past:             closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*"))),
-		ResumeLocks:      locks,
-		CredsStore:       newTestCredentialsStore(t),
-	}))
-	// A committed record selects the existing-deletion resume path.
-	if _, err := web.cfg.DeletionStore.Begin(project.ID, []hubcore.DeletionTarget{
-		{Ref: "local:" + id, ThreadID: id},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	f := newProjectDeleteCancellationFixture(t, id)
+	workDir, project, stateDir, web := f.workDir, f.project, f.stateDir, f.web
 	// The acquisition's own post-lock check sees an uncanceled request; the next
 	// check sees it canceled, modeling a request abandoned while it acquired.
 	ctx := &cancelAfterAcquireContext{Context: t.Context(), done: make(chan struct{})}
