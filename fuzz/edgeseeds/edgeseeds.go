@@ -107,43 +107,38 @@ func FrontmatterYAML() []string {
 	}
 }
 
-// YAMLDoSCase is a YAML payload that gopkg.in/yaml.v3 rejects to resist denial
-// of service, paired with a substring of the rejection error it produces.
+// YAMLDoSCase is a document that gopkg.in/yaml.v3 refuses only for its size.
 type YAMLDoSCase struct {
-	Name      string
-	YAML      []byte
-	ErrSubstr string
+	Name string
+	// YAML is past one of the library's limits.
+	YAML []byte
+	// Within has the same shape inside the limit, so it decodes. A decoder that
+	// refuses YAML and accepts Within has refused the size, not the syntax.
+	Within []byte
 }
 
-// YAMLDoS returns the denial-of-service payloads from gopkg.in/yaml.v3@v3.0.1
-// limit_test.go — the library's own resistance suite: an alias-expansion bomb
-// and three past-max-depth nestings. A consumer feeds these through its YAML
-// decode path to prove it inherits yaml.v3's limits (a bounded error) rather
-// than panicking, hanging, or exhausting memory. The payloads are ~1 MB each,
-// so a test using them should gate behind testing.Short() as the original does.
+// YAMLDoS returns the denial-of-service shapes of gopkg.in/yaml.v3@v3.0.1's
+// limit_test.go: an alias-expansion bomb and three nestings past the maximum
+// depth. The library's own nestings are cut off mid-document; these are closed,
+// so nothing but the limit refuses them. A consumer feeds them through its YAML
+// decode path to prove it inherits the limits rather than panicking, hanging, or
+// exhausting memory. The large payloads are about 1 MB each.
 func YAMLDoS() []YAMLDoSCase {
 	const kb = 1024
+	aliases := func(items, uses int) []byte {
+		return []byte(`{a: &a [{a}` + strings.Repeat(`,{a}`, items) + `], b: &b [*a` + strings.Repeat(`,*a`, uses) + `]}`)
+	}
+	nested := func(open, inner, end string, depth int) []byte {
+		return []byte("x: " + strings.Repeat(open, depth) + inner + strings.Repeat(end, depth))
+	}
+	indents := func(depth int) []byte {
+		return []byte("x:\n  " + strings.Repeat(`- `, depth) + "a")
+	}
 	return []YAMLDoSCase{
-		{
-			Name:      "excessive-aliasing",
-			YAML:      []byte(`{a: &a [{a}` + strings.Repeat(`,{a}`, 1000*kb/4-100) + `], b: &b [*a` + strings.Repeat(`,*a`, 99) + `]}`),
-			ErrSubstr: "excessive aliasing",
-		},
-		{
-			Name:      "deep-nested-slices",
-			YAML:      []byte(strings.Repeat(`[`, 1000*kb)),
-			ErrSubstr: "exceeded max depth",
-		},
-		{
-			Name:      "deep-nested-maps",
-			YAML:      []byte("x: " + strings.Repeat(`{`, 1000*kb)),
-			ErrSubstr: "exceeded max depth",
-		},
-		{
-			Name:      "deep-nested-indents",
-			YAML:      []byte(strings.Repeat(`- `, 1000*kb)),
-			ErrSubstr: "exceeded max depth",
-		},
+		{Name: "excessive-aliasing", YAML: aliases(1000*kb/4-100, 99), Within: aliases(2, 2)},
+		{Name: "deep-nested-slices", YAML: nested("[", "", "]", 500*kb), Within: nested("[", "", "]", 50)},
+		{Name: "deep-nested-maps", YAML: nested("{a: ", "b", "}", 200*kb), Within: nested("{a: ", "b", "}", 50)},
+		{Name: "deep-nested-indents", YAML: indents(500 * kb), Within: indents(50)},
 	}
 }
 
