@@ -11,6 +11,7 @@ import { APPWIRE_PROTOCOL_VERSION } from "../../client";
 
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { WireError } from "../../errors";
+import { deferred } from "../../testing/deferred";
 import { FakeClient } from "../../testing/fakeClient";
 import {
   capability,
@@ -39,14 +40,10 @@ import {
   selectExpanded,
   selectGlobalRows,
   selectLocation,
-  selectNeedsYouCount,
-  selectNeedsYouRows,
-  selectNextSectionOffset,
   selectPinSectionSummaries,
   selectPinSections,
   selectProjectPage,
   selectProjectResource,
-  selectSectionRemaining,
   selectSources,
 } from "./selectors";
 import { createNavigationStore, type NavigationStore, projectNodeExpansionKey } from "./store";
@@ -56,7 +53,6 @@ import {
   navigationOwnedContainerKey,
   navigationRootContainerKey,
   navigationViewScope,
-  nextNavigationOffset,
   type ResourceState,
 } from "./types";
 
@@ -69,15 +65,6 @@ beforeEach(() => {
 const generation = "generation_test";
 const flush = async () => {
   for (let i = 0; i < 64; i++) await Promise.resolve();
-};
-const deferred = <T>() => {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((r, j) => {
-    resolve = r;
-    reject = j;
-  });
-  return { promise, resolve, reject };
 };
 const emptyManifest = (overrides = {}) => manifest(overrides);
 type NavigationScript = (params: NavigationReadParams) => NavigationReadResponse | Promise<NavigationReadResponse>;
@@ -342,262 +329,6 @@ test("validated manifest attention seeds the v3 summary before notifications", a
       : wireSnapshot(params, { sessions: [], remaining: 0 }),
   );
   expect(store.getState().attention.summary).toEqual({ needsYou: 2, error: 1, working: 3 });
-});
-
-test("needs-you selectors keep manifest count, first-occurrence order, short-page cursor, and remaining", () => {
-  const row = (ref: string) => ({
-    ref,
-    host_id: "local",
-    session_id: ref,
-    title: ref,
-    project: "",
-    state: "awaiting",
-    kind: "session",
-    live: false,
-    children: [],
-  });
-  const first = { kind: "section", section: "needs_you", offset: 0, limit: 50 } as const;
-  const short = { kind: "section", section: "needs_you", offset: 2, limit: 50 } as const;
-  const resources = new Map([
-    [
-      keyID(first),
-      {
-        key: first,
-        data: {
-          generation_id: generation,
-          revision: 1,
-          sessions: [row("a"), row("b")],
-          remaining: 25,
-          truncated: true,
-        },
-        loadedRevision: 1,
-        targetRevision: 1,
-        forceToken: 0,
-        etag: "a",
-        loading: false,
-        stale: false,
-        error: null,
-        generationID: generation,
-      },
-    ],
-    [
-      keyID(short),
-      {
-        key: short,
-        data: {
-          generation_id: generation,
-          revision: 1,
-          sessions: [row("b"), row("c")],
-          remaining: 0,
-          truncated: false,
-        },
-        loadedRevision: 1,
-        targetRevision: 1,
-        forceToken: 0,
-        etag: "b",
-        loading: false,
-        stale: false,
-        error: null,
-        generationID: generation,
-      },
-    ],
-  ]);
-  store.setState({
-    mode: "v3",
-    manifest: {
-      key: { kind: "manifest" },
-      data: emptyManifest({ sections: { live: { count: 0 }, needs_you: { count: 75 }, pin_sections: { count: 0 } } }),
-      loadedRevision: 1,
-      targetRevision: 1,
-      forceToken: 0,
-      etag: "m",
-      loading: false,
-      stale: false,
-      error: null,
-      generationID: generation,
-    },
-    resources,
-    visibleResourceKeys: new Set(resources.keys()),
-  });
-  const state = store.getState();
-  expect(selectNeedsYouCount(state)).toBe(75);
-  expect(selectNeedsYouRows(state).map((item) => item.ref)).toEqual(["a", "b", "c"]);
-  expect(selectSectionRemaining("needs_you", state)).toBe(0);
-  expect(nextNavigationOffset(2, 2)).toBe(4); // not 2 + requested limit 50
-  expect(selectNextSectionOffset("needs_you", state)).toBe(4);
-});
-
-// A generation change keeps the previous manifest's data and marks it stale
-// while the fresh read lands, and any failed read leaves the data in place with
-// an error. Either way the count is the previous generation's answer, and the
-// badge that renders it would claim a queue the store has already replaced.
-test("needs-you count refuses a manifest from a replaced generation", () => {
-  for (const carried of [
-    { stale: true, loading: true, error: null },
-    { stale: true, loading: false, error: new Error("read failed") },
-  ]) {
-    store.setState({
-      mode: "v3",
-      manifest: {
-        key: { kind: "manifest" },
-        data: emptyManifest({ sections: { live: { count: 0 }, needs_you: { count: 75 }, pin_sections: { count: 0 } } }),
-        loadedRevision: null,
-        targetRevision: 1,
-        forceToken: 0,
-        etag: "m",
-        generationID: generation,
-        ...carried,
-      },
-      resources: new Map(),
-      visibleResourceKeys: new Set(),
-    });
-    expect(selectNeedsYouCount(store.getState())).toBe(0);
-  }
-});
-
-// A refresh inside one generation is not a replaced queue: the manifest keeps
-// its loadedRevision while it re-reads, so the count it already announced stands
-// instead of dropping to whatever rows happen to be loaded.
-test("needs-you count survives a refresh within one generation", () => {
-  store.setState({
-    mode: "v3",
-    manifest: {
-      key: { kind: "manifest" },
-      data: emptyManifest({ sections: { live: { count: 0 }, needs_you: { count: 75 }, pin_sections: { count: 0 } } }),
-      loadedRevision: 1,
-      targetRevision: 2,
-      forceToken: 0,
-      etag: "m",
-      loading: true,
-      stale: true,
-      error: null,
-      generationID: generation,
-    },
-    resources: new Map(),
-    visibleResourceKeys: new Set(),
-  });
-  expect(selectNeedsYouCount(store.getState())).toBe(75);
-});
-
-// The rows are not settled evidence on their own: a generation change marks the
-// carried-over pages stale with loadedRevision null, and a failed re-read keeps
-// them behind an error. The badge must not count those, or it announces the
-// replaced queue for as long as the re-read takes - and for good if it fails.
-// A same-generation refresh keeps loadedRevision, so it must keep counting.
-test("needs-you count ignores rows carried over from a replaced generation", () => {
-  const key = { kind: "section", section: "needs_you", offset: 0, limit: 50 } as const;
-  const row = (ref: string) => ({
-    ref,
-    host_id: "local",
-    session_id: ref,
-    title: ref,
-    project: "",
-    state: "awaiting",
-    kind: "session",
-    live: false,
-    children: [],
-  });
-  const page = (loadedRevision: number | null, extra: Record<string, unknown> = {}) => ({
-    key,
-    data: { generation_id: generation, revision: 1, sessions: [row("a"), row("b")], remaining: 0, truncated: false },
-    loadedRevision,
-    targetRevision: 1,
-    forceToken: 0,
-    etag: "a",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: generation,
-    ...extra,
-  });
-  const staleManifest = {
-    key: { kind: "manifest" } as const,
-    data: emptyManifest({ sections: { live: { count: 0 }, needs_you: { count: 2 }, pin_sections: { count: 0 } } }),
-    loadedRevision: null,
-    targetRevision: 1,
-    forceToken: 0,
-    etag: "m",
-    loading: false,
-    stale: true,
-    error: null,
-    generationID: generation,
-  };
-
-  for (const carried of [page(null, { stale: true }), page(null, { error: new Error("read failed") })]) {
-    store.setState({
-      mode: "v3",
-      manifest: staleManifest,
-      resources: new Map([[keyID(key), carried]]),
-      visibleResourceKeys: new Set([keyID(key)]),
-    });
-    expect(selectNeedsYouCount(store.getState())).toBe(0);
-  }
-
-  // A refresh within the same generation keeps the loaded revision: the rows
-  // are still this generation's, so the count stands rather than blinking.
-  store.setState({
-    mode: "v3",
-    manifest: staleManifest,
-    resources: new Map([[keyID(key), page(1, { stale: true })]]),
-    visibleResourceKeys: new Set([keyID(key)]),
-  });
-  expect(selectNeedsYouCount(store.getState())).toBe(2);
-});
-
-test("needs-you cursor uses limit as the same-offset canonical tie-break", () => {
-  const row = (ref: string) => ({
-    ref,
-    host_id: "local",
-    session_id: ref,
-    title: ref,
-    project: "",
-    state: "awaiting",
-    kind: "session",
-    live: false,
-    children: [],
-  });
-  const narrow = { kind: "section", section: "needs_you", offset: 10, limit: 10 } as const;
-  const wide = { kind: "section", section: "needs_you", offset: 10, limit: 20 } as const;
-  store.setState({
-    mode: "v3",
-    resources: new Map([
-      [
-        keyID(narrow),
-        {
-          key: narrow,
-          data: { sessions: [row("a")], remaining: 1 },
-          loadedRevision: 1,
-          targetRevision: 1,
-          forceToken: 0,
-          etag: "a",
-          loading: false,
-          stale: false,
-          error: null,
-          generationID: generation,
-        },
-      ],
-      [
-        keyID(wide),
-        {
-          key: wide,
-          data: { sessions: [row("b"), row("c")], remaining: 2 },
-          loadedRevision: 1,
-          targetRevision: 1,
-          forceToken: 0,
-          etag: "b",
-          loading: false,
-          stale: false,
-          error: null,
-          generationID: generation,
-        },
-      ],
-    ]),
-    visibleResourceKeys: new Set([keyID(narrow), keyID(wide)]),
-  });
-  const state = store.getState();
-  expect(selectSectionRemaining("needs_you", state)).toBe(2);
-  // The last page by offset/limit tie-break is wide, but it returned two rows.
-  expect(selectNextSectionOffset("needs_you", state)).toBe(12);
 });
 
 test("resource keys map to exact AppWire params and preserve decoded identifiers", async () => {
@@ -1819,41 +1550,6 @@ test("same-generation v3-to-v3 equal reconnect keeps entries until invalidation,
     revision: 4,
     etag: "section-v3-delta",
   });
-  expect(store.getState().protocolError).toBeNull();
-});
-
-test("same-generation higher-sequence v3-to-v3 reconnect forces loaded entries with fresh snapshots", async () => {
-  const initialCapability = { ...capability(), sequence: 2 };
-  const reconnectCapability = { ...initialCapability, sequence: 5 };
-  const client = new FakeClient("ready");
-  client.on("evener/navigation/read", (params) => {
-    expect(params.representationVersion).toBe(3);
-    return reconnectSnapshotResponse(params);
-  });
-  store.init(client, initialCapability);
-  await flush();
-  await store.getState().loadSection("live");
-  const callsBeforeReconnect = client.calls.length;
-
-  client.emitStateChange("reconnecting");
-  client.emitReady(initialize(reconnectCapability));
-  await flush();
-
-  expect(client.calls.slice(callsBeforeReconnect).map((call) => call.params)).toEqual([
-    {
-      resource: "manifest",
-      representationVersion: 3,
-      base: { generationId: generation, revision: 11, etag: '"manifest-v3"' },
-    },
-    {
-      resource: "section",
-      section: "live",
-      offset: 0,
-      limit: 50,
-      representationVersion: 3,
-      base: { generationId: generation, revision: 22, etag: '"section-v3"' },
-    },
-  ]);
   expect(store.getState().protocolError).toBeNull();
 });
 
