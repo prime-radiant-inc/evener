@@ -428,6 +428,9 @@ func TestWorktreeSwitch_NonexistentNameErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected switch to a non-existent managed worktree to fail")
 	}
+	if !strings.Contains(err.Error(), "no worktree at") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "no worktree at")
+	}
 }
 
 func TestWorktreeSwitch_RequiresExactlyOneOfNameOrPath(t *testing.T) {
@@ -754,6 +757,9 @@ func TestWorktreeSwitch_UnregisteredPathRejected(t *testing.T) {
 	_, err := r.switchOp(t, map[string]any{"path": stray})
 	if err == nil {
 		t.Fatal("expected switch to an unregistered path to be rejected")
+	}
+	if !strings.Contains(err.Error(), "is not a worktree registered to this repository") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "is not a worktree registered to this repository")
 	}
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Errorf("currentEnv WorkingDirectory = %q after rejected switch, want unchanged %q", got, r.mainRoot)

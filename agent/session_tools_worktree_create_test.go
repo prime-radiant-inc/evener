@@ -889,10 +889,10 @@ func TestWorktreeCreate_ExplicitBaseRefs(t *testing.T) {
 
 func TestWorktreeCreate_RejectsBadBaseRefs(t *testing.T) {
 	t.Parallel()
-	cases := []struct{ name, ref, why string }{
-		{"leading-dash", "-x", "option-like"},
-		{"internal-space", "a b", "whitespace"},
-		{"nonexistent", "no-such-ref", "unresolvable"},
+	cases := []struct{ name, ref, why, wantText string }{
+		{"leading-dash", "-x", "option-like", `base_ref "-x" must not start with "-"`},
+		{"internal-space", "a b", "whitespace", ""},
+		{"nonexistent", "no-such-ref", "unresolvable", `base_ref "no-such-ref" cannot be resolved to a commit from`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -902,9 +902,15 @@ func TestWorktreeCreate_RejectsBadBaseRefs(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected create to reject %s base_ref %q", c.why, c.ref)
 			}
+			if c.wantText != "" && !strings.Contains(err.Error(), c.wantText) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), c.wantText)
+			}
 			// No worktree registered for a rejected base.
 			if sr.branchExists(t, c.name) {
 				t.Errorf("branch %q created despite a rejected base_ref", c.name)
+			}
+			if sr.sawGitCommand("worktree", "add") {
+				t.Errorf("git worktree add was invoked despite the rejected base_ref: %q", sr.gitCalls())
 			}
 		})
 	}
@@ -922,6 +928,9 @@ func TestWorktreeCreate_BranchExistsSuggestsSwitchOnlyWhenManaged(t *testing.T) 
 		if err == nil {
 			t.Fatal("expected an error for an existing branch")
 		}
+		if !strings.Contains(err.Error(), `branch "plain" already exists`) {
+			t.Errorf("error = %q, want it to contain %q", err.Error(), `branch "plain" already exists`)
+		}
 		if strings.Contains(err.Error(), "switch") {
 			t.Errorf("must not suggest switch when no managed worktree exists: %v", err)
 		}
@@ -938,6 +947,12 @@ func TestWorktreeCreate_BranchExistsSuggestsSwitchOnlyWhenManaged(t *testing.T) 
 		if err == nil {
 			t.Fatal("expected an error re-creating an existing name")
 		}
+		if !strings.Contains(err.Error(), `branch "dup" already exists`) {
+			t.Errorf("error = %q, want it to contain %q", err.Error(), `branch "dup" already exists`)
+		}
+		if !strings.Contains(err.Error(), "use manage_worktree switch to enter its worktree") {
+			t.Errorf("error = %q, want a switch suggestion for an existing managed worktree", err.Error())
+		}
 		if !strings.Contains(err.Error(), "switch") {
 			t.Errorf("expected a switch suggestion for an existing managed worktree: %v", err)
 		}
@@ -946,18 +961,25 @@ func TestWorktreeCreate_BranchExistsSuggestsSwitchOnlyWhenManaged(t *testing.T) 
 
 func TestWorktreeCreate_RejectsInvalidName(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, bad string }{
-		{"empty", ""},
-		{"leading-dash", "-lead"},
-		{"space", "has space"},
-		{"double-dot", "a..b"},
-		{"trailing-slash", "trailing/"},
+	for _, tc := range []struct{ name, bad, wantText string }{
+		{"empty", "", ""},
+		{"leading-dash", "-lead", ""},
+		{"space", "has space", `worktree name "has space" must match ^[A-Za-z0-9_][A-Za-z0-9_./-]*$`},
+		{"double-dot", "a..b", ""},
+		{"trailing-slash", "trailing/", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sr := newScriptedLaneRepo(t)
-			if _, err := sr.wt().create(t, map[string]any{"name": tc.bad}); err == nil {
-				t.Errorf("expected create to reject name %q", tc.bad)
+			_, err := sr.wt().create(t, map[string]any{"name": tc.bad})
+			if err == nil {
+				t.Fatalf("expected create to reject name %q", tc.bad)
+			}
+			if tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantText)
+			}
+			if calls := sr.gitCalls(); len(calls) != 0 {
+				t.Errorf("git was invoked before the name-validation error fired: %q", calls)
 			}
 		})
 	}
@@ -1002,8 +1024,13 @@ func TestWorktreeCreate_TooOldGitPreflightErrors(t *testing.T) {
 	sr.reportGitVersion("2.20.0")
 
 	_, err := r.create(t, map[string]any{"name": "x"})
-	if err == nil || !strings.Contains(err.Error(), "too old") {
-		t.Fatalf("want a too-old-git preflight error, got %v", err)
+	if err == nil {
+		t.Fatal("want a too-old-git preflight error, got nil")
+	}
+	for _, wantElem := range []string{"too old", "2.33", "no degraded mode"} {
+		if !strings.Contains(err.Error(), wantElem) {
+			t.Errorf("error = %q, want it to contain %q", err.Error(), wantElem)
+		}
 	}
 }
 

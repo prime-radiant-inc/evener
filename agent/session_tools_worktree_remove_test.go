@@ -699,6 +699,9 @@ func TestWorktreeRemove_ForeignLockRefusesRegardlessOfForce(t *testing.T) {
 	if !strings.Contains(err.Error(), foreignReason) {
 		t.Errorf("error must name the foreign lock reason %q, got: %v", foreignReason, err)
 	}
+	if !strings.Contains(err.Error(), "force does not override a lock") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "force does not override a lock")
+	}
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Errorf("worktree removed despite the foreign-lock refusal: %v", statErr)
 	}
@@ -865,6 +868,12 @@ func TestWorktreeRemove_RemoveCurrentNoSafeRestoreEnvRefuses(t *testing.T) {
 	if !strings.Contains(err.Error(), "restore") {
 		t.Errorf("error should explain the missing restore env, got: %v", err)
 	}
+	if !strings.Contains(err.Error(), "no safe restore env") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "no safe restore env")
+	}
+	if !strings.Contains(err.Error(), "refusing to remove the active root") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "refusing to remove the active root")
+	}
 	if _, statErr := os.Stat(launchPath); statErr != nil {
 		t.Errorf("launch worktree removed despite the refusal: %v", statErr)
 	}
@@ -962,6 +971,9 @@ func TestWorktreeRemove_LiveWorkGuardRefusesViaStub(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "job_abc123") {
 		t.Errorf("error should surface the live-work evidence, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "live work under") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "live work under")
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Errorf("worktree removed despite the live-work guard: %v", statErr)
