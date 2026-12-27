@@ -8,7 +8,7 @@
 
 **Tech Stack:** React, TypeScript, existing Evener widgets and AppWire, Go `net/http` and confined file reads.
 
-**Spec:** [Write preview and download design](../specs/2026-12-01-write-file-preview-download-design.md)
+[Current document read and download contract](../../internals/evener-hub-web-routing.md#session-document-reads)
 
 ## Global constraints
 
