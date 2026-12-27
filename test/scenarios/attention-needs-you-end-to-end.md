@@ -10,7 +10,7 @@ Start with the deterministic checks from the repository root.
 Verify that the intended tests ran.
 
 ```bash
-go test -v -count=1 ./agent -run '^Test(WireState_|ProcessInput_InterruptStaysIdle|ProcessInput_NextInputClearsAwaiting|SettleGoalOnIdle_)'
+go test -v -count=1 ./agent -run '^Test(AwaitAnswerRootTurnEntersAwaiting$|AwaitAnswerClearedByUserInputAndAnsweredTurnLink$|WireState_|ProcessInput_InterruptStaysIdle|ProcessInput_NextInputClearsAwaiting|SettleGoalOnIdle_)'
 go test -v -count=1 ./cmd/evener-hub/internal/hubcore -run '^Test(DeriveAttention|AttentionWatcher)'
 (cd cmd/evener-hub/frontend && npm run test:unit -- /notifications/ /notifications.test.tsx)
 ```

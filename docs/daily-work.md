@@ -72,7 +72,8 @@ Opening a session leaves the count alone.
   this site. If your browser blocked them, allow them in the site's
   browser settings, reload, and check the switch again. A desktop
   alert can show the session title. If clicking it fails to open
-  the conversation, select the session under **Live → Needs you**.
+  the conversation, look for the title in the sidebar or session search.
+  Pending requests also appear under **Live → Needs you**.
 - Turn on **Sound** for a short tone. With either sound or desktop
   alerts on, use **Loud for** to choose what interrupts you.
   The default covers questions, reply requests, approvals, and errors.
