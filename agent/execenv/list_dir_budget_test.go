@@ -526,6 +526,59 @@ func TestSandboxedListDirBudgetMatchesTheLegacyWalkExactly(t *testing.T) {
 	}
 }
 
+// TestListDirBudgetMissingRootErrorNamesPath pins the fix-round finding for
+// #2375 on both arms: a root-listing failure must name the requested path. The
+// first budgeted walk was fs-rooted and reported "open .: no such file or
+// directory", which told the model nothing about which of its paths was wrong;
+// the walk now reads absolute OS paths, whose listing errors name the path
+// exactly the legacy walk's raw paths did. The confined arm wraps the
+// resolver's bare errno with the requested path, matching the unconfined arm's
+// message shape. The underlying error (here fs.ErrNotExist) must stay
+// preserved for errors.Is.
+func TestListDirBudgetMissingRootErrorNamesPath(t *testing.T) {
+	t.Parallel()
+	for _, arm := range envArms() {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			const missing = "/definitely-not-here-xyz"
+			env, _ := arm.build(t)
+
+			_, err := env.ListDirectoryWithBudget(t.Context(), missing, 1, NewDirListBudget(0, 1000, 0))
+			if err == nil {
+				t.Fatal("listing a missing directory succeeded")
+			}
+			var perr *fs.PathError
+			if !errors.As(err, &perr) || perr.Path != missing {
+				t.Fatalf("missing-root error = %q, want a *fs.PathError naming the requested path %q", err, missing)
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("missing-root error = %q, want fs.ErrNotExist preserved through the rewritten path", err)
+			}
+		})
+	}
+}
+
+// TestListDirBudgetRootErrorMatchesTheLegacyWalk pins the unconfined arm's
+// exact error-text parity with the legacy walk on a missing root: the budgeted
+// walk reads the same raw OS paths, so its root error is the legacy walk's
+// error text. The confined arm's legacy walk returns the resolver's bare
+// errno, which the budgeted walk wraps with the requested path, so only the
+// unconfined arm has a legacy error text to match.
+func TestListDirBudgetRootErrorMatchesTheLegacyWalk(t *testing.T) {
+	t.Parallel()
+	const missing = "/definitely-not-here-xyz"
+	env, _ := plainEnvArm().build(t)
+
+	_, err := env.ListDirectoryWithBudget(t.Context(), missing, 1, NewDirListBudget(0, 1000, 0))
+	if err == nil {
+		t.Fatal("listing a missing directory succeeded")
+	}
+	_, legacyErr := env.ListDirectory(missing, 1)
+	if legacyErr == nil || err.Error() != legacyErr.Error() {
+		t.Fatalf("missing-root error = %q, want exactly the legacy walk's %q", err, legacyErr)
+	}
+}
+
 // TestListDirBudgetNamesTheRequestedPathInRootErrors pins the fix-round
 // finding for #2375: a root-listing failure must name the requested path. The
 // first budgeted walk was fs-rooted and reported "open .: no such file or
