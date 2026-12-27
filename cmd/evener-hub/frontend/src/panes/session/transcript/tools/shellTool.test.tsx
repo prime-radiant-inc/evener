@@ -76,6 +76,8 @@ test("summary: leads with the command, no result suffix on a clean run", () => {
   // agent/session_tools_shell.go formatShellResult's own footer shape.
   const out = "ok  \tagent/... 0.4s\n[exit 0]";
   expectSummaryEndsWithCommand(d.summary(withCommand("go test ./...", { output: out })), "go test ./...");
+  // A typed clean exit adds no suffix either.
+  expectSummaryEndsWithCommand(d.summary(withCommand("go test ./...", { exitCode: 0 })), "go test ./...");
 });
 
 // A2: the exit code stops being the summary's headline. The row's small inline

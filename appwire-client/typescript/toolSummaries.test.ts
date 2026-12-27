@@ -9,6 +9,7 @@ import {
   fallbackToolSummary,
   filePathArg,
   mcpToolParts,
+  stripRedundantCd,
   type ToolStep,
   taskListChanges,
   toolExitCode,
@@ -364,6 +365,42 @@ test("keeps a shell command's cd when the session is somewhere else", () => {
   );
 });
 
+// The shell summary strips a leading `cd <cwd> && ` that only repeats the
+// session's own directory; nothing else is touched.
+test.each<[string, string, string | undefined, string]>([
+  ["strips the exact cd-cwd prefix", "cd /Users/jesse/work && make test", "/Users/jesse/work", "make test"],
+  ["different directory is untouched", "cd /elsewhere && make test", "/Users/jesse/work", "cd /elsewhere && make test"],
+  [
+    "quoted cwd is untouched (literal match only)",
+    'cd "/Users/jesse/work" && make',
+    "/Users/jesse/work",
+    'cd "/Users/jesse/work" && make',
+  ],
+  [
+    "trailing slash variant is untouched",
+    "cd /Users/jesse/work/ && make",
+    "/Users/jesse/work",
+    "cd /Users/jesse/work/ && make",
+  ],
+  ["semicolon join is untouched", "cd /Users/jesse/work ; make", "/Users/jesse/work", "cd /Users/jesse/work ; make"],
+  [
+    "cd mid-command is untouched",
+    "make && cd /Users/jesse/work && ls",
+    "/Users/jesse/work",
+    "make && cd /Users/jesse/work && ls",
+  ],
+  ["undefined cwd never strips", "cd /Users/jesse/work && make", undefined, "cd /Users/jesse/work && make"],
+  ["empty cwd never strips", "cd /Users/jesse/work && make", "", "cd /Users/jesse/work && make"],
+  [
+    "prefix-only command (nothing after &&) is untouched",
+    "cd /Users/jesse/work && ",
+    "/Users/jesse/work",
+    "cd /Users/jesse/work && ",
+  ],
+])("stripRedundantCd: %s", (_, command, cwd, expected) => {
+  expect(stripRedundantCd(command, cwd)).toBe(expected);
+});
+
 test("sorts each tool into the family a run's summary counts it under", () => {
   expect(toolFamily("read_file")).toBe("read");
   for (const name of ["edit_file", "write_file", "apply_patch"]) expect(toolFamily(name)).toBe("edit");
@@ -401,6 +438,8 @@ test("toolExitCode reads the typed field first, the shell footer as the fallback
   // The typed wire field is authoritative, even when it disagrees with the
   // footer the command's own output carries.
   expect(toolExitCode({ toolName: "shell", exitCode: 0, output: "done\n[exit 5]" })).toBe(0);
+  // A typed nonzero exit with no footer text at all is still the answer.
+  expect(toolExitCode({ toolName: "shell", exitCode: 2, output: "boom" })).toBe(2);
   // No typed field (an old daemon): the shell tool's own output footer.
   expect(toolExitCode({ toolName: "shell", output: "boom\n[exit 3]" })).toBe(3);
   // The buffered environment's differently-shaped trailer, too.
