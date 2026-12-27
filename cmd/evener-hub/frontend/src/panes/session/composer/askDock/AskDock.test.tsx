@@ -582,38 +582,6 @@ test("a recommended option starts selected and counts as answered", async () => 
 // single-line free-text answer input, both invoking the same primary action
 // a click on the footer button already does.
 
-test("Mod+Enter on the batch invokes the primary action (send) for a single-question batch", async () => {
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  const persisted = nextMutationPersistence("ref_a");
-  await act(async () => {
-    fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", metaKey: true });
-    await persisted;
-  });
-
-  const [record] = (await readMutationPersistence("ref_a")).outbox;
-  expect(record?.payload).toMatchObject({ ref: "ref_a" });
-});
-
-test("Mod+Enter with ctrlKey also invokes the primary action", async () => {
-  const fake = connectReadyFakeClient();
-  await hydrateWithOneAsk(fake);
-  fake.on("turn/start", () => new Promise(() => {}));
-  render(<AskDock ref="ref_a" />);
-
-  const persisted = nextMutationPersistence("ref_a");
-  await act(async () => {
-    fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", ctrlKey: true });
-    await persisted;
-  });
-
-  const [record] = (await readMutationPersistence("ref_a")).outbox;
-  expect(record?.payload).toMatchObject({ ref: "ref_a" });
-});
-
 test.each([
   ["metaKey", { metaKey: true }],
   ["ctrlKey", { ctrlKey: true }],
