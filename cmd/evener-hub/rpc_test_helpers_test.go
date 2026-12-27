@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -49,10 +52,150 @@ func mustInitializeHubClient(t *testing.T, client *appwire.Client) {
 // dialHubRPC.
 func dialHubRPCInitialized(t *testing.T, hub *httptest.Server) *appwire.Client {
 	t.Helper()
+	return dialHubRPCInitializedContext(context.Background(), t, hub)
+}
+
+// dialHubRPCInitializedContext is dialHubRPCInitialized with the caller's
+// context for the initialize handshake, for tests whose context carries a
+// timeout.
+func dialHubRPCInitializedContext(ctx context.Context, t *testing.T, hub *httptest.Server) *appwire.Client {
+	t.Helper()
 	client := dialHubRPC(t, hub)
 	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
 	return client
+}
+
+// setRelayIdleInterval overrides the relay idle backstop for the rest of the
+// test and restores the previous interval when the test ends.
+func setRelayIdleInterval(t testing.TB, interval time.Duration) {
+	t.Helper()
+	previous := hubRelayIdleInterval
+	hubRelayIdleInterval = interval
+	t.Cleanup(func() { hubRelayIdleInterval = previous })
+}
+
+// captureHubRelay routes the package's relay observer into the returned getter
+// for the rest of the test and restores any observer installed before it. The
+// getter reports the relay built by the next newHubAppServer call.
+func captureHubRelay(t testing.TB) func() *hubRelay {
+	t.Helper()
+	var relays *hubRelay
+	previous := observeHubRelay
+	observeHubRelay = func(got *hubRelay) { relays = got }
+	t.Cleanup(func() { observeHubRelay = previous })
+	return func() *hubRelay { return relays }
+}
+
+// newRelayTestServerWithConfig serves a hub app server for source with cfg on
+// a fresh httptest WebSocket server closed at test end. Any setup callbacks
+// run before the server accepts connections.
+func newRelayTestServerWithConfig(t testing.TB, cfg hubcore.WebConfig, source appsource.Source, setup ...func(*appserver.Server)) (*httptest.Server, *appserver.Server) {
+	t.Helper()
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	appServer := newHubAppServer(testWebConfig(t, cfg), sources)
+	for _, fn := range setup {
+		fn(appServer)
+	}
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	t.Cleanup(hub.Close)
+	return hub, appServer
+}
+
+// echoRelayRead answers a relay session read for params.Ref with a thread
+// carrying that ref and a handoff that may prepare and commit.
+func echoRelayRead(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
+	ref, err := appwire.ParseRef(params.Ref)
+	if err != nil {
+		return appsource.RelayReadResult{}, err
+	}
+	return appsource.RelayReadResult{
+		Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID: ref.ThreadID, Source: ref.SourceID,
+			Evener: appwire.EvenerThread{Ref: params.Ref},
+		}},
+		Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
+	}, nil
+}
+
+// echoRelayLease is a RelaySession lease whose Read echoes params.Ref as a
+// thread with a committable handoff. A test that gates a read wraps readFunc
+// around echoRelayRead or sets the lease's readHook.
+func echoRelayLease(deliveries chan appsource.RelayDelivery) *scriptedRelaySessionLease {
+	return &scriptedRelaySessionLease{
+		readFunc:   echoRelayRead,
+		deliveries: deliveries,
+	}
+}
+
+// subscribeRelayRoute dials an initialized hub client, subscribes it to ref,
+// closes it at test end, and fails the test on any handshake error.
+func subscribeRelayRoute(t *testing.T, ctx context.Context, hub *httptest.Server, ref string) *appwire.Client {
+	t.Helper()
+	client := dialHubRPCInitialized(t, hub)
+	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+		t.Fatalf("ThreadRead %s: %v", ref, err)
+	}
+	return client
+}
+
+// subscribeRelayRootAndChild opens and subscribes one initialized client to
+// each route: rootRef and childRef.
+func subscribeRelayRootAndChild(t *testing.T, ctx context.Context, hub *httptest.Server, rootRef, childRef string) (root, child *appwire.Client) {
+	t.Helper()
+	return subscribeRelayRoute(t, ctx, hub, rootRef), subscribeRelayRoute(t, ctx, hub, childRef)
+}
+
+// relayRemapFixture owns the two generations of a relay target: the canonical
+// ref and lease the first read resolves to, and the replacement the test
+// switches to mid-flight.
+type relayRemapFixture struct {
+	oldCanonical appwire.Ref
+	newCanonical appwire.Ref
+	oldLease     *scriptedRelaySessionLease
+	newLease     *scriptedRelaySessionLease
+
+	mu       sync.Mutex
+	resolved appwire.Ref
+}
+
+func newRelayRemapFixture(oldCanonical, newCanonical appwire.Ref, oldLease, newLease *scriptedRelaySessionLease) *relayRemapFixture {
+	return &relayRemapFixture{
+		oldCanonical: oldCanonical,
+		newCanonical: newCanonical,
+		oldLease:     oldLease,
+		newLease:     newLease,
+		resolved:     oldCanonical,
+	}
+}
+
+// switchToNew makes later reads resolve to the replacement canonical ref.
+func (f *relayRemapFixture) switchToNew() {
+	f.mu.Lock()
+	f.resolved = f.newCanonical
+	f.mu.Unlock()
+}
+
+// source builds the switchable relay source: the resolver follows switchToNew
+// and acquireRelay hands out the old lease for oldCanonical and the new lease
+// for any other ref.
+func (f *relayRemapFixture) source() *relaySessionTestSource {
+	return &relaySessionTestSource{
+		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.resolved, nil
+		},
+		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
+			if ref == f.oldCanonical {
+				return routeAwareTestLease(f.oldLease), nil
+			}
+			return routeAwareTestLease(f.newLease), nil
+		},
+	}
 }
 
 // requireWireError asserts err carries an appwire wire error of the wanted
