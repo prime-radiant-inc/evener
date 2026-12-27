@@ -189,10 +189,8 @@ func TestProbeResolveSeatbeltWithASymlinkedManagedRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(realConfig, "plugins", "store-format.json"), []byte(`{"version":1,"managed_content":"clean"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	facts := probeHost(managedProbeSystem{
-		home: home,
-		env:  map[string]string{"XDG_CONFIG_HOME": configBase},
-	})
+	stubProbe := stubProbeSystem{env: map[string]string{"XDG_CONFIG_HOME": configBase}}
+	facts := probeHost(managedProbeSystem{home: home, stubProbeSystem: stubProbe})
 	if !facts.EvenerManagedContentClean {
 		t.Fatal("probe did not read the clean store marker through the symlinked config root")
 	}

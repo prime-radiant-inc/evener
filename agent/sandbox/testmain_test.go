@@ -11,10 +11,19 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	removeGitConfig, err := gittest.IsolateProcess()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "sandbox TestMain: %v\n", err)
-		os.Exit(2)
+	removeGitConfig := func() {}
+	var err error
+	if os.Getenv("EVENER_SEATBELT_LIVE") != "1" {
+		// The opt-in live Seatbelt tests run git against the developer's real
+		// global config. IsolateProcess replaces GIT_CONFIG_GLOBAL with a fixture
+		// holding only the quiescent settings, which would let those tests pass
+		// without proving the sandbox can read the real config. Ordinary runs
+		// stay isolated.
+		removeGitConfig, err = gittest.IsolateProcess()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "sandbox TestMain: %v\n", err)
+			os.Exit(2)
+		}
 	}
 	// A self-exec helper running inside a sandbox cannot see the parent's temp
 	// root's host-temp base; redirecting there would mint a root under the
