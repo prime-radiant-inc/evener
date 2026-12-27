@@ -1120,6 +1120,191 @@ test("a terminal no-token reason disables the deploy button and offers no retry"
   expect(within(dialog).queryByRole("button", { name: /Connect/ })).toBeNull();
 });
 
+type NoTokenScenario = {
+  reason: string;
+  outcome: string;
+  message: string;
+  attached: boolean;
+  terminal: boolean;
+  remnantId?: string;
+  visible?: RegExp[];
+  showsAlert?: boolean;
+  foldsRawRpc?: boolean;
+  connect: "absent" | "click";
+  retryPlan: "absent" | "present" | "click";
+  secondPlan?: "planned" | "no-token";
+  plansAfter?: number;
+  teardownRetry?: boolean;
+};
+const noTokenScenarios: NoTokenScenario[] = [
+  {
+    reason: "unattached",
+    outcome: "directs Connect first",
+    message: 'host "beta" is not attached; connect it and plan again',
+    attached: false,
+    terminal: false,
+    visible: [/is not attached; connect it and plan again/],
+    connect: "click",
+    retryPlan: "absent",
+    secondPlan: "planned",
+    plansAfter: 2,
+  },
+  {
+    reason: "refresh-failed",
+    outcome: "retries the plan and never offers Connect",
+    message: 'refreshing host "beta"\'s preflight facts failed: ssh timeout',
+    attached: true,
+    terminal: false,
+    visible: [/preflight facts failed: ssh timeout/],
+    connect: "absent",
+    retryPlan: "click",
+    secondPlan: "planned",
+    plansAfter: 2,
+  },
+  {
+    reason: "handler-absent",
+    outcome: "surfaces the one-time migration step, never Connect",
+    message:
+      "host \"beta\"'s hub does not serve the deploy pipeline's running probe yet, so nothing could be probed; upgrade the host's build before planning",
+    attached: true,
+    terminal: false,
+    showsAlert: true,
+    connect: "absent",
+    retryPlan: "present",
+  },
+  {
+    reason: "handler-absent",
+    outcome: "keeps the upgrade explanation inline and folds raw RPC detail",
+    message:
+      "host \"beta\"'s hub predates the deploy pipeline's running probe: remote host does not implement evener/host/running (evener/host/running answered: rpc error -32601: method not found: evener/host/running)",
+    attached: true,
+    terminal: false,
+    showsAlert: true,
+    foldsRawRpc: true,
+    connect: "absent",
+    retryPlan: "present",
+  },
+  // §13: surfaces the blocking remnantId with a teardown-retry affordance;
+  // never Connect, never re-plan (a re-plan mints nothing while the remnant is
+  // open).
+  {
+    reason: "remnant-open",
+    outcome: "names the blocking remnant and offers teardown-retry, never Connect or re-plan",
+    message: 'host "beta" is fenced by an open teardown remnant',
+    attached: true,
+    terminal: false,
+    remnantId: "remnant-7",
+    visible: [/remnant-7/, /fenced by an open teardown remnant/],
+    connect: "absent",
+    retryPlan: "absent",
+    secondPlan: "no-token",
+    plansAfter: 2,
+    teardownRetry: true,
+  },
+  // Terminal refusals disable the confirmation; there is no retry affordance.
+  {
+    reason: "controller-dirty",
+    outcome: "disables the deploy button and offers no retry",
+    message: "the controller is dirty; rebuild from a clean tree before deploying",
+    attached: true,
+    terminal: true,
+    visible: [/rebuild from a clean tree/],
+    connect: "absent",
+    retryPlan: "absent",
+  },
+];
+
+test.each(noTokenScenarios)("the no-token $reason arm $outcome", async (scenario) => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  let plans = 0;
+  fake.on("evener/host/plan", () => {
+    plans += 1;
+    if (plans > 1 && scenario.secondPlan === "planned") {
+      return { outcome: "planned", plan: planFixture(), token: "tok-2" };
+    }
+    return {
+      outcome: "no-token",
+      staleFacts: {
+        message: scenario.message,
+        attached: scenario.attached,
+        reason: scenario.reason,
+      },
+      terminal: scenario.terminal,
+      ...(scenario.remnantId === undefined ? {} : { remnantId: scenario.remnantId }),
+    };
+  });
+  if (scenario.connect === "click") {
+    fake.on("evener/host/attach", () => ({ attached: true, host: "beta" }));
+  }
+  if (scenario.teardownRetry) {
+    fake.on("evener/host/teardown-retry", () => ({
+      outcome: "teardown-complete",
+      hostKind: "live",
+      host: row({ name: "beta", address: "b.example" }),
+      remnantId: "remnant-7",
+    }));
+  }
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  if (scenario.showsAlert) {
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent?.trim()).not.toBe("");
+  }
+  for (const text of scenario.visible ?? []) {
+    await waitFor(() => expect(within(dialog).getByText(text)).toBeTruthy());
+  }
+  if (scenario.foldsRawRpc) {
+    expect(dialog.textContent).not.toContain("rpc error -32601");
+    expect(within(dialog).queryByText("evener/host/running)")).toBeNull();
+  }
+  if (scenario.connect === "absent") {
+    expect(within(dialog).queryByRole("button", { name: /Connect/ })).toBeNull();
+  }
+  if (scenario.retryPlan === "absent") {
+    expect(within(dialog).queryByRole("button", { name: /Retry plan/ })).toBeNull();
+  }
+  if (scenario.retryPlan === "present") {
+    expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
+  }
+  // No token was minted, so the confirmation cannot proceed.
+  expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
+
+  if (scenario.connect === "click") {
+    await user.click(within(dialog).getByRole("button", { name: "Connect and plan" }));
+    await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/attach")).toHaveLength(1));
+    await waitFor(() => expect(plans).toBe(scenario.plansAfter));
+    await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
+  }
+  if (scenario.retryPlan === "click") {
+    await user.click(within(dialog).getByRole("button", { name: "Retry plan" }));
+    await waitFor(() => expect(plans).toBe(scenario.plansAfter));
+    await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
+  }
+  if (scenario.foldsRawRpc) {
+    await user.click(within(dialog).getByText("Technical details"));
+    await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(scenario.message));
+  }
+  if (scenario.teardownRetry) {
+    // Submitting the repair calls teardown-retry with exactly the remnant id and
+    // renders the arm it answers.
+    await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
+    await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/teardown-retry")).toHaveLength(1));
+    expect(fake.calls.find((c) => c.method === "evener/host/teardown-retry")?.params).toEqual({
+      remnantId: "remnant-7",
+    });
+    await waitFor(() =>
+      expect(within(dialog).getByText(/Teardown completed; remnant remnant-7 is resolved\./)).toBeTruthy(),
+    );
+    // Resolved: re-planning is the allowed next step, and only now.
+    await user.click(within(dialog).getByRole("button", { name: "Plan again" }));
+    await waitFor(() => expect(plans).toBe(scenario.plansAfter));
+  }
+});
+
 test("host-busy-operation renders the running operation and offers no bare retry", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
