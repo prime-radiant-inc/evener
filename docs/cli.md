@@ -117,7 +117,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 | `openai` | `login`, `logout`, `status`: OpenAI sign-in. |
 | `github-copilot` | `login`, `logout`, `status`: GitHub Copilot sign-in. |
 | `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. `trust`: review and approve this project's `.evener/mcp.json` and the MCP config files its launch settings name. |
-| `harness` | `check <id> [--json]`: test that an ACP harness opens a session. Exits 1 if the check fails, 2 for a usage error. See [External harnesses](external-harnesses.md). |
+| `harness` | `check <id> [--json]` opens and closes a live ACP session. Exits 1 if the check fails and 2 for a usage error. See [External harnesses](external-harnesses.md). |
 | `plugin` | Manage marketplaces and plugins. See [Plugins](plugins.md). |
 | `doctor` | Inspect saved work and host settings, or reconstruct history in a new directory. |
 | `migrate` | Migrate stored user data. Back up state first. |
@@ -218,8 +218,17 @@ Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, th
 
 For Pi in full MCP mode, `evener doctor harnesses` can run `pi --version`
 in a temporary directory that Evener removes afterward. It leaves saved
-sessions alone. The separate `evener harness check ID` starts a live
-session in a disposable directory.
+sessions alone. Doctor checks the selected profiles under the host
+account's state root. It can show a past failure even when the
+harness is ready now. Review the report for private data before
+sharing it.
+
+`evener harness check ID` runs the harness in a temporary directory
+using your shell's environment. It skips hub sandbox admission,
+sends no prompt, and leaves the last failure record alone. With
+`--json` a successful check prints `{"opened": true}`. On failure
+look for a diagnostic on stdout and check stderr too. Configuration
+or setup errors can leave stdout empty.
 
 For recovery steps, see [Troubleshooting](troubleshooting.md#inspect-a-saved-session).
 

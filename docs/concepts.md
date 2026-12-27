@@ -43,7 +43,17 @@ new to report, it can finish quietly. You may see another run in
 **Overview** without a second report. A delegate that still has a test
 running can stay on its original run until it handles the result.
 
-A **background job** is a shell command, such as a long test run or a dev server, that keeps going while the agent does other things. The agent is woken when it finishes. A job can keep running after the agent answers and after you press **Stop**. Shutting the session down stops it. A process started as **detached** is the exception: it outlives the session, and Evener can't stop it for you.
+A **background job** runs a shell command, such as a test suite
+or dev server, while the agent works on something else. When it
+finishes, Evener normally tells the agent that started it. If
+the agent already checked the final status, it can continue
+without a second notice. Reading the output from another session
+gives you a snapshot only.
+
+A job can keep running after the agent answers or you press
+**Stop**. Shutting down the session stops managed jobs.
+A **detached** process can outlive the session. Evener can't
+stop it for you.
 
 A **watch** wakes the agent later, on an event, on matching output or on a timer. It does nothing while its host is offline.
 

@@ -98,7 +98,9 @@ configured program is missing.
    Managed Pi offers **Sign-in instructions** even after a successful
    connection. Run `pi` and choose a provider.
 5. **Check connection** can open and close a disposable session and
-   probe the agent version. It sends no prompt. A successful check
+   probe the agent version. After a sign-in request from a check
+   or a turn, look for **Check again**. The check sends no prompt.
+   A successful check
    can leave a sign-in request from a real turn in place.
 
 **Tool mode** appears for supported profiles. It updates
@@ -131,9 +133,15 @@ install prompt names the replacement version.
 - Review the files before confirming **Remove**. This deletes the
   entire managed directory, including leftovers. It preserves
   registration, saved threads, and software installed elsewhere.
-  Choose **Install connector** and restore any missing programs.
-  If you want to offer a disabled harness, choose **Enable**.
-  Then select **Check connection**.
+- For Claude, Codex, or Pi, choose **Install connector**, wait
+  for verification, and check for repair warnings. For OpenCode
+  or Antigravity, check that the service can find `opencode` or
+  `agy` on `PATH`. Restore any missing programs.
+- Leave a disabled harness disabled unless you want to offer it.
+  To put it back in service, choose **Enable**. For an enabled,
+  installed harness, choose **Check connection** or **Check again**.
+  A repair warning also offers **Check again**. On a disabled
+  managed profile this rechecks the files without opening a session.
 
 See [connector installation and recovery](../internals/acp-connectors.md)
 for host operations, receipt checks, and regression cases.
@@ -212,23 +220,85 @@ With `evener serve --acp-harness codex` and the adapter's `INITIAL_AGENT_MODE=re
 
 ## Diagnose a harness that will not start
 
-Run these on the host that runs the harness, under the account that runs the hub.
+Check the action that failed first. Match its host, account,
+directory, and time. The profile's latest failure can belong to
+a different session. **Connection** reports the last connection
+check. A child's failed start can leave a summary in its report
+and more detail under the child profile on the host.
 
-`evener doctor harnesses [--harness <id>] [--json]` is read-only. It prints the records root and, for each registered profile, the connector, the agent path, a missing program with its install pointer, shadowed copies of the same program later on `PATH`, Node, the MCP mode when set to `full`, any full-mode version-floor error (such as `pi < 1.10.0` with `[mcp.pi] mode = "full"`), and the profile's latest failure. It says when your shell resolves a different connector, command, agent or `PATH` than the one recorded with the failure, which is the usual reason a harness works in a terminal and fails under the hub. See [Register a harness manually](#register-a-harness-manually) for why a hub started by a service sees a different `PATH`. The command exits 1 when a registered profile is not launchable (including a Pi binary below `1.10.0` configured for `mode = "full"`) or the registry cannot be read (a parse or validation error, reported with that file's path and the reason). The `doctor_evener` agent tool exposes it as command `harnesses` without the Detail tier below.
+Review the report before switching hosts or harnesses. In the
+browser, restore both selections in the same open draft to see
+the report again. A new start clears it. On iPhone, changing
+either selection clears the report even if you switch back.
 
-`evener harness check <id> [--json]` opens and closes one ACP session in a temporary directory, using this shell's environment and without the hub's sandbox admission. It exits 0 when a session opened, 1 when it did not, and 2 for a usage error, and it writes no record. A pass proves neither login nor model access.
+### Decide whether to retry
 
-Each profile keeps at most one latest-failure record, `harness-diagnostics/<id>.json` under the host [state root](../../envvars/userdirs/userdirs.go). The hub writes it for Settings checks and for fresh starts it spawned; the worker writes it for resume failures, delegated children, and a harness that exits on its own mid-session. A later successful launch, a successful Settings check, **Disable** or **Remove** deletes it; `evener harness check` never does. The record only informs: it never blocks a launch. The hub's own resolution and sandbox admission refusals write none. A launch config the hub cannot read fails with its own error and carries no diagnostic, because it is not a harness failure.
+If the hub refused a fresh start, repair the cause and retry the
+draft. If the outcome is unknown, look for an existing session
+first. A timeout before the harness received `session/new` can
+be safe to retry. A timeout after delivery can leave a session
+on the vendor's side. Follow the action's retry status.
 
-Settings shows the same facts inside each harness’s detail sheet (while the list row flags active failure state): shadowed copies, the latest failure's class and next step, and the `evener doctor harnesses --harness <id>` command to run on that host. The inventory poll carries only the Summary tier. Expanding the detail sheet's harness output reads the Detail tier from the selected host's own record, so a remote host answers from its own file, and the **Copy diagnostics** control in that output copies the failure report: the latest-failure block `evener doctor harnesses` prints, and exactly what `evener harness check` prints. `Connection` still reports the last **Check** result, not the latest failure. Settings shows no failure for a record it cannot read, and `evener doctor harnesses` on that host reports the unreadable record.
+A refused resume leaves the saved thread readable. Choose
+**Resume harness** again after repair. If the worker opens the
+history but cannot restore the vendor session, the thread can
+open read-only with a failure report.
 
-A diagnostic holds the failure class and next step, the launch step, elapsed time, exit code or signal and whether Evener stopped the process, the resolution facts with shadowed copies (for a manual entry, the configured command path; one whose command does not resolve is classed `spawn_failed`), the connector name and version from `initialize`, the agent version, the launcher, the working directory and the time. The Detail tier, shown by the host's `evener doctor harnesses`, by the Settings expand, on New Session and Resume failures, and in the conversation of a thread whose harness died or could not resume, adds the `PATH` the harness received, the host account, each declared env name marked set or unset, the registry's read error, the peer's JSON-RPC error, the last 16 KiB of stderr, and Evener's own error text for the failure (`error`), which explains an `unknown` class such as an MCP setup failure. The record stores elapsed time as `elapsed_ms`, and the Summary tier keeps `next_step`. Env values are never shown. Output is stripped of escapes and control characters and forced to UTF-8, and any secret value Evener handed the harness (declared env values, the MCP grant, manual-entry arguments) of at least 8 bytes is replaced. Error strings, wire error messages, hub log lines and the settled run of a failed delegated child never carry harness output. A delegated child that fails to start settles its run with the diagnostic class as the reason and the Summary tier as the summary. A fresh start the hub stops because it did not bind in time is recorded as `timed_out` with what the worker saw; a start you cancel records nothing.
+### Compare the host and your shell
 
-A fresh start that provably created no session is refused: the worker exits 80 for an authentication requirement and 81 for any other cause, and the draft stays retryable after you repair the harness. A `session/new` write that failed before the whole request reached the harness counts as never sent. A start where `session/new` was sent and never answered, whose answer Evener cannot read (stdout output that is not JSON, a line longer than Evener reads, or a reply carrying a session id that Evener's ACP library would drop), or whose exit could not be confirmed, is uncertain, because a session may exist.
+Use the service account and match its home directory and
+`XDG_STATE_HOME`. If the service leaves the variable unset, unset
+it for Doctor too. Keep your shell's `PATH`. To inspect Codex, run
 
-A failed New Session or Resume returns the diagnostic at the Detail tier in the error's data, with the headline, the next step and the rendered Detail text that Settings shows. New Session and Resume harness show the failure's headline and next step, with the full report behind a disclosure. On the web that disclosure has a copy control. The iPhone app shows the same. New Session shows a start's diagnostic only while the form keeps the host and harness that failed. On the web the diagnostic belongs to the draft and to that host and harness, and returns when both match again. On iPhone, changing the host or harness clears it, changing back does not restore it, and a later failed Start shows its own. The hub's error message keeps its own lifetime. When the host list refreshes, a blocked start (the hub reported retry as blocked) keeps its message and diagnostic untouched on iPhone. A failed start that can still be retried safely keeps its hub message on iPhone. The hub's own refusals carry one too: `sandbox_refused` when sandbox admission refuses the launch, and the resolution classes (`not_enabled`, `program_missing`, `connector_unavailable`, `spawn_failed`, `registry_unreadable`) when the harness no longer resolves. Those refusals run neither the agent nor its version probe and write no record. A Resume the hub refused leaves the thread resumable: it stays readable, and **Resume harness** works again once the cause is repaired. A worker that fails while restoring its session after it registered does not fail the Resume; it serves the saved history read-only.
+```sh
+evener doctor harnesses --harness codex --json
+```
 
-A thread keeps the diagnostic of a harness that exited on its own or could not restore its session. The worker saves it in the thread's session directory, so it survives the owner's exit, and records the same failure in the profile history. `thread/read` carries it at the Detail tier, and the conversation shows it beside the failure, including after the owner exits and **Resume harness** is on offer. `thread/list` rows never carry it. A harness Evener stopped (shutdown, Stop, or a fault in the journal) leaves nothing. A successful Resume clears the diagnostic, and so does a failed Resume that builds none, so an earlier report never sits beside the new failure. Deleting the thread removes it. A saved diagnostic the hub cannot read is skipped; the thread still opens. A read whose metadata file cannot be read still shows the saved diagnostic. An open conversation re-reads when the owner publishes the failure or its diagnostic, so it shows both without reopening.
+Verify that `root` names the service's state root. Then check
+`registered`, `launchable`, and `resolution` before
+`last_failure`. An older error alone cannot prevent launch.
+Look for `shell_differs` if a command works in your terminal.
+Compare the selected connector, configured command, agent,
+and `PATH`. Inspect other copies under `shadowed` and check
+whether the service can execute the desired binary.
+
+Omit the filter for all profiles. In Full mode, Doctor can run
+`pi --version` and report a Pi version below 1.10.0. For exit
+codes, see [Doctor](../../cmd/evener-doctor/README.md#check-an-external-harness).
+
+### Act on the class
+
+| Class | Next step |
+| --- | --- |
+| `registry_unreadable` | Check the file and reason in the error. Either registry file can prevent loading. |
+| `not_enabled` | Check the profile ID and host. Enable a managed profile in Settings or restore the manual entry. |
+| `program_missing` | Install the named program where the hub service can find it. |
+| `connector_unavailable` | Check for a missing or blocked [connector](../internals/acp-connectors.md). Review the repair steps before removal. |
+| `spawn_failed` | Check the command path, execute permission, and interpreter on the host. |
+| `sandbox_refused` | Use a native session to keep the required sandbox. |
+| `login_required` | Sign in with the vendor under the service account. |
+| `protocol_mismatch` | Check the harness or connector version against the ACP protocol version. |
+| `harness_error` | Inspect the peer's error privately. Check which request it rejected. |
+| `timed_out` | Check the failed step and the action's retry status. |
+| `exited` | Read the exit code or signal and the last lines of harness output. |
+| `unknown` | Check Evener's error text for a local setup failure, including MCP setup. |
+
+For the private report, expand **Diagnostics** on the failed action
+or **Harness output** under **Latest failed launch** in browser
+Settings. Review the text before sharing. Paths, account details,
+and vendor output can identify people and expose credentials.
+See [how Evener handles diagnostics](../internals/acp-diagnostics.md).
+
+Keep a private copy of evidence you need. A successful Settings
+connection check clears the profile record. A failed probe can replace it.
+So can a different launch of the same harness.
+
+To try a live connection, use **Check connection** or **Check
+again** on the enabled, installed profile. For a separate test
+from a trusted shell, run
+`evener harness check codex`. It starts the program in a temporary
+directory without the hub's sandbox admission. It sends no prompt,
+leaves the last failure record alone, and cannot prove model access.
 
 ## Qualify one installation
 

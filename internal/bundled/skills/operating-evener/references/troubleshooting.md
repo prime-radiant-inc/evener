@@ -240,6 +240,14 @@ another project's logs in the same local state home.
    the first retained byte. Follow the continuation and decode each
    page using `page.encoding`. Report gaps before proposing a rerun.
 
-A snapshot never waits for completion. Use the owner's notification.
-The ability to read another session's output confers no right to stop
-its job. For a delegate's conversation use its session `transcript_ref`.
+Reading a snapshot grants no control and creates no subscription.
+Evener normally notifies the owner. A hosted ACP child cannot wake
+itself for completion. As that child, give your parent the job ID
+and pending status before ending a turn with unfinished work.
+A later run can receive queued notices.
+
+For another owner's job, ask for the result or check retained
+output. A native session watch can combine signals. Recheck the
+target even if the frame names a different job. If the outcome
+remains unknown, report the last observed status. For a delegate's
+conversation use its session `transcript_ref`.
