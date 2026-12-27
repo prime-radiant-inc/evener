@@ -36,6 +36,37 @@ func scriptedGitRunner(s *Session, script func(args []string) (string, error, bo
 	}
 }
 
+// withWorktreeGitRunner installs a runner seam for s that chains any seam
+// already installed and falls back to the production runner otherwise. It
+// restores the prior seam when the test ends. intercept may observe or perturb
+// a command; when it reports handled true its result is used and the command is
+// not run again, otherwise the command runs normally.
+func withWorktreeGitRunner(t *testing.T, s *Session, intercept func(ctx context.Context, inner worktree.GitRunner, args []string) (out string, err error, handled bool)) {
+	t.Helper()
+	base := s.cfg.testOnly.worktreeGitRunner
+	t.Cleanup(func() { s.cfg.testOnly.worktreeGitRunner = base })
+	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := gitRunner(ctx, env)
+		if base != nil {
+			inner = base(ctx, env)
+		}
+		return func(args ...string) (string, error) {
+			if out, err, handled := intercept(ctx, inner, args); handled {
+				return out, err
+			}
+			return inner(args...)
+		}
+	}
+}
+
+// withScriptedGitRunner installs script behind withWorktreeGitRunner.
+func withScriptedGitRunner(t *testing.T, s *Session, script func(args []string) (string, error, bool)) {
+	t.Helper()
+	withWorktreeGitRunner(t, s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		return script(args)
+	})
+}
+
 // failNthPorcelainRead returns a script that fails the nth (1-based)
 // `worktree list --porcelain` it sees and passes everything else through.
 // Counting happens at the seam BELOW the cache, so n counts real reads — the
