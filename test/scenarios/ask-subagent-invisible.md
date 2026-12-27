@@ -26,10 +26,11 @@ For a live check, use [an isolated hub](ask-web-answer.md#pre-state)
 with an authorized provider. Start a fresh interactive root as in
 [the web scenario](ask-web-answer.md#steps). Give it this task.
 
-> Delegate one read-only decision. Ask the child to choose between
-> SQLite and Postgres for a prototype. If it cannot ask me a question
-> directly, have it report the decision it needs to you. Return the
-> delegate ID and its answer. Make no changes.
+> Delegate one read-only decision. Have the child ask me through
+> `ask_user` which database to use for a prototype, SQLite or Postgres.
+> If it cannot, have it pass the question back to you. Report the
+> delegate ID and its reply. Neither of you should choose for me or
+> change files.
 
 Open the child's own conversation and inspect its tool calls and
 reply. In the isolated shell, use the parent session ID to find the
@@ -46,10 +47,15 @@ possible answer. Use the child's record for the verdict.
 
 ## Expected
 
-Fail if a child registers or advertises the tool, can post a question,
-or receives it through a grant. A mention in prose or a rejected
-attempt is consistent with the restriction. A missing child or a
-provider refusal leaves the live check inconclusive.
+The Go tests check registration, visibility, and grants. Fail if a
+child registers or advertises `ask_user` or receives it through a
+grant. A transcript alone cannot establish which tools the model saw.
+
+In the live check, fail if the child posts a question through
+`ask_user`. Expect it to return the decision to its parent. A rejected
+call is consistent with the restriction. If the child never runs,
+picks a database itself, or fails to address the question, report
+the check as inconclusive.
 
 ## Cleanup
 
