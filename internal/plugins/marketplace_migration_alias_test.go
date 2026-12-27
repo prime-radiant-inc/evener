@@ -187,8 +187,6 @@ func TestMarketplaceNameMigration_DoesNotAbsorbAStrangersRecord(t *testing.T) {
 func TestMarketplaceNameMigration_KeepsTwoSourcesDerivingOnePair(t *testing.T) {
 	const first, second = "a/./b", "a/b"
 	m := NewManager(t.TempDir())
-	var stderr bytes.Buffer
-	m.Stderr = &stderr
 	x, y := makeDirectoryMarketplace(t, "x", "widget"), makeDirectoryMarketplace(t, "y", "gadget")
 	planted := time.Date(2031, 4, 1, 0, 0, 0, 0, time.UTC)
 	if err := m.saveMarketplaces(Marketplaces{
@@ -411,8 +409,6 @@ func TestMarketplaceNameMigration_TwoSourcesDerivingOnePairKeepTheirOwnAliases(t
 // clones it there.
 func TestMarketplaceNameMigration_KeepsANeverFetchedDuplicatesRecord(t *testing.T) {
 	m := NewManager(t.TempDir())
-	var stderr bytes.Buffer
-	m.Stderr = &stderr
 	plantLegacyMarketplace(t, m, "a/./b", "widget")
 	mk, err := m.loadMarketplaces()
 	if err != nil {
