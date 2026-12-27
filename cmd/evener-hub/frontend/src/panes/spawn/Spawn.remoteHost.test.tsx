@@ -196,6 +196,11 @@ test.each([
     // the selected host's.
     await chooseHost("buildbox");
     await settled();
+    // Outlast the catalog settle window so a fallback that survives the switch
+    // would install before the retirement assertions run.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
     await waitFor(expectModelReadsDefault);
     expect(modelTrigger().textContent).not.toContain("claude-sonnet-4-5");
 
