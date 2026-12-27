@@ -498,61 +498,71 @@ func TestHubExplicitResumeResponseAdvertisesClearedForkFence(t *testing.T) {
 // neither the persisted IsSubagent flag nor the projected wire kind is reliably
 // present on every live alias, so either alone lets the two answers diverge.
 func TestHubForkFencesLiveDelegateFromOneSignal(t *testing.T) {
-	for _, persisted := range []bool{false, true} {
-		for _, kind := range []string{"", "subagent"} {
-			name := map[bool]string{false: "meta is a fork", true: "meta is a subagent"}[persisted] +
-				map[string]string{"": " untyped thread", "subagent": " subagent thread"}[kind]
-			t.Run(name, func(t *testing.T) {
-				stateDir := t.TempDir()
-				parentID := buildRPCParentSession(t, stateDir)
-				childID, err := agent.ForkSession(stateDir, parentID, 1, "live delegate", "")
+	for _, tc := range []struct {
+		name            string
+		persisted       bool
+		kind            string
+		past            *hubcore.PastIndex
+		threadSessionID string
+	}{
+		{name: "meta is a fork untyped thread"},
+		{name: "meta is a fork subagent thread", kind: "subagent"},
+		{name: "meta is a subagent untyped thread", persisted: true},
+		{name: "meta is a subagent subagent thread", persisted: true, kind: "subagent"},
+		{name: "meta is a subagent past miss subagent thread", persisted: true, kind: "subagent", past: hubcore.NewPastIndex("")},
+		{name: "meta is a subagent wrong session subagent thread", persisted: true, kind: "subagent", threadSessionID: "wrong-session-id"},
+		{name: "meta is a subagent past miss and wrong session subagent thread", persisted: true, kind: "subagent", past: hubcore.NewPastIndex(""), threadSessionID: "wrong-session-id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			parentID := buildRPCParentSession(t, stateDir)
+			childID, err := agent.ForkSession(stateDir, parentID, 1, "live delegate", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.persisted {
+				meta, err := schema.LoadSessionMeta(stateDir, childID)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if persisted {
-					meta, err := schema.LoadSessionMeta(stateDir, childID)
-					if err != nil {
-						t.Fatal(err)
-					}
-					meta.IsSubagent = true
-					if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-						t.Fatal(err)
-					}
+				meta.IsSubagent = true
+				if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+					t.Fatal(err)
 				}
-				runDir := t.TempDir()
-				writeRendezvous(t, runDir, rendezvous.Entry{
-					PID: os.Getpid(), SourceID: "local", ThreadID: parentID, SessionID: parentID, StateDir: stateDir,
-				})
-				roster := hubcore.NewRoster(runDir, liveSubagentProber{
-					sessionID: parentID, runningSubagentIDs: []string{childID},
-					runningSubagentState: map[string]string{childID: appwire.ThreadStatusActive},
-				})
-				roster.Refresh()
-				if !roster.IsSubagentActive(childID) {
-					t.Fatal("scripted live roster did not admit the delegate")
-				}
-				cfg := hubcore.WebConfig{StateDir: stateDir, Roster: roster}
-
-				thread := appwire.Thread{Evener: appwire.EvenerThread{
-					Ref: "local:" + childID, Kind: kind,
-					Capabilities: appwire.ThreadCapabilities{ForkFromTurn: true},
-				}}
-				if applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn {
-					t.Error("live delegate was advertised as forkable")
-				}
-				_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+childID))
-				if err == nil {
-					t.Fatal("live delegate fork succeeded")
-				}
-				wire, ok := errors.AsType[appwire.WireError](err)
-				if !ok || wire.Code != appwire.CodeUnavailable {
-					t.Fatalf("live delegate fork error=%v, want structured unavailable", err)
-				}
-				if isSessionRecoveryAdmissionError(err) {
-					t.Errorf("live delegate fork error=%v is reported as a recovery refusal; an explicit thread/resume cannot clear a live delegate", err)
-				}
+			}
+			runDir := t.TempDir()
+			writeRendezvous(t, runDir, rendezvous.Entry{
+				PID: os.Getpid(), SourceID: "local", ThreadID: parentID, SessionID: parentID, StateDir: stateDir,
 			})
-		}
+			roster := hubcore.NewRoster(runDir, liveSubagentProber{
+				sessionID: parentID, runningSubagentIDs: []string{childID},
+				runningSubagentState: map[string]string{childID: appwire.ThreadStatusActive},
+			})
+			roster.Refresh()
+			if !roster.IsSubagentActive(childID) {
+				t.Fatal("scripted live roster did not admit the delegate")
+			}
+			cfg := hubcore.WebConfig{StateDir: stateDir, Past: tc.past, Roster: roster}
+
+			thread := appwire.Thread{SessionID: tc.threadSessionID, Evener: appwire.EvenerThread{
+				Ref: "local:" + childID, Kind: tc.kind,
+				Capabilities: appwire.ThreadCapabilities{ForkFromTurn: true},
+			}}
+			if applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn {
+				t.Fatalf("session_id=%q: live delegate was advertised as forkable", tc.threadSessionID)
+			}
+			_, err = hubThreadFork(t.Context(), cfg, nil, forkInput("local:"+childID))
+			if err == nil {
+				t.Fatal("live delegate fork succeeded")
+			}
+			wire, ok := errors.AsType[appwire.WireError](err)
+			if !ok || wire.Code != appwire.CodeUnavailable {
+				t.Fatalf("live delegate fork error=%v, want structured unavailable", err)
+			}
+			if isSessionRecoveryAdmissionError(err) {
+				t.Errorf("live delegate fork error=%v is reported as a recovery refusal; an explicit thread/resume cannot clear a live delegate", err)
+			}
+		})
 	}
 }
 
