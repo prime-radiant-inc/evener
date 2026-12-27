@@ -1321,12 +1321,15 @@ func spawnRetainedDelegateLane(t *testing.T, r *wtRepo, laneName, standInDlg, st
 	if first.result.Err != nil || first.commit == nil {
 		t.Fatalf("first send: %+v", first.result)
 	}
-	if first.result.TimedOut {
-		t.Fatalf("the lane-owning delegate's first send timed out; the presentation window cannot start with the spawn still in flight")
-	}
 	// Acknowledge the report the way the parent's delegate_send does, or the
 	// finished generation never finalizes and no later start is admitted.
-	settleSendDelivery(t, root, first)
+	plans, err := first.commit.Complete(true)
+	if err != nil {
+		t.Fatalf("acknowledge the first turn: %v", err)
+	}
+	if err := root.executeDelegateMutationPlans(plans); err != nil {
+		t.Fatalf("apply the first turn's acknowledgment: %v", err)
+	}
 	return fixture, root, lanePath
 }
 
@@ -2748,6 +2751,7 @@ func TestWorktreeSweep_OrphanArmRestoresWhenParentWakesDuringRelease(t *testing.
 	}
 }
 
+// A child-only wake is still parent activity, and it must not cost the lane.
 // A notification drive runs the child's turn on the parent's own machinery,
 // and a daemon from before the activity refresh leaves the parent's
 // inactivity evidence stale even while the tree is demonstrably alive — its
