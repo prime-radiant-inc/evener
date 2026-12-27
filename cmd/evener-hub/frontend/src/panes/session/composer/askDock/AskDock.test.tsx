@@ -821,50 +821,49 @@ test("plain Enter in the free-text answer input invokes the primary action", asy
 
 // Bare Enter in the free-text input is a submit chord; Alt+Enter is NOT -
 // the bare-Enter path requires every modifier clear (roborev PR #884 round 2).
-// Some browsers report the composition-confirm keydown solely through the
-// legacy keyCode 229: without that fallback the commit Enter would submit or
-// advance the batch (roborev PR #884 round 7). The dock shares the
-// dispatcher's isIMECompositionKeydown guard.
-const negativeEnterCases = [
-  {
-    name: "Alt+Enter in the free-text answer input does not invoke the primary action",
-    target: "free-text",
-    keys: { key: "Enter", altKey: true },
-  },
-  {
-    name: "plain Enter on the answer radio does not invoke the primary action",
-    target: "radio",
-    keys: { key: "Enter" },
-  },
-  {
-    name: "Mod+Enter on the answer radio is ignored while an IME composition is in progress",
-    target: "radio",
-    keys: { key: "Enter", metaKey: true, isComposing: true },
-  },
-  {
-    name: "an IME commit reported only through keyCode 229 on the answer radio does not submit",
-    target: "radio",
-    keys: { key: "Enter", keyCode: 229, metaKey: true },
-  },
-] as const;
-
-test.each(negativeEnterCases)("$name", async ({ target, keys }) => {
+test("Alt+Enter in the free-text answer input does not invoke the primary action", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   await hydrateWithOneAsk(fake);
   fake.on("turn/start", () => new Promise(() => {}));
   render(<AskDock ref="ref_a" />);
 
-  let answerControl: HTMLElement;
-  if (target === "free-text") {
-    await user.click(screen.getByRole("radio", { name: /something else/i }));
-    const input = screen.getByPlaceholderText(/type your answer/i);
-    await user.type(input, "custom answer");
-    answerControl = input;
-  } else {
-    answerControl = screen.getByRole("radio", { name: "Yes" });
-  }
-  fireEvent.keyDown(answerControl, { ...keys });
+  await user.click(screen.getByRole("radio", { name: /something else/i }));
+  const input = screen.getByPlaceholderText(/type your answer/i);
+  await user.type(input, "custom answer");
+  fireEvent.keyDown(input, { key: "Enter", altKey: true });
+  await flushPendingTurnsProjectionForTests();
+  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
+  const { outbox } = await readMutationPersistence("ref_a");
+  expect(outbox).toHaveLength(0);
+});
+
+const negativeEnterCases = [
+  {
+    name: "plain Enter on the answer radio does not invoke the primary action",
+    keys: { key: "Enter" },
+  },
+  // Some browsers report the composition-confirm keydown solely through the
+  // legacy keyCode 229: without that fallback the commit Enter would submit or
+  // advance the batch (roborev PR #884 round 7). The dock shares the
+  // dispatcher's isIMECompositionKeydown guard.
+  {
+    name: "Mod+Enter on the answer radio is ignored while an IME composition is in progress",
+    keys: { key: "Enter", metaKey: true, isComposing: true },
+  },
+  {
+    name: "an IME commit reported only through keyCode 229 on the answer radio does not submit",
+    keys: { key: "Enter", keyCode: 229, metaKey: true },
+  },
+] as const;
+
+test.each(negativeEnterCases)("$name", async ({ keys }) => {
+  const fake = connectReadyFakeClient();
+  await hydrateWithOneAsk(fake);
+  fake.on("turn/start", () => new Promise(() => {}));
+  render(<AskDock ref="ref_a" />);
+
+  fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { ...keys });
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((c) => c.method === "turn/start")).toBe(false);
   const { outbox } = await readMutationPersistence("ref_a");
