@@ -812,6 +812,187 @@ func TestCarveOutIsUnsafeOnceAMasksAncestorPointsIntoIt(t *testing.T) {
 	}
 }
 
+// A mask made to point into, above or at a carve-out after resolution must
+// stop the carve-out's grant, because re-granting the root would expose the
+// mask's target. Removing the link restores the grant.
+func TestCarveOutIsRefusedWhileAMaskPointsIntoIt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) transientMaskFixture
+	}{
+		{
+			// A mask redirected into an admitted carve-out after resolution (~/.ssh made a
+			// link into the skills dir before the next spawn) must stop the carve-out's
+			// grant: re-granting the root would expose the mask's target.
+			name: "mask points into the skills dir",
+			setup: func(t *testing.T) transientMaskFixture {
+				home := clean(t.TempDir())
+				skills := filepath.Join(home, ".config", "evener", "skills")
+				keys := filepath.Join(skills, "mine", "ssh")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   home,
+					dirs:   []contentCarveOutDir{{keys, 0o700}},
+					roots:  []string{skills},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true)},
+				}).rp
+				return transientMaskFixture{
+					root:   skills,
+					link:   filepath.Join(home, ".ssh"),
+					target: keys,
+					masked: filepath.Join(keys, "id_ed25519"),
+					rp:     rp,
+				}
+			},
+		},
+		{
+			// A mask pointed at a directory above a carve-out after resolution (~/.ssh
+			// made a link to ~/.config/evener/plugins) holds the carve-out, so the
+			// carve-out is refused until the link goes.
+			name: "mask points above the plugin cache",
+			setup: func(t *testing.T) transientMaskFixture {
+				home := clean(t.TempDir())
+				plugins := filepath.Join(home, ".config", "evener", "plugins")
+				cache := filepath.Join(plugins, "cache")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   home,
+					dirs:   []contentCarveOutDir{{cache, 0o755}},
+					roots:  []string{cache},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true)},
+				}).rp
+				return transientMaskFixture{
+					root:   cache,
+					link:   filepath.Join(home, ".ssh"),
+					target: plugins,
+					masked: filepath.Join(cache, "p", "SKILL.md"),
+					rp:     rp,
+				}
+			},
+		},
+		{
+			// A mask pointed at Evener's config root itself after resolution (~/.ssh made
+			// a link to ~/.config/evener) is not Evener's own config mask: the carve-outs
+			// under it are refused until the link goes.
+			name: "mask points at the config root",
+			setup: func(t *testing.T) transientMaskFixture {
+				home := clean(t.TempDir())
+				config := filepath.Join(home, ".config", "evener")
+				skills := filepath.Join(config, "skills")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   home,
+					dirs:   []contentCarveOutDir{{skills, 0o755}},
+					roots:  []string{skills},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true)},
+				}).rp
+				return transientMaskFixture{
+					root:   skills,
+					link:   filepath.Join(home, ".ssh"),
+					target: config,
+					masked: filepath.Join(skills, "mine", "SKILL.md"),
+					rp:     rp,
+				}
+			},
+		},
+		{
+			// On a case-insensitive volume, a mask pointed after resolution at a
+			// directory inside a carve-out spelled in another case is still caught.
+			name: "mask points into the skills dir in another case",
+			setup: func(t *testing.T) transientMaskFixture {
+				home := clean(t.TempDir())
+				skills := filepath.Join(home, ".config", "evener", "skills")
+				keys := filepath.Join(skills, "mine", "ssh")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   home,
+					dirs:   []contentCarveOutDir{{keys, 0o700}},
+					roots:  []string{skills},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true)},
+					prepare: func(t *testing.T, _ contentCarveOut) {
+						if _, err := os.Stat(filepath.Join(home, ".config", "evener", "SKILLS")); err != nil {
+							t.Skip("this volume is case-sensitive")
+						}
+					},
+				}).rp
+				return transientMaskFixture{
+					root:   skills,
+					link:   filepath.Join(home, ".ssh"),
+					target: filepath.Join(home, ".config", "evener", "SKILLS", "mine", "ssh"),
+					masked: filepath.Join(keys, "id_ed25519"),
+					rp:     rp,
+				}
+			},
+		},
+		{
+			// A mask reached through an ancestor made a symlink after resolution (~/.docker
+			// linked to a directory inside the skills dir, so ~/.docker/config.json lands
+			// there) refuses the carve-out too, until the link goes.
+			name: "mask ancestor points into the skills dir",
+			setup: func(t *testing.T) transientMaskFixture {
+				home := clean(t.TempDir())
+				skills := filepath.Join(home, ".config", "evener", "skills")
+				mine := filepath.Join(skills, "mine")
+				rp := resolveContentCarveOut(t, contentCarveOutOptions{
+					home:   home,
+					dirs:   []contentCarveOutDir{{mine, 0o755}},
+					roots:  []string{skills},
+					policy: SandboxPolicy{Mode: ModeReadOnly, Network: new(true)},
+					prepare: func(t *testing.T, _ contentCarveOut) {
+						if err := os.WriteFile(filepath.Join(mine, "config.json"), []byte("{}\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					},
+				}).rp
+				if !slices.Contains(rp.MaskedPaths, filepath.Join(home, ".docker", "config.json")) {
+					t.Skipf("~/.docker/config.json is not in the default denylist: %v", rp.MaskedPaths)
+				}
+				return transientMaskFixture{
+					root:   skills,
+					link:   filepath.Join(home, ".docker"),
+					target: mine,
+					masked: filepath.Join(mine, "config.json"),
+					rp:     rp,
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := tc.setup(t)
+			if !slices.Contains(fx.rp.UnmaskedRoots, fx.root) {
+				t.Fatalf("the carve-out must be admitted at resolution: %v", fx.rp.UnmaskedRoots)
+			}
+			if !fx.rp.CarveOutIntact(fx.root) {
+				t.Fatalf("an intact carve-out must be granted: %v", fx.rp.UnmaskedRoots)
+			}
+			if err := os.Symlink(fx.target, fx.link); err != nil {
+				t.Fatal(err)
+			}
+			if fx.rp.CarveOutIntact(fx.root) {
+				t.Errorf("a carve-out whose mask points into it must not be granted")
+			}
+			if !fx.rp.Masks(fx.masked) {
+				t.Errorf("content under a mask's new target must be masked")
+			}
+			if err := os.Remove(fx.link); err != nil {
+				t.Fatal(err)
+			}
+			if !fx.rp.CarveOutIntact(fx.root) {
+				t.Errorf("the carve-out must be granted again once the link is gone")
+			}
+			if fx.rp.Masks(fx.masked) {
+				t.Errorf("content must be readable again once the link is gone")
+			}
+		})
+	}
+}
+
+// transientMaskFixture is one resolved content root and the mask link a row
+// creates after resolution to point at part of it.
+type transientMaskFixture struct {
+	root   string
+	link   string
+	target string
+	masked string
+	rp     ResolvedPolicy
+}
+
 // A config root configured through the macOS data-volume firmlink spelling
 // (/System/Volumes/Data/Users/...) keeps that spelling: skill paths that carry
 // it read through the carve-out, while the rest of the config stays masked.
