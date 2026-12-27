@@ -7,41 +7,40 @@ import (
 	"testing"
 )
 
-// numberLinesGolden holds expectations produced by the pre-change NumberLines
-// (the strings.ReplaceAll implementation this package shipped before the
-// window-scanning rewrite). The table pins the original contract byte for
-// byte, so the two rewrites — the string one and the bytes one read_file uses —
-// cannot drift from it silently.
+// numberLinesGolden pins NumberLines' numbered-row contract: 1-based line
+// numbers, CRLF line endings, explicit offsets and limits (including nil
+// bounds), empty input, and offsets past the end of the text. Expectations
+// are explicit values, so a change to the formatter cannot drift silently.
 var numberLinesGolden = []struct {
 	name string
 	text string
-	off  int
-	lim  int
+	off  *int
+	lim  *int
 	want string
 }{
-	{"lone CR at end", "a\r", 1, 10, "1\ta\r\n"},
-	{"lone CR at end offset2", "a\r", 2, 10, ""},
-	{"CRLF single", "a\r\n", 1, 10, "1\ta\n"},
-	{"CRLF two rows", "a\r\nb\r\n", 1, 10, "1\ta\n2\tb\n"},
-	{"CRLF offset 2", "a\r\nb\r\n", 2, 10, "2\tb\n"},
-	{"CRLF window 1", "a\r\nb\r\nc\r\n", 2, 1, "2\tb\n"},
-	{"empty", "", 1, 10, "1\t\n"},
-	{"only newline", "\n", 1, 10, "1\t\n"},
-	{"offset past single line", "a\n", 2, 10, ""},
-	{"trailing blanks", "a\n\n\n", 1, 10, "1\ta\n2\t\n3\t\n"},
-	{"mixed endings", "a\r\nb\nc\r\n", 1, 10, "1\ta\n2\tb\n3\tc\n"},
-	{"CR mid line", "a\rb\nc", 1, 10, "1\ta\rb\n2\tc\n"},
-	{"no trailing newline", "a\nb", 2, 10, "2\tb\n"},
+	{"lone CR at end", "a\r", new(1), new(10), "1\ta\r\n"},
+	{"lone CR at end offset2", "a\r", new(2), new(10), ""},
+	{"CRLF single", "a\r\n", new(1), new(10), "1\ta\n"},
+	{"CRLF two rows", "a\r\nb\r\n", new(1), new(10), "1\ta\n2\tb\n"},
+	{"CRLF offset 2", "a\r\nb\r\n", new(2), new(10), "2\tb\n"},
+	{"CRLF window 1", "a\r\nb\r\nc\r\n", new(2), new(1), "2\tb\n"},
+	{"empty", "", new(1), new(10), "1\t\n"},
+	{"only newline", "\n", new(1), new(10), "1\t\n"},
+	{"nil offset and limit", "a", nil, nil, "1\ta\n"},
+	{"offset past single line", "a\n", new(2), new(10), ""},
+	{"offset past end with nil limit", "a\nb", new(5), nil, ""},
+	{"trailing blanks", "a\n\n\n", new(1), new(10), "1\ta\n2\t\n3\t\n"},
+	{"mixed endings", "a\r\nb\nc\r\n", new(1), new(10), "1\ta\n2\tb\n3\tc\n"},
+	{"mixed endings window", "a\r\nb\nc", new(2), new(1), "2\tb\n"},
+	{"CR mid line", "a\rb\nc", new(1), new(10), "1\ta\rb\n2\tc\n"},
+	{"no trailing newline", "a\nb", new(2), new(10), "2\tb\n"},
 }
 
-// TestNumberLinesBytesMatchesGolden pins the line-numbering contract against
-// expectations taken from the pre-change implementation, and checks that the
-// bytes variant read_file uses answers identically. Comparing the two new
-// functions to each other alone would prove nothing: both could drift together.
+// TestNumberLinesMatchesGolden pins the line-numbering contract against the
+// golden table's explicit expectations.
 func TestNumberLinesMatchesGolden(t *testing.T) {
 	for _, tc := range numberLinesGolden {
-		off, lim := tc.off, tc.lim
-		if got := NumberLines(tc.text, &off, &lim); got != tc.want {
+		if got := NumberLines(tc.text, tc.off, tc.lim); got != tc.want {
 			t.Errorf("%s: NumberLines(%q) = %q, want %q", tc.name, tc.text, got, tc.want)
 		}
 	}
