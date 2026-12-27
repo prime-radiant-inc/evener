@@ -1397,6 +1397,7 @@ test("mobile chrome opens Overview without changing workspace panes", async () =
     expect(workspaceStore.getState().panes).toEqual(panes);
     await user.click(screen.getByRole("button", { name: /session actions/i }));
     await user.click(screen.getByRole("menuitem", { name: "Overview" }));
+    expect(activitySidebarStore.getState().open).toBe(true);
     const sidebar = await screen.findByTestId("activity-sidebar");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(sidebar.contains(document.activeElement)).toBe(true));
