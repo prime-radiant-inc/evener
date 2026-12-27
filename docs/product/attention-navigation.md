@@ -145,8 +145,10 @@ on other hosts.
 [`whyLine`](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 gives a usage-limit wait priority. For a waiting session it otherwise names
 running subagents, the job's intent or command, or armed watches, in that
-order. With no detail it says **Waiting**. A separate unread mark tells the
-reader about new replies. It has no bearing on which band holds the row.
+order. With no detail it says **Waiting**. The unread mark signals
+unseen activity. Even a quiet turn that ends without a reply can
+[set the mark](../../cmd/evener-hub/internal/hubcore/session_seen.go).
+It has no bearing on which band holds the row.
 
 On desktop, [Alt+Shift+Left and Alt+Shift+Right](../web-ui/keybindings.md#live-session-navigation)
 cycle through Live in band order, including rows in closed folds.
