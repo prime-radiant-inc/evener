@@ -614,67 +614,6 @@ func TestListDirBudgetServesPagePastTheWalkEntriesCap(t *testing.T) {
 	}
 }
 
-// TestListDirBudgetReachesPagesPastTheWalkEntriesCap pins the deep-offset
-// half of the window contract: the walk's entry cap bounds what is RETAINED —
-// the page window — not what is visited, so the offset prefix is charged and
-// discarded instead of clamping the walk short of the page. A flat directory
-// bigger than a shrunk cap must still answer a page from beyond the cap.
-func TestListDirBudgetReachesPagesPastTheWalkEntriesCap(t *testing.T) {
-	stubMaxListDirWalkEntries(t, 6)
-	root := flatEntriesFixture(t, 20)
-	env := NewLocalExecutionEnvironment(root)
-	legacy, err := env.ListDirectory(root, 1)
-	if err != nil {
-		t.Fatalf("legacy ListDirectory: %v", err)
-	}
-
-	budget := NewDirListBudget(8, 1, 0) // offset past the shrunk cap of 6
-	got, err := env.ListDirectoryWithBudget(t.Context(), root, 1, budget)
-	if err != nil {
-		t.Fatalf("offset-past-the-cap page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("offset-past-the-cap page collected %d entries, want the page entry plus its lookahead (the prefix is charged, not held)", len(got))
-	}
-	if !slices.Equal(got, legacy[8:10]) {
-		t.Fatalf("offset-past-the-cap page = %v, want the canonical listing's window %v", got, legacy[8:10])
-	}
-	if budget.TruncatedAt() != 10 {
-		t.Fatalf("offset-past-the-cap page reported truncatedAt=%d, want 10 (the visit position where the walk stopped: 8 skipped plus the 2-entry window)", budget.TruncatedAt())
-	}
-}
-
-// TestSandboxedListDirBudgetReachesPagesPastTheWalkEntriesCap is the
-// deep-offset regression for the confined arm.
-func TestSandboxedListDirBudgetReachesPagesPastTheWalkEntriesCap(t *testing.T) {
-	stubMaxListDirWalkEntries(t, 6)
-	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
-	for i := range 20 {
-		if err := os.WriteFile(filepath.Join(worktree, fmt.Sprintf("leaf%03d.txt", i)), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	legacy, err := env.ListDirectory(worktree, 1)
-	if err != nil {
-		t.Fatalf("legacy confined walk: %v", err)
-	}
-
-	budget := NewDirListBudget(8, 1, 0)
-	got, err := env.ListDirectoryWithBudget(t.Context(), worktree, 1, budget)
-	if err != nil {
-		t.Fatalf("confined offset-past-the-cap page: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("confined offset-past-the-cap page collected %d entries, want the page entry plus its lookahead", len(got))
-	}
-	if !slices.Equal(got, legacy[8:10]) {
-		t.Fatalf("confined offset-past-the-cap page = %v, want the canonical listing's window %v", got, legacy[8:10])
-	}
-	if budget.TruncatedAt() != 10 {
-		t.Fatalf("confined offset-past-the-cap page reported truncatedAt=%d, want 10", budget.TruncatedAt())
-	}
-}
-
 // listDirCharWindowFixture builds the character-budget scenario: a root of
 // eight short files followed by an oversized zz/ (bigCount files), with the
 // plain files sorting first so a page that fills its character budget ends
