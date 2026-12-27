@@ -238,14 +238,7 @@ function effortOverrideClient(): FakeClient {
 // Advanced override (and its displayed value).
 test("changing the top-level Model clears a standing Advanced-options model override (roborev)", async () => {
   const user = setupUser();
-  const fake = readyClient((f) => {
-    f.on("evener/launch/schema", () => ({
-      options: [
-        { field: "model", wireField: "model", label: "Model", group: "general", kind: "modelPicker", perLaunch: true },
-      ],
-    }));
-    f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
-  });
+  const fake = modelOverrideClient();
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
@@ -280,24 +273,7 @@ test("changing the top-level Model clears a standing Advanced-options model over
 // was inert while an Advanced-options reasoning_effort override stood.
 test("changing the top-level Effort clears a standing Advanced-options effort override (roborev)", async () => {
   const user = setupUser();
-  const fake = readyClient((f) =>
-    f.on("evener/launch/schema", () => ({
-      options: [
-        {
-          field: "reasoning_effort",
-          wireField: "reasoningEffort",
-          label: "Reasoning effort",
-          group: "model",
-          kind: "select",
-          perLaunch: true,
-          choices: [
-            { value: "low", label: "low" },
-            { value: "high", label: "high" },
-          ],
-        },
-      ],
-    })),
-  );
+  const fake = effortOverrideClient();
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
