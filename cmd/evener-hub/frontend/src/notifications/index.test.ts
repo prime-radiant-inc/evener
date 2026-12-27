@@ -277,9 +277,17 @@ describe("counts apply unconditionally", () => {
     armPrefs("all");
     const client = new FakeClient("ready");
     scriptNavigationManifest(client);
-    initNavigation(client, navigationCapability());
+    client.scriptConnect(() => ({
+      serverInfo: { name: "fake", version: "1" },
+      protocolVersion: APPWIRE_PROTOCOL_VERSION,
+      sourceId: "fake",
+      features: {} as never,
+      navigation: navigationCapability(),
+    }));
+    connectionStore.getState().connect(client);
     initNotifications();
     await flushMicrotasks();
+    expect(navigationStore.getState().mode).toBe("v3");
     expect(client.calls).toEqual([
       { method: "evener/navigation/read", params: { resource: "manifest", representationVersion: 3 } },
     ]);
