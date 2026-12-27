@@ -71,6 +71,67 @@ func toolResult(name string, content any, isError bool) llm.ContentPart {
 	}}
 }
 
+//go:fix inline
+func intp(n int) *int { return new(n) }
+
+func hasIntValue(value *int, want int) bool {
+	return value != nil && *value == want
+}
+
+func doctorAttempt(group string, index int, outcome apilog.AttemptOutcomeClass, latency int64, input, output, cache, text, tools int) apilog.APIAttemptRecord {
+	attempt := apilog.APIAttemptRecord{
+		Kind:             "api_attempt",
+		SchemaVersion:    1,
+		AttemptID:        identifier.MustNewAPIAttemptID(),
+		AttemptGroupID:   group,
+		AttemptIndex:     index,
+		Timestamp:        time.Date(2026, 7, 15, 12, index, 0, 0, time.UTC),
+		LatencyMS:        latency,
+		ProviderInstance: "openai-primary",
+		RequestModel:     "gpt-5.2-codex",
+		Request: apilog.APIAttemptRequest{
+			Method:         "POST",
+			Endpoint:       "https://provider.test/v1/responses",
+			Body:           apilog.EncodeBody([]byte("{}")),
+			Model:          "gpt-5.2-codex",
+			EndpointFamily: "openai_public",
+		},
+		Outcome: outcome,
+	}
+	if outcome == apilog.AttemptSuccess {
+		attempt.Response = &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Body:          apilog.EncodeBody([]byte("{}")),
+			Model:         "gpt-5.2-codex",
+			FinishReason:  "stop",
+			TextLength:    new(text),
+			ToolCallCount: new(tools),
+			Usage: apilog.Usage{
+				InputTokens:     new(input),
+				OutputTokens:    new(output),
+				TotalTokens:     new(input + output),
+				CacheReadTokens: new(cache),
+			},
+		}
+	} else {
+		attempt.ErrorClass = "context_deadline"
+		attempt.ErrorMessage = "context deadline exceeded"
+	}
+	return attempt
+}
+
+func doctorSettlement(attempt apilog.APIAttemptRecord, count int) apilog.APIAttemptGroupSettlement {
+	return apilog.APIAttemptGroupSettlement{
+		Kind:              "attempt_group_settlement",
+		SchemaVersion:     1,
+		AttemptGroupID:    attempt.AttemptGroupID,
+		FinalAttemptID:    attempt.AttemptID,
+		FinalAttemptCount: count,
+		Outcome:           attempt.Outcome,
+		SettledAt:         attempt.Timestamp.Add(time.Second),
+	}
+}
+
 // foldCopy returns a shallow copy of turn stamped as a compaction replay copy
 // of original ordinal ord.
 func foldCopy(turn schema.Turn, ord uint64) schema.Turn {
