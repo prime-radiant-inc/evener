@@ -222,3 +222,65 @@ Both load only when named, for example `--enabled-plugins=evener-feedback`.
 | --- | --- |
 | `coordinator-workflow` | Coordinator and implementation delegate roles |
 | `evener-feedback` | The `evener-feedback:reporting-feedback` skill, which reports problems to `prime-radiant-inc/evener`. Its Python 3 helper searches issues and recent merged PRs, adds a +1 to an open duplicate, checks for a newer build, and attaches build information to what it posts |
+
+## Investigate a saved session
+
+Use a trusted terminal on the session's host. If you lack access,
+ask the operator to check. A sandbox can hide the registry and make
+an installation list look empty.
+
+1. Match the host account, `HOME`, and `XDG_CONFIG_HOME`.
+   Check which store supplied the session. For the default store use
+   `evener plugin doctor --json`. If `evener serve` used `--plugin-root`,
+   use `evener doctor plugins --store-root PATH --json` with that absolute
+   path. With sandboxing enabled, the config mask stays at the config
+   root. Verify the session cannot read a custom store's private files.
+   Even `read-only` allows reads outside the workspace on unmasked paths.
+   Both commands probe writability with a temporary file in an
+   existing store. Neither creates the store or runs its migrations.
+   Read `level` and `check` on each finding.
+   A successful command can return `FAIL` findings.
+2. For a native session, use `evener doctor locate SESSION --json` and
+   inspect only `config.plugin_dirs` in the file at `meta_path`.
+   For a custom state root, use `evener doctor locate SESSION
+   --state-dir PATH --json`. Keep paths private. A missing field or
+   file gives no proof that a cached revision is safe to delete.
+3. `evener plugin` targets the default store. Only if it matches,
+   compare the saved directories with `installPath` in `evener plugin
+   list --json`. Listing can finish a pending marketplace rename.
+   Use the resulting marketplace name when referring to the plugin.
+   Disabling a plugin changes its default for new sessions. It does
+   not withdraw access from a session that already selected it.
+4. If a plugin loads without its skills, check the launch environment
+   for `EVENER_NO_USER_SKILLS=1`. It excludes plugin skills from the
+   native session catalog even for `--plugin-dir`. The startup count
+   can still include these skills. Check the session's skill list.
+5. Check access to the exact directory, manifest, skill, and companion
+   files. A missing source can produce both a skill diagnostic and a
+   skipped-plugin warning. Keep the other plugins available. A fresh
+   invocation of a known skill may find a replacement under the same
+   cache key. Resuming a session does not search for a newer folder.
+   A continuation that requires the old source cannot substitute one.
+
+| Doctor check | What to do |
+| --- | --- |
+| `retained_cache_revision` | Leave it in place. A stopped session or delegate may need it. |
+| `orphan_scan_skipped` | Read the lock error. Wait for a competing writer or check access and filesystem locking support, then rerun Doctor. |
+| `marketplace_pending_rename` | For the default store, run `evener plugin marketplace list` when ready to migrate. Use the new name. |
+| `install_path_inaccessible` or `install_path_not_directory` | Check mounts and permissions. Preserve anything at the path. Restore a missing local folder from its original source. |
+| `version_mismatch` | Compare the manifest and registry. Local edits can explain the difference. An unchanged Git revision skips the upgrade even if the installed files changed. |
+| `auto_upgrade_in_place` | Check the current catalog. A relative entry can switch from local files to Git. Review the new source before letting automatic upgrades run. |
+| `component_invalid` | Inspect the named component. Disabling the plugin can help future launches. |
+
+Before reinstalling, verify the CLI targets the correct store. Confirm
+the catalog and plugin source with the user. A directory entry may have
+moved or disappeared. Check that it still points to the intended files.
+Record both switches. Reinstalling with `evener plugin install --yes
+"PLUGIN@MARKETPLACE"` starts enabled with auto-upgrade off.
+Check the new path and switches. Reinstallation may use another path.
+Never promise it will repair a saved session.
+
+`evener plugin gc --json` changes the store. The result lists removed
+marketplace clones. An empty list can accompany cleanup of abandoned
+staging or a store migration. Keep published revisions and the private
+Git archive intact.

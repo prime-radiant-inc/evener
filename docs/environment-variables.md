@@ -127,4 +127,10 @@ Old variable names don't work as aliases. `KIMI_API_KEY` means the coding plan, 
 
 ## Evaluation switch
 
-`EVENER_NO_USER_SKILLS=1` omits home and user-config skills, installed plugins' skills, global MCP servers and user-global commands. Bundled, project and explicitly added sources remain, and networking is unaffected. See [MCP](mcp.md) and [Sandboxing](sandboxing.md).
+`EVENER_NO_USER_SKILLS=1` skips home and user-config skills, global
+MCP configuration, and user-global commands. Native sessions also skip
+skills from every plugin, even one you name with `--plugin-dir`.
+Other plugin components, including hooks, can still run. Bundled
+skills, project skills, and directories added with `--skills-dir`
+remain available. The variable does not restrict networking.
+See [MCP](mcp.md) and [Sandboxing](sandboxing.md).

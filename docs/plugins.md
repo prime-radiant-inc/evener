@@ -226,6 +226,31 @@ Check that a delegate actually starts. A reply that only describes a review isn'
 
 To point the reviewer to a file in your plugin, use `${CLAUDE_PLUGIN_ROOT}/references/checklist.md` in the body of `agents/reviewer.md`. When Evener loads the role, it replaces `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` with that plugin's directory. Other variables stay literal.
 
+## When a saved session can't find a plugin
+
+A saved session can still need the exact folder it used before an
+upgrade. It may read a skill, run a hook, or open a file beside the
+skill hours later. Keep the whole folder, even for a stopped session.
+Disable it to leave it out by default. You can still load it by
+selecting it for a session or supplying its directory.
+
+Run `evener plugin doctor` from a trusted terminal on the session's
+host with the same account and configuration. A sandbox can hide
+the registry. If the host uses a custom plugin store,
+ask its operator to check that store. A **retained** revision is
+normal. Evener keeps older copies even after a marketplace
+rename. `evener plugin gc` can remove leftover marketplace clones and
+abandoned downloads. It keeps published revisions, so disk use can grow.
+
+- If a local folder moved or its volume went offline, restore access
+  at the original path. Check permissions before reinstalling anything.
+- If an installed copy disappeared, check the source before reinstalling.
+  Reinstalling enables it and turns off automatic upgrades. Try a new
+  session. Upgrading to the same revision leaves the folder missing.
+- A running session can sometimes find a missing skill in a newer copy.
+  That lookup cannot restore the old files, repair hooks, or replace
+  a particular skill version the session still needs to continue.
+
 ## Bundled plugins
 
 Two ship with Evener and load only when you name them:

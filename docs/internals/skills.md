@@ -165,8 +165,10 @@ instead; that fallback serves files under an advertised bundled skill's
 directory from the embedded bundle and leaves every other `bundled://` path on
 the ordinary workspace read path.
 Activation does not grant directory access.
-Sandbox carve-outs cover the standard Evener plugin store and user skills
-location, including inside masked `~/.config/evener`. Other discovered locations,
+Sandbox read access covers the default plugin store's `cache` and
+`bundled` directories and the user skills directory, subject to mask
+checks. See [plugin storage](plugin-store.md#recover-a-missing-source)
+for the limits on finding a missing skill at invocation time. Other discovered locations,
 such as arbitrary `skills_dirs` or `~/.agents/skills`, need an existing readable
 root for collateral access in `restricted` mode. See
 [sandboxing](../sandboxing.md#the-denylist-secrets-and-pseudo-filesystems).
@@ -265,20 +267,22 @@ or edits prose:
 }
 ```
 
-The wire rejects any other raw key on a skill item — `body`, `path`, and
-`text` included. A skill body always loads from the recorded `SKILL.md`
-source at activation; it is never carried on the input wire, and a client
-cannot smuggle one in a field ordinary JSON decoding would silently drop:
+[InputItem.UnmarshalJSON](../../appwire/input.go) rejects any other
+key on a skill item, even an empty `text` field. Each of these examples
+fails on its extra field.
 
 ```json
-{ "type": "skill", "name": "plugin:release-notes", "body": "ignored?" }   // rejected
-{ "type": "skill", "name": "plugin:release-notes", "path": "/sk.md" }     // rejected
-{ "type": "skill", "name": "plugin:release-notes", "text": "" }           // rejected
+[
+  { "type": "skill", "name": "plugin:release-notes", "body": "ignored?" },
+  { "type": "skill", "name": "plugin:release-notes", "path": "/sk.md" },
+  { "type": "skill", "name": "plugin:release-notes", "text": "" }
+]
 ```
 
-Names must be non-blank and are trimmed; duplicate selections are passed
-through for the runtime's identity and invocation policy to judge. Exact
-catalog identity and invocation policy remain consumption-time checks.
+Normalization trims the name, rejects blank names, and retains duplicate
+selections. The runtime checks catalog identity and invocation policy
+when it consumes the input. It loads the skill body from the selected
+source, with a [limited retry for a missing plugin file](plugin-store.md#recover-a-missing-source).
 
 Selections are consumed at the input's actual claim, not at submission: the
 queued or started input keeps its selection across the durable queue, journal
