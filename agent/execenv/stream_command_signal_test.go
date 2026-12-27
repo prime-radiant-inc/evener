@@ -16,7 +16,7 @@ import (
 // SIGTERM, so it can only be reaped by the SIGKILL escalation that fires after
 // terminateGrace (shrunk to 200ms for tests). Wait returning therefore proves
 // the escalation arm (the group-wide SIGKILL after timer.C) executed.
-func TestW2Conc_StreamCommandSignalEscalatesToSIGKILL(t *testing.T) {
+func TestStreamCommandSignalEscalatesToSIGKILL(t *testing.T) {
 	env := &LocalExecutionEnvironment{RootDir: t.TempDir()}
 	if err := env.Initialize(); err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestW2Conc_StreamCommandSignalEscalatesToSIGKILL(t *testing.T) {
 // TestW2Conc_StreamCommandCtxCancelSignals pins the ctx-watcher goroutine arm:
 // cancelling the context must fire signal(), terminating the process group even
 // though the caller never calls Signal itself.
-func TestW2Conc_StreamCommandCtxCancelSignals(t *testing.T) {
+func TestStreamCommandCtxCancelSignals(t *testing.T) {
 	env := &LocalExecutionEnvironment{RootDir: t.TempDir()}
 	if err := env.Initialize(); err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestW2Conc_StreamCommandCtxCancelSignals(t *testing.T) {
 // TestW2Conc_StreamCommandCtxAlreadyDone pins the pre-start ctx-done select arm:
 // a context cancelled before StreamCommand returns must yield ctx.Err() with no
 // process launched.
-func TestW2Conc_StreamCommandCtxAlreadyDone(t *testing.T) {
+func TestStreamCommandCtxAlreadyDone(t *testing.T) {
 	env := &LocalExecutionEnvironment{RootDir: t.TempDir()}
 	if err := env.Initialize(); err != nil {
 		t.Fatal(err)
