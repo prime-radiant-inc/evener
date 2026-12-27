@@ -1090,7 +1090,10 @@ test("closing the slash menu removes both of the editor's optional ARIA referenc
   const listboxId = editor.getAttribute("aria-controls");
   expect(listboxId).toBeTruthy();
   expect(document.getElementById(listboxId ?? "")).toBe(slashMenu());
-  expect(editor.getAttribute("aria-activedescendant")).toBeTruthy();
+  expect(slashMenu().getAttribute("role")).toBe("listbox");
+  const activeId = editor.getAttribute("aria-activedescendant");
+  expect(activeId).toBeTruthy();
+  expect(document.getElementById(activeId ?? "")).toBe(slashOptions()[0]);
 
   // Closing must REMOVE the attributes rather than leave empty ones: an empty
   // reference still points assistive technology at a menu that is gone.

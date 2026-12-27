@@ -375,6 +375,30 @@ test("a cold auto-resumed session queues the second message rather than bouncing
   expect(routedCalls(fake)).toEqual(["turn/start", "turn/queue"]);
 });
 
+test.each([
+  {
+    name: "an auto-resumed notLoaded session queues the second message instead of bouncing it",
+    statusType: "notLoaded",
+  },
+  { name: "a closed session that a first message resumed queues the second message too", statusType: "closed" },
+] as const)("$name", async ({ statusType }) => {
+  const user = userEvent.setup();
+  const fake = await mountColdResumedThread(statusType);
+
+  const editor = textarea();
+  await user.click(editor);
+  await user.type(editor, "m1");
+  await user.click(submitButton());
+  await flushPendingTurnsProjectionForTests();
+  expect(fake.calls.some((c) => c.method === "turn/start")).toBe(true);
+
+  await user.type(editor, "m2");
+  await user.click(submitButton());
+
+  await waitFor(() => expect(routedCalls(fake)).toHaveLength(2));
+  expect(routedCalls(fake)).toEqual(["turn/start", "turn/queue"]);
+});
+
 // A session that closed in front of us resumes on the same first turn/start,
 // through the same seconds-wide window - the status is the only difference, and
 // the daemon it wakes refuses a second turn/start exactly as readily.
@@ -930,6 +954,7 @@ test("a draft steers from the row's wheel and interrupts from the session menu",
   expect(screen.queryByTestId("composer-stop")).toBeNull();
   expect(screen.getByTestId("composer-steer")).toBeTruthy();
   expect(screen.getByTestId("composer-submit")).toBeTruthy();
+  expect(submitButton().disabled).toBe(false);
   await user.click(steerButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(1);
@@ -938,6 +963,7 @@ test("a draft steers from the row's wheel and interrupts from the session menu",
 
   // Steer has one home now, so the menu names it nowhere.
   await user.click(screen.getByRole("button", { name: /session actions/i }));
+  expect(screen.getByRole("menuitem", { name: "Stop" }).getAttribute("aria-disabled")).not.toBe("true");
   expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
   await user.click(screen.getByRole("menuitem", { name: "Stop" }));
   await flushPendingTurnsProjectionForTests();
