@@ -308,6 +308,11 @@ describe("notification routing index (ref / threadId fast path)", () => {
       method: "thread/status/changed",
       params: { threadId: "thr_nowhere", status: { type: "active" } },
     } as AnyNotification);
+    // A ref-carrying status frame for an unknown ref, too.
+    fake.emitNotification({
+      method: "thread/status/changed",
+      params: { threadId: "thr_nowhere", ref: "ref_nowhere", status: { type: "active" } },
+    });
 
     expect(threadsStore.getState().threads).toBe(before);
     expect(threadsStore.getState().watchedThreads).toBe(beforeWatched);
