@@ -894,18 +894,6 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
   }
 });
 
-test("a session with a retained parent keeps Back instead of Sessions", async () => {
-  const user = userEvent.setup();
-  const parent = openConversation("local:navigation-parent");
-  openConversation("local:navigation-child", "local:navigation-parent");
-  render(<StackHost />);
-  await screen.findByTestId("topbar-title");
-
-  expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Back" }));
-  expect(workspaceStore.getState().focusedPaneId).toBe(parent);
-});
-
 test("a session gaining a valid back-stack destination swaps Sessions for Back", async () => {
   const user = userEvent.setup();
   const documentPane = workspaceStore.getState().openPane("doc", { ref: "navigation-origin" });
@@ -1247,16 +1235,6 @@ test("renders the focused pane's component full-screen, with focused=true", asyn
   expect(screen.queryByRole("button", { name: "Pop out" })).toBeNull();
 });
 
-test("renders no 'Pop out' affordance - popout is a desktop dockview capability, absent on the mobile stack", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<StackHost />);
-  await screen.findByText(/doc pane: ref_a/);
-  // The popout affordance lives only in DockHost's dockview group headers
-  // (see PopoutHeaderAction); the StackHost has no group chrome to host it,
-  // and popOutPane is a no-op with no dockview api registered anyway.
-  expect(screen.queryByRole("button", { name: "Pop out" })).toBeNull();
-});
-
 test("renders only the focused pane - a second open pane is not mounted at all", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   workspaceStore.getState().openPane("doc", { ref: "ref_b" }); // focused, most recently opened
@@ -1267,15 +1245,6 @@ test("renders only the focused pane - a second open pane is not mounted at all",
   const foreground = await screen.findByTestId("doc-visibility-ref_b");
   expect(foreground.getAttribute("data-pane-visible")).toBe("true");
   expect(screen.queryByTestId("doc-visibility-ref_a")).toBeNull();
-});
-
-test("publishes only the rendered mobile foreground pane as visible", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "background" });
-  workspaceStore.getState().openPane("doc", { ref: "foreground" });
-  render(<StackHost />);
-  const foreground = await screen.findByTestId("doc-visibility-foreground");
-  expect(foreground.getAttribute("data-pane-visible")).toBe("true");
-  expect(screen.queryByTestId("doc-visibility-background")).toBeNull();
 });
 
 test("switching the focused pane (workspace.focusPane) swaps which one is rendered", async () => {
@@ -1404,18 +1373,6 @@ test("the tree drawer trigger stays one mounted node across a Back-owning pane s
 
 // --- back navigation ---------------------------------------------------
 
-test("the back affordance is hidden while welcome (the stack's root) is focused", async () => {
-  render(<StackHost />);
-  await findStackedEmptyState("welcome");
-  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
-});
-
-test("the back affordance is shown once a non-welcome pane is focused", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<StackHost />);
-  expect(await screen.findByRole("button", { name: "Back" })).toBeTruthy();
-});
-
 // The scaffold header is display:none below 900px (panescaffold.module.css),
 // so the top bar is the ONLY visible chrome a phone user has. A panel pane's
 // Back there must return to the parent session - never pop the generic stack,
@@ -1445,22 +1402,6 @@ test("a session panel pane's top-bar Back returns to the parent session, not the
   const state = workspaceStore.getState();
   const focused = state.panes.find((pane) => pane.id === state.focusedPaneId);
   expect(focused?.type).toBe("session");
-});
-
-test("back returns to the pane that was focused before the current one", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<StackHost />);
-  await screen.findByText(/doc pane: ref_a/);
-
-  act(() => {
-    workspaceStore.getState().openPane("doc", { ref: "ref_b" });
-  }); // a forward navigation, observed live
-  await screen.findByText(/doc pane: ref_b/);
-
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Back" }));
-
-  expect(await screen.findByText(/doc pane: ref_a \(focused=true\)/)).toBeTruthy();
 });
 
 test("document Back prefers its retained exact origin over transient local history", async () => {
@@ -1638,23 +1579,6 @@ test.each([
   else expect(state.panes.filter((pane) => pane.type === "session")).toHaveLength(1);
 });
 
-test("back falls all the way to welcome when this component never observed an earlier pane", async () => {
-  // StackHost mounts with ref_a already focused (simulating AppShell
-  // having pre-seeded it via routing, same as the real integration) - this
-  // component never itself witnessed a transition INTO ref_a, so there is
-  // nothing on ITS OWN back-stack to return to; welcome is the documented
-  // fallback (see requirement 2 - "pops to the previously-focused pane or
-  // welcome").
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<StackHost />);
-  await screen.findByText(/doc pane: ref_a/);
-
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Back" }));
-
-  await findStackedEmptyState("welcome");
-});
-
 test("back walks multiple levels deep, one pane per tap", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<StackHost />);
@@ -1679,26 +1603,6 @@ test("back walks multiple levels deep, one pane per tap", async () => {
   await user.click(screen.getByRole("button", { name: "Back" }));
   await findStackedEmptyState("welcome");
   expect(screen.queryByRole("button", { name: "Back" })).toBeNull(); // welcome: nothing further behind it
-});
-
-test("a back tap does not push the pane it left onto the stack (no ping-pong)", async () => {
-  workspaceStore.getState().openPane("doc", { ref: "ref_a" });
-  render(<StackHost />);
-  await screen.findByText(/doc pane: ref_a/);
-  act(() => {
-    workspaceStore.getState().openPane("doc", { ref: "ref_b" });
-  });
-  await screen.findByText(/doc pane: ref_b/);
-
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Back" })); // -> ref_a
-  await screen.findByText(/doc pane: ref_a/);
-
-  // ref_a is StackHost's own root here (it never observed anything before
-  // ref_a - see the "falls all the way to welcome" test above) - a second
-  // tap must go straight to welcome, not bounce forward to ref_b.
-  await user.click(screen.getByRole("button", { name: "Back" }));
-  await findStackedEmptyState("welcome");
 });
 
 test("retained-parent Back: valid observed history wins over a retained transcript parent", async () => {

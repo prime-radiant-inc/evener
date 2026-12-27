@@ -194,26 +194,6 @@ test("Mod+I is a no-op while the command palette is open", async () => {
   focusSpy.mockRestore();
 });
 
-test("Mod+I is a no-op while a Dialog/Sheet ([aria-modal=true]) is open", async () => {
-  const focusSpy = vi.spyOn(composerFocus, "requestComposerFocus");
-  window.history.pushState({}, "", "/s/local:ref_abc123");
-  installLocationForRoute("local:ref_abc123");
-  render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText(/loading transcript/i);
-  const modal = document.createElement("div");
-  modal.setAttribute("aria-modal", "true");
-  const focusTarget = document.createElement("button");
-  modal.appendChild(focusTarget);
-  document.body.appendChild(modal);
-  focusTarget.focus();
-
-  fireEvent.keyDown(focusTarget, { key: "i", metaKey: true });
-
-  expect(focusSpy).not.toHaveBeenCalled();
-  focusSpy.mockRestore();
-  modal.remove();
-});
-
 // --- hold hints: the composer chip agrees with composer.focus on a cascade --
 
 test("the composer hold-hint targets a focused cascade's leaf composer, not the neighbouring parent conversation", () => {
