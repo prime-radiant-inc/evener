@@ -328,12 +328,16 @@ test("inactive pane unmount and remount retain loaded older output", async () =>
 });
 
 test("Refresh preserves older source rows while updating the live window", async () => {
+  vi.useFakeTimers();
   mountJob();
   await respond(textPage(100, "TAIL\n"));
   scroll(port(), 0);
   const history = await peer.request("evener/jobs/output", 1);
   await act(async () => peer.reply(history, textPage(90, "OLDER_ROW\n", 105, 90)));
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  });
+  expect(peer.requests("evener/jobs/output")).toHaveLength(3);
   const refreshed = await peer.request("evener/jobs/output", 2);
   await act(async () => peer.reply(refreshed, textPage(100, "TAIL\nFRESH\n", 111, 90)));
   expect(screen.getByText("OLDER_ROW")).toBeTruthy();
