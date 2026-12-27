@@ -97,7 +97,7 @@ When a live model list from the endpoint has usable models, the visible set is t
 
 ## Switching and fallbacks
 
-- A running session switches with the composer's model picker or **Switch model** in the command palette. A switch during a turn applies at the next turn.
+- For browser commands, start with an empty native Evener composer and no attachments or chips. External harnesses handle their own messages. Use the model picker or submit `/model provider/model` in the session's composer. Use an ID from that host's list. A mid-turn choice usually queues for the turn boundary. During a quota wait, it can apply before the next retry. Verify the active model. Evener can still reject a change that would lose history.
 - A new session takes its model from the form, or `model` in `launch.toml`, or `EVENER_MODEL`. A one-shot run uses `--model` or `EVENER_MODEL`.
 - `model_fallbacks` (**Model fallbacks** in launch settings, or `--model-fallback` on `evener serve`) is tried in order after a permanent provider error such as 403, 404 or an exhausted quota. Ordinary rate limits are retried on the same model and do not reach the fallbacks. A fallback on another instance must have the same surface (tool and prompt family).
 - Side calls (session naming, summarization) use an explicitly set `fast_cheap_model`, then the instance's `cheap_model`, then the session's model.
@@ -105,7 +105,24 @@ When a live model list from the endpoint has usable models, the visible set is t
 
 ## Reasoning effort
 
-Levels are `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `none` to turn thinking off. Set it with `--reasoning-effort`, `EVENER_REASONING_EFFORT`, `reasoning_effort` in `launch.toml`, the new-session form, or **Set reasoning effort** in the command palette. A level the model does not list is clamped to the nearest one. With nothing set, a reasoning model uses its `default_effort`, otherwise `medium`.
+The tiers are `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
+Use `--reasoning-effort`, `EVENER_REASONING_EFFORT`, `reasoning_effort`
+in `launch.toml`, or the new-session form. The daemon can adjust a
+requested tier upward to the next available tier or down to the
+highest if the request exceeds it. With no setting, Evener starts
+with the model's default or requests `medium`. That can resolve to
+`high` on a model offering only `high` and `max`. With no listed
+levels a Chat Completions adapter can omit effort entirely. Check
+`thread.evener.defaultReasoningEffort` before naming a default.
+An absent value can mean the provider decides.
+
+For an open session, inspect the effort picker beside the model.
+Submit `/reasoning-effort high` in the composer only if it offers
+`high`. The browser checks the value against the session choices.
+With no argument the command selects the default on a reasoning
+model. A displayed tier can reflect that default. An explicit `none`
+asks to turn reasoning off. The adapter needs an off value and a
+model that offers it. Otherwise it omits the control.
 
 ## Rate limits, usage limits and errors
 

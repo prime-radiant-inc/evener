@@ -1,145 +1,75 @@
-# web-queue-then-completes: type during a turn, queued message runs after
+# web-queue-then-completes
 
-**What this covers**: kata `111a` (web). While a turn is in flight the
-composer's **Send** routes to the queue instead of starting a turn; the
-pending stack shows what is waiting; and when the active turn completes the daemon
-pops the head of the queue and runs it as a **fresh user turn** — not as a
-steer. The user-facing complement to the agent-level
-`TestSession_Enqueue_DrainsAfterTurnCompletes` unit (kata `111a` backend).
-
-The card previously read `data-capability-send`/`data-capability-queue` off a
-server-rendered button and POSTed `/s/<id>/queue`. All three are gone with the
-vanilla frontend (`660376f78`): there is no queue REST route, the composer is
-a React component, and the send/queue decision is now made client-side by a
-pure function.
-
-**Surface**: see `docs/developing-evener/agentic-testing.md`, "Driving the web UI" and "The
-REST surface, and what is no longer on it".
+Send one follow-up while the agent works. Check that the next turn
+starts with the follow-up and delivers it once.
 
 ## Pre-state
 
-- Hub running on an isolated `$HOME` and free port (never `9180`,
-  Jesse's real one — see the Setup checklist in
-  `docs/developing-evener/agentic-testing.md`) with `--evener` resolvable.
-- A provider credential good enough for one slow multi-tool turn.
-- `$HOME/.evener/auth-token` readable (that isolated `$HOME`).
-- The SPA built (`make build-web`) **before** the hub binary.
+Start a disposable hub from the repo root. The helper builds the web
+app and runs a local fake provider. Keep its auth URL private. Set
+`run` to the run directory it prints.
+
+```bash
+scripts/e2e/e2e-webui-turn-controls.sh --hold 15 --rounds 12
+```
+
+Open the printed URL and watch AppWire messages in the browser's
+Network panel. In `/new` use the printed workspace, model
+`fake/fake-test-model`, and the prompt `Read NOTES.md and keep working.`
+Watch the rounds for this session in another terminal.
+
+```bash
+tail -f "$run/fakellm.log"
+```
+
+Use a fresh session for each case. For an active turn, wait for a held
+round early in the run. Start with a working session, an empty queue,
+and no pending messages, questions, or attachments. In `thread/read`
+look for `thread.status.type` of `active` and check
+`thread.evener.capabilities` for `queue` and `steer`. A client that
+requests history should pass the session's `thread.evener.ref` as
+`ref` and set `includeTurns` to `true`.
 
 ## Steps
 
-```bash
-tmpdir=$(mktemp -d -t evener-e2e-queue-XXXXX)
-TOKEN=$(cat "$HOME/.evener/auth-token")
-HUB=http://127.0.0.1:$PORT
-```
-
-1. Drop the pacing `AGENTS.md`, spawn, and get a slow turn in flight — steps
-   1-2 of `web-steer-live-turn.md` verbatim.
-2. **Server-side gate check (no browser)**: while the turn runs,
-   ```bash
-   curl -s -H "Authorization: Bearer $TOKEN" "$HUB/api/sessions/local:$SID" \
-     | jq '{state, active_turn_id, send: .capabilities.send, queue: .capabilities.queue}'
-   ```
-3. Open `/auth/$TOKEN?next=/s/local:$SID` and wait for
-   `[data-testid="composer-submit"]`.
-4. **Queue a message.** Type `then: write a haiku about Go testing` and press
-   the submit chord — `Enter` when the `evener.prefs.enterToSend` preference is
-   on, `⌘/Ctrl+Enter` otherwise (`Composer.tsx:389`) — or just click
-   `[data-testid="composer-submit"]`. Then read the pending rows:
-   ```javascript
-   ({
-     port: location.port,
-     rows: Array.from(document.querySelectorAll('[data-testid="pending-row-stack"] li'),
-                     (li) => li.textContent),
-     text: document.querySelector('[data-testid="composer-input-card"] textarea').value,
-     rowActions: Array.from(document.querySelectorAll('[data-testid="pending-row-stack"] li button'),
-                            (b) => b.getAttribute("aria-label") ?? b.textContent),
-   })
-   ```
-5. **Let the turn finish.** Poll `/api/sessions/local:$SID` until `state` goes
-   back to `active` (the queued message running) and then to `idle`, and watch
-   `turn_count`.
-6. **Read the durable record**:
-   ```bash
-   go run ./cmd/evener doctor transcript "$SID" --format outline --range last:30
-   ```
+1. In the **Message** textbox, type `QUEUE-ALPHA` and click **Send**.
+   Note the `clientMutationId` of `turn/queue`. In `thread/queueChanged`
+   look under `params.queue`. In a fresh `thread/read` response use
+   `result.thread.evener.queue`. Match the ID in `clientMutationIds`
+   to the corresponding text and entry ID in `texts` and `ids`.
+2. Find the row in `[data-testid="pending-row-stack"]`. Check for
+   **Steer now**, **Edit message**, and **Remove from queue**.
+   Leave the message alone.
+3. Watch the original turn finish and the next start. Wait for the
+   session to settle. Reopen it and inspect the transcript and log.
 
 ## Expected
 
-- **Step 2 (server gate)**: `state=active`, `capabilities.send:false`,
-  `capabilities.queue:true` — Send is status-computed ("no turn in flight"),
-  while Queue advertises harness support and is true whenever the daemon wires a
-  queue seam and the thread is not closed (`server/appwire_thread_projection.go`'s
-  `appCapabilitiesLocked`).
-  Falsify: `queue:false` while active — either the harness wired no queue or
-  `Capabilities.Queue` stopped being threaded through the
-  appwire thread capabilities, and
-  every browser assertion below is moot.
-- **Step 4 (queue submit)**: one pending row appears in the transcript's
-  trailing stack — `li[data-kind=queued]`, captioned `Queued for the next
-  turn` (`transcript/messages/PendingRowStack.tsx:595-604`) and carrying the
-  message text; the composer is cleared; and the row offers
-  `Steer now`, `Edit message` and `Remove from queue`
-  (`:552-592`). Falsify: the message starts a new turn instead
-  of queueing (the routing table regressed —
-  `decideSubmitRoute` puts queue ahead of send whenever it is available,
-  `submitRouting.ts:19-23`), the row never appears, or the daemon rejects
-  the queue with a conflict (the session was not really active).
-- **Step 5 (drain)**: after the original turn settles the daemon pops the
-  queue head and runs it as a fresh turn — `state` returns to `active`, then
-  `idle`, and `turn_count` advances by exactly one. The stack empties and
-  then disappears entirely (it renders only while there is undelivered
-  work, `transcript/messages/PendingRowStack.tsx:495`). Falsify:
-  `turn_count` does not advance (the
-  queued message was dropped), the stack keeps its row after the queued
-  message has plainly run, or the new turn starts before the original
-  finishes (the daemon's outer loop did not wait for the queue drain point).
-- **Step 6 (transcript)**: the queued text appears as a `USER` turn, **not**
-  as `STEERING`, and the assistant's reply to it answers the queued
-  instruction. In the browser the same distinction is visible: a queued
-  message that ran is an ordinary
-  `[data-testid="user-message-item"][data-opens-exchange="true"]`, whereas a
-  steer is the same test id with the attribute **absent**
-  (`transcript/messages/UserMessageItem.tsx:98,112`,
-  `messages/SteeringItem.tsx:124-127`). Falsify: the queued text lands as
-  `STEERING` (a drain fired instead of the normal queue drain — see
-  `web-queue-then-drain-as-steer.md`), or it never reaches the transcript at
-  all.
+- The unchanged draft clears. One queued row shows the marker until
+  the daemon takes the message. No model request in the first turn
+  contains the marker.
+- The queue empties. The next turn has one `userMessage` with the
+  original marker and mutation ID. Its first model request contains
+  the marker. The transcript shows one `user-message-item` with
+  `data-opens-exchange="true"` for the follow-up. No pending copy or
+  steering entry remains for it.
 
 ## Cleanup
 
+Stop the log follower and run the helper against this run directory.
+
 ```bash
-curl -s -X POST -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN" \
-  -d '{}' "$HUB/api/sessions/local:$SID/shutdown" >/dev/null
-rm -rf "$tmpdir"
+scripts/e2e/e2e-webui-turn-controls.sh --stop "$run"
 ```
 
 ## Sharp edges
 
-- **Send keeps one label in every state.** It does not flip to "Queue" — a
-  button that means two things depending on when you looked was the thing
-  this design rejected (`Composer.tsx:383-388`). Only the tooltip says which
-  timing applies, and the tooltip is portalled in on hover/focus only
-  (`widgets/tooltip/index.tsx:186-192`), so do not assert on it without
-  hovering. The stack's row count is what shows the effect.
-- **The queue window opens on the status flip alone.** Send/queue
-  availability keys on `statusType === "active"` and deliberately does *not*
-  wait for `activeTurnId` (`appwire-client/typescript/sendQueueAvailability.ts` header);
-  steer/interrupt key on the same status (`submitRouting.ts`'s `isTurnActive`),
-  and `activeTurnId` is transcript-row metadata for all of them. So a message
-  typed in the gap between `thread/status/changed` and `turn/started` queues
-  correctly instead of bouncing off the daemon as a conflict. Do not "fix" a card that queues
-  in that window.
-- **Queued and steered messages render differently on purpose.** Queued text
-  becomes a real user turn (attribute present); a steer is mid-turn and
-  carries no exchange boundary (attribute absent). Asserting on
-  `[data-testid="steering-item"]` finds neither — that element is the
-  *daemon*-steering divider.
-- **Rows can lose their actions.** `Steer now` / `Edit message` /
-  `Remove from queue` need the daemon to report per-entry ids and texts; an
-  older or degraded daemon reports neither and the row renders with no
-  actions at all (`transcript/messages/PendingRowStack.tsx:546-552`). Missing row actions are a
-  daemon-capability signal, not a UI bug.
-- **The stack's absence is a state, not a failure.** No queued work and no
-  recovery rows means the component returns `null`
-  (`transcript/messages/PendingRowStack.tsx:495`).
+The next turn can start without an observable idle gap. Count the
+messages that open exchanges. History can also contain a turn with
+only system content. Later requests repeat earlier history.
+
+For missing controls check
+`cmd/evener-hub/frontend/src/panes/session/transcript/messages/PendingRowStack.tsx`.
+Actions need stable IDs (`:744-749`). Edit also needs recoverable
+content and a row the user can edit (`:810-816`). Adding an image
+or file disables Edit because the queue cannot restore its bytes.

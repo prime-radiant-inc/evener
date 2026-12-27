@@ -12,7 +12,7 @@ It cannot show what a process is doing now.
 | More pending lines than settled deliveries | Inspect `still_pending` and `distinct_deliveries`. Several updates can coalesce into a single delivery. |
 | A message never arrived | Inspect `deliveries` for the terminal outcome and reason. Compare `delivered`, `dropped`, and `evicted`. Exclude `end_notice: true` rows when checking for a match. Even a delivered end notice counts toward `end_notices` only in this comparison. |
 | A shell watch never matched | Check its condition, the target's timing and output, and `target_job_missing`. Use `jobs` with `job_id` for the full record. |
-| The wrong session appears to own the watch | Check `receiver_session_id` and `receiver_delegate_id`. A receiver can register on another session's manager. |
+| The wrong session appears to own the watch | Check `owner_session_id` for the session whose manager holds the watch. `receiver_session_id` and `receiver_delegate_id` identify its delivery destination when recorded. |
 
 See `references/data-model.md` for the depth calculation, hourly warning,
 and differences between pending frames, deliveries, and end notices.

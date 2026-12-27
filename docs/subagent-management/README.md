@@ -16,7 +16,7 @@ alternatives, and the acceptance criteria behind the shipped behavior.
 
 | Document | Status |
 | --- | --- |
-| [`06-plugin-agent-validation.md`](06-plugin-agent-validation.md) | Proposed. Some validation remains unbuilt; the runtime contract lists which. |
+| [`06-plugin-agent-validation.md`](06-plugin-agent-validation.md) | Historical proposal. See [current validation](../internals/subagent-runtime-contracts.md#plugin-and-agent-loading). |
 | [`07-lifecycle-hooks-claude-compat.md`](07-lifecycle-hooks-claude-compat.md) | The event and exit-code contract the hooks guide cites. |
 | [`08-standalone-llm-calls.md`](08-standalone-llm-calls.md) | Proposed; the shared helper API it describes is not built. |
 | [`09-session-tree-history-assessment.md`](09-session-tree-history-assessment.md) | An assessment, explicitly optional and not a committed feature. |

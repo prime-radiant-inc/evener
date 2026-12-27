@@ -938,6 +938,32 @@ func (w *Writer) EstablishDurability() error {
 	return nil
 }
 
+// SettleUnsyncedDebt fsyncs only when this writer has recorded data no
+// successful sync has covered yet. A writer whose every record synced is
+// already durable, so a barrier over it verifies nothing and adds only a
+// fresh chance to fail; callers that discard journal state on the strength
+// of a synced row use this door. Callers that must also verify rows
+// inherited from an earlier writer keep EstablishDurability, whose sync is
+// unconditional.
+func (w *Writer) SettleUnsyncedDebt() error {
+	if w == nil || w.file == nil {
+		return errors.New("transcript writer is nil")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	defer w.scheduleSyncLocked()
+	if w.closed.Load() {
+		return errors.New("transcript writer is closed")
+	}
+	if !w.dirty {
+		return nil
+	}
+	if err := w.syncLocked(); err != nil {
+		return fmt.Errorf("sync transcript durability barrier: %w", err)
+	}
+	return nil
+}
+
 // syncLocked fsyncs the file and settles the writer's debt. A failure leaves
 // the debt as it was. Callers hold w.mu.
 func (w *Writer) syncLocked() error {

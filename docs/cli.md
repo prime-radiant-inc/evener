@@ -144,7 +144,10 @@ evener doctor locate SESSION_ID
 evener doctor transcript SESSION_ID --range last:10
 ```
 
-`--since 120h` limits `sessions` to recent activity and skips reading older transcripts, so a corrupt transcript outside the window isn't reported.
+Doctor discovers sessions from `.meta.json` files. It can list a damaged
+metadata file under `unreadable`, but a transcript without metadata
+won't appear. `--since 120h` skips reading older transcripts, so it can
+also miss corruption outside the window.
 
 A selector takes one of these forms:
 
@@ -154,7 +157,17 @@ A selector takes one of these forms:
 | `local:SESSION_ID` | The same. It doesn't mean the current directory. |
 | `proj:PROJECT_ID:SESSION_ID` | One project, for an ID saved in several. |
 
-Copy the whole `transcript_ref` from `sessions --json` when possible. The project ID names a state directory. Quote `proj:` selectors in the shell. An empty selector and `current` are rejected.
+In `sessions --json`, check both `sessions` and `unreadable`.
+Copy the whole `transcript_ref` when available. A legacy project name
+can leave that field empty. Use `session_id` if unique. If several
+projects have the same ID, use `proj:PROJECT_ID:SESSION_ID`. A readable
+row supplies the project ID in `bucket`. Unreadable rows omit it.
+Check `error` and confirm the project with
+`evener doctor sessions --bucket PROJECT_ID --json` for each candidate.
+Quote the selector in the shell. An empty selector and `current` are rejected.
+If the project directory name contains a backslash, even a quoted `proj:`
+selector fails. Use a private copy of that project directory outside
+`evener/projects/` with `--state-dir` and the bare session ID.
 
 For session inspection, `--state-dir PATH` selects another state root. A project
 folder under `evener/projects/` still includes its siblings in the search.
@@ -222,8 +235,8 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--mcp` | unset | MCP server, `name:command args...` (repeatable) |
 | `--mcp-config` | unset | `.mcp.json` file (repeatable) |
 | `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json`, and in the MCP config files its launch settings name, for this run without approving them |
-| `--plugin-dir` | unset | plugin directory (repeatable) |
-| `--enabled-plugins` | unset | comma-separated plugins to enable; empty selects none |
+| `--plugin-dir` | unset | Add a plugin root (repeatable). Use absolute paths so resume finds the same folders. |
+| `--enabled-plugins` | unset | [Load only these manifest names](extensions.md#choose-plugins-for-one-session), separated by commas. An empty list selects none. |
 | `--no-default-marketplaces` | off | don't add the default plugin marketplaces on first run |
 | `--preload-tool` | unset | extra tool to load in full at start (repeatable) |
 | `--code-mode` | off | [Code Mode](code-mode.md) |

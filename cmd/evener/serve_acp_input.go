@@ -740,6 +740,12 @@ func (w *acpWorker) recoverInputs() error {
 			}
 			completedTurns[outcome.TurnID] = true
 		}
+		// The outcome is acknowledged only once the rows that settle it are
+		// durable: the ack drops the journal's recovery copy, and a crash that
+		// loses unsynced rows would drop the turn from both places.
+		if err := w.store.SettleDurability(); err != nil {
+			return fmt.Errorf("settle ACP recovery durability: %w", err)
+		}
 		if err := w.input.AcknowledgeRecoveryOutcome(outcome); err != nil {
 			return fmt.Errorf("acknowledge ACP recovery outcome %s: %w", outcome.TurnID, err)
 		}

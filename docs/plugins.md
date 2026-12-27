@@ -218,13 +218,73 @@ When Evener installs or updates a copy of a plugin, a link to a file in the same
 
 ## Add a delegate role
 
-A role gives a delegate its own instructions and tool list. Ask Evener to add a `reviewer` role to your plugin that can only read and search. Then, in a new session:
+A role gives a delegate its own instructions and a choice of tools.
+For example, put this in `agents/reviewer.md` under the plugin root.
 
-> Delegate a review of the current change using the hello-plugin:reviewer role. Return its findings and what it didn't check.
+```markdown
+---
+name: reviewer
+description: Check a change for regressions.
+model: inherit
+tools: [Read, Grep, Glob]
+---
+Review the change. Report defects with file names and line numbers.
+List any files you could not check.
+```
 
-Check that a delegate actually starts. A reply that only describes a review isn't proof. A role can't have more access than the session that starts it.
+Load the plugin in a new session where delegation is available.
+For a plugin named `hello-plugin`, try this request.
+
+> Delegate a review of the current change using the hello-plugin:reviewer
+> role. Tell me which model Evener selected and what the reviewer found.
+
+Check that the delegate started. The role requests tools within the
+parent's limits. Evener can also give the child tools to report results,
+use skills, and manage its own tasks and jobs. Check the
+[sandbox](sandboxing.md) before relying on a read-only role.
+
+**Check the destination before sharing sensitive work.** A plugin
+can select another configured provider, even if the role gives only
+a model name. This can change which account pays and where your code
+goes. A usable role preference takes priority over the model in the
+delegation request.
+
+For a portable role, use `model: inherit` or omit `model`. Evener
+then uses the requested model if supplied. Otherwise it uses the
+parent's. An unavailable preference can trigger the same fallback
+order with a warning. An invalid explicit fallback can stop the launch.
+
+Also check **Model fallbacks** in the session's launch settings.
+Even with `inherit`, Evener can retry a failed request with another
+provider and send it the conversation. The model shown at launch
+identifies the first choice.
 
 To point the reviewer to a file in your plugin, use `${CLAUDE_PLUGIN_ROOT}/references/checklist.md` in the body of `agents/reviewer.md`. When Evener loads the role, it replaces `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` with that plugin's directory. Other variables stay literal.
+
+## When a saved session can't find a plugin
+
+A saved session can still need the exact folder it used before an
+upgrade. It may read a skill, run a hook, or open a file beside the
+skill hours later. Keep the whole folder, even for a stopped session.
+Disable it to leave it out by default. You can still load it by
+selecting it for a session or supplying its directory.
+
+Run `evener plugin doctor` from a trusted terminal on the session's
+host with the same account and configuration. A sandbox can hide
+the registry. If the host uses a custom plugin store,
+ask its operator to check that store. A **retained** revision is
+normal. Evener keeps older copies even after a marketplace
+rename. `evener plugin gc` can remove leftover marketplace clones and
+abandoned downloads. It keeps published revisions, so disk use can grow.
+
+- If a local folder moved or its volume went offline, restore access
+  at the original path. Check permissions before reinstalling anything.
+- If an installed copy disappeared, check the source before reinstalling.
+  Reinstalling enables it and turns off automatic upgrades. Try a new
+  session. Upgrading to the same revision leaves the folder missing.
+- A running session can sometimes find a missing skill in a newer copy.
+  That lookup cannot restore the old files, repair hooks, or replace
+  a particular skill version the session still needs to continue.
 
 ## Bundled plugins
 
@@ -239,6 +299,86 @@ Two ship with Evener and load only when you name them:
 evener --enabled-plugins=evener-feedback --model provider/model "..."
 ```
 
+## Share a plugin through a marketplace
+
+Use a marketplace when you want teammates to find a plugin by name
+and upgrade it later. For a single folder, you can also
+[load a local plugin](#load-a-local-plugin).
+
+1. Put your plugin in `plugins/release-check` inside a new directory.
+   Give it a `.claude-plugin/plugin.json` with the name `release-check`
+   and a version. Include the files it needs, and leave out secrets.
+2. Beside `plugins`, create a second folder called `.claude-plugin`.
+   Save this catalog as `marketplace.json` inside it.
+
+```json
+{
+  "name": "team-tools",
+  "owner": { "name": "Release team" },
+  "plugins": [
+    {
+      "name": "release-check",
+      "description": "Review the release checklist",
+      "source": "./plugins/release-check"
+    }
+  ]
+}
+```
+
+Write the whole relative path from the catalog root. Evener ignores
+`metadata.pluginRoot` when locating a plugin. Use the same unique
+name in the catalog and the plugin manifest. Keep it stable across
+releases. If the name disappears,
+upgrades by the old name fail.
+
+Test the catalog in a separate account with no marketplace named
+`team-tools`. Run these commands from the new directory after reviewing
+both the catalog and the plugin. The last command installs the plugin
+and enables it by default for new sessions in that account.
+
+```bash
+evener plugin marketplace add --yes "$PWD/"
+evener plugin marketplace browse --json team-tools
+evener plugin install --yes release-check@team-tools
+```
+
+Check `evener plugin list --json`. The installed path should lead
+to the folder you just created. A local catalog uses that folder in
+place, so changes affect anyone using it. To distribute revisions,
+share the directory as a Git repository. Give teammates its reviewed
+URL and the name `release-check@team-tools`. Each person can then
+[install the plugin](#install-from-a-marketplace) on their
+own host. Keep your account's plugin registry out of the repository.
+
 <a id="package-format-reference"></a>
 
-Layout, fields and every command are in the [plugin reference](../internal/bundled/skills/operating-evener/references/plugins.md).
+See the [plugin reference](../internal/bundled/skills/operating-evener/references/plugins.md)
+for the layout, fields, and commands.
+
+## Control automatic upgrades
+
+Check the installed name and marketplace, then inspect the source
+in the catalog. Replace `MARKETPLACE` with the marketplace name.
+
+```sh
+evener plugin list --json
+evener plugin marketplace browse --json MARKETPLACE
+```
+
+An upgrade uses the current catalog entry. The marketplace can
+redirect a plugin to a different repository without asking again.
+Only if you trust both the plugin and the marketplace's future
+source choices, run `evener plugin auto-upgrade PLUGIN@MARKETPLACE`
+with the installed name and marketplace.
+
+To stop automatic upgrades for that plugin, run
+`evener plugin auto-upgrade --off PLUGIN@MARKETPLACE`.
+Check `autoUpgrade` in the list again. Disabling a plugin for new
+sessions leaves this choice unchanged. A disabled plugin can still
+receive updates.
+
+By default, a running hub [refreshes marketplaces](evener-hub.md#automatic-plugin-upgrades)
+at startup and every 12 hours. **`evener plugin check-now` can install
+updates** for every plugin you've opted in. The command uses existing
+catalogs without refreshing them all first. Refresh a Git marketplace
+before running it if you want the latest catalog.

@@ -204,50 +204,157 @@ request and response capture.
 
 ## Session plugin selection
 
-Plugin selection is a new-session control. The default state leaves the
-selection omitted, so the session uses every otherwise-loadable plugin from the
-resolved explicit directories and installed plugins marked enabled by default.
-Every installed plugin appears in the list, including ones whose default is off.
-Choosing an individual plugin, **All**, or **None** changes the launch to an
-explicit allow-list of manifest names, and an off-by-default plugin named there
-loads for that session; **None** sends an explicit empty list and loads no
-plugins. This control does not change persistent plugin state — the plugin
-detail's **Enabled by default** switch does.
+[Choose plugins for one session](../extensions.md#choose-plugins-for-one-session)
+describes the controls. A new native session starts with one decision
+per **manifest name**. Excluding a plugin keeps its hooks, skills,
+commands, delegate roles, and MCP servers out of session initialization.
+It leaves independent sources alone. The resolver still reads candidates
+to validate them. Selection provides no isolation from untrusted files.
 
-In the desktop new-session pane, the summary appears between the working
-directory/model/effort controls and Advanced options:
+### Preserve presence across the launch boundary
 
-```text
-Plugins for this session
-5 of 6 will load · session only                                      v
-```
+| `launchOverrides.enabledPlugins` | CLI | Effect |
+| --- | --- | --- |
+| absent | no flag | Use explicit directories and installations enabled by default |
+| `[]` | `--enabled-plugins=` | Select no plugins |
+| `["one","two"]` | `--enabled-plugins=one,two` | Load only those names, even if off by default |
 
-Expanding it shows a filter, **All** and **None** actions, one accessible switch
-per candidate, source metadata (marketplace or directory), component counts,
-and any preview diagnostics. Diagnostics identify invalid or duplicate
-candidates without hiding the remaining valid rows. A stale or unavailable
-explicit selection is a blocking error that must be corrected before Start.
+`internal/launchconfig` appends `plugin_dirs` across layers.
+The `enabled_plugins` schema row has no defaultable layer.
+`evener/launch/setLayer` rejects a selection and the TOML resolver
+diagnoses that key. Keep the pointer to a list through AppWire
+conversion, merge, and argument construction. A present list replaces
+the previous value. Collapsing an empty list into an omitted field can
+start a hook the user turned off.
 
-On mobile, the **Plugins — N of M** row below the existing launch settings opens
-a sheet with the same filter, actions, metadata, and diagnostics. The sheet
-stays open while switches are changed; **Done** applies the selection and
-**Cancel** restores the selection from before the sheet opened.
+`cmd/evener/plugin_selection_flag.go` trims each comma-separated
+name, accepts lowercase ASCII letters and digits separated into words
+by single hyphens, and rejects duplicates and empty elements. Repeated
+flags append. A blank value marks the flag present without clearing
+earlier names. Send exact names in the AppWire array.
 
-The launcher previews the effective candidates for the current working directory
-and launch overrides. While inspection is pending it shows `Inspecting
-plugins…`; a failed inspection shows `Couldn't inspect plugins` with retry and
-never invents a zero count. Preview diagnostics are nonblocking candidate
-warnings, while missing names in an explicit allow-list remain blocking and
-are revalidated at Start.
+### Resolve each name once
 
-The selection applies only to the session being created. After a successful
-Start, the new-session form resets to the current defaults; a failed Start keeps
-the explicit selection for correction. The created session stores its resolved
-plugin directories, so resumes, forks, asides, direct children/subagents, and
-durable delegates inherit the same plugin set. `--resume` and `--resume-last`
-restore that frozen set rather than accepting a replacement; `--resume-with`
-creates a new session and may choose a new set. Global enable/disable changes do
-not mutate an existing session.
+`internal/plugins/resolve.go` tries these sources in order.
+
+1. Explicit plugin roots in the order supplied.
+2. Installed entries enabled by default, then other installed entries.
+   Each group keeps registry list order by plugin and marketplace.
+3. A bundled plugin only when the selection asks for its name and
+   no previous candidate supplied it. An ordinary preview therefore
+   cannot offer every bundle through **All**.
+
+The first loadable manifest wins. Match its name even when the catalog
+key differs. The installed version can come from the registry. A broken
+copy doesn't reserve a name. A loadable copy with a skipped component
+does. Keep diagnostics for skips and duplicate paths. A disabled
+installation can satisfy an explicit name, including a name also
+shipped in the binary. A list fixes which names may load. It cannot
+pin their sources or prevent an upgrade between inspection and start.
+
+An unresolved store root leaves explicit roots available
+with a diagnostic. A failure listing installations returns a partial
+result and an error. Cancellation and deadlines stop the launch.
+For other listing failures the direct CLI and worker warn and can
+continue with omitted or empty selection. The hub rejects a listing
+failure for any explicit selection, including `[]`, in native
+`thread/start` and `evener/spawn/slashCatalog`. An empty, duplicate,
+or unresolved *name* produces a selection error. `ValidateSelection`
+reports these in name order. Candidate warnings alone do not veto a
+launch.
+
+### Preview, validate, and load
+
+- `evener/plugin/preview` takes `cwd` and `launchOverrides` on the
+  target host. `prepareLaunchPreview` handles a directory that doesn't
+  yet exist. The controller calls `PreviewForLaunch` and returns
+  `plugins`, `diagnostics`, and `selectionErrors`. A listing failure can
+  fail the RPC. Preview runs no plugin code. It can create a bundled
+  store and lock, stage and remove a private copy, and report a
+  conflicting destination or failed cleanup. It leaves a conflicting
+  bundle in place.
+- `evener/spawn/slashCatalog` also takes `harness`. For Evener it
+  resolves the draft, merges commands, and discovers skills. Check
+  `available` and `userInvocable` for the menu. A foreign harness
+  gets an empty catalog. This call uses `ResolveForLaunch`, so it
+  can publish a requested bundle even though it starts no session.
+  The draft catalog calls `plugin.SkillSources` even when
+  `EVENER_NO_USER_SKILLS=1` suppresses plugin skills at native startup.
+  In that environment a draft can advertise a skill the session lacks.
+- Native `thread/start` rechecks the working directory, settings,
+  model, and selection before spawning. The child receives the
+  explicit directories, selection, and store root. The hub keeps
+  registry paths out of `--plugin-dir` so the child can resolve the
+  selection again. Otherwise a default installation could acquire
+  the priority of an explicit path.
+- An external ACP start through the hub rejects native overrides.
+  The web picker applies to Evener. A fresh `evener serve --acp-harness`
+  with a Full profile can take plugin flags for its Evener tool host.
+  Traditional mode rejects nondefault plugin flags.
+- Native `SessionConfig.PluginDirs` records the selected directories.
+  Normal resume, fork, aside, and native child and delegate snapshots
+  carry those directories. A historical snapshot without plugins
+  stays empty. Loading the files again can expose edits or skip a
+  broken copy. A directory supplied on the CLI can remain relative in
+  the snapshot and resolve under a different working directory on
+  resume. Changing an installation default leaves saved paths intact. `--resume` and `--resume-last` reject `--enabled-plugins`.
+  `--resume-with` builds a new aside and replaces its directories
+  with a fresh resolution.
+
+Resolve the selection **before sandbox setup**. `SessionInfraRoots` in
+`agent/sandbox_infra.go` derives read and execution grants for hooks
+and servers from `PluginDirs`, subject to root checks. Waiting until
+`initPlugins` to filter the list could grant access for plugins the
+user excluded. Keep this ordering even when an independent sandbox
+rule already allows access to the same files.
+
+### Keep the picker in sync
+
+Keep the browser's **Plugins** count visible before Advanced. Users
+need to see what may run before sending the first prompt. A count
+shows selected candidates. It cannot predict startup failures. Open
+the panel for switches, sources, component details, and diagnostics.
+Older hubs may supply only component counts.
+
+`spawnPluginSelectionState.ts` starts from the preview defaults.
+A switch, **All**, or **None** creates an explicit list. Reconciliation
+orders it by candidate and retains missing names so the user can
+remove them. A failed refresh cannot clear known issues. With a
+retained response the panel permits removals and retry. Without a
+response the browser shows inspection progress or an error. A local
+start waits for a pending explicit preview and blocks on known issues.
+A remote launch can submit despite that state. `scopedHostRead.ts`
+routes preview through the selected host, which validates again at
+start. A host change or a switch to an unsupported harness clears
+the browser selection. A failed start keeps the draft and a successful
+start resets the submitted selection unless the user edited it meanwhile.
+
+The mobile web sheet stages changes until **Done**. Dismissing or
+canceling it discards the edits. Native iOS uses `LaunchOptionsView`
+when the working directory is set. Its toggles update `LaunchStore`
+directly. **Use project defaults** restores omission. Both clients
+must preserve the distinction between an empty list and defaults.
+
+### Check the owning session
+
+The web palette gets controller defaults from `evener/command/list`.
+It filters plugin commands against the active session's reported
+plugin names. Missing diagnostics hide plugin commands for an active
+session. Without an active session the palette keeps the full list.
+A filter cannot add a command from a plugin enabled just for one
+session. The web composer's `Composer.tsx`
+merges built-ins with the owning session model's commands and skills.
+The SDK's separate `createSessionCommandCatalog` reads
+`thread.evener.diagnostics` from `thread/read` and checks the returned
+reference. Neither substitutes global commands for missing session
+commands. An omitted `plugins` inventory
+means unknown. An empty array reports no loaded plugins.
+
+For regression coverage, start with `internal/plugins/resolve_test.go`,
+`cmd/evener-hub/app_threadlifecycle_plugin_test.go`,
+`agent/plugin_selection_snapshot_test.go`, and `Spawn.plugins.test.tsx`.
+The [plugin scenario](../../test/scenarios/dev-plugin-superpowers-brainstorming.md)
+compares a draft with the live session using an isolated plugin.
 
 ## Restart
 
@@ -340,6 +447,91 @@ A supervisor that cannot scope its stop signal to one process should send
 the replacement. If the replacement can start before the old hub releases
 `hub.lock`, pass `--wait-lock <duration>` (for example, `--wait-lock 30s`) so
 startup waits for the lock instead of failing immediately.
+
+## Automatic plugin upgrades
+
+The hub can fetch Git content before the first browser connects.
+[Startup](../../cmd/evener-hub/hub_startup.go) seeds marketplace
+registrations before starting [maintenance](../../cmd/evener-hub/main_background.go).
+[Seeding](../../internal/plugins/seed.go) writes unfetched pointers
+for `claude-plugins-official` and `superpowers-marketplace` only when
+`known_marketplaces.json` is missing. An existing empty map preserves
+the operator's decision to remove them. In an isolated test, use a
+temporary account and plugin root. To avoid startup network traffic
+from this loop, set `plugin_auto_upgrade = false` before starting the
+hub.
+
+### Choose the operation
+
+| Caller | Catalog work | Installed content |
+| --- | --- | --- |
+| Hub timer or `evener/plugin/checkNow` | Refresh all registrations | Try opted-in upgrades |
+| `evener plugin check-now` | Use the manager's catalog lookup without the initial sweep | Try opted-in upgrades |
+| `evener/plugin/checkUpdates` | Can refresh eligible catalogs and compare revisions | No installation |
+| `evener plugin upgrade --all` | Use the manager's catalog lookup | Try upgrades regardless of opt-in |
+
+The [hub settings](../../cmd/evener-hub/config.go) gate only the timer
+and its initial pass. Startup seeding and garbage collection are
+independent. A manual pass can run even when automatic passes are off.
+By default the [loop](../../cmd/evener-hub/app_plugin_autoupgrade.go)
+runs once immediately. It starts a 12-hour ticker after the first pass
+finishes. The loop runs each pass synchronously and stops the ticker on
+cancellation. Positive intervals below one minute become one minute.
+Zero or negative intervals select 12 hours.
+
+### Follow one pass
+
+1. List marketplaces on the same manager the hub serves. A list error
+   ends the pass. [Refresh](../../internal/plugins/marketplaces.go)
+   each name in sorted order. This can clone a previously unused
+   source. Reuse an intact pin and restore a damaged one at the pin.
+   A directory refresh counts as changed. A timestamp-only write
+   leaves update checks and subscribers alone.
+2. Log individual refresh errors and continue. A failed refresh can
+   leave the previous catalog available. The
+   [manager](../../internal/plugins/autoupgrade.go) enumerates installed
+   pairs in sorted order. A pair added after enumeration can wait for
+   the next pass.
+3. Under the store lock, [reread the installation](../../internal/plugins/install.go)
+   and check `autoUpgrade` and the recorded source. `enabled` controls
+   default selection only. Check consent and compare revisions inside
+   the same lock so concurrent passes cannot both report the same
+   change. Honor an opt-out recorded before a pair's turn.
+4. Skip direct directory sources. A relative source in a directory
+   marketplace also yields no new revision while used in place.
+   A relative source in a Git marketplace can change after refresh.
+   A changed staged revision must pass validation before publication.
+   Keep prior published directories for live and resumable sessions.
+   Repoint the registry and preserve both switches.
+5. Report only changed revisions for the automatic pass. Explicit
+   `UpdateAll` can count a successful no-op. Per-plugin failures do
+   not undo earlier changes or prevent later attempts. The hub logs
+   errors and reports `errors` alongside `updated` when applicable.
+   The [CLI](../../cmd/evener/plugincmd.go) can exit successfully with
+   a warning or a nonempty JSON `error`. Inspect both fields.
+
+[Store callbacks](../../cmd/evener-hub/app_rpc.go) trigger
+`evener/marketplace/updated` and `evener/plugin/updated` for their
+respective changes. A catalog refresh can notify clients even when
+no plugin changed. Reread the affected list. A lost
+[remote checkNow response](../../cmd/evener-hub/app_host_admin.go)
+can leave the outcome unknown. Inspect the selected host before retrying.
+
+### Maintain the agent workflow
+
+The bundled `operating-evener` skill's
+[plugin reference](../../internal/bundled/skills/operating-evener/references/plugins.md)
+covers inspection, trust, installation, updates, and removal.
+Keep these procedures on the CLI and Settings so agents use the same
+registry, validation, and locks as people. Avoid copying directories
+into a guessed search path, pulling into a published revision, or
+deleting a cache entry by hand. Keep credential handling separate.
+Test the [bundled reference list](../../internal/bundled/bundled_test.go),
+[concurrent passes](../../internal/plugins/autoupgrade_test.go),
+[manual checks](../../cmd/evener-hub/app_plugin_autoupgrade_test.go),
+and [notifications](../../cmd/evener-hub/plugin_store_broadcast_test.go).
+Include two runs against the same revision, a failed source alongside
+a working one, and a disabled installation with automatic upgrades on.
 
 ## Updating the hub from Settings
 

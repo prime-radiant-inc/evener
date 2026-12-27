@@ -1,14 +1,14 @@
 # Palette Message Search Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> This plan records the original implementation steps. See
+> [Session search in the hub](../../internals/session-search.md) for the
+> current behavior and verification steps.
 
 **Goal:** The web palette lists every session the hub matched by message text, one row per session with a snippet, and a quoted query matches those words together in order.
 
 **Architecture:** The hub already returns message matches in `SearchResponse.inSessions` (20 sessions, 3 hits each); the web palette never reads that group. The palette gains a "found in messages" group built from it, de-duplicated against the live and past rows. The hub's FTS5 query builder learns one rule: text between double quotes becomes an FTS5 phrase. Wire types stay as they are.
 
 **Tech Stack:** Go (SQLite FTS5, `cmd/evener-hub/internal/hubcore`), React + TypeScript (palette under `cmd/evener-hub/frontend/src/shell/palette`), Vitest.
-
-**Spec:** `docs/superpowers/specs/2026-12-25-palette-message-search-design.md`
 
 ## Global Constraints
 

@@ -4,6 +4,13 @@ Date: 2026-05-14
 Revised: 2026-05-14 (scope reduction — defer marketplace/install/permissions; agent-skill plugin management)
 Status: approved high-level architecture; sub-specs to follow
 
+> The marketplace, installation, and filesystem discovery proposals
+> (SP3, SP4, SP-A) are historical. For current behavior, use
+> [Plugin catalogs and installations](../../internals/plugin-catalog-format.md)
+> and [the plugin guide](../../plugins.md). Use the CLI or hub to
+> register a marketplace. Copying a plugin into the store does not
+> register it.
+
 ## Goal
 
 Make evener a drop-in host for Claude Code plugins. Any plugin published in a Claude Code marketplace must run under evener with no edits to the plugin's source. Hooks, MCP servers, skills, agents, and user-config prompts must behave per Claude Code's documented schemas.
@@ -240,12 +247,7 @@ Existing files touched, additive only:
 
 All changes additive. No existing path, file, or flag is removed. Existing `.evener/mcp.json`, `~/.config/evener/mcp.json`, `--mcp-config`, `--mcp`, and `--plugin-dir` keep working. Existing evener users see no breakage.
 
-## Deferred Work — Reference Material
+## Permissions proposal
 
-The following specs and plans are committed and ready when the work surfaces:
-
-- `2026-05-14-claude-code-compat-sp2-permissions-design.md` + plan
-- `2026-05-14-claude-code-compat-sp3-marketplace-design.md`  (plan not written; deferred)
-- `2026-05-14-claude-code-compat-sp4-install-design.md` + plan
-
-When permissions or operational install tooling becomes a real ask, those specs are the starting point.
+The separate permissions proposal is
+`2026-05-14-claude-code-compat-sp2-permissions-design.md`.

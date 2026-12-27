@@ -27,8 +27,8 @@ A health reply only means the hub is running. `providers list` shows what's conf
 | Sessions die when the service restarts | Set `KillMode=process`. See [Keep it running](evener-hub.md#keep-it-running). |
 | A session's process stopped after being idle | Expected. Send a message to resume it. |
 | The interface disconnected | Reconnect to the same session before starting another, and check what it did. |
-| Lost browser or phone | [Sign it out](evener-hub.md#cut-off-a-lost-browser). |
-| Leaked token | [Replace the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). |
+| Lost browser or phone | [Sign it out](evener-hub.md#cut-off-a-lost-browser-phone-or-other-device). |
+| Leaked token | [Replace the token](evener-hub.md#replace-a-leaked-token). |
 
 ### A transcript won't load
 
@@ -46,13 +46,14 @@ result in your shell's default location can mean you searched the
 wrong directory.
 
 ```sh
-evener doctor sessions
+evener doctor sessions --json
 evener doctor transcript SESSION --format outline
 ```
 
-Replace `SESSION` with the session ID from the first command.
-If it occurs in several projects, use the listed `proj:PROJECT:ID`. Check
-the list of sessions it couldn't read, too. If Doctor reports
+Look for the matching entry in `sessions` or `unreadable`. Replace
+`SESSION` with its `transcript_ref`. If that field is empty, follow
+[Doctor session selectors](cli.md#doctor-session-selectors) to name
+the project explicitly. If Doctor reports
 `unsupported transcript format`, keep the original files. Evener
 reads version 2. An operator can
 [check for version 1 and convert a private copy](../cmd/evener-transcript-v2-upgrade/README.md).
@@ -67,12 +68,33 @@ If the file is missing, follow [A transcript is gone](#a-transcript-is-gone).
 | Saved key, but the check failed | The key is still saved. Fix the endpoint or account access and check again. |
 | Waiting for quota | The session continues at the reset time by itself. Switch models or send a message to try now, or **Stop** to give up. |
 | Rate limit or quota error | Wait, or raise the limit on your account. Retrying won't help an exhausted quota. |
-| Context length error | Run **Compact transcript** from the command palette, send less, or correct the model's context window. |
+| Context length error | In a native session, send `/compact` without attachments or chips, shorten the message, or correct the model's context window. |
 | Timed out or stream stopped | By default Evener gives up after ten minutes of silence. Check files and the transcript before sending the task again. |
 | Unknown model or unknown instance on resume | Restore the provider the session was saved with, or start a new session. Codex only accepts models it knows. |
 | Ollama connection refused | See [Ollama troubleshooting](ollama.md#troubleshooting). |
 
 To test a provider for real, `evener providers list --check` asks for its model list. `evener providers probe INSTANCE` can send small requests that cost money, and `--write` also changes your settings.
+
+## A message is waiting or came back
+
+Return to the same session on the device and browser profile that
+sent the message. Check the conversation and any work the agent
+may have started. Keep local drafts and original attachments until
+you know what arrived. Clearing site data can destroy the only copy.
+
+| In the browser | What to do |
+| --- | --- |
+| **Waiting to send** | Reconnect. If **Edit message** or **Remove from queue** is available, you can use it while offline for a message still on this device. |
+| **Canceled by Stop** | Choose **Retry** to put the message at the end of the line. You can also edit or remove a local message. |
+| **Delivery uncertain** | Wait for the session to catch up. If needed, use **Retry** when available. Changing the message or typing a new copy can run the work twice. Removing it locally cannot recall a send. |
+| A refused message returns | First check whether a previous attempt already started the work. Editing and sending the returned text can repeat it. If you're writing something else, look for the refused message below the conversation. **Edit message** adds its text after your draft. Check the combined request before sending. |
+| **Destination deleted** | Use **Copy** to save the words. Keep the original files separately. |
+
+On iPhone, look above the message box for a waiting card. **Discard**
+may be its only button. **More** appears when the card has several
+actions. If Edit warns the message may still be queued, check the
+queue and conversation before sending the draft.
+See [how to steer or stop work](daily-work.md#send-steer-or-stop).
 
 ## Settings and files
 
@@ -99,7 +121,7 @@ To test a provider for real, `evener providers list --check` asks for its model 
 These read what's on disk and change nothing:
 
 ```sh
-evener doctor sessions
+evener doctor sessions --json
 evener doctor transcript SESSION --format outline
 evener doctor apilog SESSION --errors
 ```
@@ -127,6 +149,11 @@ waiting their turn and in `pending_executions` for unfinished work.
 After **Stop**, `queue_held` means the queue is paused. If `steering_held`
 is true, pending steering waits for you to resume it.
 
+Doctor reads the session's mutation journal. Older requests to an
+external ACP harness can have receipts only in `acp.json`. If you have
+the original client mutation ID, an AppWire client can ask the hub for
+`evener/mutation/status` to check both stores.
+
 A missing receipt leaves the outcome open. The request may never have arrived,
 the daemon may have failed before saving it, or an older version may have
 discarded the record. Check the conversation, files, and any external service
@@ -137,8 +164,11 @@ before you send the request again.
 Evener leaves API logging off by default. An empty or missing log tells you
 nothing about how many requests reached the provider. If you need a new
 recording, review what the task will send first. Logs may contain private
-request and response bodies, including in separate delegate files. Enable
-`api_log` for a new session or use `--api-log on` for a one-shot run.
+request and response bodies, including in separate delegate files. In **New session**,
+open **Advanced**, choose the Evener harness, and set **Log API
+requests** to **On**. The form can remember your choice. Reopen it
+for that directory and select **Off** before the next launch.
+For a CLI run, use `--api-log on`.
 Repeating a request can incur charges.
 
 Run `evener doctor apilog SESSION --summary` for totals. Use `--errors` to

@@ -21,20 +21,46 @@ In unfamiliar code, ask for a plan before you authorize edits. Your wording guid
 
 ## Send, steer, queue, or stop
 
+In a web session with Evener's own agent, use **Send** for a new task
+and **Steer** for a correction the agent needs now.
+
 | You want to | Do this | What happens |
 | --- | --- | --- |
-| Give an idle session work | **Send** | A turn starts |
-| Add a request while it's busy | **Send** | It's queued for after this turn |
-| Correct the work under way | **Steer** | The agent gets it when its current step finishes |
-| Interrupt | **Stop** | The current turn stops |
+| Start work in an idle session | **Send** | A turn starts |
+| Add a task while the agent works | **Send** | The message waits for the next turn |
+| Change course | **Steer** | The agent gets the queued messages in order, then your draft, together |
+| Bring one queued message forward | **Steer now** on its row | Only that row becomes a correction |
+| Interrupt the current turn | **Stop** | Work already done stays done |
 
-**Stop does not undo anything.** File edits, finished commands and outside effects stay, and background jobs can keep running.
+Suppose you queued “Write the tests” and now want to say “Use the
+existing fixtures.” **Steer** sends both instructions together.
+To send just “Write the tests” now, use **Steer now** on that row.
+A correction usually reaches the agent when the current step ends.
+If the turn ends first, the correction can start another turn. Check
+other waiting messages before pressing **Steer**. A request to start
+a turn that hasn't run yet can join the queued messages too.
 
-While a turn runs and the message box is empty, **Stop** takes **Send**'s place. Type something and **Send** returns.
+Look for waiting messages at the end of the conversation. **Edit
+message** brings queued text back after your draft once Evener takes
+it out of the queue. Send it when you're ready. If the session has
+already accepted a queued file or image, Edit can't bring the attachment
+back. To replace the message, keep the original file, use **Remove from
+queue**, check that removal succeeded, and attach the file again.
 
-A waiting message shows at the end of the conversation. You can **Edit message**, **Remove from queue** or **Steer now**. Pressing **Steer** also delivers anything queued. After a **Stop**, queued messages stay put: a new message runs first, then the queued ones.
+**Delivery uncertain** means the browser lost track of the result.
+Check the conversation before retrying. Use **Retry** if offered.
+A changed message or a fresh copy can run alongside the original.
+Removing the local copy can't recall a message already on its way.
 
-If a message says **Delivery uncertain** after a connection loss, Evener can't tell whether it arrived. Use **Retry** if it's offered. Typing it again can run it twice. **Remove from queue** clears the row, but a copy already on its way may still arrive.
+While a turn runs, **Stop** replaces **Send** in an empty composer.
+To keep a draft, choose **Stop** from **Session actions**. Stop
+leaves file edits, finished commands, and outside effects in place.
+Background jobs can keep running.
+
+Stop holds the session's queue and pending corrections. Remove
+unwanted tasks before restarting. A new **Send** starts work ahead
+of the queue. Even **Steer now** on a single row releases the hold
+on the other messages, which can then run without another press.
 
 A failed turn offers **Retry** (or **Reconnect & retry**), which asks the agent to continue.
 
@@ -56,6 +82,46 @@ tab open if you need a staged attachment. Reloading can lose the file
 even if the draft text returns.
 
 The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **Idle**. A working session that goes silent reads **Quiet**, then **May be stuck**. Press `Cmd+J` (macOS) or `Ctrl+J` (Linux) to jump to the next one that needs you.
+
+### Find a conversation by what someone said
+
+The web palette searches across the connected hub's own sessions.
+For a session on an attached host, open it from the sidebar and use
+**Find in session**.
+
+Press `Cmd+K` on macOS or `Ctrl+K` on Linux. In the palette, type
+a session name, ID, part of the opening prompt, or words from a reply.
+For a directory, type a fragment such as `work/repo`. Avoid a leading
+`/`. It starts a command, and pressing Enter on an unknown command
+can send the text to the focused session.
+
+| To find a message containing | Type |
+| --- | --- |
+| Both word beginnings, in either order, as in “the party kept searching” | `search party` |
+| Two consecutive words, as in “search, party” | `"search party"` |
+| That phrase and another word beginning with “met” | `"search party" met` |
+
+A message match for `search` includes “searching” and skips “research”.
+The palette shows the newest matching excerpt under the session title.
+Check **Live** and **Past** as well as **Found in messages**.
+
+In the palette, **In session** scans the open conversation as you type.
+It ignores double quotes but keeps punctuation in the text. Choose
+**Search older messages in this session** to look further back.
+
+To search within a result, open the session and use **Find in session**.
+Press Enter in the search field or click the up arrow to step through
+older matches and search earlier history. Press Shift+Enter to move
+forward. If punctuation breaks a phrase, try one distinctive word.
+
+The hub can return up to 20 past session matches and 20 sessions with
+matching messages. Use double quotes to narrow **Found in messages** to
+consecutive whole words. **Live** and **Past** can still match the words
+in either order in saved session details. For example, `"search party"`
+can find a session named “Party planning and search notes.”
+
+A new message can take time to appear, especially after a restart. If
+you know the session, open it directly.
 
 ## Answer questions and approvals
 
@@ -200,7 +266,37 @@ the same local state home.
 
 ## Try another direction
 
-**Fork from here** on one of your messages branches the conversation at that point. For a tangent, open the command palette (`Cmd+K` or `Ctrl+K`) and run **Aside: fork to side thread**. A fork doesn't copy or restore your files, so earlier edits are still on disk. Use a [worktree](worktrees.md) when you need two versions of the code.
+**Fork from here** on one of your messages branches the conversation at that point.
+For a tangent in a native Evener session, send `/aside` in an empty
+message box without attachments or chips.
+A fork leaves earlier edits on disk. Use a [worktree](worktrees.md) when you need two versions of the code.
+
+## Use browser commands
+
+Open the command palette with `Cmd+K` or `Ctrl+K` by default. Type
+`settings` and choose **Open settings**, or type `/` to browse app
+commands. **Start with prompt** opens a draft in **New session**.
+Save any draft text you need first. The shortcut replaces the text in
+the form and puts the new prompt in the URL. Keep private text out of
+it. Check the host, folder, and attachments before starting. A file
+from the old draft can go with the new prompt.
+
+In a native Evener session, start with an empty message box. Leave
+out attachments and skill or command chips. With any of those present,
+or in an external harness, a built-in can go through as a message.
+Type `/` to see available commands. Choose a built-in command with
+Tab or Enter, check the draft, then send it. For example, `/status`
+opens the session's details. `/find` searches its messages. To discuss
+a command, put words before it, as in “What does /compact do?”
+
+If the palette offers **Continue in the composer**, it puts what you
+typed at the front of the draft. Check the whole draft before sending.
+Use Escape to leave the palette if you don't recognize the highlighted
+action. In the keyboard palette, pressing Enter on an unmatched slash
+command can send it to the focused session.
+
+You can also [write your own commands](skills.md) and use commands
+from [plugins](plugins.md).
 
 <a id="try-a-cli-continuation"></a>
 

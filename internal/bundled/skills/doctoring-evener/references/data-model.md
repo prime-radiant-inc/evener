@@ -254,6 +254,12 @@ Otherwise use the row's `clientMutationId`. Retrying an unchanged message
 after uncertain delivery can create a new row that still sends the old
 ID. The daemon can replay the original receipt under that ID.
 
+Older ACP turn receipts can live only in `sessions/<SID>/acp.json`.
+Doctor's `mutations` reader cannot see them. An AppWire client can ask
+the hub for `evener/mutation/status` with the session `ref` and the
+original `clientMutationIds`. Unknown IDs are omitted. A missing receipt
+leaves delivery unresolved.
+
 Doctor sorts the journal by ID. Check each request's stored state.
 
 - Check `method`, `operation_state`, `execution_state`, `projection_state`,
@@ -264,7 +270,7 @@ Doctor sorts the journal by ID. Check each request's stored state.
   can keep work parked. Compare `accepted_turns` and `queue_revision` with
   the client's view.
 - `present: false` means the store is missing. A decoding error names the
-  unreadable file. A missing ID means you have no durable receipt for it.
+  unreadable file. A missing ID means this journal has no receipt for it.
   The request may have failed before the first write, never reached the
   daemon, or aged out under an older release. Check effects before retrying.
 

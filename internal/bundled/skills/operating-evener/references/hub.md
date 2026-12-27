@@ -66,7 +66,7 @@ Every route needs a signed-in browser's cookie, a paired device's secret or the 
 
 ## Files
 
-State root: `$XDG_STATE_HOME/evener`, or `~/.local/state/evener`. Config root: `$XDG_CONFIG_HOME/evener`, or `~/.config/evener`. `hub_state_root` in `hub.toml` moves the hub's state root and requires local disk.
+State root: `$XDG_STATE_HOME/evener`, or `~/.local/state/evener`. Config root: `$XDG_CONFIG_HOME/evener`, or `~/.config/evener`. Evener ignores relative XDG paths. `hub_state_root` in `hub.toml` moves the hub's state root and requires local disk.
 
 | Path | Holds |
 | --- | --- |
@@ -78,11 +78,30 @@ State root: `$XDG_STATE_HOME/evener`, or `~/.local/state/evener`. Config root: `
 | `<hub_state_root>/attached-hosts/state.json` | Remote hosts to reconnect at startup. |
 | `<state root>/run/` | One rendezvous file, socket and log per live session process. The rendezvous files contain tokens. |
 | `<state root>/projects/*` | Saved sessions and project state. |
-| `<state root>/index.db` | Archive, favorite, pin and seen marks. `index.db.session-search.db` beside it can be rebuilt. |
+| `<state root>/index.db` | Default `past_index_db`. Preserve the hub identity, archive decisions, favorites, pins, and seen markers here. |
+| `<past_index_db>.session-search.db` | Rebuildable search index for session metadata. Storage calls this file **Past index**. |
+| `<hub_state_root>/search.db` | Rebuildable message index. Protect both indexes as private session data. |
 | `<config root>/AGENTS.md` | The user's standing instructions, loaded by new sessions. |
 | `<config root>/skills`, `plugins` | User extension folders. |
 
 Moving `hub_state_root` does not move `run_dir`, `state_glob`, `past_index_db` or the config and credential files.
+
+## Check a missing search result
+
+Check which hub owns the session. Cross-session search uses the
+connected hub's own roster and indexes. For an attached host, open
+the session in the sidebar and use **Find in session**. On the owner,
+verify the service account, config, `state_glob`, and session ID.
+A match in the web palette can come from the roster, saved metadata,
+or messages. In **Found in messages**, unquoted words match prefixes
+in one message. Quote consecutive whole words. Tool output and reasoning
+fall outside that index. Try the session ID or check the saved transcript
+on its host. A search miss cannot establish that a session was deleted.
+
+After startup the hub may still be indexing. A nonzero session count
+under **Storage** measures entries in memory. It says nothing about
+whether either search file is current. Check the hub log for search
+errors. Never delete `past_index_db` to repair search.
 
 ## hub.toml
 
@@ -106,9 +125,9 @@ api_log = false
 | `hub_state_root` | state root | Token, sign-ins, lock, schedules, host records. |
 | `run_dir` | `<state root>/run` | Rendezvous files and session logs. |
 | `state_glob` | `<state root>/projects/*` | Where saved sessions are indexed from. A relative glob matches from the hub's working directory. |
-| `past_index_db` | `<state root>/index.db` | Past-session index. |
+| `past_index_db` | `<state root>/index.db` | Durable hub database. Include its SQLite companions in offline backups. |
 | `past_index_rebuild_interval` | `"60s"` | Index refresh. |
-| `past_results_per_page` | `50` | Page size. |
+| `past_results_per_page` | `50` | Shown in Settings. Search limits Past to 20 results and message matches to 20 sessions regardless of this value. |
 | `spawn_timeout` | `"30s"` | Time allowed for a session process to start. |
 | `daemon_idle_timeout` | `"1h"` | Idle retirement of session processes. `"0s"` disables it. Applies to processes started afterward. |
 | `daemon_nice` | `0` | Niceness `0` to `19` for session processes and the commands they run. |
@@ -116,7 +135,7 @@ api_log = false
 | `resume_killed_sessions_on_boot` | `false` | At boot, resume every session whose process died with the previous hub, and allow unattended crash restart of turns interrupted mid-run. Sessions that crashed with unstarted accepted messages start again without this setting. A resumed interrupted turn can repeat a tool call that already had an effect, so the user chooses. |
 | `api_log` | `false` | Save provider attempts when the hub starts an Evener process, including on resume. Explicit launch settings win. Running processes keep their setting. |
 | `plugin_auto_upgrade` | `true` | Background upgrades for plugins that opted in. |
-| `plugin_auto_upgrade_interval` | `"12h"` | How often to check. |
+| `plugin_auto_upgrade_interval` | `"12h"` | Time between ticks after the startup pass. Use quoted durations. Zero or negative selects 12 hours. The minimum positive interval is one minute. |
 | `navigation_cache_bytes` | 64 MiB | Cache for sidebar updates. |
 | `roots` | unset | Project root folders on the hub's machine, shown to clients. |
 | `host_probe_timeout` | `"10s"` | Deadline for one remote-host health check. |
@@ -134,6 +153,11 @@ session lock with recording off. Turning recording off preserves past records.
 Write durations as strings. A bare integer means nanoseconds: `daemon_idle_timeout`, `host_probe_timeout` and `host_tombstone_retention` refuse it, others accept it silently. Retired `status_poll_interval` and other `host_*` retention keys are ignored with a warning. `codex_sources` and `codex_launches` stop startup until removed.
 
 `[[hosts]]` entries are covered in `use_skill(skill_name="operating-evener", doc="references/remote-hosts.md")`.
+
+With `plugin_auto_upgrade` on, the hub can fetch **every** marketplace
+at startup and on each tick, even with no plugins installed. Turning
+it off leaves manual checks available. See
+[automatic upgrades](plugins.md#check-an-automatic-upgrade).
 
 ## Running under a service manager
 
@@ -180,6 +204,25 @@ curl -fsS http://127.0.0.1:9180/api/health
 Health says nothing about provider credentials. For a source build, check `"web_app_built": true`; a plain `go build` omits the web app, and every page returns `503` while health still answers. Build with `make build`.
 
 To confirm which build a session runs, match the PID in its rendezvous file against the process's start time and executable path. `evener --version` alone does not prove a running process was replaced.
+
+## A session stops updating
+
+Keep the session running. Save the draft and check for a waiting message
+or an accepted turn before retrying. Compare another session on the same
+host and the same conversation in a second tab. A working sidebar and
+a successful health check leave the session feed untested.
+
+With an authorized trace, match `evener/thread/resync` to the affected
+ref. Look for a new `evener/thread/history/read` or `thread/read` for
+that ref and match its response by request ID on the same connection.
+The hint alone cannot tell you whether the agent received a message.
+Record method names, times, and outcomes. Keep raw frames private.
+
+The hub can log a snapshot when a request waits for a read slot or
+a queue fills. A lone stalled read may leave none. Look for `targets`,
+`owners`, and counts for active phases such as `relay`, `daemon`, and
+`publish`. A count alone cannot identify the session. Report which
+reads completed and whether the second tab caught up.
 
 ## Updates from Settings
 

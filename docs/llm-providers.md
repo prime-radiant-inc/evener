@@ -22,10 +22,19 @@ Claude, Gemini and ChatGPT subscriptions don't include API access. Claude and Ge
 
 Models are written `provider/model`, such as `anthropic/claude-opus-5`.
 
-- **New session:** pick the model in the form.
-- **Running session:** use the model picker in the composer, or **Switch model** in the command palette. A switch made while the agent is working takes effect on its next turn.
-- **Command line:** pass `--model provider/model`, or set `EVENER_MODEL`.
-- **Default provider:** set it in **Settings → Providers & credentials**.
+- In a new session, pick the model in the form.
+- In a running session, use the model picker in the composer.
+- On the command line, pass `--model provider/model` or set `EVENER_MODEL`.
+- Choose a default provider in **Settings → Providers & credentials**.
+
+For built-in browser commands, start in a native Evener session with
+an empty message box and no attachments or chips. Otherwise the
+command can go through as a message. Send `/model provider/model`
+using the model's full ID. During a turn Evener usually queues
+the change until the turn ends. During a quota wait, switching can
+wake the turn and retry on the chosen model. Check which model
+actually ran. Evener can reject a switch if the new model can't
+use the session history.
 
 To see what's available on a machine, run:
 
@@ -33,7 +42,15 @@ To see what's available on a machine, run:
 evener models list
 ```
 
-You can also set how hard a model thinks: **Set reasoning effort** in the command palette, or `--reasoning-effort` with `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `none`. Higher effort usually costs more. Evener uses the nearest level the model supports.
+For a reasoning model, choose an effort level beside the model name.
+You can also send `/reasoning-effort high` if the model offers `high`.
+Send `/reasoning-effort` alone to follow the default. Higher effort
+usually costs more.
+
+On the command line, `--reasoning-effort` takes `minimal`, `low`,
+`medium`, `high`, `xhigh`, `max`, or `none`. Evener adjusts a requested
+tier to the model's range. `none` turns reasoning off only on models
+and providers that support it. Otherwise the provider chooses.
 
 **Model fallbacks**, in the launch settings, lists other models to try when yours fails for good, for example on a denied or missing model or an exhausted quota. Ordinary rate limits don't trigger it.
 

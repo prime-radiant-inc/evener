@@ -13,6 +13,7 @@ Load the reference for the topic before you change anything: `use_skill(skill_na
 | --- | --- |
 | Structured results, workflow decisions, or missing fields on stdout | `references/results.md` |
 | Scheduled jobs | `references/schedules.md` |
+| Running commands in the web app | `references/browser-commands.md` |
 | Launch settings, and why one did not apply | `references/configuration.md` |
 | Choosing, inspecting, or troubleshooting models and providers | `references/providers.md` |
 | Editing `providers.toml`, or which credential is used | `references/provider-config.md` |

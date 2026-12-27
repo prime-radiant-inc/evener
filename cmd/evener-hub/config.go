@@ -79,14 +79,10 @@ type Config struct {
 	// entries are dropped at load; an absent key means the machine has none.
 	Roots []string `toml:"roots,omitempty"`
 
-	// PluginAutoUpgrade is the global on/off switch for the background plugin
-	// auto-upgrade daemon (design doc §9.1). Defaults to on: the meaningful
-	// consent gate is the per-plugin `autoUpgrade` opt-in (SetAutoUpgrade) —
-	// enabling that on an already-installed, git-backed plugin is the
-	// standing consent for it to be upgraded unattended. This switch exists
-	// as an operator-level kill switch/tuning knob, not the primary gate; if
-	// it defaulted off, flipping a plugin's auto-upgrade toggle in the web/TUI
-	// would silently do nothing until hub.toml was also hand-edited.
+	// PluginAutoUpgrade enables the startup pass and periodic refreshes.
+	// Refresh can fetch every marketplace even when no plugin has opted
+	// into upgrades. Per-plugin consent still gates automatic installation.
+	// Manual checkNow calls use the same pass regardless of this setting.
 	PluginAutoUpgrade bool `toml:"plugin_auto_upgrade"`
 	// PluginAutoUpgradeInterval is how often the daemon refreshes marketplaces
 	// and re-checks autoUpgrade-enabled plugins, plus once on hub start.

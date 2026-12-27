@@ -162,10 +162,9 @@ func (s *Session) resolvePluginAgentModel(
 	return pluginAgentModelResolution{profile: candidate}
 }
 
-// resolvePluginAgentRef is spec §7.5's plugin-agent rule: instance/model
-// resolves directly; a bare id resolves to the session's instance when it
-// serves the id, else to the highest-ranked serving instance (Registry.FindModel),
-// else it is unavailable.
+// resolvePluginAgentRef passes known instance prefixes to the session
+// resolver. For other IDs, prefer the current instance and then the first
+// ranked match. An unknown ID without a match is unavailable.
 func resolvePluginAgentRef(r *registry.Registry, base *provider.Profile, requested string) (ref, reason string) {
 	requested = strings.TrimSpace(requested)
 	if inst, _, ok := strings.Cut(requested, "/"); ok {

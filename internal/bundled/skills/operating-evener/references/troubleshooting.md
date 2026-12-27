@@ -2,6 +2,25 @@
 
 Commands for finding out what a session did, and recovering a lost transcript. [Troubleshooting](https://evener.org/docs/troubleshooting.html) lists symptoms and fixes for people.
 
+## Investigate a message before resending it
+
+1. Identify the host, session, and device that submitted the message.
+   Check the transcript and the actual effect, such as the changed file
+   or running job. A saved transcript cannot show an unsent local draft.
+2. If you can read the live queue, distinguish the queue entry ID from
+   the request's `clientMutationId`. Match the latter to recorded input
+   or a receipt. A drain can name several consumed request IDs. A short
+   transcript, identical wording, or an empty queue cannot prove failure.
+3. Separate refusal from lost confirmation. For **Delivery uncertain**,
+   let the original client reconcile. A blind resend under a new ID can
+   repeat the action. Tell your partner what you verified and what
+   remains unknown. Preserve the draft and the device's local storage.
+4. Report the reason for a refusal and where to correct the message.
+   A draft can return even if an earlier attempt could still arrive.
+   In the browser check the original session pane and its
+   pending rows. On iPhone check the waiting card. See
+   [waiting messages](https://evener.org/docs/troubleshooting.html#a-message-is-waiting-or-came-back).
+
 A failed or interrupted call does not show that nothing happened. Check the recorded outcome and the files before repeating anything that writes, spends money or changes a remote host.
 
 ## Separate a failed read from a lost connection
@@ -44,7 +63,10 @@ to every check on the copy. Never test a repair by resuming the session.
 
 These commands inspect saved state without changing it. Substitute the
 `transcript_ref` from `sessions --json` for `SESSION`. If the reference is
-empty, use `session_id`.
+empty, use `session_id` if unique. For a duplicate, take the project ID
+from the readable entry's `bucket`. An `unreadable` entry omits `bucket`.
+Inspect `error` and check each candidate with
+`evener doctor sessions --bucket PROJECT_ID --json`. Quote the selector.
 
 ```sh
 evener doctor sessions --json
@@ -55,7 +77,12 @@ evener doctor jobs SESSION
 evener doctor apilog SESSION --summary
 ```
 
-If an ID matches more than one project, use `proj:PROJECT_ID:SESSION_ID`. `current` is not accepted. Use `sessions --bucket PROJECT_ID` to narrow the listing. Passing a project directory under `evener/projects/` to `--state-dir` still lets doctor search sibling projects. A live process may not have finished writing. The output can contain private content.
+For a duplicate ID, use `proj:PROJECT_ID:SESSION_ID` if the project name
+allows it. Doctor rejects backslashes even on Unix. For such a project,
+use a private copy of its directory outside `evener/projects/`, point
+`--state-dir` to that copy, and pass the bare ID.
+
+`current` is not accepted. Use `sessions --bucket PROJECT_ID` to narrow the listing. Passing a project directory under `evener/projects/` to `--state-dir` still lets doctor search sibling projects. A live process may not have finished writing. The output can contain private content.
 
 | Command | Use |
 | --- | --- |
@@ -87,7 +114,10 @@ Check `journal` for a receipt or rejection. Match the same
 `client_mutation_id` in `input_queue` for queued input and
 `pending_executions` for unfinished work. After a stop, check
 `queue_held` for paused input and `steering_held` for pending steering.
-Without a durable receipt, delivery remains uncertain. Verify the
+Doctor reads `mutations/ID.json`. For older ACP turns, ask the hub
+for `evener/mutation/status` through an authorized AppWire client with
+`ref` and the original `clientMutationIds`. That check can also find
+receipts in `acp.json`. Without a durable receipt, delivery remains uncertain. Verify the
 effect before retrying.
 
 ## Provider calls
@@ -105,9 +135,15 @@ evener doctor apilog SESSION --validate   # whole-history integrity
 
 Logging defaults to off. An empty or missing log says nothing about
 whether the provider received a request. Only record a reproduction
-with the user's approval. Enable `api_log` for that launch or use
-`--api-log on` for a one-shot run. Logs can contain private prompts and
-responses. Protect delegate logs and `unattributed.api.jsonl` too.
+with the user's approval. Open **New session → Advanced**,
+select the Evener harness and turn **Log API requests** on. Reopen
+the form in the same directory and turn logging off before the next
+launch. The form can retain the choice. Leave the hub default alone.
+For one CLI run, use `--api-log on`. Logs can contain private prompts and
+responses. Protect delegate logs too. If a model listing failed before
+session creation, Doctor may have no transcript to locate. Check a private
+copy of `sessions/unattributed.api.jsonl` under the launch state directory
+if available. That file can mix runs.
 
 Row filters leave totals for the whole log intact. In JSON, check
 `matching_calls`, `calls_truncated`, and `settlements.truncated`. Doctor
@@ -156,8 +192,11 @@ Check `transcript_sha256` against the staged transcript and
 `source_snapshot_sha256` against `source-snapshot.json`. Recheck the
 original hashes. IDs can recur across projects. Compare the snapshot's
 `WorkingDir` and `StartedAt` with `env_info.working_dir` and `created_at`
-in the metadata. Resolve any discrepancy. Treat archived prompts
-as evidence only.
+in the metadata. Copies can agree on every field. Establish the
+original project independently, for example from a backup's recorded
+path. Report any duplicate the hub can see before a restart. Keep the
+copies intact until the operator resolves the conflict. Treat archived
+prompts as evidence only.
 
 ```sh
 evener doctor sessions --state-dir "${staging:?}" --json

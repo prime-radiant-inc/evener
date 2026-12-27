@@ -56,25 +56,15 @@ the area they exercise.
   shutdown title-bar actions hit the daemon end-to-end (kata
   `gx92`; surfaced kata `k7t8` — interrupt is unwired in
   production).
-- `web-steer-live-turn.md` — web-hub counterpart: both the
-  input-area `steer` button and the `/steer` ⌘K palette command
-  inject a STEERING transcript entry mid-turn, the conversation
-  pane renders the steering divider, the model adapts, and the
-  session continues to idle (kata `a08v`; surfaced kata `gsv2` —
-  palette closes silently if the turn ends between opening and
-  submit, masking the no-active-turn error).
-- `web-queue-then-completes.md` — web counterpart of the
-  queue-then-completes scenario.
-- `web-queue-then-drain-as-steer.md` — web counterpart: Shift+Enter
-  (or the `send as steer` button) drains the pending queue as a
-  steer event.
-- `web-steer-no-active-turn-guard.md` — verifies the Composer's browser
-  guard: Shift+Enter in IDLE sends no RPC, preserves the text, and shows a
-  visible `no active turn` toast. AppWire v3's idle carrier acceptance is a
-  separate invariant.
-- `web-steer-success-reconciles.md` — happy path: pending pulse
-  appears on click, replaced by authoritative STEERING divider when
-  the daemon's evener/steering/injected notification arrives.
+- `web-steer-live-turn.md` — steer a running turn from the composer
+  and the command palette. Check the next model request.
+- `web-queue-then-completes.md` — follow a queued message into the next turn.
+- `web-queue-then-drain-as-steer.md` — steer with the whole queue and
+  draft, check a stale revision, and promote a single row.
+- `web-steer-no-active-turn-guard.md` — refuse Shift+Enter when idle
+  with an empty queue and keep the draft.
+- `web-steer-success-reconciles.md` — follow a pending steer through
+  acceptance to one recorded human message.
 - `lazy-transcript-loading.md` — a large transcript cold-loads only the
   latest window (`thread/read{turnLimit}`) and pages older turns in as
   the reader nears the top, prepended above the live content without
@@ -471,8 +461,8 @@ should replace it with.
 - `ended-session-metrics.md` — an ended session's work
   time/tokens/cost surface via the web
   details panel (the WS2 gap-fill).
-- `enter-to-send-toggle-composer.md` — the Enter-to-send Settings toggle
-  live-swaps Enter/Shift+Enter between newline-insertion and send/steer.
+- `enter-to-send-toggle-composer.md` — toggle **Enter sends** and
+  check submission, steering, and newlines without reloading.
 - `font-size-presets-visible.md` — cycling S/M/L/XL visibly changes text
   size across the sidebar, transcript, and Settings pane itself.
 
@@ -481,8 +471,8 @@ should replace it with.
 - `credentials-page-displays-sources.md` checks how a stored dummy
   key takes precedence over an environment variable. Compare the
   instance listing and the credential layers in Settings.
-- `search-finds-content-across-sessions.md` — `⌘K` overlay
-  searches transcripts.
+- `search-finds-content-across-sessions.md` — the web palette finds a
+  reply, combines metadata and message hits, and opens the right session.
 
 ## End-to-end software development
 
@@ -496,11 +486,12 @@ output by running it.
 - `dev-fix-broken-script.md` — agent reads, edits, and re-runs a
   syntactically-broken Python script. Exercises the
   read→edit→exec→verify flow that most real evener use looks like.
-- `dev-plugin-superpowers-brainstorming.md` — clones
-  `obra/superpowers` into a tmpdir, points evener at it via
-  `launch_overrides.pluginDirs`, and confirms the `brainstorming`
-  skill loads into the agent's catalog. Plugin-discovery smoke
-  test; doesn't run brainstorming.
+
+## Session plugins
+
+- `dev-plugin-superpowers-brainstorming.md` — compare named and empty
+  selections in AppWire preview, slash completion, and two live sessions.
+  Use a local fixture and a scripted provider. No model turn is required.
 
 ## Worktrees (`manage_worktree`)
 
@@ -542,6 +533,12 @@ model to do the right thing, so they are also where model tiers separate.
   of running these cards across tiers (`kimi/kimi-for-coding` vs
   `openai/gpt-5.4-mini`), recording how the tool feels to an agent.
 
+## Plugin marketplaces
+
+- `web-plugin-lifecycle.md` — install from a disposable Git catalog,
+  change the default, upgrade, verify both paths, and remove the
+  installation and marketplace.
+
 ## Plugin hooks (lifecycle)
 
 - `hooks-claude-compat-matcher.md` — a Claude-style
@@ -569,10 +566,8 @@ model to do the right thing, so they are also where model tiers separate.
 - `k7t8` — workspace interrupt button is non-functional
   (`cancelFunc` never wired in `cmd/evener/serve.go`); covered by
   `workspace-title-bar-actions.md`.
-- `gsv2` — web `/steer` palette closes silently when the turn
-  ends between opening and submit; the `no active turn` toast
-  fires but the dialog still closes, so the user thinks the steer
-  went through (surfaced by `web-steer-live-turn.md`).
+- `gsv2` — an earlier palette closed on a refused steer. Check the
+  draft handoff and submission separately in `web-steer-live-turn.md`.
 - `1pgw` — production CSP `img-src 'self' data:` blocks the
   `blob:` URL the composer-attachments helper creates in
   `reencodeToPng`; every web paste / drop / file-picker rendered

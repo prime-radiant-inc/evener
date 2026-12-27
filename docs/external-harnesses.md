@@ -50,7 +50,20 @@ The registry names programs that Evener will run, so review the change. Never pu
 
 ## Give a harness Evener's tools or child agents
 
-Harnesses get none of Evener's tools, skills, hooks or plugins unless you opt in. You can let one share the session's notes, saved links, task list and [memory](memory.md), which it can then change and delete. You can also let it start other harnesses as child agents, which spends on those agents' accounts. Ask Evener to set either one up, then start a new session.
+Check the harness's tool mode under **Settings → Agent setup →
+External harnesses**. If the harness offers **Full (Evener tools)**,
+choosing it replaces the harness's usual prompt and tools. Evener
+runs its tools for the harness. Check the host's enabled plugins
+before you start. Their skills and hooks can load, including hooks
+that run when a session starts. The **Plugins** selector on **New
+session** applies only to the Evener harness.
+
+In **Traditional** mode, you can share a smaller set of Evener tools.
+The harness can read your note, set the agent note, add or update
+tasks, add or remove links, and read, write, or delete
+[memory](memory.md). Letting it start other harnesses as child
+agents can spend money on those agents' accounts. Ask Evener to
+review the settings with you, then start a new session.
 
 <a id="diagnose-launch-failures"></a>
 

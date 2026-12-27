@@ -602,7 +602,7 @@ system is already built for it on all three sides:
   table in `appwire/protocol.go`; the queue-mutation fences `ExpectedQueueRevision`,
   `ExpectedEntryID`, `ExpectedInstanceID`; the reconnect flow in
   `2026-07-28-appwire-retry-safe-mutations-and-atomic-rejoin-design.md` and
-  `2026-07-30-single-composer-mutation-recovery-design.md`): after reconnect the
+  [browser recovery](../../product/message-recovery.md#browser-seat-and-selection-ownership)): after reconnect the
   client retries with the *same* `ClientMutationID`, and the durable dedup
   answers "already applied" with the original outcome rather than applying
   twice. An abandoned (never-started) mutation retries as a fresh application.

@@ -1,60 +1,56 @@
-# search-finds-content-across-sessions: ⌘K overlay queries transcripts
+# search-finds-content-across-sessions: find a reply in the web palette
 
-**What this covers**: regression baseline for the full-text search
-overlay (`cmd/evener-hub/frontend` + the hub's `evener/search` AppWire
-method). Validates the overlay opens, queries return
-recently-matching transcripts, and clicking through navigates to
-the session.
+**What this covers** is the path from the search box through
+[hub search](../../docs/internals/session-search.md) to the selected
+session. Check that a match in a reply survives even when the session
+title gives no clue.
 
 ## Pre-state
 
-- Hub running.
-- Multiple sessions in the past index whose transcripts contain
-  some shared keyword. e.g. "haiku" appears in any session that
-  used `claude-haiku-4-5-20251001`.
+Use a connected web client and two saved root sessions on a test hub.
+Record their qualified refs. Choose distinctive words that occur only
+in these conversations.
+
+- Session A has `copper heron` in its title and in a saved reply.
+- Session B has `copper, heron` in a saved reply. Keep both words out
+  of its title, ID, opening prompt, and working directory.
+
+Wait for the hub to index both replies. Focus neither session. Start
+from the workspace with no dialog open.
 
 ## Steps
 
-1. From `/` (root or any page), press `⌘K` (Cmd+K on macOS / Ctrl+K
-   on Linux). The search overlay should open with focus in the
-   `#search-input` field.
-   - Programmatic equivalent:
-     `document.dispatchEvent(new KeyboardEvent('keydown', {key:'k', metaKey:true, bubbles:true}))`.
-2. Type a query likely to match: `haiku`, `OK`, or a phrase from
-   a known session.
-3. Wait ~1 second for the debounced query to return.
-4. Read `#search-results > *` for the rendered result rows. Each
-   should show a session title (or "Live" group header) plus a
-   working-dir tag and an age stamp (`now`, `1h`, etc.).
-5. Click one of the result rows. Confirm URL changes to
-   `/s/<session_id>`.
+1. Press `Cmd+K` on macOS or `Ctrl+K` on Linux. Confirm the palette
+   focuses its `combobox`, which controls `#palette-results`.
+2. Type `copper heron`. Wait for the debounced `evener/search` reply.
+   Inspect the `option` rows under the listbox.
+3. Find A once in Live or Past, with a marked snippet. Find B once
+   under **Found in messages** with its matching words marked.
+4. Use the arrow keys to select B. Check `aria-selected` and press
+   Enter. Confirm the route is `/s/` followed by the URL-encoded ref
+   for B. Check the displayed conversation.
+5. Return to the starting view. Repeat with `"copper heron"`. The comma
+   in B still allows a phrase match. Click B and check the same route.
+6. Reopen the palette. Press Escape and check that it closes.
 
 ## Expected
 
-- Overlay opens within ~300ms of the key combo.
-- Query returns 1+ results for a known-matching string.
-- Each row is keyboard-navigable (arrow keys move selection).
-- Pressing Enter activates the selected row (navigates to the
-  session).
-- Pressing Escape closes the overlay; focus returns to the page.
-- Falsification: overlay doesn't open, query never resolves, or
-  click navigates to wrong session.
+Both queries find B by message alone. The unquoted query gives A a
+single metadata row with a snippet. Fail if an old reply replaces
+results for a newer query, a matching session disappears or repeats,
+or either action opens the wrong session.
 
 ## Cleanup
 
-- Close the overlay if open (Escape).
+Close the palette if open. Leave the saved sessions intact.
 
 ## Sharp edges
 
-- The search backend has a "command palette" prefix mode — typing
-  `>` or `:` switches the overlay into command mode. The pill at
-  the top of the input shows the active mode. Don't accidentally
-  type these as the first character unless testing that mode.
-- Search is debounced at ~150-300ms; if the test asserts result
-  count immediately after type, it may see an empty state.
-- Results include both LIVE sessions (active daemons) and PAST
-  sessions (historical transcripts). They render in different
-  sections.
-- A search for a very common word can return more results than
-  the overlay renders (pagination). Look for a "show more" affordance
-  or a result count.
+- A leading `/` after the keyboard shortcut selects command mode.
+  Pressing Enter can send an unknown command to the focused session.
+- The palette waits 150 ms before sending a nonempty query. Rendering
+  and indexing can take longer. A model name in session metadata
+  alone does not establish a message match.
+- The hub caps Past and message matches separately. Choose distinctive
+  words to keep both examples within the limits. The command to search
+  older messages pages through the open conversation only.

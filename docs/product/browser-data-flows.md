@@ -138,21 +138,30 @@ hub no longer has the change.
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
 
-**Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
-filters local commands and scans the session's latest messages, including
-resident bodies. Search Older pages through a private window. Editing the
-query starts again at the live tail without moving the pane. The debounced
-workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
-for live, past and indexed transcript matches. The palette lists the sessions
-that match by message text once each, after the live and past rows, each with
-a snippet of its newest matching message; a session already listed by title or
-prompt keeps that row and shows the snippet there. Words in double quotes match
-together and in order; each other word matches a whole word by prefix within one
-message. A query token rejects late results. Selecting a hit routes to its
-session. Roster updates and reads of
-saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
-without waiting for the search database. A search catches up on deferred
-changes and uses the resident index if the database is still out of date.
+**The palette searches the open session and the hub separately.**
+The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+filters local commands and scans loaded text, including resident bodies.
+For this scan, double quotes become word boundaries. The palette looks for
+a case-insensitive substring after normalizing whitespace. **Search older
+messages in this session** pages through a private window. Editing the
+query starts again at the live tail without moving the pane.
+
+With a ready connection and nonblank search text, the palette waits
+150 ms before sending the trimmed query to
+[`evener/search`](../internals/session-search.md). A token and the query
+guard against late replies. A metadata match can come from a live title,
+ID, saved name, opening prompt, or working directory. Message search
+requires all word prefixes in one message. Quoted words must be whole,
+adjacent, and in order. Punctuation between words can produce a hub hit
+that the local scan misses.
+
+The palette groups Live and Past hits by family. It adds the newest
+matching message snippet to a listed session by qualified ref. It puts
+the remaining matches in **Found in messages**, preserving hub order.
+It skips a separate message row for the focused session when **In
+session** or Find offers a local match. Selecting a hub result opens
+the session. A local match opens Find if it can show the item in the
+active transcript. Otherwise selecting the row just closes the palette.
 
 In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches
@@ -196,6 +205,28 @@ Requests that need a relay another request is starting wait for it. When that
 request is withdrawn, its client leaves, or a deletion refuses it before it
 subscribes, they start the relay themselves; only a refusal by the source reaches
 all of them.
+
+### Targeted refresh
+
+The [hub relay](../internals/hub-relay.md#recover-a-broken-connection) can lose
+its upstream feed while the browser socket stays ready. Treat
+`evener/thread/resync` as a request to read the named ref again. The notice
+doesn't supply the missing events. Refreshing the sidebar alone can leave the
+session marked closed even as new events arrive.
+
+[handleNotification](../../cmd/evener-hub/frontend/src/stores/threads.ts)
+sends the hint straight to `handleReady`. It closes that ref's mutation
+dispatch gate and checks the ordinary reader and watch owners independently.
+An unowned ref gains no reader. A watch requests turns only if needed.
+A second hint can replace a pending read even on the same connection.
+
+Apply the [history response](#from-recorded-history-to-pixels) and replay
+eligible buffered events. Check the client, epoch, and current attempt before
+publishing. A superseded reply cannot restore an old daemon's state. On a
+failed refresh the previous model can stay visible while its owner retries.
+Don't infer permission to send from the cached view.
+
+### Saved and remote sessions
 
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),

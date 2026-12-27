@@ -149,9 +149,54 @@ You can also watch your own session's child by its ref. Its `instanceId` is the 
 
 - `archive` needs `kind:"session"`; its `archived` boolean also unarchives.
 - `seen` takes 1 to 500 marks, each with exactly one of `seenThrough` and `unread`.
-- `cancel_queued` is how you edit a queued message: cancel it, then send again with `delegate_send`.
 - Pinning to a new section name creates the section.
 - `delete` works only on ended or confirmed-crashed local sessions. Deleting, clearing and archiving change the user's work, so do them when asked.
+
+### Change a worker's queue
+
+Call `job_status` with `{"hub":{"ref":"local:WORKSPACE_ID"}}` using
+the worker's actual ref. Read `read.thread.evener.instanceId` and
+`read.thread.evener.queue`. If the read is stale or omits the details
+you need, refresh it. Never identify a row by preview text.
+
+Check held work first. A new queue, steer, start, drain, or promotion
+that runs work can release both queued messages and pending corrections
+after a Stop.
+
+Use `delegate_send` with `to` set to the ref, `content`, a new
+`client_mutation_id`, and the observed `expected_instance_id`.
+Use `input_mode` of `queue` to leave a follow-up or `steer` to send
+a correction directly. A steer can start work if the turn has ended.
+Save `queue.receipt.queueEntryIds` for a queued message.
+
+For `session_control`, put `ref`, `expectedInstanceId`, and a new
+`clientMutationId` inside `arguments`. Choose the action by scope.
+
+| Action | Add to `arguments` | Effect |
+| --- | --- | --- |
+| `promote_queued` | Zero-based `index` and `expectedEntryId` from `queue.ids[index]` | Steer with that message |
+| `cancel_queued` | The same index and ID fields | Remove that message if it's still queued |
+| `drain_queue` | `expectedQueueRevision` from `queue.revision` and optional `input` items | Combine the available queue and any new input as one steer |
+
+Check `read.thread.evener.pendingMutations` before a drain. Even with
+a matching revision, the drain can take accepted `turn/start` messages
+waiting for a turn, in acceptance order. These can be absent from
+`queue.ids`. The daemon attributes the combined message to the draining
+actor. Compare `control.drain_queue.receipt.consumedClientMutationIds`
+with the work you intended to send.
+
+To select one entry use `promote_queued`. If the entry already left the
+queue, `control.promote_queued.receipt` can report `applied` with
+`projectionState` of `removed` and no `turnId`. That promotion sent
+nothing. Check history before considering a resend.
+
+Check the receipt and read the queue again. A message may have run
+before a cancellation arrived. To replace a message, first confirm
+you have its full contents and can supply any attachments. Wait for
+confirmed cancellation before sending the replacement. It takes a
+new place in line. If the answer is lost, retry the same request
+under its original ID. If a drain reports a revision conflict, inspect
+the new queue before deciding whether to steer with it.
 
 ### Stop work
 

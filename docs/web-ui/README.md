@@ -4,8 +4,10 @@ Design documentation for the web hub (`cmd/evener-hub`).
 
 ## Current
 
-- **[Message recovery](../product/message-recovery.md)** — local queue Edit/Remove,
-  durable composer ownership, offline recovery and Stop races.
+- [Message recovery](../product/message-recovery.md) covers offline
+  queue controls, [automatic and explicit restoration](../product/message-recovery.md#browser-seat-and-selection-ownership),
+  [reconnect scheduling](../product/message-recovery.md#how-the-browser-schedules-recovery),
+  and races with Stop.
 - **[Session activity](../product/session-activity.md)** — ownership of scoped
   delegate, shell-job and watch reads, compact navigation, pagination and shared
   recovery. Use this contract when changing activity surfaces or subscriptions.

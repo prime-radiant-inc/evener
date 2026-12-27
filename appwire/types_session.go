@@ -434,9 +434,9 @@ type ArchivedListResponse struct {
 	Unchanged bool `json:"unchanged,omitempty"`
 }
 
-// SearchParams selects matching live and past sessions for the hub command
-// palette. An empty query returns the most recent past sessions and all live
-// sessions, matching the palette's initial result set.
+// SearchParams selects sessions through the hub. An empty query returns
+// eligible live and recent past sessions. The web palette handles an empty
+// input locally and sends no search.
 type SearchParams struct {
 	Query string `json:"query,omitempty"`
 	// Scope narrows every group of the answer (S14, spec 7.4): SearchScopeAll
@@ -465,7 +465,7 @@ const (
 	SearchSessionKindAll  = "all"
 )
 
-// SearchResult is one session hit from the hub's live or past search index.
+// SearchResult describes one session in Live, Past, or InSessions.
 // Ref is the qualified session reference that clients use to open the hit.
 type SearchResult struct {
 	ID      string `json:"id"`
@@ -500,7 +500,8 @@ type SearchResult struct {
 	// TopLevel names the top-level session this hit groups under when the
 	// hit is a subagent session: its first non-subagent ancestor, then
 	// through fork supersessions to the row the navigation tree would show.
-	// Present when a child’s ancestry resolves in a scoped search or in the Past group.
+	// The hub supplies it for children with resolved ancestry in Past and,
+	// with sessionKind "all", in the other groups too.
 	TopLevel *SearchTopLevel `json:"topLevel,omitempty"`
 }
 
@@ -528,12 +529,12 @@ type SearchTopLevel struct {
 
 // SearchHit is one message that matches a search (S14).
 type SearchHit struct {
-	// TranscriptKey and Position name the transcript item the message is, as
-	// a thread read's items carry them, so a client opens the session at it.
+	// TranscriptKey and Position identify the matching thread item. A client
+	// can open the session without jumping to that item.
 	TranscriptKey string             `json:"transcriptKey"`
 	Position      ThreadItemPosition `json:"position"`
-	// Snippet is the message around its first match, one line, in parts: a
-	// part with match set is text the search matched.
+	// Snippet shows context around a match, favoring the first quoted
+	// phrase. Render marked runs as highlighted text.
 	Snippet []SearchSnippetPart `json:"snippet"`
 }
 
@@ -543,14 +544,14 @@ type SearchSnippetPart struct {
 	Match bool   `json:"match,omitempty"`
 }
 
-// SearchResponse groups matching live sessions separately from persisted
-// sessions so the command palette can render its two result sections.
+// SearchResponse separates session metadata matches (Live and Past) from
+// message matches (InSessions). A session can appear in both searches.
 type SearchResponse struct {
 	Live []SearchResult `json:"live"`
 	Past []SearchResult `json:"past"`
 	// InSessions lists the sessions whose messages match, each with its hits
 	// (S14), newest session first: live sessions, then ended ones. Absent when
-	// none match, and from an older hub.
+	// none match, when the message index is unavailable, or on older hubs.
 	InSessions []SearchResult `json:"inSessions,omitempty"`
 	// Scope is the scope the answer applied. An older hub leaves it out, so a
 	// client knows it offers no Archived scope and no message hits.

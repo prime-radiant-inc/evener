@@ -284,13 +284,9 @@ func acquireLock(ctx context.Context, lockPath string, timeout time.Duration) (f
 // Both differences from acquireLock make the same point: waiting on a lock is
 // not a write.
 //
-// Doctor's orphaned-cache walk reads under the lock, so acquireLock's O_CREATE
-// would leave a lock file behind in a store that has none — the one mutation a
-// read-only verb would make in a store that already exists. The read-only open
-// is the other half: flock is granted on a descriptor opened either way, so
-// asking for write access only turned a store the caller may read but not
-// write (root-owned, or a read-only mount) into a lock complaint where an
-// unlocked walk had reported its orphans fine.
+// Doctor compares retained revisions with the registry under this lock.
+// Opening an existing lock read-only lets Doctor inspect a read-only store
+// without creating a lock file or requiring write access.
 //
 // Walking unlocked when there is no lock file is safe because the writers
 // create theirs before they touch anything else: no lock file means no writer
