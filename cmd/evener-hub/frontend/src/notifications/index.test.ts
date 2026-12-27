@@ -211,13 +211,7 @@ async function boot(baseline: {
   let client = connectionStore.getState().client as FakeClient | null;
   if (!client) {
     client = new FakeClient("ready");
-    client.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    client.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(client);
   }
   scriptNavigationManifest(client);
@@ -617,13 +611,7 @@ describe("reconnect re-baselines silently", () => {
   test("attention that appeared across a reconnect does not re-alert", async () => {
     armPrefs("all");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     await boot(attentionFromNodes([node("local:a", "awaiting")]));
     expect(fires()).toEqual({ os: 0, sound: 0 }); // baseline
@@ -660,13 +648,7 @@ describe("reconnect re-baselines silently", () => {
   test("rebaseline converges to settled section rows for transitions missed in the gap", async () => {
     armPrefs("all");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     await boot(attentionFromNodes([node("local:a", "awaiting")]));
     expect(fires()).toEqual({ os: 0, sound: 0 }); // baseline {a}
@@ -750,13 +732,7 @@ describe("reconnect re-baselines silently", () => {
     await tick();
     const client = new FakeClient("ready");
     scriptNavigationManifest(client);
-    client.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    client.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(client); // the initial connect
     await tick();
     const callsAfterConnect = client.calls.length;
@@ -770,13 +746,7 @@ describe("reconnect re-baselines silently", () => {
   test("a reconnect before the first baseline does not swallow the next real transition", async () => {
     armPrefs("all");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     scriptNavigationManifest(fake);
     initNavigation(fake, navigationCapability());
@@ -821,13 +791,7 @@ describe("reconnect re-baselines silently", () => {
   test("a quiet background wake on an awaiting-answer session does not re-alert, while a new wait after clearing does", async () => {
     armPrefs("asks");
     const fake = new FakeClient("ready");
-    fake.scriptConnect(() => ({
-      serverInfo: { name: "fake", version: "1" },
-      protocolVersion: APPWIRE_PROTOCOL_VERSION,
-      sourceId: "fake",
-      features: {} as never,
-      navigation: navigationCapability(),
-    }));
+    fake.scriptConnect(() => navigationInitialize());
     connectionStore.getState().connect(fake);
     scriptNavigationManifest(fake);
     initNavigation(fake, navigationCapability());

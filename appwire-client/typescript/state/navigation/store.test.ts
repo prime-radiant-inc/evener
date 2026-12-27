@@ -74,7 +74,8 @@ test.each([
   ["v3", capability(), "v3"],
   ["unsupported", capability(generation, 2), "error"],
 ] as const)("capability %s selects mode", async (_name, cap, mode) => {
-  store.init(new FakeClient("ready"), cap);
+  const client = new FakeClient("ready");
+  store.init(client, cap);
   await flush();
   expect(store.getState().mode).toBe(mode);
 });
