@@ -6,7 +6,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -32,31 +32,16 @@ func TestRestoreSessionStartCarriesTranscriptEntryCount(t *testing.T) {
 	dir := t.TempDir()
 	id := "01RESUMETURNSEED0000001"
 
-	tpath := schema.SessionTranscriptPath(dir, id)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append user turn: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append assistant turn: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
-	}
-
 	meta := schema.SessionMeta{
 		ID:        id,
 		ProfileID: "openai",
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{}).toSnapshot(),
 	}
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")),
+	)
 	restored, err := RestoreSessionFromMeta(newAskRestoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMeta: %v", err)
@@ -87,29 +72,6 @@ func TestRestoreSessionStartTranscriptEntryCountExceedsTurns(t *testing.T) {
 	dir := t.TempDir()
 	id := "01RESUMETURNSEED0000002"
 
-	tpath := schema.SessionTranscriptPath(dir, id)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append user turn: %v", err)
-	}
-	// A durable non-model-response entry (schema.TurnSteering), mirroring what
-	// session_lifecycle.go's reconnect steering reminder persists via
-	// appendSteeringTurnDurablyForOwner — a second transcript entry that never increments
-	// s.modelResponses.
-	if _, err := tw.Record(schema.NewTurn(schema.TurnSteering, llm.User("reminder: ...")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append steering turn: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
-	}
-
 	meta := schema.SessionMeta{
 		ID:        id,
 		ProfileID: "openai",
@@ -117,6 +79,14 @@ func TestRestoreSessionStartTranscriptEntryCountExceedsTurns(t *testing.T) {
 		TurnCount: 1, // fewer than the transcript's 2 persisted entries
 		Config:    (SessionConfig{}).toSnapshot(),
 	}
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		// A durable non-model-response entry (schema.TurnSteering), mirroring what
+		// session_lifecycle.go's reconnect steering reminder persists via
+		// appendSteeringTurnDurablyForOwner — a second transcript entry that never increments
+		// s.modelResponses.
+		schema.NewTurn(schema.TurnSteering, llm.User("reminder: ...")),
+	)
 	restored, err := RestoreSessionFromMeta(newAskRestoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMeta: %v", err)
