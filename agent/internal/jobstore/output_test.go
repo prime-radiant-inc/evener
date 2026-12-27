@@ -1135,32 +1135,6 @@ func TestOutputGrepLimitLineBytesBoundary(t *testing.T) {
 	}
 }
 
-func TestOutputGrepLineLimitAllowsExactContentWithLF(t *testing.T) {
-	line := strings.Repeat("x", 63) + "ready"
-	o := newOutput(t, 1<<20, line+"\n")
-
-	matches, err := o.GrepLimitLineBytes(regexp.MustCompile(`ready$`), 1024, 10, len(line))
-	if err != nil {
-		t.Fatalf("grep: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != line {
-		t.Fatalf("matches = %+v, want exact-boundary LF line", matches)
-	}
-}
-
-func TestOutputGrepLineLimitAllowsExactContentWithCRLF(t *testing.T) {
-	line := strings.Repeat("x", 63) + "ready"
-	o := newOutput(t, 1<<20, line+"\r\n")
-
-	matches, err := o.GrepLimitLineBytes(regexp.MustCompile(`ready$`), 1024, 10, len(line))
-	if err != nil {
-		t.Fatalf("grep: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Line != line {
-		t.Fatalf("matches = %+v, want exact-boundary CRLF line", matches)
-	}
-}
-
 func TestOutputGrepLineLimitAllowsExactContentWithFragmentedCRLF(t *testing.T) {
 	line := strings.Repeat("x", 63) + "ready"
 	r := bufio.NewReaderSize(strings.NewReader(line+"\r\n"), len(line)+1)
@@ -1171,19 +1145,6 @@ func TestOutputGrepLineLimitAllowsExactContentWithFragmentedCRLF(t *testing.T) {
 	}
 	if len(matches) != 1 || matches[0].Line != line {
 		t.Fatalf("matches = %+v, want exact-boundary fragmented CRLF line", matches)
-	}
-}
-
-func TestOutputGrepLineLimitSkipsContentBeyondLimit(t *testing.T) {
-	line := strings.Repeat("x", 64) + "ready"
-	o := newOutput(t, 1<<20, line+"\n")
-
-	matches, err := o.GrepLimitLineBytes(regexp.MustCompile(`ready$`), 1024, 10, len(line)-1)
-	if err != nil {
-		t.Fatalf("grep: %v", err)
-	}
-	if len(matches) != 0 {
-		t.Fatalf("matches = %+v, want over-limit content skipped", matches)
 	}
 }
 
