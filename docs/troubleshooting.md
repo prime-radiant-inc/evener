@@ -81,8 +81,8 @@ from the first command. Check the output for private information before sharing 
 
 ### Check a missing reply
 
-Run `evener doctor mutations SESSION --json`. Look in `journal` for
-a rejection, a queued message, or work still in progress.
+Run `evener doctor mutations SESSION --json`. Find the receipt in `journal`.
+If Evener rejected the request, read the rejection message.
 
 - For the first message in a local `thread/start`, match the returned
   `result.turn.id` to `stable_turn_id` when available. The hub gives
@@ -93,8 +93,10 @@ a rejection, a queued message, or work still in progress.
   `clientMutationId`. Retrying an unchanged message can give it a new
   row while keeping the original request ID.
 
-After **Stop**, `queue_held` or `steering_held` can explain why a message
-is waiting.
+Look for the same `client_mutation_id` in `input_queue` for messages
+waiting their turn and in `pending_executions` for unfinished work.
+After **Stop**, `queue_held` means the queue is paused. If `steering_held`
+is true, pending steering waits for you to resume it.
 
 A missing receipt leaves the outcome open. The request may never have arrived,
 the daemon may have failed before saving it, or an older version may have

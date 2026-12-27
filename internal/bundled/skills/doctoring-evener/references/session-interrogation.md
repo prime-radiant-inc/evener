@@ -48,10 +48,12 @@ isolate the project, credentials, hooks, or external services.
    consistent private copy of the state directory in a separate, isolated
    environment. Identify the parent with `evener --state-dir "$copy"
    --list-sessions`. A `--resume-with` child inherits the parent's saved
-   sandbox, network policy, and round limit. Passing the fresh-session
-   flags above cannot restrict that child. If you cannot safely reproduce
-   the original permissions, stop at the offline evidence. Disabling
-   memory cannot erase context already in a saved conversation.
+   sandbox, network policy, and round limit. The flags `--sandbox`,
+   `--sandbox-net`, and `--max-rounds` cannot tighten those settings.
+   If you cannot safely reproduce the original permissions, stop at
+   the offline evidence. Keep `--timeout` (here `2m`) and `--disable-memory`.
+   Both apply to the child. Disabling memory leaves context already
+   in the saved conversation intact.
 4. Locate the new session. Compare the reply, transcript, and API report
    with the prediction. Context limits and compaction can change what the
    model sees. A round limit cannot cap spending or guarantee one request.

@@ -44,9 +44,14 @@ to `stable_turn_id` when available. The hub assigns the first turn a
 separate mutation ID. For direct turn requests, match
 `params.clientMutationId` to `client_mutation_id`. In a browser outbox row,
 use `payload.clientMutationId` when nonempty. Otherwise use the row's
-`clientMutationId`. Look for a rejection, queued input, or pending
-execution. After a stop, check `queue_held` and `steering_held`. Without a durable receipt, delivery remains uncertain. Verify
-the effect before retrying.
+`clientMutationId`.
+
+Check `journal` for a receipt or rejection. Match the same
+`client_mutation_id` in `input_queue` for queued input and
+`pending_executions` for unfinished work. After a stop, check
+`queue_held` for paused input and `steering_held` for pending steering.
+Without a durable receipt, delivery remains uncertain. Verify the
+effect before retrying.
 
 ## Provider calls
 
