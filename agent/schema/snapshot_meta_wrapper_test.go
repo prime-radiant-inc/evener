@@ -1,7 +1,6 @@
 package schema
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -45,7 +44,7 @@ func TestLoadSessionMetaFS_MemMapWrappersRoundTrip(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			mem := afero.NewMemMapFs()
-			if err := afero.WriteFile(mem, filepath.Join("/state", SessionsSubdir, id+".meta.json"),
+			if err := afero.WriteFile(mem, SessionMetaPath("/state", id),
 				[]byte(`{"id":"`+id+`","name":"from-mem"}`), 0o644); err != nil {
 				t.Fatal(err)
 			}
