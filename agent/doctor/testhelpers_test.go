@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
 )
 
@@ -36,6 +37,38 @@ func newSessionsTestSID(t testing.TB) string {
 		t.Fatal(err)
 	}
 	return sid
+}
+
+func assistantText(s string) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentText, Text: s}
+}
+
+func toolCall(name, args string) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+		ID: "tc-" + name, Name: name, Arguments: json.RawMessage(args)}}
+}
+
+// rejectedToolCall is toolCall for a call whose arguments were not valid
+// JSON: Arguments holds the replay-safe {} placeholder while raw_arguments
+// carries the model's bytes.
+func rejectedToolCall(name, raw string) llm.ContentPart {
+	return rejectedToolCallWithID("tc-"+name, name, raw)
+}
+
+// rejectedToolCallWithID is rejectedToolCall with an explicit ID, for fixtures
+// holding several distinct rejected calls to the same tool.
+func rejectedToolCallWithID(id, name, raw string) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+		ID: id, Name: name, Arguments: json.RawMessage(`{}`), RawArguments: raw}}
+}
+
+func toolResult(name string, content any, isError bool) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+		ToolCallID: "tc-" + name,
+		Name:       name,
+		Content:    content,
+		IsError:    isError,
+	}}
 }
 
 // foldCopy returns a shallow copy of turn stamped as a compaction replay copy
