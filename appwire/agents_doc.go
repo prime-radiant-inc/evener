@@ -1,10 +1,7 @@
 package appwire
 
-// The personal AGENTS.md: a plain file at <config root>/AGENTS.md that every
-// session loads ahead of the repo's own project docs
-// (agent.LoadInstructionDocs). The hub reads and rewrites it whole; there is
-// deliberately no revision or precondition (spec 2026-09-07 §1): the file is
-// also hand-edited in editors, and the last write wins.
+// The personal file lives at <user config root>/AGENTS.md. The host
+// replaces it whole with no revision check. The last write wins.
 const (
 	MethodEvenerSettingsAgentsDocGet     = "evener/settings/agentsDoc/get"
 	MethodEvenerSettingsAgentsDocSet     = "evener/settings/agentsDoc/set"
