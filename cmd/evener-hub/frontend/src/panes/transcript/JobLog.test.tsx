@@ -904,22 +904,35 @@ test("a job log does not borrow metadata from another owner's equal job id", asy
     peer.reply(firstGet, metadata("first-owner", "First owner's job"));
     peer.reply(firstOutput, EMPTY);
   });
+  const firstOwnerDrain = await peer.request("evener/jobs/output", 1);
+  expect(firstOwnerDrain.params).toEqual({ ref: "first-owner", jobId: "shared-id", maxBytes: 65536 });
+  await act(async () => peer.reply(firstOwnerDrain, EMPTY));
   expect(jobLogCommandText(await screen.findByTestId("joblog-command"))).toBe("echo first-owner");
 
   await act(async () => rerender(view("second-owner")));
   const secondGet = await peer.request("evener/jobs/get", 1);
-  const secondOutput = await peer.request("evener/jobs/output", 1);
+  const secondOwnerOutput = await peer.request("evener/jobs/output", 2);
   expect(peer.requests("evener/jobs/get").map((request) => request.params)).toEqual([
     { ref: "first-owner", jobId: "shared-id" },
     { ref: "second-owner", jobId: "shared-id" },
   ]);
-  await act(async () => peer.reply(secondOutput, EMPTY));
+  expect(secondOwnerOutput.params).toEqual({ ref: "second-owner", jobId: "shared-id", maxBytes: 65536 });
+  await act(async () => peer.reply(secondOwnerOutput, EMPTY));
   expect(screen.queryByTestId("joblog-command")).toBeNull();
   expect(screen.queryByTestId("joblog-status")).toBeNull();
   expect(screen.queryByRole("heading", { name: "First owner's job" })).toBeNull();
   await act(async () => peer.reply(secondGet, metadata("second-owner", "Second owner's job")));
+  const secondOwnerDrain = await peer.request("evener/jobs/output", 3);
+  expect(secondOwnerDrain.params).toEqual({ ref: "second-owner", jobId: "shared-id", maxBytes: 65536 });
+  await act(async () => peer.reply(secondOwnerDrain, EMPTY));
   expect(await screen.findByRole("heading", { name: "Second owner's job" })).toBeTruthy();
   expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toBe("echo second-owner");
+  expect(peer.requests("evener/jobs/output").map((request) => request.params)).toEqual([
+    { ref: "first-owner", jobId: "shared-id", maxBytes: 65536 },
+    { ref: "first-owner", jobId: "shared-id", maxBytes: 65536 },
+    { ref: "second-owner", jobId: "shared-id", maxBytes: 65536 },
+    { ref: "second-owner", jobId: "shared-id", maxBytes: 65536 },
+  ]);
 });
 
 test("job output renders ANSI SGR sequences as styled runs, not literal escape text", async () => {
