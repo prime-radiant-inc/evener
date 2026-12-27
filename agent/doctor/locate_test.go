@@ -8,29 +8,6 @@ import (
 	"testing"
 )
 
-const (
-	sidA  = "02wMz5TxvEMoJEDTDGOTil"
-	sidB  = "02wMz5TxvEMoJEDTDGOTim"
-	hash1 = "Project-one-0123456789"
-	hash2 = "Project-two-0123456789"
-)
-
-// writeSession lays out a session under bucketDir: the flat transcript + meta
-// files and the per-session jobs.jsonl SUBDIR.
-func writeSession(t *testing.T, bucketDir, sid string) {
-	t.Helper()
-	sess := filepath.Join(bucketDir, "sessions")
-	writeFile(t, filepath.Join(sess, sid+".transcript.jsonl"),
-		`{"kind":"header","session_id":"`+sid+`"}`+"\n")
-	writeFile(t, filepath.Join(sess, sid+".meta.json"), `{"id":"`+sid+`"}`)
-	writeFile(t, filepath.Join(sess, sid, "jobs.jsonl"), "")
-}
-
-// stateHomeBucket returns the bucket dir for a hash under an XDG state home.
-func stateHomeBucket(base, hash string) string {
-	return filepath.Join(base, "evener", "projects", hash)
-}
-
 func TestLocate_StateHomeLayout_BareID(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)

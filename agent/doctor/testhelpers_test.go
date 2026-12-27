@@ -15,6 +15,13 @@ import (
 	"primeradiant.com/evener/llm/apilog"
 )
 
+const (
+	sidA  = "02wMz5TxvEMoJEDTDGOTil"
+	sidB  = "02wMz5TxvEMoJEDTDGOTim"
+	hash1 = "Project-one-0123456789"
+	hash2 = "Project-two-0123456789"
+)
+
 // foldCopy returns a shallow copy of turn stamped as a compaction replay copy
 // of original ordinal ord.
 func foldCopy(turn schema.Turn, ord uint64) schema.Turn {
@@ -31,6 +38,22 @@ func writeFile(t testing.TB, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// writeSession lays out a session under bucketDir: the flat transcript + meta
+// files and the per-session jobs.jsonl SUBDIR.
+func writeSession(t *testing.T, bucketDir, sid string) {
+	t.Helper()
+	sess := filepath.Join(bucketDir, "sessions")
+	writeFile(t, filepath.Join(sess, sid+".transcript.jsonl"),
+		`{"kind":"header","session_id":"`+sid+`"}`+"\n")
+	writeFile(t, filepath.Join(sess, sid+".meta.json"), `{"id":"`+sid+`"}`)
+	writeFile(t, filepath.Join(sess, sid, "jobs.jsonl"), "")
+}
+
+// stateHomeBucket returns the bucket dir for a hash under an XDG state home.
+func stateHomeBucket(base, hash string) string {
+	return filepath.Join(base, "evener", "projects", hash)
 }
 
 func writeDelegateEvents(t testing.TB, delegatesPath string, events []delegatestore.Event) {
