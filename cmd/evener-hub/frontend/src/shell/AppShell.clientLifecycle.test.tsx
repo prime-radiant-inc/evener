@@ -16,7 +16,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { StrictMode } from "react";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
@@ -460,12 +460,6 @@ test.each([
   },
 );
 
-// Retain a primary failure while still reporting a cleanup failure beside it.
-function combineErrors(primary: unknown, cleanup: unknown): unknown {
-  if (primary === undefined) return cleanup;
-  return new AggregateError([primary, cleanup], "test body and cleanup both failed");
-}
-
 // Captured at module load, before any spy can wrap the export, so the
 // call-through below always reaches the real implementation.
 const realStartBackgroundTranscripts = backgroundTranscriptsModule.startBackgroundTranscripts;
@@ -544,63 +538,40 @@ function trackBackgroundOwners() {
   };
 }
 
-test("starts one background transcript owner for the injected client and retires it on unmount", async () => {
-  const client = backgroundReadyClient();
-  const { rerender, unmount } = render(<AppShell client={client} />);
-  await screen.findByText("No session open");
-  // The Live session (local:s1) is discovered and read before any pane opens.
-  await waitFor(() => expect(membershipReads(client)).toBe(1));
-
-  // A rerender with the same client must not start a second owner.
-  rerender(<AppShell client={client} />);
-  await act(async () => {});
-  expect(membershipReads(client)).toBe(1);
-
-  unmount();
-  await waitFor(() => expect(unsubscribedRefs(client)).toEqual(["local:s1"]));
-});
-
 test("exactly one active logical background owner across rerenders and unmount", async () => {
   const client = backgroundReadyClient();
   const owners = trackBackgroundOwners();
   let view: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    view = render(<AppShell client={client} />);
-    await screen.findByText("No session open");
-    await waitFor(() => expect(membershipReads(client)).toBe(1));
-    // One logical owner, not merely one deduplicated wire demand.
-    expect(owners.records.length).toBe(1);
-    expect(owners.activeCount()).toBe(1);
-
-    // A rerender with the same client must not start a second owner.
-    view.rerender(<AppShell client={client} />);
-    await act(async () => {});
-    expect(owners.records.length).toBe(1);
-    expect(owners.activeCount()).toBe(1);
-
-    // Unmount retires the only owner, and its real disposal fulfills.
-    view.unmount();
-    view = undefined;
-    await waitFor(() => expect(owners.activeCount()).toBe(0));
-    expect(owners.records[0]?.disposeCalls).toBe(1);
-    await owners.joinDisposals();
-    expect(owners.records[0]?.disposeStatus).toBe("fulfilled");
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
+  onTestFinished(async () => {
     try {
       view?.unmount();
       await owners.joinDisposals();
-    } catch (error) {
-      cleanupError = error;
     } finally {
       owners.restore();
     }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-  if (primaryError !== undefined) throw primaryError;
+  });
+  view = render(<AppShell client={client} />);
+  await screen.findByText("No session open");
+  await waitFor(() => expect(membershipReads(client)).toBe(1));
+  // One logical owner, not merely one deduplicated wire demand.
+  expect(owners.records.length).toBe(1);
+  expect(owners.activeCount()).toBe(1);
+
+  // A rerender with the same client must not start a second owner.
+  view.rerender(<AppShell client={client} />);
+  await act(async () => {});
+  expect(membershipReads(client)).toBe(1);
+  expect(owners.records.length).toBe(1);
+  expect(owners.activeCount()).toBe(1);
+
+  // Unmount retires the only owner, and its real disposal fulfills.
+  view.unmount();
+  view = undefined;
+  await waitFor(() => expect(owners.activeCount()).toBe(0));
+  expect(owners.records[0]?.disposeCalls).toBe(1);
+  await owners.joinDisposals();
+  expect(owners.records[0]?.disposeStatus).toBe("fulfilled");
+  await waitFor(() => expect(unsubscribedRefs(client)).toEqual(["local:s1"]));
 });
 
 test("a replacement for a client that never became ready gets the only background owner", async () => {
@@ -625,29 +596,20 @@ test.each(["desktop", "narrow"])("one background owner per client lifetime in th
   }
   const owners = trackBackgroundOwners();
   let view: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    const client = backgroundReadyClient();
-    view = render(<AppShell client={client} />);
-    await waitFor(() => expect(membershipReads(client)).toBe(1));
-    // One logical owner, not merely one deduplicated wire demand.
-    expect(owners.records.length).toBe(1);
-    expect(owners.activeCount()).toBe(1);
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
+  onTestFinished(async () => {
     try {
       view?.unmount();
       await owners.joinDisposals();
-    } catch (error) {
-      cleanupError = error;
     } finally {
       owners.restore();
     }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-  if (primaryError !== undefined) throw primaryError;
+  });
+  const client = backgroundReadyClient();
+  view = render(<AppShell client={client} />);
+  await waitFor(() => expect(membershipReads(client)).toBe(1));
+  // One logical owner, not merely one deduplicated wire demand.
+  expect(owners.records.length).toBe(1);
+  expect(owners.activeCount()).toBe(1);
 });
 
 test("StrictMode mount and cleanup/remount retire their predecessor and complete disposal", async () => {
@@ -655,55 +617,46 @@ test("StrictMode mount and cleanup/remount retire their predecessor and complete
   const owners = trackBackgroundOwners();
   let strictView: ReturnType<typeof render> | undefined;
   let againView: ReturnType<typeof render> | undefined;
-  let primaryError: unknown;
-  try {
-    strictView = render(
-      <StrictMode>
-        <AppShell client={client} />
-      </StrictMode>,
-    );
-    await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(0));
-    // StrictMode's double-invoked mount retires a predecessor synchronously and
-    // leaves exactly one active replacement; join the retired predecessor's real
-    // disposal fulfilment before unmount.
-    const retired = owners.retired();
-    expect(retired.length).toBeGreaterThanOrEqual(1);
-    expect(owners.activeCount()).toBe(1);
-    await waitFor(() => expect(retired.every((record) => record.disposeStatus !== "pending")).toBe(true));
-    for (const record of retired) expect(record.disposeStatus).toBe("fulfilled");
-
-    strictView.unmount();
-    strictView = undefined;
-    // Every acquired membership is retired: a leaked owner would leave one open.
-    await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
-    await owners.joinDisposals();
-    for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
-
-    // A clean remount of the same client: one owner at a time, none leaked.
-    againView = render(<AppShell client={client} />);
-    await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(unsubscribedRefs(client).length));
-    await waitFor(() => expect(owners.activeCount()).toBe(1));
-    againView.unmount();
-    againView = undefined;
-    await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
-    await owners.joinDisposals();
-    for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    let cleanupError: unknown;
+  onTestFinished(async () => {
     try {
       strictView?.unmount();
       againView?.unmount();
       await owners.joinDisposals();
-    } catch (error) {
-      cleanupError = error;
     } finally {
       owners.restore();
     }
-    if (cleanupError !== undefined) primaryError = combineErrors(primaryError, cleanupError);
-  }
-  if (primaryError !== undefined) throw primaryError;
+  });
+  strictView = render(
+    <StrictMode>
+      <AppShell client={client} />
+    </StrictMode>,
+  );
+  await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(0));
+  // StrictMode's double-invoked mount retires a predecessor synchronously and
+  // leaves exactly one active replacement; join the retired predecessor's real
+  // disposal fulfilment before unmount.
+  const retired = owners.retired();
+  expect(retired.length).toBeGreaterThanOrEqual(1);
+  expect(owners.activeCount()).toBe(1);
+  await waitFor(() => expect(retired.every((record) => record.disposeStatus !== "pending")).toBe(true));
+  for (const record of retired) expect(record.disposeStatus).toBe("fulfilled");
+
+  strictView.unmount();
+  strictView = undefined;
+  // Every acquired membership is retired: a leaked owner would leave one open.
+  await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
+  await owners.joinDisposals();
+  for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
+
+  // A clean remount of the same client: one owner at a time, none leaked.
+  againView = render(<AppShell client={client} />);
+  await waitFor(() => expect(membershipReads(client)).toBeGreaterThan(unsubscribedRefs(client).length));
+  await waitFor(() => expect(owners.activeCount()).toBe(1));
+  againView.unmount();
+  againView = undefined;
+  await waitFor(() => expect(unsubscribedRefs(client).length).toBe(membershipReads(client)));
+  await owners.joinDisposals();
+  for (const record of owners.records) expect(record.disposeStatus).toBe("fulfilled");
 });
 
 test("banner reflects reconnecting state when injected", async () => {
