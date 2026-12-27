@@ -2321,6 +2321,44 @@ describe("session row", () => {
     });
   }
 
+  // Archive is a decision about a TOP-LEVEL row, and only a top-level row can
+  // act on it: the server stores one archive decision per session id, and a
+  // nested row has no independent existence in the tree its parent isn't
+  // already deciding for. hubcore's nodeKind (internal/hubcore/tree.go) names
+  // the two kinds that are never top-level - "subagent" (nested under its
+  // parent) and "fork" (a snapshotted original nested under the branch that
+  // superseded it) - so `kind` is the whole test, at any depth.
+  // Delete is scoped like Archive: only a top-level row names a real,
+  // independently deletable session.
+  // Favorite is scoped for the same reason as Archive: session rows use the
+  // separate session-pin action.
+  const nestedRowOmissionCases = [
+    { name: "menu omits Archive, Unarchive, Delete…, and pin items on a subagent row", kind: "subagent" },
+    { name: "menu omits Archive, Unarchive, Delete…, and pin items on a fork row", kind: "fork" },
+  ] as const;
+  test.each(nestedRowOmissionCases.map(({ name, ...fields }) => [name, fields] as const))(
+    "%s",
+    async (_name, { kind }) => {
+      render(
+        <RailRow
+          node={sessionRailNode(apiNode({ kind, state: "ended", live: false, host_id: "local" }))}
+          info={info()}
+          actions={actions()}
+        />,
+      );
+      // The unified menu is on every session row (the pane items are always
+      // meaningful), so the trigger is always there - what the row loses is
+      // the organization group.
+      await openMenu(/actions for/i);
+      expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Overview", "Rename", "Shut down"]);
+      expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Unarchive" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Pin this session…" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Unpin" })).toBeNull();
+    },
+  );
+
   // With pin, archive and delete gone, a subagent's unified menu is down to
   // the items that are always meaningful: the pane group, Rename (disabled -
   // the wire withholds `rename` from every nested/synthetic node), and
