@@ -670,6 +670,95 @@ test("mergeOlderItemPage preserves older fallback fields across distinct result 
   });
 });
 
+type FreshFieldPrecedenceRow = {
+  name: string;
+  turnId: string;
+  callId: string;
+  freshItemId: string;
+  freshStatus: string;
+  olderItemId: string;
+  olderStatus: string;
+  expected: Record<string, unknown>;
+};
+
+const freshFieldPrecedenceRows: FreshFieldPrecedenceRow[] = [
+  {
+    name: "mergeOlderItemPage keeps every defined fresh call field ahead of an older result",
+    turnId: "turn-fields-call",
+    callId: "call-fields-call",
+    freshItemId: "item_tool_1_0",
+    freshStatus: "inProgress",
+    olderItemId: "item_tool_result_0_0",
+    olderStatus: "completed",
+    expected: {
+      output: "fresh output",
+      error: "fresh error",
+      prevalOnly: true,
+      exitCode: 7,
+      completedAt: new Date(20).toISOString(),
+      status: "inProgress",
+      outputImages: [{ src: "fresh-image" }],
+      raw: { source: "fresh" },
+    },
+  },
+  {
+    name: "mergeOlderItemPage keeps every defined fresh result field ahead of an older call",
+    turnId: "turn-fields-result",
+    callId: "call-fields-result",
+    freshItemId: "item_tool_result_2_0",
+    freshStatus: "completed",
+    olderItemId: "item_tool_1_0",
+    olderStatus: "inProgress",
+    expected: {
+      id: "item_tool_1_0",
+      output: "fresh output",
+      error: "fresh error",
+      prevalOnly: true,
+      exitCode: 7,
+      completedAt: new Date(20).toISOString(),
+      status: "completed",
+      outputImages: [{ src: "fresh-image" }],
+      raw: { source: "fresh" },
+    },
+  },
+];
+
+test.each(freshFieldPrecedenceRows)("$name", (row) => {
+  const model = testHydrate();
+  model.turns = [
+    toolModelTurn(row.turnId, {
+      id: row.freshItemId,
+      callId: row.callId,
+      output: "fresh output",
+      error: "fresh error",
+      prevalOnly: true,
+      exitCode: 7,
+      completedAt: new Date(20).toISOString(),
+      status: row.freshStatus,
+      outputImages: [{ src: "fresh-image" }],
+      raw: { source: "fresh" },
+    }),
+  ];
+
+  const merged = mergeOlderItemPage(model, {
+    data: [
+      toolWireTurn(row.turnId, row.olderItemId, row.callId, {
+        output: "older output",
+        error: "older error",
+        prevalOnly: false,
+        exitCode: 3,
+        completedAt: 10,
+        status: row.olderStatus,
+        outputImages: [{ source: "test", url: "older-image" }],
+        raw: { source: "older" },
+      }),
+    ],
+  });
+
+  const item = merged.turns.flatMap((turn) => turn.items).find((candidate) => candidate.callId === row.callId);
+  expect(item).toMatchObject(row.expected);
+});
+
 test("mergeOlderItemPage keeps every defined fresh call field ahead of an older result", () => {
   const model = testHydrate();
   model.turns = [
