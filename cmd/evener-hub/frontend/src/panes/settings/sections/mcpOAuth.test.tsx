@@ -985,6 +985,81 @@ test("a stale fingerprint refusal closes the redirect dialog and refreshes the r
   ]);
 });
 
+test.each([
+  [
+    "client-required",
+    "#mcp-oauth-client-id",
+    "cid",
+    "oauth-client-submit",
+    [
+      { name: "alpha", clientRequired: true, continuation: "cont-old" },
+      new WireError("endpoint moved", -32013, { evenerErrorInfo: ErrorEndpointConflict }),
+      { name: "alpha", authUrl: "https://auth.example/new", flowId: "flow-new" },
+    ],
+    3,
+    { name: "alpha", expectedEndpointFingerprint: "fingerprint-new" },
+    ["https://auth.example/new"],
+  ],
+  [
+    "redirect",
+    "#mcp-oauth-redirect-url",
+    "http://127.0.0.1:18901/callback?code=1",
+    "oauth-complete",
+    [
+      { name: "alpha", authUrl: "https://auth.example/flow-1", flowId: "flow-1" },
+      { name: "alpha", authUrl: "https://auth.example/flow-2", flowId: "flow-2" },
+    ],
+    2,
+    { name: "alpha", expectedEndpointFingerprint: "fingerprint-new" },
+    ["https://auth.example/flow-1", "https://auth.example/flow-2"],
+  ],
+] as const)(
+  "a stale fingerprint refusal closes the %s dialog and refreshes the row for restart",
+  async (_dialog, inputSelector, inputValue, submitAction, loginResponses, expectedLoginCount, expectedLoginRequest, expectedHrefs) => {
+    const fake = connectReadyFakeClient();
+    let overviewCalls = 0;
+    fake.on("evener/mcp/overview", () => {
+      overviewCalls += 1;
+      return overviewOf(
+        server({
+          name: "alpha",
+          endpointFingerprint: overviewCalls > 1 ? "fingerprint-new" : "fingerprint-old",
+          status: overviewCalls > 1 ? "unavailable" : "available",
+        }),
+      );
+    });
+    const loginRequests: unknown[] = [];
+    fake.on("mcpServer/oauth/login", (params) => {
+      loginRequests.push(params);
+      const next = loginResponses[loginRequests.length - 1];
+      if (next instanceof WireError) throw next;
+      return next as MCPServerOAuthLoginResponse;
+    });
+    fake.on("mcpServer/oauth/complete", () => {
+      throw new WireError("endpoint moved", -32013, { evenerErrorInfo: ErrorEndpointConflict });
+    });
+    const anchors = captureNewTabs();
+    render(<McpSection />);
+    const user = userEvent.setup();
+
+    await screen.findByText("alpha");
+    await user.click(actionButton("alpha", "sign-in"));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(input(dialog, inputSelector), inputValue);
+    await user.click(button(dialog, `button[data-action="${submitAction}"]`));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(overviewCalls).toBe(2));
+    await waitFor(() => expect(row("alpha").getAttribute("data-mcp-status")).toBe("unavailable"));
+    expect(document.querySelector('[data-reason="mcp-oauth-stale-endpoint"]')).not.toBeNull();
+
+    await user.click(actionButton("alpha", "sign-in"));
+    await waitFor(() => expect(loginRequests).toHaveLength(expectedLoginCount));
+    expect(loginRequests.at(-1)).toEqual(expectedLoginRequest);
+    expect(anchors.map((anchor) => anchor.getAttribute("href"))).toEqual(expectedHrefs);
+  },
+);
+
 test("a successful redirect retry clears the previous failure notice", async () => {
   const fake = connectReadyFakeClient();
   fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
