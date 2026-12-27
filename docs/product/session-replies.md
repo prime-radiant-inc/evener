@@ -9,7 +9,7 @@ If you need the test result before you can answer, yield quietly.
 
 | Intent | `next` | Effect |
 | --- | --- | --- |
-| Give an update and keep working | `send_and_continue` | Send the text. The update alone ends no turn and runs no reply Stop hook. |
+| Give an update and keep working | `send_and_continue` | Send the text without offering a final result. Stop can still reconsider a blocked reply. |
 | Return the answer or an observer's readiness report | `send_and_end_turn` (default) | Send the text and offer the result for terminal capture. |
 | Wait for work or acknowledge a wake that needs no reply | `log_quietly_and_end_turn` | Record a muted note and end this turn without a reply. |
 | Ask a human for a free-form reply or action | `send_and_await_answer`, where advertised | Send the request and pause for the answer. Use [`ask_user`](session-questions.md) for a question form. |
@@ -100,10 +100,13 @@ wake it, such as a running delegate or a supervised shell.
 
 ## Deliver a report
 
-The [executor](../../agent/session_tools_communicate.go) records a
-visible message before attempting terminal capture. A failed append
-prevents delivery. A delegate update already recorded locally can still
-fail to reach its parent. Check its [delivery status](../internals/job-control.md).
+The [executor](../../agent/session_tools_communicate.go) attempts
+[delivery](../../agent/session_execution.go) before terminal capture.
+A daemon-served session refuses to announce an unrecorded message.
+A one-shot CLI session or an in-process delegate can still announce
+a message after a transcript write fails. A delegate update recorded
+locally can also fail to reach the parent. Check its
+[delivery status](../internals/job-control.md).
 
 A terminal message and its output win or lose together. A competing
 message may already be visible when its call returns `accepted: false`.
@@ -124,7 +127,8 @@ Blocking an explicit final call keeps the first draft for review.
 
 - If the next round ends with a quiet wait alone, Evener discards
   the blocked draft.
-- If the wait fails, Stop can reconsider the draft.
+- If the wait fails or the agent sends only a progress update, Stop
+  can reconsider the draft and settle the turn.
 - If a competing final call reaches capture in that round, it loses
   to the draft. Stop can approve the original even if a quiet call
   also succeeded in the same round.

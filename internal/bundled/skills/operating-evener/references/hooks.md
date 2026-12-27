@@ -63,10 +63,11 @@ Hook changes reach new sessions only. To stop a hook, leave the plugin out or di
 Each is a subset of Claude's event; differences are in `hook-events.md`. Other Claude event names (such as `PermissionRequest`, `Setup`, `FileChanged`, `TaskCreated`) load with a warning and never fire.
 
 The reply `Stop` hook can review a final result or an eligible
-tool-free reply. A quiet wait or a progress update alone skips Stop.
-A final reply in the same round can still trigger it. A newly posted
-`ask_user` question or an accepted `send_and_await_answer` request
-bypasses it. Use `SessionEnd` for teardown.
+tool-free reply. A progress update offers no final result of its own.
+Stop can still reconsider a previously blocked reply. A quiet wait
+alone skips Stop, but a final reply in the same round can trigger
+it. A newly posted `ask_user` question or an accepted
+`send_and_await_answer` request bypasses it. Use `SessionEnd` for teardown.
 
 ## Matchers
 
