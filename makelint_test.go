@@ -69,7 +69,7 @@ var lintGateCommands = map[string]string{
 	"lint-package-imports":    "scripts/sdk/package-import-paths-check.sh",
 	"lint-go-module-consumer": "scripts/gate/go-module-consumer-check.sh",
 	"lint-js-toolchain-pins":  "scripts/sdk/js-toolchain-pins-check.mjs",
-	"lint-shellcheck":         "shellcheck -x -P SCRIPTDIR",
+	"lint-shellcheck":         "shellcheck --norc -x -P SCRIPTDIR",
 	"lint-repo-audit":         "./evener-dev dev repo-audit",
 	"secret-scan":             "scripts/ops/gitleaks-scan.sh repo",
 }
