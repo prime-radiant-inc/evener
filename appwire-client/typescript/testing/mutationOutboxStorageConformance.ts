@@ -247,7 +247,8 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
       // The older accepted record survives untouched, the colliding enqueue left
       // nothing behind, and the sequence it allocated rolled back with it.
       await expect(store.getOptimistic("mutation-shared")).resolves.toBeDefined();
-      await expect(store.listOutbox(CONFORMANCE_OTHER_TARGET)).resolves.toHaveLength(0);
+      await expect(store.nextDispatchable(CONFORMANCE_OTHER_TARGET)).resolves.toBeUndefined();
+      await expect(store.listTargetRefs()).resolves.not.toContain(CONFORMANCE_OTHER_TARGET);
       nextId = "fresh-id";
       await expect(
         store.enqueueIntent(conformanceTextIntent("fresh", CONFORMANCE_OTHER_TARGET)),
@@ -266,7 +267,8 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
       ).rejects.toThrow();
 
       await expect(store.getRecovery("mutation-shared")).resolves.toMatchObject({ recoveryKind: "rejected" });
-      await expect(store.listOutbox(CONFORMANCE_OTHER_TARGET)).resolves.toHaveLength(0);
+      await expect(store.nextDispatchable(CONFORMANCE_OTHER_TARGET)).resolves.toBeUndefined();
+      await expect(store.listTargetRefs()).resolves.not.toContain(CONFORMANCE_OTHER_TARGET);
       nextId = "fresh-id";
       await expect(
         store.enqueueIntent(conformanceTextIntent("fresh", CONFORMANCE_OTHER_TARGET)),
@@ -287,7 +289,10 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
       await expect(store.enqueueInterruptAndCancel(conformanceInterruptIntent())).rejects.toThrow();
 
       await expect(store.getOutbox(waiting.clientMutationId)).resolves.toMatchObject({ state: "submitting" });
-      await expect(store.listOutbox(CONFORMANCE_TARGET)).resolves.toHaveLength(1);
+      await expect(store.nextDispatchable(CONFORMANCE_TARGET)).resolves.toMatchObject({
+        clientMutationId: waiting.clientMutationId,
+      });
+      await expect(store.listTargetRefs()).resolves.toEqual([CONFORMANCE_TARGET]);
       nextId = "fresh-id";
       await expect(store.enqueueIntent(conformanceTextIntent("after the failed stop"))).resolves.toMatchObject({
         intentSequence: 2,
