@@ -115,6 +115,9 @@ describe("JobLog", () => {
     expect(peer.requests("evener/jobs/output").map((request) => request.params)).toEqual([
       { ref: "ref_root", jobId: "job_x", maxBytes: 65536 },
     ]);
+    expect(peer.requests("evener/jobs/get").map((request) => request.params)).toEqual([
+      { ref: "ref_root", jobId: "job_x" },
+    ]);
   });
 
   test("names the pane by the job's description", async () => {
