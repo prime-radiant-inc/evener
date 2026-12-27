@@ -428,27 +428,100 @@ does not replace that label on remount.
 
 ## Transcript reading position
 
-Browser transcript readers retain the visible entry across viewport width and
-height changes. A width change keeps approximate progress through the entry's
-usable reading depth, and an entry whose tail is showing keeps that tail in
-place rather than filling the pane. A height-only change, such as later
-composer-height settlement after a pane widens, keeps the reading line where it
-was. The existing
-[transcript registration](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptViewRegistration.ts)
-owns that intent; VirtualList owns measurement and committed geometry.
-Mounted and remounted readers use the same reflow policy. Retained placement
-waits while the thread store's ref-scoped local opening restores bodies, then
-retries against accepted content and committed geometry. A settled empty or
-anchorless projection completes its normalized fallback instead of waiting for
-nonexistent entries. Restoration also waits for scroll read-back. Newer
-viewport scrolling or an explicit positioning command supersedes older work
-through the pane-lifetime [read view](../../cmd/evener-hub/frontend/src/panes/session/transcript/transcriptReadView.ts).
-Reflow preserves editor and neighboring-pane focus. Row-only height changes,
-end following, keyed older-page prepend and history recovery keep their existing
-owners.
-An explicit display change restores focus to the same entry or its visible proxy,
-even when the viewport also changes. If that entry disappears, focus moves to the
-Transcript region.
+See [Read earlier replies](../daily-work.md#read-earlier-replies-in-the-browser)
+for the controls. Session panes and cascade columns use the same
+[reader](../../cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.tsx).
+Job logs have their own reader.
+
+### Open a conversation
+
+A fresh view normally starts at the end. On departure, the browser
+can [remember the last settled turn](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useSeenDivider.ts)
+in the live tail. Two tabs can overwrite that record. At the first
+usable opening, look for that turn and its successor in the loaded
+history. The successor marks the boundary. **Open at unread replies**
+defaults to off and affects the landing independently of the marker.
+
+With the switch on, a finished successor can take the reader to
+the divider or the first row of that turn. A pending question,
+approval, or retained place away from the end takes precedence.
+If the successor is still running, skip the jump. An active
+reader who scrolls away can follow a new **Failed turn** to its
+row before returning to live work. A single tool error need not
+fail the turn.
+
+### Keep the entry in view
+
+The [view registration](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptViewRegistration.ts)
+keeps the reading point for each [view](../../cmd/evener-hub/frontend/src/panes/session/transcript/transcriptReadView.ts).
+Start from the last coherent measurement before a resize, even
+if another resize follows. Use the entry crossing the top of the
+viewport or the next visible entry below it. Two views of the
+same session can restore different entries.
+
+The [anchor rules](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/viewAnchor.ts)
+preserve approximate progress when lines wrap. Subtract viewport
+height from entry height, with a minimum of zero. For example,
+a 1,400px entry in a 400px viewport has 1,000px of travel. If you
+have read 500px into it and it shrinks to 800px, restore 200px
+into the entry. Two exceptions matter.
+
+- If the bottom was already visible above the viewport's lower
+  edge and the top was out of sight, preserve the visible tail.
+  Keep a single visible pixel if that was all that remained.
+- If only the viewport height changes, a reader away from the end
+  normally accepts the browser's current position. For example,
+  the [phone toolbar](../../cmd/evener-hub/frontend/src/shell/mobile/StackHost.test.tsx)
+  can shift the scroll offset to keep the reading line in place.
+  A pending restore uses the captured offset for an unchanged
+  entry. An entry that starts below the viewport's upper edge
+  also keeps its offset. Browser bounds apply.
+
+Resolve a streaming entry to its recorded key. Prefer a mounted
+member of an expanded group. A closed group can stand in for its
+members. Match by source before falling back to the nearest
+message, preferring the preceding message on a tie. When the row
+is outside the rendered window, request it and wait for layout.
+Only fall back to the fraction of the whole scroll range when
+there is no matching target. A settled empty view lands at zero.
+
+Reflow leaves focus alone. A display change can restore focus to
+the same entry, its visible proxy, or the transcript region. A
+new scroll gesture or positioning command supersedes outstanding
+placement. Retiring a view also retires its pending work. A
+reader following the live end keeps following through passive
+measurement changes. A temporary scroll limit during resize
+cannot establish that intent for someone reading earlier entries.
+
+### Measure before paging
+
+[VirtualList](../../cmd/evener-hub/frontend/src/widgets/virtuallist/index.tsx)
+owns the rendered range, keyed prepend compensation, and row
+measurements. Measuring a new row during ref attachment can
+cause React to mount the next set of short rows before the first
+commit returns. Repeating that cycle can exhaust the update limit.
+
+For a dynamic list, queue attached rows in a set. A microtask
+checks batch identity, drops detached nodes, and passes each
+remaining row to the virtualizer inside `flushSync`. Rows newly
+mounted by that correction join the next batch. Later size
+changes reach the list through ResizeObserver. Unmounting or
+disabling dynamic measurement invalidates queued work.
+
+A layout callback checks the rendered rows, sizer, and viewport.
+A notification alone cannot confirm a scroll. Check that the
+entry is visible and that DOM and virtual offsets agree within
+1.5px. The separate 4px threshold measures distance from the end.
+Avoid adding the prepend distance a second time during restoration.
+
+While a recorded opening loads, hold both short-page filling and
+requests near the top. After placement, the
+[scroll hook](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.ts)
+rechecks the same session and scroll element. An upward request
+can authorize a page within three viewport heights of the top
+(minimum 1,500px). Landing there by itself leaves an
+overflowing page alone. A visible, measured page that fits the
+viewport, even exactly, can load more without a gesture. See [reader tests](../developing-evener/web-testing.md#test-a-transcript-reader).
 
 ## Floating Next-needs-you control
 

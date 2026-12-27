@@ -123,6 +123,29 @@ can find a session named “Party planning and search notes.”
 A new message can take time to appear, especially after a restart. If
 you know the session, open it directly.
 
+### Read earlier replies in the browser
+
+Scroll up to read older messages. The conversation can keep
+receiving replies while you read. If a pane opens beside it,
+look for the same entry. The words can wrap onto different lines.
+
+Use the arrow above the message box to return to the latest reply.
+It can say **latest**, show a count of **new** items, or say
+**needs you**. If it says **Failed turn**, follow the arrow to
+the failure first. Read the error before retrying. Once the
+failure is in view, look for the arrow down to the latest reply.
+
+**New since your last visit** marks where this browser last left
+the conversation. You can miss a reply above that marker. For
+example, leaving a long conversation can mark its last finished
+turn even if you were still reading an earlier one.
+
+A fresh tab usually opens at the end. Turn on **Open at unread
+replies** to start at the first finished reply after the marker
+when available. A pending question or approval can still take you
+to the end. Returning to a pane you left open can restore your
+place higher up.
+
 ## Answer questions and approvals
 
 In the browser, look for a question form at the end of the conversation.

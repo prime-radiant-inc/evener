@@ -25,6 +25,18 @@ To verify, return to the same browser and layout. For a shared change,
 check another connected client if available and account for its local
 overrides. Avoid editing a remote host's files to change a browser preference.
 
+### Check for newer messages
+
+Confirm the session and pane. Two panes showing one session can
+hold different places. **New since your last visit** tracks a
+browser visit. It cannot tell you which messages the user read.
+If the arrow says **Failed turn**, inspect that turn. The arrow
+can point up. Use the arrow marked **latest**, **needs you**, or
+a count of **new** items to return to live work. The separate
+Next control can change sessions. Check the end again before
+reporting the outcome. A held page can end before the latest
+reply.
+
 ## Commands
 
 | Command | What it does |
