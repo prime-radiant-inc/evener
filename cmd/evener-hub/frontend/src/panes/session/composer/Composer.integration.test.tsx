@@ -1403,7 +1403,6 @@ test.each([
         : {},
     );
     const method = fromStrip ? "turn/drainAsSteer" : "turn/steer";
-    const actionButton = composerSteerButton;
     fake.on(method, (params) => ({
       receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),
     }));
@@ -1414,15 +1413,15 @@ test.each([
     try {
       await act(async () => {
         replaceEditorText(textarea() as HTMLDivElement, "original message");
-        fireEvent.click(actionButton());
+        fireEvent.click(composerSteerButton());
         await committed;
       });
       if (remount) {
         cleanup();
         render(<Composer ref="ref_a" source={createTestComposerSource("ref_a")} focused={false} />);
       }
-      expect(actionButton().disabled).toBe(true);
-      fireEvent.click(actionButton());
+      expect(composerSteerButton().disabled).toBe(true);
+      fireEvent.click(composerSteerButton());
       if (edited) replaceEditorText(textarea() as HTMLDivElement, "new draft");
       if (edited === "same") replaceEditorText(textarea() as HTMLDivElement, "original message");
     } finally {
@@ -1610,13 +1609,11 @@ function startTurn(fake: FakeClient, ref: string, turnId: string): void {
 // --- T3: queue strip wiring --------------------------------------------------
 
 // Mirrors this file's own "text typed while a send is still in flight
-// survives" idiom (Composer.test.tsx) for the strip-triggered drain path:
-// onDrainSuccess previously cleared the composer's CURRENT text/attachments
-// unconditionally, with no snapshot to compare against (unlike this
-// component's own classic drain, which uses clearIfUnchanged) - so an edit
-// landing while a strip-triggered drain was still in flight would be
-// silently discarded once the drain resolved (w5-integration-wiring-
-// report.md Concern #2).
+// survives" idiom (Composer.test.tsx) for a drain started by the composer's
+// Steer control: onDrainSuccess keeps the composer's current text/attachments
+// when they changed after the click, using the snapshot taken at submit time
+// rather than clearing the live draft when the drain resolves
+// (w5-integration-wiring-report.md Concern #2).
 test("text changed while a strip-triggered drain is in flight survives the drain's own success (not cleared) - the same unchanged-since-submit asymmetry as the classic drain path", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
@@ -1640,8 +1637,9 @@ test("text changed while a strip-triggered drain is in flight survives the drain
   );
 
   await user.type(textarea() as HTMLDivElement, "ab");
-  // The drain's durable write is held, so the edit below lands while the
-  // drain is still in flight, before handleDrain can reach its success.
+  // The composer's Steer click starts a drain-as-steer whose durable write is
+  // held, so the edit below lands while that drain is still in flight, before
+  // handleDrain can reach its success.
   const commit = holdNextWriteTransaction(["outbox", "optimistic", "recovery", "sequences"]);
   await user.click(composerSteerButton());
   await commit.reached;
