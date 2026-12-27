@@ -517,7 +517,8 @@ func pastEntryItemReadResponseOwned(
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
-	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
+	wantDiagnostics := params.Selection().Diagnostics()
+	fullDiagnostics := wantDiagnostics && params.ItemsView != appwire.ItemsViewOutline
 	// One read, one revision: the projection, skill catalog, page totals, and
 	// derived stamps all consume the meta decoded here. The metadata file is a
 	// detail read, though: the roster offers this session from its resident row
@@ -552,7 +553,10 @@ func pastEntryItemReadResponseOwned(
 		if err != nil {
 			return appwire.ThreadReadResponse{}, true, err
 		}
-		thread = attachPastThreadSkills(meta, projected, fullDiagnostics)
+		thread = projected
+		if wantDiagnostics {
+			thread = attachPastThreadSkills(meta, thread, fullDiagnostics)
+		}
 	}
 	if !isMetadataRead(ctx) {
 		thread = stampUnfinishedInput(ctx, cfg, entry, thread)
@@ -1089,14 +1093,10 @@ func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, sele
 			}
 			return err
 		}
-		latest, err := index.Latest(1)
-		if err != nil {
-			return err
-		}
 		page = pastItemPage{
 			Candidates:            resolved.Candidates,
 			TurnIDs:               resolved.TurnIDs,
-			LatestExecutionTurnID: latest.LatestExecutionTurnID,
+			LatestExecutionTurnID: resolved.LatestExecutionTurnID,
 			Identity:              pastCursorIdentity(entry, resolved.Incarnation, requestRef),
 			Exhausted:             true,
 			Snapshot:              appwire.SnapshotIdentity{Incarnation: resolved.Incarnation, Length: resolved.Length},
@@ -1399,7 +1399,7 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
-	needsSavedDiagnostics := live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live)
+	needsSavedDiagnostics := params.Selection().Diagnostics() && (live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live))
 	meta, err := entry.MetaFor()
 	if err != nil {
 		// The live window is the whole answer; saved metadata only enriches it.

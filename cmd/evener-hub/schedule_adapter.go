@@ -49,7 +49,7 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 	var err error
 	if isLocal {
 		// LiveOnly: a transient live-read error must never serve saved history as idle.
-		resp, err = a.operations.readCore(appwire.WithHistoryServingFacts(ctx), appwire.ThreadReadParams{Ref: ref, LiveOnly: true}, false, true)
+		resp, err = a.operations.readCore(appwire.WithHistoryServingFacts(ctx), appwire.ThreadReadParams{Ref: ref, LiveOnly: true}, false, readDirectSnapshot)
 	} else if source, srcErr := sourceForThreadWithDeletionFence(ctx, a.cfg, a.sources, ref, ""); srcErr != nil {
 		err = srcErr
 	} else {
@@ -63,7 +63,7 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 				params.ThreadID = resolved
 			}
 		}
-		resp, err = a.operations.readCore(appwire.WithHistoryServingFacts(ctx), params, false, true)
+		resp, err = a.operations.readCore(appwire.WithHistoryServingFacts(ctx), params, false, readDirectSnapshot)
 	}
 	if err != nil {
 		if errors.Is(err, appsource.ErrSourceNotFound) {

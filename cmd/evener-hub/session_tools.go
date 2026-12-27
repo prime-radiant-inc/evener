@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1296,6 +1297,19 @@ func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadP
 	// bridge-connection subscription no hub owns a consumer for and no side
 	// can retire.
 	if hostRoutingOrigin(ctx) == hostRoutingOriginBridge && !params.Subscribe {
+		// Manager needs a snapshot for serving facts and the execution frontier.
+		// Normalization keeps its diagnostics preference in the request context.
+		if appserver.IsMessageWindowSnapshot(ctx, params) {
+			ctx, timing := startMessageWindowTiming(ctx)
+			read, err := o.readCore(ctx, params, false, readMessageWindow)
+			// The bridge owns the selection even if its source supplied a full
+			// snapshot. Leave the source's overlay intact for other readers.
+			read.Thread.Evener.Diagnostics = nil
+			read.Overlay = slices.Clone(read.Overlay)
+			appwire.ProjectMessageOverlay(read.Overlay)
+			timing.log(o.relays, read.Thread.Turns, err != nil)
+			return read, err
+		}
 		return o.read(ctx, params, false)
 	}
 	return o.read(ctx, params, true)
@@ -1316,7 +1330,7 @@ func isMetadataRead(ctx context.Context) bool {
 // readMetadata answers evener/thread/metadata/read with one non-subscribing
 // metadata snapshot (without turns, overlays, or diagnostics). It reuses the
 // shared read ladder (validation, deletion fence, roster/restart recovery,
-// saved-history fallback, and response normalization) in directSnapshot mode so
+// saved-history fallback, and response normalization) in readDirectSnapshot mode so
 // live sources read with Subscribe:false without spawning or mutating any hub
 // relay session.
 func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.ThreadMetadataReadParams) (appwire.ThreadReadResponse, error) {
@@ -1332,7 +1346,7 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 		IncludeTurns: false,
 		Subscribe:    false,
 	}
-	resp, err := o.readCore(withMetadataRead(ctx), readParams, false, true)
+	resp, err := o.readCore(withMetadataRead(ctx), readParams, false, readDirectSnapshot)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
@@ -1405,10 +1419,18 @@ func (o *sessionOperations) retainedFetchRead(ctx context.Context, params appwir
 }
 
 func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadParams, capture bool) (appwire.ThreadReadResponse, error) {
-	return o.readCore(ctx, params, capture, false)
+	return o.readCore(ctx, params, capture, readThread)
 }
 
-func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
+type threadReadMode uint8
+
+const (
+	readThread threadReadMode = iota
+	readDirectSnapshot
+	readMessageWindow
+)
+
+func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture bool, mode threadReadMode) (appwire.ThreadReadResponse, error) {
 	appserver.MarkSlowRead(ctx, "resolve", appwire.Ref{})
 	cfg, sources, relays := o.cfg, o.sources, o.relays
 	if err := params.ValidateAnswerContinuation(); err != nil {
@@ -1445,12 +1467,18 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 		}
 	}
+	// Every saved path needs the attachment roots, including when no live
+	// source resolves. Keep the message page's diagnostics preference there.
+	savedParams := params
+	if mode == readMessageWindow {
+		savedParams.ThreadContentParams = appwire.MessageContent()
+	}
 	source, err := resolveReadSource(ctx, cfg, sources, params)
 	if err != nil {
 		if isTargetDeletedError(err) || params.IsPendingAskPage() {
 			return appwire.ThreadReadResponse{}, err
 		}
-		resp, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
+		resp, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
 			o.retainCanonicalWindowOptions(options)
 		})
 		if pastErr != nil {
@@ -1502,7 +1530,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					// The admission refusal is a local route miss, which also
 					// happens for a confirmed incompatible owner the route
 					// lookup skips. The roster decides whether that is absence.
-					saved, found, savedErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, params, savedHistoryStampFor(ctx, cfg, params, admissionErr), func(options *transcriptWindowPackOptions) {
+					saved, found, savedErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, admissionErr), func(options *transcriptWindowPackOptions) {
 						o.retainCanonicalWindowOptions(options)
 					})
 					if savedErr != nil {
@@ -1520,7 +1548,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
 	}
 	readSource := func(readCtx context.Context, target appsource.Source, readParams appwire.ThreadReadParams) (*hubThreadReadResult, error) {
-		if directSnapshot {
+		if mode == readDirectSnapshot {
 			readParams.Subscribe = false
 			var response appwire.ThreadReadResponse
 			var err error
@@ -1542,7 +1570,27 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			response.Thread.Turns = nil
 			return &hubThreadReadResult{response: response}, nil
 		}
-		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
+		// Carry the conversation selection across a snapshot bridge as well
+		// as on the owning hub's daemon read. The owner still packs the page.
+		if mode == readMessageWindow && readParams.MessagesOnly() {
+			readParams.ThreadContentParams = savedParams.ThreadContentParams
+		}
+		timing, _ := readCtx.Value(messageWindowTimingKey{}).(*messageWindowTiming)
+		var started time.Time
+		if timing != nil {
+			started = time.Now()
+		}
+		result, err := relays.readThreadWithSubscription(readCtx, target, readParams, capture)
+		if timing != nil {
+			var turns []appwire.Turn
+			var overlay []appwire.OverlayItem
+			if result != nil {
+				turns = result.response.Thread.Turns
+				overlay = result.response.Overlay
+			}
+			timing.record(target, started, turns, overlay)
+		}
+		return result, err
 	}
 	readStart := relays.beginRead(ctx, source, sourceParams)
 	read, err := liveThreadRead(ctx, relays, source, params, func(readCtx context.Context) (*hubThreadReadResult, error) {
@@ -1683,11 +1731,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
 			absenceConfirmed := wantAbsence && threadReadAbsence(ctx, cfg, params)
 			archived := needsOwnSavedReadShape(params) && absenceConfirmed
-			savedParams := savedFallbackReadParams(params)
-			if archived {
-				savedParams = params
+			fallbackParams := savedParams
+			if !archived {
+				fallbackParams = savedFallbackReadParams(savedParams)
 			}
-			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
+			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, fallbackParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
 				o.retainCanonicalWindowOptions(options)
 			})
 			if pastErr != nil {
@@ -1735,7 +1783,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 
 	// Clear keeps the workspace ref. Enrich a ref-only read from the journal
 	// of the session that answered, not the session that minted the ref.
-	savedParams := params
 	if source.ID() == appwire.LocalSourceID && strings.TrimSpace(params.ThreadID) == "" {
 		savedParams.ThreadID = resp.Thread.SessionID
 	}

@@ -35,6 +35,7 @@ type managerReadSource struct {
 	*scriptedAppSource
 	tasks                []appwire.Task
 	pages                map[string]appwire.ThreadTurnsListResponse
+	overlay              []appwire.OverlayItem
 	turnCalls            []appwire.ThreadTurnsListParams
 	output               map[string]string
 	outputCalls          []appwire.JobsOutputParams
@@ -83,6 +84,8 @@ func (s *managerReadSource) ReadThread(ctx context.Context, p appwire.ThreadRead
 	read, err := s.scriptedAppSource.ReadThread(ctx, p)
 	if p.IncludeTurns && s.pages != nil {
 		read.Thread.Turns = s.pages[""].Data
+		read.LatestExecutionTurnID = s.pages[""].LatestExecutionTurnID
+		read.Overlay = s.overlay
 		read.OlderCursor = s.pages[""].NextCursor
 	}
 	return read, err
