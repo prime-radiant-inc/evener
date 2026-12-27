@@ -10,7 +10,7 @@ Change how new sessions run: the model, reasoning effort, sandbox, limits and ex
 | Defaults for one project | the project's menu in the sidebar, **Project settings** |
 | Just one session | the options on **New session** |
 | Models, endpoints and API keys | [Connect a model](connecting-a-provider.md) |
-| Plugins | **Extensions → Plugins** |
+| Plugins | **Settings → Extensions → Plugins** for defaults or [choose plugins for one session](extensions.md#choose-plugins-for-one-session) |
 | MCP servers | **Settings → Extensions → MCP servers** |
 | [Standing instructions](#give-new-sessions-standing-instructions) | **Settings → Agent setup → AGENTS.md** |
 | Custom agents | **Settings → Agent setup → Agents** |
@@ -76,7 +76,7 @@ Set `MODEL` to a configured `provider/model`. A direct `evener` command **doesn'
 
 ## When a change takes effect
 
-- Launch settings and plugins apply to new sessions. Running and resumed sessions keep what they started with.
+- Launch settings and plugin defaults apply to new sessions. A resumed session keeps its plugin directories. Changes to the files there can affect it.
 - Provider file edits are picked up by the hub. If an edit is invalid, the hub keeps the last good version.
 - Changes to `hub.toml` or the shell environment need a hub restart.
 

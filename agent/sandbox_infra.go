@@ -23,10 +23,9 @@ import (
 // Every root is derived from the session's ACTUAL configuration, never from a
 // home-directory glob such as ~/.claude/plugins/*:
 //
-//   - Each configured plugin DIRECTORY (cfg.PluginDirs — already resolved by
-//     internal/plugins.Manager.ResolveForLaunch to the explicit --plugin-dir
-//     values plus every installed+enabled registry install path). A plugin's
-//     directory is the unit its hook scripts and bundled MCP servers live in, and
+//   - Each selected plugin root in cfg.PluginDirs. A fresh native launch
+//     resolves these paths before sandbox setup. Resume reuses saved paths.
+//     A plugin directory holds hook scripts and bundled MCP servers, and
 //     a hook's command is an arbitrary shell string that cannot be parsed for the
 //     script path it will exec.
 //   - For each configured stdio MCP server, the directory holding its program,

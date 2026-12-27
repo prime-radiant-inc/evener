@@ -222,8 +222,8 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--mcp` | unset | MCP server, `name:command args...` (repeatable) |
 | `--mcp-config` | unset | `.mcp.json` file (repeatable) |
 | `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json`, and in the MCP config files its launch settings name, for this run without approving them |
-| `--plugin-dir` | unset | plugin directory (repeatable) |
-| `--enabled-plugins` | unset | comma-separated plugins to enable; empty selects none |
+| `--plugin-dir` | unset | Add a plugin root (repeatable). Use absolute paths so resume finds the same folders. |
+| `--enabled-plugins` | unset | [Load only these manifest names](extensions.md#choose-plugins-for-one-session), separated by commas. An empty list selects none. |
 | `--no-default-marketplaces` | off | don't add the default plugin marketplaces on first run |
 | `--preload-tool` | unset | extra tool to load in full at start (repeatable) |
 | `--code-mode` | off | [Code Mode](code-mode.md) |

@@ -14,7 +14,7 @@ Sandbox mode, network access, repository trust and credentials are the user's de
 | Standing instructions | Settings → Agent setup → AGENTS.md on the selected host | fresh Evener prompts, including Full mode |
 | Hub listener, discovery paths, indexing | `hub.toml` and hub flags | hub restart |
 | Shell environment | the shell or service manager that starts Evener | new process |
-| Installed plugins | Extensions → Plugins | new sessions; a session keeps its resolved plugin set through resume |
+| Installed plugins | Extensions → Plugins | new sessions. Resume reloads the saved directories |
 | MCP servers and MCP sign-in | Settings → Extensions → MCP servers, or `mcp.json` | server config: new sessions; sign-in changes: next retry or call |
 | External harnesses | `acp-harnesses.toml` | next session on that harness |
 
@@ -95,7 +95,7 @@ The user approves each project file in **Project settings** with **Trust this fi
 | Boolean or integer | last explicit value wins, including `false` and `0` |
 | `skills_dirs`, `plugin_dirs`, `mcp_configs`, `mcps` | appended in layer order, not deduplicated |
 | `model_fallbacks` | whole list replaced; `[]` clears |
-| `enabled_plugins` | per launch only; omitted uses defaults, `[]` selects none |
+| `enabled_plugins` | Launch only. Use `launchOverrides.enabledPlugins` in AppWire. Omission uses defaults, `[]` selects none. Keep it out of TOML |
 | `non_interactive` | per launch or TOML; not in Settings |
 | `commit_provenance` (`coauthor` default, `off`) | user and per-launch only |
 | `app_replay_size` | user layer only |
@@ -162,7 +162,7 @@ Paths in a project's `launch.toml` must be relative to the working directory wit
 
 - Provider file edits in the hub are noticed about every five seconds. An invalid edit keeps the last good configuration and blocks writes. A file invalid at hub startup leaves only implicit instances until repaired.
 - Credential command expressions are cached, not rerun for each token.
-- A settings page updating does not change a running session. `--resume-with` creates a new session that can pick new plugins; ordinary resume does not reload them.
+- Changing plugin defaults leaves running sessions alone. `--resume-with` starts a new session that can choose again. Ordinary resume reads the saved directories and can skip a plugin that no longer loads.
 - Project and plugin MCP configs refuse command expressions, including files that only a project's launch files name; user and explicit MCP files allow them.
 
 Provider merge rules and credential resolution order are in `use_skill(skill_name="operating-evener", doc="references/provider-config.md")`. API clients can use `evener/launch/schema` and `evener/launch/resolve`.

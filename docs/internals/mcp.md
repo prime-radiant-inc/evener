@@ -12,8 +12,13 @@ configured only through `--mcp`, `--mcp-config`, `--plugin-dir`, `--plugin-root`
 or `--enabled-plugins` is managed with `evener mcp`. The CLI accepts those same
 flags, plus `--dir` (default the current directory) and `--state-dir`. Plugin MCP
 configuration expands under the same launch-environment and trust rules as a
-session; overview, status, login, and logout preview the plugin selection
-without materializing or mutating the plugin store.
+session. The CLI puts explicit plugin directories before the directories
+in launch settings. When overview, status, login, or logout needs plugins, it uses the
+[plugin preview path](evener-hub-operations.md#session-plugin-selection).
+Preview can create a bundled store, take a lock, and stage a temporary
+copy. It does not publish the bundle. Named logout can skip plugin
+discovery when a higher layer supplies the server and no plugin
+names need validating. `logout --all` can proceed if discovery fails.
 
 When sign-in starts with no live challenge record for the endpoint, Evener sends
 one anonymous transport-appropriate probe without `Authorization` (`GET` with

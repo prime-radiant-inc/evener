@@ -89,12 +89,69 @@ To check a role, start a new session and ask for a delegate with the `hello-plug
 
 ## Loading a local plugin
 
+Use a reviewed local plugin. Inspect it first. The second command
+starts a session and may run hooks and incur charges. Confirm that
+this is the user's intent and supply a configured model.
+
 ```sh
-evener plugin list --effective --plugin-dir ./hello-plugin
-evener --model provider/model --plugin-dir ./hello-plugin "/hello-plugin:hello world"
+evener plugin list --effective --plugin-dir "$PWD/hello-plugin"
+evener --model provider/model --sandbox read-only --plugin-dir "$PWD/hello-plugin" --enabled-plugins=hello-plugin "/hello-plugin:hello world"
 ```
 
-`--plugin-dir` is repeatable, and the `plugin_dirs` setting does the same. Plugin changes reach new sessions only. Running sessions keep what they loaded, so they should end before the plugin's files are deleted.
+Give `--plugin-dir` an absolute path. The CLI can save a relative path
+as given. Resuming from a different working directory could then load
+another plugin. Repeat `--plugin-dir` for additional roots. For hub launches,
+`plugin_dirs` adds roots from approved launch settings. A directory
+adds a candidate. To load just that plugin, also select its name.
+Keep files needed by running and saved sessions.
+
+## Choose plugins for one native session
+
+Identify the plugins the user wants to run. A plugin can start hooks and
+servers even if the user only asks for a skill. Keep a one-session
+choice out of Settings and TOML.
+
+1. Check the host and working directory. Use the manifest name,
+   e.g. `hello-plugin`. A marketplace key such as `hello-plugin@demo`
+   identifies an installation. It isn't a launch name.
+2. For a direct command, inspect `evener plugin list --effective
+   --json` with the same `--plugin-dir` arguments. This lists the
+   default selection. Also read `evener plugin list --json` and the
+   manifests under the reported `installPath` values. Even a disabled
+   installation can take precedence over a requested bundle. For the
+   hub, call `evener/plugin/preview` on the target host with the
+   intended `cwd` and `launchOverrides`. Preview can write to the
+   plugin store. Check the sources and diagnostics.
+3. Leave the selection out for defaults. Otherwise supply every name
+   to keep. The first loadable copy of each name wins. Check for an
+   explicit directory shadowing an installed or bundled plugin.
+   A selection never pins the source or version.
+4. If preview returns `selectionErrors`, restore the missing plugin
+   or agree on a revised list. Never silently drop a name, load all,
+   or enable the plugin globally. Retry the preview after any change.
+5. For a direct run, look for `[plugin] loaded` on stderr. With
+   `--verbose`, check the `name` and `dir` in `PLUGIN_LOADED` events
+   instead. Keep those logs private. For a hub session, check
+   `thread.evener.diagnostics` from a live `thread/read`. Look at
+   `plugins`, `commands`, and `skills`. A missing inventory leaves
+   the result unverified. A plugin can load with one component
+   missing. Check the session warnings.
+
+| Intent | CLI | AppWire `launchOverrides` |
+| --- | --- | --- |
+| Use defaults | omit `--enabled-plugins` | omit `enabledPlugins` |
+| No plugins | `--enabled-plugins=` | `"enabledPlugins":[]` |
+| Only two named plugins | `--enabled-plugins=one,two` | `"enabledPlugins":["one","two"]` |
+
+Repeat flags append names. An empty flag after a name leaves that
+name in the list. Use lowercase ASCII letters and digits, with
+single hyphens between words. Avoid spaces and duplicate names.
+A named plugin can load even if disabled by default. These choices
+leave independent skill directories, commands, and MCP servers alone.
+
+On `--resume` or `--resume-last`, omit the flag. Evener reads the
+saved plugin directories again. Warn the user if files moved or
+changed. To choose again with earlier context, use `--resume-with`.
 
 ## Marketplaces and installed plugins
 

@@ -2542,21 +2542,10 @@ func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sourc
 	})
 }
 
-// hubCommandList answers evener/command/list by loading every plugin a real
-// session would load — internal/plugins.Manager.ResolveForLaunch (explicit
-// --plugin-dir-equivalent PluginDirs first, then every installed+enabled
-// registry entry) — and flattening their discovered slash commands into a
-// catalog. This used to mirror discoverPluginsForSettings's display-only scan
-// (web_settings.go, pluginDirsFromConfig: an immediate-subdirectory glob of
-// the plugin store) instead, which could never see a plugin installed via the
-// marketplace/registry system (living at cache/<marketplace>/<plugin>/<sha>,
-// not a direct child of the plugins root) — so a registry-installed plugin's
-// commands never appeared here even though a spawned session loaded them.
-// The hub catalog combines enabled plugin commands with evener-wide commands.
-// Evener-wide discovery receives a nil environment because the hub is
-// multi-project: project commands are per-session and must never appear here.
-// Loading is fail-soft (plugin.LoadAllFailSoft), so one broken or mid-edit
-// plugin dir cannot blank out the whole command catalog.
+// hubCommandList answers evener/command/list for the controller's palette.
+// It merges default plugin commands with global commands. A nil environment
+// excludes project commands. For a launch draft use evener/spawn/slashCatalog.
+// For live completion use the session's own diagnostics in thread/read.
 func hubCommandList(ctx context.Context, cfg hubcore.WebConfig) (appwire.CommandListResponse, error) {
 	resolution, err := hubResolvePlugins(ctx, cfg.PluginRoot, cfg.PluginDirs, nil, cfg.PluginManager)
 	if err != nil {

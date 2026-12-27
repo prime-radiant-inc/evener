@@ -1069,10 +1069,8 @@ function SpawnForm({
     ? withPluginSelection(advancedOverrides, pluginSelection)
     : withPluginSelection(advancedOverrides, { mode: "default" });
 
-  // The backend already resolved the selection for this cwd plus overrides
-  // (evener/spawn/slashCatalog), so no plugin filtering applies here the
-  // way Composer's visibleCatalogCommands filters its global catalog by
-  // live session plugins.
+  // The selected host resolves plugins for this cwd and these overrides.
+  // The separate palette filters the controller's catalog by session.
   const slashCatalog = useSpawnSlashCatalog({
     client,
     cwd,
@@ -1770,15 +1768,9 @@ function SpawnForm({
     pluginPreview.state.status === "ready" ? pluginSelectionIssues(pluginSelection, pluginPreview.state.response) : [];
   const explicitSelectionLoading =
     pluginSelectionSupported && pluginSelection.mode === "explicit" && pluginPreview.state.status === "loading";
-  // The plugin preview is the CONTROLLER's own inspection (evener/plugin/preview
-  // answers for this hub's host). A remote launch runs on the selected source's
-  // own hub, which resolves its own plugins, so a controller-local "this plugin
-  // is missing/loading" is not evidence the remote launch cannot succeed and
-  // must not disable Start or refuse the submit - the selection is forwarded and
-  // the selected host validates it at start, the same authority model the cwd
-  // preflight and provider check already follow. (Source-aware discovery needs
-  // the evener/host/request proxy, absent from this branch.) The local path
-  // keeps every gate unchanged.
+  // Preview reads from the selected host. Only a local launch waits here
+  // for an explicit selection or blocks on known issues. A remote launch
+  // forwards the names for the selected hub to validate at thread/start.
   const pluginSelectionBlocked =
     !remoteLaunch && (explicitSelectionLoading || knownSelectionIssues.length > 0 || currentSelectionIssues.length > 0);
 
