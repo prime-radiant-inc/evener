@@ -144,6 +144,45 @@ function holdStoreReads(store: "recovery" | "outbox", options: { first?: boolean
   };
 }
 
+// Allocates a REAL durable outbox row through the same storage adapter the
+// runtime uses: the `clientMutationId` comes from the adapter, never a
+// literal. The returned identity is the one the projection publishes.
+async function enqueueText(
+  storage: MutationOutboxIndexedDB,
+  text: string,
+  opts: {
+    method?: "turn/start" | "turn/queue";
+    threadId?: string;
+    composerText?: string;
+    foreign?: boolean;
+    canceled?: boolean;
+    rejected?: boolean;
+    refresh?: boolean;
+  } = {},
+): Promise<MutationOutboxRecord> {
+  const method = opts.method ?? "turn/start";
+  const input = [{ type: "text" as const, text }];
+  if (opts.foreign) setMutationClientIdentityForTests("another-tab");
+  let record: MutationOutboxRecord;
+  try {
+    record = await storage.enqueueIntent({
+      targetRef: "ref_a",
+      ...(opts.threadId === undefined ? {} : { threadId: opts.threadId }),
+      method,
+      payload: { ref: "ref_a", input },
+      attachments: [],
+      optimisticDisplay: { method, input },
+      ...(opts.composerText === undefined ? {} : { composerText: opts.composerText }),
+    });
+  } finally {
+    if (opts.foreign) setMutationClientIdentityForTests(undefined);
+  }
+  if (opts.rejected) await storage.transferToRecovery(record.clientMutationId, "rejected");
+  if (opts.canceled) await storage.cancelUnattempted("ref_a");
+  if (opts.refresh) await refreshPendingTurnsProjection("ref_a");
+  return record;
+}
+
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   setMutationClientIdentityForTests(undefined);
@@ -239,13 +278,7 @@ test.each([
   await connect();
   const pending = renderHook(() => usePendingTurnEntries("ref_a", "send"));
   await flushPendingTurnsProjectionForTests();
-  const record = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "settled send" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "settled send" }] },
-  });
+  const record = await enqueueText(storage, "settled send");
   const reads = holdStoreReads("recovery", { first: true });
   const older = refreshPendingTurnsProjection(olderRef);
   try {
@@ -373,13 +406,7 @@ test.each([
   expect(hasBlockedUnknown(ref)).toBe(false);
 
   // A durable blockedUnknown the loaded projection has not seen yet.
-  const record = await storage.enqueueIntent({
-    targetRef: ref,
-    method: "turn/start",
-    payload: { ref, input: [{ type: "text", text: "newly uncertain" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "newly uncertain" }] },
-  });
+  const record = await enqueueText(storage, "newly uncertain");
   await storage.markUnknown(record.clientMutationId, "blockedUnknown");
 
   // Hold the next durable read so the refresh stays in flight with its rows
@@ -506,15 +533,7 @@ test("recovery update and resend carry skill selections in their durable input",
   let mutationId = 0;
   const storage = new MutationOutboxIndexedDB({ createMutationId: () => `mutation-${++mutationId}` });
   setMutationStorageForTests(storage);
-  const original = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thread_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "recover me" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "recover me" }] },
-  });
-  await storage.transferToRecovery(original.clientMutationId, "rejected");
+  const original = await enqueueText(storage, "recover me", { threadId: "thread_a", rejected: true });
   const fake = await connectSkillCapable();
   fake.on("turn/start", () => new Promise<never>(() => undefined));
   await refreshPendingTurnsProjection("ref_a");
@@ -564,14 +583,7 @@ test("recovery update and resend carry skill selections in their durable input",
 test("recovery resend is refused the same way when the target lacks the skillInput capability", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const original = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "retry this" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "retry this" }] },
-  });
-  await storage.transferToRecovery(original.clientMutationId, "rejected");
+  const original = await enqueueText(storage, "retry this", { rejected: true });
   await connect();
   await refreshPendingTurnsProjection("ref_a");
 
@@ -626,15 +638,7 @@ test.each<
   ],
 ])("a flush cannot settle while %s write is still in flight", async (_name, stores, write) => {
   const storage = new MutationOutboxIndexedDB();
-  const input = [{ type: "text" as const, text: "in flight" }];
-  const record = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thread_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input },
-  });
+  const record = await enqueueText(storage, "in flight", { threadId: "thread_a" });
   await flushPendingTurnsProjectionForTests();
   const held = holdNextWriteTransaction(stores);
   const writing = write(storage, record.clientMutationId);
@@ -693,14 +697,7 @@ test("another tab's durable send is not claimed as this client's submission", as
   // Another tab submits: the shared outbox carries its record, attributed to
   // that tab's client identity.
   setMutationClientIdentityForTests("tab-a");
-  const foreign = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thread_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "other tab's send" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "other tab's send" }] },
-  });
+  const foreign = await enqueueText(storage, "other tab's send", { threadId: "thread_a" });
   expect(foreign.originClientId).toBe("tab-a");
   // This tab reads the same shared storage, and the daemon later re-describes
   // the same submission in its authoritative projection.
@@ -809,14 +806,7 @@ test("this client's own and unattributed durable sends stay claimed as its submi
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   setMutationClientIdentityForTests("tab-b");
-  const own = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thread_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "own send" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "own send" }] },
-  });
+  const own = await enqueueText(storage, "own send", { threadId: "thread_a" });
   await connect();
   const pending = renderHook(() => usePendingTurnEntries("ref_a", "send"));
   await flushPendingTurnsProjectionForTests();
@@ -831,14 +821,7 @@ test("another tab's send stays foreign once the receipt settles it into optimist
   // the same origin, so this tab's settle transition carries the record from
   // the shared outbox into optimistic storage.
   setMutationClientIdentityForTests("tab-a");
-  const foreign = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thread_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "other tab's accepted send" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "other tab's accepted send" }] },
-  });
+  const foreign = await enqueueText(storage, "other tab's accepted send", { threadId: "thread_a" });
   expect(foreign.originClientId).toBe("tab-a");
   setMutationClientIdentityForTests("tab-b");
   expect(await storage.settleReceipt(foreign.clientMutationId, "pending")).toBe(true);
@@ -863,16 +846,7 @@ test("recovery action wrappers refresh the durable projection", async () => {
   setMutationStorageForTests(storage);
   const records = [];
   for (const text of ["edit", "discard", "resend"]) {
-    records.push(
-      await storage.enqueueIntent({
-        targetRef: "ref_a",
-        threadId: "thread_a",
-        method: "turn/start",
-        payload: { ref: "ref_a", input: [{ type: "text", text }] },
-        attachments: [],
-        optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
-      }),
-    );
+    records.push(await enqueueText(storage, text, { threadId: "thread_a" }));
   }
   for (const record of records) {
     await storage.transferToRecovery(record.clientMutationId, "rejected");
@@ -919,21 +893,6 @@ test("recovery action wrappers refresh the durable projection", async () => {
   expect(await storage.getRecovery(records[2]!.clientMutationId)).toBeUndefined();
 });
 
-// A send the daemon rejected, as the durable recovery row a composer offers.
-async function enqueueRejectedSend(storage: MutationOutboxIndexedDB, text: string) {
-  const record = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thread_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
-    composerText: text,
-  });
-  await storage.transferToRecovery(record.clientMutationId, "rejected");
-  return record;
-}
-
 // While its client is ready, the outbox rescans the shared storage every two
 // seconds for writes no announcement brought to this tab, and every scan
 // refreshes the projection. These two tests fake that interval, and nothing
@@ -943,7 +902,11 @@ test("the outbox's interval scan re-renders nothing when the durable records hav
   try {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
-    const rejected = await enqueueRejectedSend(storage, "keep this draft");
+    const rejected = await enqueueText(storage, "keep this draft", {
+      threadId: "thread_a",
+      composerText: "keep this draft",
+      rejected: true,
+    });
     await connect();
     let renders = 0;
     const rows = renderHook(() => {
@@ -972,7 +935,11 @@ test.each([false, true])("interval discovery publishes a silent recovery edit wi
   try {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
-    const rejected = await enqueueRejectedSend(storage, "first draft");
+    const rejected = await enqueueText(storage, "first draft", {
+      threadId: "thread_a",
+      composerText: "first draft",
+      rejected: true,
+    });
     await connect({ evener: { ...thread().evener, mutationStateAuthoritative: true } });
     const recovery = renderHook(() => useRecoveryEntries("ref_a"));
     await flushPendingTurnsProjectionForTests();
@@ -1012,14 +979,7 @@ test.each([false, true])("interval discovery publishes a silent recovery edit wi
 test("a recovery resend publishes its handoff without waiting for recovery projection reads", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const original = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "retry this" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "retry this" }] },
-  });
-  await storage.transferToRecovery(original.clientMutationId, "rejected");
+  const original = await enqueueText(storage, "retry this", { rejected: true });
   const fake = await connect();
   fake.on("turn/start", () => new Promise<never>(() => undefined));
   const recovery = renderHook(() => useRecoveryEntries("ref_a"));
@@ -1209,15 +1169,7 @@ test("a born-canceled send does not hold the cold-start skeleton", async () => {
   await connect();
   // A turn/start row a Stop canceled before dispatch - born-canceled, never
   // sent, exactly the shape the durable cancel writes.
-  await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thread_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "stopped before it sent" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "stopped before it sent" }] },
-  });
-  await storage.cancelUnattempted("ref_a");
+  await enqueueText(storage, "stopped before it sent", { threadId: "thread_a", canceled: true });
 
   const pending = renderHook(() => usePendingTurnEntries("ref_a", "send"));
   const coldStart = renderHook(() => useColdStartSkeleton("ref_a", threadsStore.getState().threads.get("ref_a")));
@@ -1389,32 +1341,6 @@ test("an authoritative assistant frame retires first-frame state by model identi
 // gate: the same projected entries a render holds, read from the stores as they
 // are now. The render's disabled state is a projection; this is the live answer.
 
-// Allocates a REAL durable outbox row through the same storage adapter the
-// runtime uses: the `clientMutationId` comes from the adapter, never a
-// literal. The returned identity is the one the projection publishes.
-async function allocatePendingRow(
-  storage: MutationOutboxIndexedDB,
-  opts: { method?: "turn/start" | "turn/queue"; foreign?: boolean; canceled?: boolean } = {},
-): Promise<MutationOutboxRecord> {
-  const method = opts.method ?? "turn/start";
-  if (opts.foreign) setMutationClientIdentityForTests("another-tab");
-  let record: MutationOutboxRecord;
-  try {
-    record = await storage.enqueueIntent({
-      targetRef: "ref_a",
-      method,
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method, input: [{ type: "text", text: "pending" }] },
-    });
-  } finally {
-    if (opts.foreign) setMutationClientIdentityForTests(undefined);
-  }
-  if (opts.canceled) await storage.cancelUnattempted("ref_a");
-  await refreshPendingTurnsProjection("ref_a");
-  return record;
-}
-
 test("the activation-time pending read follows rows published after the last render snapshot", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -1426,7 +1352,7 @@ test("the activation-time pending read follows rows published after the last ren
 
   let row!: MutationOutboxRecord;
   await act(async () => {
-    row = await allocatePendingRow(storage);
+    row = await enqueueText(storage, "pending", { refresh: true });
   });
   // The render snapshot the action was drawn from is unchanged, while the
   // activation read sees the durable row and its identity.
@@ -1447,7 +1373,7 @@ test.each([
   await flushPendingTurnsProjectionForTests();
   let row!: MutationOutboxRecord;
   await act(async () => {
-    row = await allocatePendingRow(storage, opts);
+    row = await enqueueText(storage, "pending", { ...opts, refresh: true });
   });
   expect(pendingTurnEntries("ref_a").map((entry) => entry.id)).toContain(row.clientMutationId);
   expect(ownPendingTurnInput(pendingTurnEntries("ref_a"))).toBe(expected);
@@ -1457,14 +1383,7 @@ test("the activation-time pending read clears once the durable row settles", asy
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   await connect();
-  const record = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-  });
-  await refreshPendingTurnsProjection("ref_a");
+  const record = await enqueueText(storage, "pending", { refresh: true });
   expect(ownPendingTurnInput(pendingTurnEntries("ref_a"))).toBe(true);
 
   await storage.settleApplied(record.clientMutationId);
@@ -1503,7 +1422,7 @@ test("useRetryPendingState reports own unresolved input when loaded", async () =
   expect(pending.result.current).toEqual({ loaded: true, unresolved: false });
 
   await act(async () => {
-    await allocatePendingRow(storage);
+    await enqueueText(storage, "pending", { refresh: true });
   });
   expect(pending.result.current).toEqual({ loaded: true, unresolved: true });
 });
