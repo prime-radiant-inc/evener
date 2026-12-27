@@ -376,7 +376,7 @@ lint-shellcheck: SHELL := /bin/bash
 # directives, which lets shellcheck follow the libraries they name.
 ## Run shellcheck over every tracked shell script, failing on errors and warnings.
 ## proves: Every tracked shell script, a .sh file or an extensionless file
-##   with a sh, bash or dash shebang, passes shellcheck 0.12.0 with -x -P
+##   with a sh, bash or dash shebang (directly or through env), passes shellcheck 0.12.0 with -x -P
 ##   SCRIPTDIR at warning severity; errors and warnings gate, info and style
 ##   do not.
 ## trigger: Required CI (via make lint); local pre-merge. Included in make
@@ -391,12 +391,15 @@ lint-shellcheck: SHELL := /bin/bash
 # file; git grep takes the extensionless file set as an exclude pathspec
 # instead of through xargs for the same reason. Its exit 1 is "no such
 # file"; any other status is an enumeration failure and fails the gate.
+# A tracked script deleted from the working tree is left out, as shellcheck
+# cannot read it; the shebang match follows env and its options to the
+# interpreter (env -S bash -e).
 #
 # The gate runs whichever shellcheck is first on PATH, after checking that
 # it is the version .tool-versions pins: another version reports another
 # set of warnings than CI's.
 lint-shellcheck:
-	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); have=$$(shellcheck --version | awk '$$1=="version:" {print $$2; exit}'); if [ "$$have" != "$$pin" ]; then echo "lint-shellcheck: shellcheck $$have is on PATH but .tool-versions pins $$pin; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -z -- '*.sh' || exit 1; git grep -I -l -z -E '^#! */(usr/bin/env +)?([^ ]*/)?(ba|da|k)?sh( |$$)' -- ':(exclude,glob)**/*.*' || [ $$? -eq 1 ]; } | xargs -0 -r shellcheck -x -P SCRIPTDIR --severity=warning)
+	$(call run_quiet_lint,set -o pipefail; if ! command -v shellcheck >/dev/null 2>&1; then echo "lint-shellcheck: shellcheck not installed; run 'make tools-shellcheck'" >&2; exit 1; fi; pin=$$(awk '$$1=="shellcheck" {print $$2}' .tool-versions); have=$$(shellcheck --version | awk '$$1=="version:" {print $$2; exit}'); if [ "$$have" != "$$pin" ]; then echo "lint-shellcheck: shellcheck $$have is on PATH but .tool-versions pins $$pin; run 'make tools-shellcheck'" >&2; exit 1; fi; { git ls-files -z -- '*.sh' || exit 1; git grep -I -l -z -E '^#! */(([^ ]*/)?(ba|da|k)?sh|usr/bin/env( +[^ ]+)* +([^ ]*/)?(ba|da|k)?sh)( |$$)' -- ':(exclude,glob)**/*.*' || [ $$? -eq 1 ]; } | while IFS= read -r -d '' f; do if [ -f "$$f" ]; then printf '%s\0' "$$f"; fi; done | xargs -0 -r shellcheck -x -P SCRIPTDIR --severity=warning)
 
 # lint-repo-audit holds the repository's own source, scripts and Makefile to
 # the rules that fail on what a change writes rather than on what the code

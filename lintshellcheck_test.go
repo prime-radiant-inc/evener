@@ -53,6 +53,22 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 		t.Fatalf("lint-shellcheck rejected a python script or a clean extensionless sh script: %v\n%s", err, out)
 	}
 
+	// An env -S shebang names the shell behind its options.
+	writeTestFile(t, filepath.Join(fixture, "scripts", "pre-commit"), []byte("#!/usr/bin/env -S bash -e\nif [ \"$undefined_value\" = yes ]; then echo ok; fi\n"), 0o644)
+	if out, err := target("lint-shellcheck").CombinedOutput(); err == nil {
+		t.Fatalf("lint-shellcheck accepted an env -S bash script with an unassigned-variable warning:\n%s", out)
+	}
+	writeTestFile(t, filepath.Join(fixture, "scripts", "pre-commit"), []byte("#!/bin/sh\nexit 0\n"), 0o644)
+
+	// A tracked script deleted from the working tree but not yet staged is
+	// not one shellcheck can read.
+	if err := os.Remove(filepath.Join(fixture, "scripts", "clean.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := target("lint-shellcheck").CombinedOutput(); err != nil {
+		t.Fatalf("lint-shellcheck failed on a tracked script deleted from the working tree: %v\n%s", err, out)
+	}
+
 	// A path with a space reaches shellcheck as one file, so a defect in it
 	// fails the gate instead of slipping past a split lookup.
 	writeTestFile(t, filepath.Join(fixture, "scripts", "bad script"), hook, 0o644)
