@@ -53,6 +53,7 @@ describe("keybindings store: changed reconciliation", () => {
     );
     await wireClient(client, true);
     const untouched = bindingsFor(keybindingsRegistry, ACTIONS.railToggle);
+    const untouchedOverride = bindingsFor(keybindingsRegistry, ACTIONS.composerFocus);
 
     client.emitNotification({
       method: "evener/settings/keybindings/changed",
@@ -68,6 +69,8 @@ describe("keybindings store: changed reconciliation", () => {
     // The delta discipline: rail.toggle's binding objects were never torn down.
     expect(bindingsFor(keybindingsRegistry, ACTIONS.railToggle)).toEqual(untouched);
     expect(bindingsFor(keybindingsRegistry, ACTIONS.railToggle)[0]).toBe(untouched[0]);
+    expect(bindingsFor(keybindingsRegistry, ACTIONS.composerFocus)).toEqual(untouchedOverride);
+    expect(bindingsFor(keybindingsRegistry, ACTIONS.composerFocus)[0]).toBe(untouchedOverride[0]);
     expect(keybindingsStore.getState().revision).toBe(4);
   });
 
