@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 func TestSessionSpawnRequiresBoundCaller(t *testing.T) {
@@ -48,6 +50,65 @@ func TestSessionSpawnRequiresLiveGrant(t *testing.T) {
 			tc.change(&parent.Evener)
 			if _, err := sessionSpawnParams(binding, parent, req); err == nil {
 				t.Fatal("start permitted")
+			}
+		})
+	}
+}
+
+func sessionSpawnStarter(t *testing.T) (context.Context, appwire.SessionBinding) {
+	binding := appwire.SessionBinding{Ref: "local:parent", InstanceID: "first", BindingID: "bound"}
+	ctx := context.WithValue(t.Context(), sessionStarterKey{}, appwire.SessionActorProof{
+		CallerRef: binding.Ref,
+		Actor:     appwire.SessionActor{Kind: "agent", AgentSessionID: binding.InstanceID},
+	})
+	return ctx, binding
+}
+
+func TestSessionSpawnSandbox(t *testing.T) {
+	ctx, binding := sessionSpawnStarter(t)
+	req := appwire.SessionSpawnRequest{Task: "read the release notes", ClientMutationID: "call-1"}
+	for _, tc := range []struct {
+		name, parent, host string
+		parentNet, hostNet *bool
+		want               string
+		wantNet            bool
+	}{
+		{"host tightened", "off", "read-only", nil, nil, "read-only", true},
+		{"parent stricter, host offline", "read-only", "workspace-write", nil, new(false), "read-only", false},
+		{"host stricter, parent offline", "workspace-write", "restricted", new(false), new(true), "restricted", false},
+		{"incomparable", "restricted", "read-only", nil, nil, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := appwire.Thread{CWD: t.TempDir(), ModelProvider: "gpt-5", Evener: appwire.EvenerThread{
+				Ref: binding.Ref, InstanceID: binding.InstanceID, SessionSpawning: true, Profile: "openai",
+				Access: appwire.SessionAccess(tc.parent, tc.parentNet),
+			}}
+			params, err := sessionSpawnParams(binding, parent, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := hubcore.WebConfig{LaunchConfigRoot: t.TempDir(), Spawner: &fakeRPCSpawner{}}
+			paths, err := launchconfig.PathsFor(cfg.LaunchConfigRoot, parent.CWD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := launchconfig.SaveLayer(paths.Global, launchconfig.Layer{Sandbox: tc.host, SandboxNet: tc.hostNet}); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := prepareLocalSpawn(ctx, cfg, params)
+			if tc.want == "" {
+				wire, _ := wireErrorData(t, err)
+				if wire.Code != appwire.CodeInvalidParams {
+					t.Fatalf("refusal code = %d, want %d", wire.Code, appwire.CodeInvalidParams)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			eff := plan.resolved.Effective
+			if got := appwire.SessionAccess(eff.Sandbox, eff.SandboxNet); got.Sandbox != tc.want || got.Network != tc.wantNet {
+				t.Fatalf("child access = %+v, want sandbox %q, network %t", got, tc.want, tc.wantNet)
 			}
 		})
 	}

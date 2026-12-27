@@ -726,7 +726,9 @@ link. The call grants no management or supervision authority, and peer
 messaging follows [messages from other sessions](session-input.md#messages-from-other-sessions).
 Each agent-started session resolves the global default then in force rather
 than copying the starter's per-launch override; with the default on, it can
-start further sessions with no hub-wide or depth limit.
+start further sessions with no hub-wide or depth limit. S01 applies the
+[current sandbox and provider rules](../configuration.md#session-spawning)
+when planning a new launch.
 
 | ID and responsibility | Entry points and implementation | State authority and recovery ownership | Owning references |
 | --- | --- | --- | --- |

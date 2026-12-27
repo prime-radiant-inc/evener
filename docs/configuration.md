@@ -52,6 +52,10 @@ The per-launch choice is saved with the session and survives resume, restart and
 
 A native root session allowed to spawn sessions can [start an independent ordinary session](automation.md#sessions-that-start-sessions) with `start_session(task)`. That session is not a delegate and the starter gains no management or supervision authority over it.
 
+The new session uses the starter's model and reasoning effort while that provider instance is enabled. If you disable the instance, new sessions use the usual launch defaults for both settings. The hub refuses the start if there's no enabled default model.
+
+The new session uses the stricter of the starter's sandbox and the current host sandbox. If neither mode satisfies both sets of restrictions, the hub refuses the start. Tools stay offline if either sandbox blocks network access.
+
 ## Trust a repository's settings
 
 A repository can come with its own Evener settings. Evener doesn't use them until you trust them. Your session still starts, and tells you what it left out.
