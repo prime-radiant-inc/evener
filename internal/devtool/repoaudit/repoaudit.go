@@ -2,7 +2,8 @@
 // repository's own source, scripts, Makefile and test files: one source for a
 // shared constant, one writer for a shared config, no scratch outside TMPDIR,
 // no variable-fed recursive delete. They are lint rather than tests because
-// they fail on what a change writes, not on what the code does.
+// they fail on what a change writes, not on what the code does. Three of them
+// are ratchets holding test hygiene at a pinned count.
 // `evener-dev dev repo-audit` runs every check from the repository root, and
 // lint-repo-audit is its gate.
 package repoaudit
@@ -38,6 +39,9 @@ var checks = []check{
 	{"makefile-recursive-delete", noMakefileRecipeFeedsVariableToRecursiveDelete},
 	{"makefile-scratch-in-tmpdir", noMakefileRecipeCreatesScratchOutsideTMPDIR},
 	{"fake-timers-no-wall-clock-drift", fakeTimersDoNotFollowWallTime},
+	{"tests-real-sleep-ratchet", func(a *audit) { realSleepRatchet.check(a) }},
+	{"tests-fuzz-home-ratchet", func(a *audit) { fuzzHomeRatchet.check(a) }},
+	{"tests-error-text-ratchet", func(a *audit) { errorTextRatchet.check(a) }},
 	{"mcp-transport-one-package", mcpTransportBuiltInOnePackage},
 	{"knob-has-consumer", everyKnobHasAConsumer},
 	{"execsupport-library-scope", execsupportStaysInLibraryScope},
