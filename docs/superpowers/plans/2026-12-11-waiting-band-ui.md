@@ -1,14 +1,9 @@
 # Waiting Band UI Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
-**Goal:** Show Waiting as its own Live band between Working and Idle on the web and in Swift, while React Native keeps the shared three-band model unchanged.
-
-**Architecture:** The shared TypeScript client already classifies each row and places waiting rests at the end of Working. Web and Swift each split those classified rows into a local fourth band. No hub, AppWire, notification, or shared wire-model change. RN keeps consuming the shared three-band model.
-
-**Tech Stack:** TypeScript, React, Vitest, SwiftUI/Swift, EvenerKit tests, Playwright-free rail tests.
-
-**Spec:** `docs/superpowers/specs/2026-12-11-waiting-band-design.md`
+This is a historical checklist. Its React Native target (`make test-native`)
+has retired. For current web sorting, the iPhone
+Board, and the shared TypeScript contract, see [Live bands on the
+rail](../../product/attention-navigation.md#live-bands-on-the-rail).
 
 ## Global Constraints
 

@@ -302,27 +302,27 @@ defines snapshot selection, floor/EOF semantics and the current protocol.
 
 ## Session attention
 
-`attentionState(wireState, facts)` is the one precedence order that turns a
-session's wire state and its facts (a pending question or approval, running
-children, an unreachable source) into an `AttentionClass`. It accepts the raw
-`ThreadStatus.type` vocabulary and the navigation summary's, through
-`normalizeWireState`. Below the needs-you classes and `working`, any wake fact
-(the row's `wake_pending`, or the job, armed-watch and running-child counts an
-older hub already sends) reads a resting session as `waiting`: it will wake on
-its own, needs no one, and `attentionNeedsYou` says false for it, while a
-nonblocking warning with live work behind it keeps its `working` presentation.
-`wakeFacts(row)` derives those facts from a navigation summary so callers
-cannot drift from `boardState`. `attentionNeedsYou` names the needs-you family
-and `approvalWaiting` states the approval half of the rule the hub's
-`hubapi.AttentionState` shares; the cases both run live in
-`testdata/attention`. Clients map the class onto their own presentation and
-keep no precedence table of their own. A waiting session is still in flight:
-Live's bands file it in Working, after the sessions whose own turn runs, with a
-why line naming what will wake it, and the web maps it onto the working
-notification level. The web rail and the phone Board part those rows out of
-Working into a Waiting band of their own, between Working and Idle; consumers
-that read the model's three bands keep it inside Working. Its `CadenceState`
-is `working` while running children wake it and the idle family otherwise.
+Use `attentionState(wireState, facts)` to classify a raw `ThreadStatus.type`
+or a normalized navigation state. `normalizeWireState` maps `closed` to
+`ended` and `systemError` to `errored`. `approvalWaiting` mirrors
+`hubapi.ApprovalWaiting`. See [the shared cases](../../testdata/attention).
+`attentionNeedsYou` excludes failures. The Needs you band includes them.
+
+For navigation rows, `boardState` uses `wakeFacts(row)`. A true
+`wake_pending`, a positive running-job or armed-watch count, or a running
+subagent on a live session can explain why a finished turn reads
+`waiting`. A warning with a wake source reads `working` unless it also
+carries a question, approval, or awaited reply.
+
+Keep `Band` and `LiveBands` compatible with three-band consumers.
+`liveBands` puts `waiting` rows after `working` rows in Working, newest
+turn end first among waits. The [web rail](../../docs/product/attention-navigation.md#live-bands-on-the-rail)
+splits out Waiting before it sorts each group. The iPhone Board implements
+the classification in Swift. Waiting needs no new wire state or alert.
+A Waiting row on the web shows a working indicator only when its
+running-subagent count is positive. The hub can set `wake_pending`
+from a child's state alone. That flag can put the row in Waiting
+without giving it a status dot.
 
 ## Search grouping
 

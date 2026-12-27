@@ -426,16 +426,14 @@ created keeps that default, and Recent activity orders each project's sessions
 by most recent activity, asking the
 hub for the same order through the navigation read's `sortKey` when it
 advertises `navigationProjectSort` and ordering the rows it already has
-otherwise. Its Live section is the
-exception by design for grouping: it reads as attention bands (Needs you,
-Working, Waiting, Idle) from the shared
-[live attention model](../../appwire-client/typescript/state/navigation/liveAttention.ts),
-the same one the phone Board reads, with the same Waiting band parted out of
-Working. Live's heading control orders the sessions inside each band by
-Newest created (default) or Recent activity; [the rail's band
-layer](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts) is the one
-order its rows, Alt-arrow cycling and reveal all follow
-([attention navigation](attention-navigation.md#live-bands-on-the-rail)).
+otherwise. Live groups sessions by attention in every mode.
+[The rail](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
+splits Waiting out of the [TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
+Working band. Its order control sorts each group by Newest created
+(default) or Recent activity. Desktop Alt+Shift+Left and Alt+Shift+Right
+follow that order. The iPhone Board classifies and sorts its rows in Swift.
+See [attention navigation](attention-navigation.md#live-bands-on-the-rail).
+
 HoverCard's shared floating layer owns the body portal, measurement and
 reveal/dismiss lifetime. The session title and transcript entity links opt in
 to finger holds on touchscreens, including those with a mouse or trackpad.

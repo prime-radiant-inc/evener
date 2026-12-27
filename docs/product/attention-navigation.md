@@ -1,35 +1,30 @@
 # Attention navigation
 
-Needs you is the triage tier for sessions a person must act on, and Next
-needs you is how the web moves a reader through it. This page owns the web's
-attention surfaces: the floating control, its controller and history
-retention, and the composer controls that guard acting on a session (Stop,
-and Retry after a failed turn). Which sessions belong in the tier is a
-membership rule shared with [session activity](session-activity.md); this
-page owns what the client does with that membership.
+Use **Next needs you** to work through the hub's queue. Use the Live
+section to see what each session is doing. The two can differ. For
+example, a session with a warning and a running job can appear under
+**Working** and still be next in the queue.
 
 ## Membership
 
-Only an actionable condition puts a session in Needs you: a pending `ask_user`
-question, an awaited free-form answer (`awaitingAnswer`), a pending approval, a
-warning, or a restart. The daemon's `awaiting` state comes from a pending
-question or a `communicate` stop with `next="send_and_await_answer"`; approvals
-carry their own pending fact. Legacy or remote `awaiting` without `askPending`,
-`awaitingAnswer`, or a pending approval normalizes to Idle and does not enter
-the tier. A failed session stays in the tier too, under its own error level,
-ordered first. The hub owns the rule once:
-[`hubapi.NeedsAction`](../../hubapi/attention.go) decides the actionable
-conditions, and the hub's
-[`attentionLevel`](../../cmd/evener-hub/internal/hubcore/attention.go) adds
-the error and waiting levels, so the needs-you tier and the summary derive
-from one shared answer, not two. A session whose turn ended while it owns a
-wake source (a job it owns, a live child, or an armed watch will wake it)
-carries the waiting level: it wakes on its own and asks nothing of a person,
-so it never enters the tier. The shared client states the same rule for the
-browser and the phone in
-[`attentionNeedsYou`](../../appwire-client/typescript/sessionAttention.ts).
-See [navigation session status](session-activity.md#navigation-session-status)
-for the full attention-class precedence order.
+The hub queues failures first, requests for a reply or approval next,
+and other warnings and restarts last. Within each group it puts the oldest
+update first. See [`sortNeedsYou`](../../cmd/evener-hub/internal/hubcore/tree.go).
+
+[`NeedsAction`](../../hubapi/attention.go) accepts a warning, a required
+restart, a pending approval, or an `awaiting` session with a pending
+`ask_user` question or a request for a free-form reply (`communicate`
+with `next="send_and_await_answer"`). A stale approval cannot override a
+failure, restart, ended session, or session that never loaded.
+[`DeriveAttention`](../../cmd/evener-hub/internal/hubcore/attention.go)
+counts failures separately under `error`.
+
+A bare `awaiting` with no request for input or approval counts as a
+finished turn. Like an idle turn, it counts as `waiting` if something can
+wake it and `idle` otherwise. The hub gives waiting sessions the same
+Live paging rank as active ones. Neither a wake source nor a finished
+turn alone calls for a reply. See [navigation session
+status](session-activity.md#navigation-session-status) for the client rules.
 
 A delegate row never drives a waiting-for-human state. Only a top-level
 session carries Needs-you membership: `tierEligible`
@@ -94,36 +89,30 @@ roster before limiting title or message results.
 
 ## Live bands on the rail
 
-The rail's Live section answers "who needs me" before anything else. It reads
-as four bands, each a fold that starts open and remembers being closed:
-Needs you, Working, Waiting, Idle. The phone Board shows the same bands, and
-both read the same shared model
-([`liveBands`](../../appwire-client/typescript/state/navigation/liveAttention.ts)),
-parting its Working band's waiting rows into a band of their own, so the two
-clients agree on which band a session is in. The phone floats a may-be-stuck
-row to the top of Working. The web rail's Live heading control orders the
-sessions inside each band by Newest created (the default) or Recent activity;
-its Alt-arrow cycling and reveal follow that displayed order. Band membership
-is still the shared attention classification:
+The web rail groups loaded sessions under **Needs you**, **Working**,
+**Waiting**, and **Idle**, in that order. Each nonempty group has a count
+and a fold. Folds start open and remember when you close them. Waiting has
+its own keyboard stop even when it's the only group.
 
-- **Needs you** is a failed session, a pending question, an awaited answer, or
-  an approval, or a warning or restart. Its displayed rows follow the selected
-  Live session order; Next needs you still walks the band in the hub's
-  needs-you order (failed first, then a pending question, an awaited answer, or
-  an approval, then a warning or restart, oldest first within each). The band
-  also shows needs-you sessions that Live's loaded pages have not reached, so
-  a session that needs a person is never behind Live's own
-  "+N older" row. The band pages the tier itself: while the hub lists
-  needs-you sessions in pages the rail has not read, the band ends with its
-  own "+N older" row, and that row is not a session, so neither the band's
-  count nor its fold grows with it. The row sits inside the band's fold
-  whenever the band has a loaded row for it to follow. A band that no loaded
-  row draws cannot hold the row there, so it stands after the bands instead,
-  beside Live's own paging row, and names the band it pages ("Needs you ·
-  +N older") so the two do not read the same. Activating either row reads the
-  next page. A read that fails keeps the rows already loaded, raises the
-  rail's error toast, and leaves the row in place, so the same control
-  retries the page. The band shows every row of the hub's tier, including one
+[`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
+combines Live and Needs you by session ref. It splits `waiting` rows out of the
+[TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
+Working band, then sorts **each** group by **Newest created** (the default)
+or **Recent activity**. That choice changes the order you see, including
+the order of failures. **Next needs you** still follows the hub's queue.
+
+Use the plain **+N older** row below the bands to load the next Live page.
+It can bring in more Working, Waiting, and Idle sessions. Needs you has
+its own paging control. Both can appear at once.
+
+- **Needs you** includes failures, questions, requests for a free-form
+  reply, approvals, restarts, and warnings that call for attention. The
+  queue pages independently of Live. Its **+N older** control sits inside
+  the fold and adds nothing to the session count. Even a row from Live
+  alone can create that fold. Only when no Needs you band renders does
+  **Needs you · +N older** appear after the bands. A failed read leaves
+  loaded rows in place, shows an error, and lets you retry with the same
+  control. The queue can include a session
   the rail files as archived by age: the tier never decays, and Next needs you
   walks these rows in the hub's needs-you order. When both sections supply a
   session, the rail uses its Needs you copy.
@@ -135,60 +124,85 @@ is still the shared attention classification:
   The hub also reports an attention summary. That summary counts failures
   separately under `error`.
 - **Working** holds the sessions whose own turn is active (the phone floats a
-  may-be-stuck one to the top).
-- **Waiting** holds the rows whose turn ended while something they own will
-  wake them.
-- **Idle** holds the rests nothing will wake.
+  may-be-stuck one to the top), unless a higher priority condition such
+  as an approval blocks the turn. It also includes warnings with a wake
+  source unless a question, awaited reply, or approval blocks the warning.
+- **Waiting** means the turn ended and a job, delegate, or watch can wake
+  the session. The working dot appears only when the row lists at least
+  one running subagent. Even a wait on a child can lack the dot if the
+  hub reports only that a wake is pending. Entering Waiting sends no alert.
+- **Idle** includes sessions at rest with nothing armed. The web rail also
+  sorts unavailable Live rows into Idle. The shared classifier gives
+  offline, ended, and never-loaded sessions no band of their own.
 
-The rail keeps the shared model's classes without a promotion rule of its
-own, so a resting row that owns a wake source keeps its waiting class while
-it sits in Waiting. A waiting row whose running subagents will wake it draws
-the working dot; one only a job or an armed watch will wake draws none.
-The shared model bands a row nowhere when its host is offline, it has ended,
-or it has not loaded; the rail and the phone Board both keep such a Live row
-at the end of Idle rather than dropping it
-([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)).
-A host out of reach says nothing about its sessions, so the hub keeps the state
-that the host last reported and marks the rows offline. Until the host is back
-they count for nobody's attention, in their project's dot and count too, and
-offer no Rename or Shut down, because nobody can reach them.
+For an offline host, the hub retains the last reported states and marks
+the rows offline. They contribute no attention to the project. The
+rail withholds Rename and Shut down until the host returns.
 
-Live is grouped by attention in every Organize-by mode; hosts group the
-Hosts/Projects section below it. Live rows use the three-line reading target
-on every layout: the title, the line saying why the row is in its band, then
-quiet metadata led by the row's status indicator, the age once, the actual
-project name, and any host cue.
-A Live row names its host only when Live spans hosts and the row is away
-from this hub, or its host is offline.
+Live groups sessions by attention in every Organize-by mode. Host
+grouping applies to the Hosts/Projects section below it. Each Live row
+shows a title, a reason, and metadata with the status, age, and project.
+An offline row names its host. When Live spans hosts, the rail assumes
+the local host if present, otherwise the most common host, and labels rows
+on other hosts.
 
-A Live row says why it is in its band only where the band's name and the
-row's indicator have not already said it: the kind of attention on a
-Needs-you row, what a working row is waiting on or what the job it is
-running says it is for (falling back to that job's command), and what will
-wake a waiting row: its running subagents, the running job's intent or
-command, or its armed watches, falling back to the state word. The words
-come from the shared
-[`whyLine`](../../appwire-client/typescript/state/navigation/liveAttention.ts);
-the rail prints its state word and leaves the sentence that only says to
-open the session to the phone.
+[`whyLine`](../../appwire-client/typescript/state/navigation/liveAttention.ts)
+gives a usage-limit wait priority. For a waiting session it otherwise names
+running subagents, the job's intent or command, or armed watches, in that
+order. With no detail it says **Waiting**. The unread mark signals
+unseen activity. Even a quiet turn that ends without a reply can
+[set the mark](../../cmd/evener-hub/internal/hubcore/session_seen.go).
+It has no bearing on which band holds the row.
 
-The order on screen is the order the keyboard walks: the live-session chords
-(Alt+Shift+Arrow) follow the bands top to bottom and their selected session
-order
-([`liveBandRefs`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)),
-and revealing a session opens the band that holds it. Rows do not animate
-when a session changes band.
+On desktop, [Alt+Shift+Left and Alt+Shift+Right](../web-ui/keybindings.md#live-session-navigation)
+cycle through Live in band order, including rows in closed folds.
+[Reveal](../../cmd/evener-hub/frontend/src/shell/rail/useRailReveal.ts)
+scrolls to an already visible copy. If none is visible, it checks loaded
+project rows before expanding a Live fold such as Waiting.
 
-A row that changes band is a new row under its new fold. Two things keep
-that from costing the reader anything: while a dialog opened from a row's
-own menu is open (a rename in progress, a confirmation), the bands hold every
-row where it was, with its fresh facts (or as it last was, if the sections
-stop supplying it), and settle when the dialog closes
-([`holdLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts));
-and a row that had keyboard focus keeps it across the move. A Live row is
-one row whichever section or page supplied it, so Live's own page arriving
-after the needs-you section does not replace a row the reader is using
-([`Tree`](../../cmd/evener-hub/frontend/src/widgets/tree/index.tsx)).
+While a row's dialog is open,
+[`holdLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
+keeps existing rows in place, updates their facts, and retains missing
+rows until the dialog closes. A row moves between groups without
+animation. The [tree](../../cmd/evener-hub/frontend/src/widgets/tree/index.tsx)
+restores keyboard focus to a moved row if it remains visible. If a closed
+fold hides the focused row, focus falls back to the first visible item.
+A ref already present from Needs you keeps its identity when its Live
+page arrives.
+
+### Waiting on the iPhone Board
+
+The Board calls its idle section **Recent**. The Board omits empty
+sections. When at least two destinations have content,
+[`BoardIndex`](../../ios/Packages/EvenerUI/Sources/EvenerUI/Board/BoardIndex.swift)
+shows counts and shortcuts inline or under **Sections**. A `+` on
+Working, Waiting, or Recent means more Live pages remain. Reaching
+the end of the Live list requests the next page.
+
+[`BoardClassifier.bands`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/BoardRow.swift)
+takes the first copy per ref, Live first, with separate [approval
+reconciliation](session-activity.md#navigation-session-status). It floats
+possibly stuck rows to the top of Working and otherwise preserves input
+order there. Waiting and Recent each show the latest turn end first,
+falling back to the last update and breaking ties by ref. Unavailable
+Live rows follow the sorted Recent rows. The Needs you deck shows cards,
+so a failure that has recovered can leave the deck.
+
+Include Waiting in row lookup, previous and next navigation, and the
+[session event scan](../../ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift).
+[`ConversationRefresher`](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/ConversationRefresher.swift)
+checks all four groups in order, newest activity first within each.
+Needs you and Working have first claim on live subscriptions. Waiting
+takes the places left. In each priority group, keep existing subscriptions
+first and fill vacancies by most recent activity.
+
+When changing these groups, exercise a list with only Waiting and a list
+without it. Move a session into and out of Waiting. Check the fold, count,
+unread mark, keyboard order, focus, and reveal path. On macOS, run
+[the EvenerKit tests](../../ios/scripts/test-kit.sh) for Board membership,
+lookup, conversation refresh, and session events. Keep the shared
+three-band API intact. Splitting the group is a display choice. It
+requires no new AppWire field, Cadence state, widget, or alert.
 
 ## The floating control
 

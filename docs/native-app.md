@@ -49,7 +49,26 @@ To pair another device from your phone, use **Settings → Current hub → Pair 
 
 ## Work from the phone
 
-- On the **Board**, **Needs you** collects questions, sandbox approvals, warnings and restarts.
+On the **Board**, start with **Needs you**. Answer a question, send a
+reply, review an approval, or check a warning, restart, or failure.
+If a failed turn offers **Retry**, check what it already did before
+you try again.
+
+A session under **Waiting** has finished its turn. A delegate, job, or
+watch can wake it. You can leave it alone. **Recent** lists sessions
+at rest and can include sessions whose host is offline.
+
+Use the shortcuts or **Sections** menu to jump to **Needs you**,
+**Working**, **Waiting**, **Recent**, or **Projects**. They appear
+when at least two of those sections have entries. Pinned sections
+have no shortcut.
+
+A `+` beside a **Working**, **Waiting**, or **Recent** count means
+more sessions may be available. Scroll to the end of the live
+sessions to load more.
+
+### Work in a session
+
 - Open a session and type to continue it. Tap the compose button on the Board to start one, and check the host and project first.
 - Tap **+** to attach photos or files. Type `@` for workspace files or `/` for skills and commands.
 - Tap a tool step to see its output. The sections menu (**Session details**) has files, agents, jobs, tasks and notes.

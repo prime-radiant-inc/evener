@@ -1,25 +1,8 @@
-// Live's bands on the rail: Needs you, Working, Waiting, Idle. Needs you,
-// Working and Idle are the shared attention model's bands (liveBands in
-// @evener/appwire-client), so the rail and the phone Board agree on who
-// needs you; Waiting is the rail's own fourth band, split out of the shared
-// model's Working band, holding the rests something will wake - the class
-// itself stays the shared model's waiting class, and the rail keeps no
-// promotion rule of its own. Everything that reads Live's order - the
-// rendered tree, Alt-arrow cycling and the reveal path - reads it from here
-// (RAIL_BAND_ORDER), so the keyboard walks the rows in the order they show.
-//
-// The rail also differs from the shared model so that no row the hub lists
-// in Live goes missing: a row the shared model bands nowhere (its host is
-// offline, it has ended, or it has not loaded) rests at the end of Idle
-// rather than dropping out of Live.
-//
-// The needs-you section's rows join as the hub sends them, archived ones
-// included: the hub's tier never decays with age, and Next needs you walks
-// these rows. The header's chip is a second number: it is the hub's attention
-// summary, which files a failed session under its own error count while the
-// tier lists it in this band. A failed session therefore shows here without
-// adding to the chip — it is a failure the reader can see in the band, not a
-// session waiting on them.
+// The rail splits Waiting out of the shared Working band and sorts every
+// band in the user's Live order. It keeps unavailable Live rows in Idle.
+// The tree, reveal, and desktop Live shortcuts use the same band order.
+// The hub's Needs you queue has its own order and can include a warning
+// the rail presents as Working.
 import { LOCAL_HOST, type NavigationSessionSummary, type Source } from "@evener/appwire-client";
 import {
   type Band,
@@ -70,9 +53,7 @@ export function railLiveBands<Row extends NavigationSessionSummary>(
 ): RailLiveBands<Row> {
   // The two sections are read separately, so their copies of one session can
   // disagree. The needs-you section is the hub's attention read: while it
-  // lists a session, its copy is the one shown, so the band, the header's
-  // count and Next needs you always tell the same story, and an older Live
-  // copy never hides a session that needs a person.
+  // lists a session, its copy wins over a potentially stale Live row.
   const queued = new Map(needsYou.map((row) => [row.ref, row]));
   const current = live.map((row) => queued.get(row.ref) ?? row);
   const shared = liveBands<Row>(current, needsYou, isSeen);

@@ -133,6 +133,19 @@ Without `KillMode=process`, the default `control-group` makes `systemctl restart
 
 Supervisor and redirected logs never contain the sign-in link. Use `evener hub login-url`.
 
+## Check a waiting session
+
+If a user asks why a session says **Waiting**, check its jobs, delegates,
+and watches in **Overview**. A turn can finish while a managed job runs
+or a watch waits for an event. Don't send a reminder just to wake the
+agent. A job or watch alone can leave the row without a working indicator.
+
+Distinguish **Waiting** from **Waiting for you**. The latter asks for a
+reply. Check the hub's Needs you queue separately. A warning can put a
+session in that queue even while the web sidebar shows it under Working.
+An offline host leaves you with the last report. Recheck after it reconnects
+before you conclude a process stopped.
+
 ## Session processes
 
 Stopping the hub leaves session processes running, and they keep the binary they started with. To move a session to a new build, the user chooses **Shut down** in its actions menu (the composer's **Stop** only interrupts a turn), then resumes it.
