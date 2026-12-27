@@ -146,3 +146,65 @@ test("the dot re-renders when the thread's status changes, with no remount", asy
   });
   expect(await screen.findByRole("img", { name: "Needs you" })).toBeTruthy();
 });
+
+const dotCases: Array<{
+  name: string;
+  pane: PanePanelParams;
+  threads: Array<[string, ThreadModel]>;
+  labels: string[];
+}> = [
+  {
+    name: "shows no status dot for a non-session pane",
+    pane: { paneType: "doc", paneParams: { ref: "doc_a" } },
+    threads: [],
+    labels: [],
+  },
+  {
+    name: "shows no status dot for a session pane with no tracked thread",
+    pane: { paneType: "session", paneParams: { ref: "ref_untracked" } },
+    threads: [],
+    labels: [],
+  },
+  {
+    name: "shows no status dot when the thread is idle",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "idle" })]],
+    labels: [],
+  },
+  {
+    name: "shows no status dot when the thread has ended",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "closed" })]],
+    labels: [],
+  },
+  {
+    name: "shows a 'needs you' dot when the thread is awaiting",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", { ...fixtureThread("ref_a", { type: "awaiting" }), askPending: true }]],
+    labels: ["Needs you"],
+  },
+  {
+    name: "shows no status dot for a finished awaiting turn",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "awaiting" })]],
+    labels: [],
+  },
+  {
+    name: "shows a 'working' dot when the thread is active",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "active" })]],
+    labels: ["Working"],
+  },
+  {
+    name: "shows a 'failed' dot when the thread has a system error",
+    pane: { paneType: "session", paneParams: { ref: "ref_a" } },
+    threads: [["ref_a", fixtureThread("ref_a", { type: "systemError" })]],
+    labels: ["Failed"],
+  },
+];
+
+test.each(dotCases)("$name", ({ pane, threads, labels }) => {
+  threadsStore.setState({ threads: new Map(threads) });
+  render(<PaneTab {...tabProps(pane)} />);
+  expect(screen.queryAllByRole("img").map((img) => img.getAttribute("aria-label"))).toEqual(labels);
+});
