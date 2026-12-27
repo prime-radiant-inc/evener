@@ -1089,14 +1089,10 @@ func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, sele
 			}
 			return err
 		}
-		latest, err := index.Latest(1)
-		if err != nil {
-			return err
-		}
 		page = pastItemPage{
 			Candidates:            resolved.Candidates,
 			TurnIDs:               resolved.TurnIDs,
-			LatestExecutionTurnID: latest.LatestExecutionTurnID,
+			LatestExecutionTurnID: resolved.LatestExecutionTurnID,
 			Identity:              pastCursorIdentity(entry, resolved.Incarnation, requestRef),
 			Exhausted:             true,
 			Snapshot:              appwire.SnapshotIdentity{Incarnation: resolved.Incarnation, Length: resolved.Length},
@@ -1398,8 +1394,8 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// A live window is authoritative. Read saved turns only as the compatibility
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
-	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline && params.Selection().Diagnostics()
-	needsSavedDiagnostics := live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live)
+	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
+	needsSavedDiagnostics := params.Selection().Diagnostics() && (live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live))
 	meta, err := entry.MetaFor()
 	if err != nil {
 		// The live window is the whole answer; saved metadata only enriches it.

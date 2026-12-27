@@ -447,10 +447,7 @@ func TestMessageWindowTransferSkipsDiagnosticsAndExcludedBodies(t *testing.T) {
 		return appWireCall[appwire.ThreadReadResponse](t, conn, appwire.MethodThreadRead, params)
 	}
 	full := read()
-	no := false
-	params.ThreadContentParams = appwire.ThreadContentParams{
-		IncludeThinking: &no, IncludeToolCalls: &no, IncludeToolCallIntents: &no, IncludeSystemMessages: &no, IncludeDiagnostics: &no,
-	}
+	params.ThreadContentParams = appwire.MessageContent()
 	page := read()
 	if full.Thread.Evener.Diagnostics == nil || page.Thread.Evener.Diagnostics != nil {
 		t.Errorf("unexpected diagnostics: full=%t page=%t", full.Thread.Evener.Diagnostics != nil, page.Thread.Evener.Diagnostics != nil)

@@ -116,6 +116,20 @@ func TestAppThreadReadColdDelegateRosterCapsBriefStoredTwice(t *testing.T) {
 
 func TestPastThreadReadCarriesSkillCatalog(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
+	// A messages-only page still uses the saved working directory for
+	// attachment routes, but must not rediscover the saved skill catalog.
+	params := appwire.ThreadReadParams{
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true,
+		ThreadContentParams: appwire.MessageContent(),
+		ThreadWindowParams: appwire.ThreadWindowParams{
+			TurnWindow: &appwire.ThreadTurnWindow{Latest: 2}, ItemTypes: []string{"messages"},
+		},
+	}
+	live := appwire.Thread{ID: entry.Row().ID, SessionID: entry.Row().ID}
+	merged, err := mergePastThreadForRead(t.Context(), cfg, params, live, false)
+	if err != nil || merged.CWD != entry.Row().WorkingDir || merged.Evener.Diagnostics != nil {
+		t.Fatalf("message page merged cwd=%q diagnostics=%t: %v", merged.CWD, merged.Evener.Diagnostics != nil, err)
+	}
 	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadForRead = %v, %v", err, ok)

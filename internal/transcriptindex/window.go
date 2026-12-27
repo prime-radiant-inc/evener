@@ -999,10 +999,9 @@ func (r *reader) turn(slot uint32) (stampedTurn, error) {
 // windowItem can classify large excluded items from their stored outlines.
 // A message always comes from the journal, even if it has a short preview.
 func (r *reader) windowItem(record itemRecord, turnID string) (appwire.ThreadItem, error) {
-	if r.messagesOnly && record.Outline.Len > 0 {
-		outline, err := r.x.outlineItem(r, record, turnID)
-		if err != nil || !outline.IsMessage() {
-			return outline, err
+	if r.messagesOnly {
+		if item, ok := r.x.storedOutline(record, turnID); ok && !item.IsMessage() {
+			return item, nil
 		}
 	}
 	return r.item(record, turnID)
@@ -1603,22 +1602,28 @@ func (x *Index) outlineCandidateAt(r *reader, rank uint64, flush []appitempaging
 	return candidate, outlineJSONSize(candidate.Item), nil
 }
 
+func (x *Index) storedOutline(record itemRecord, turnID string) (appwire.ThreadItem, bool) {
+	if record.Outline.Len == 0 || x.outlines.file == nil {
+		return appwire.ThreadItem{}, false
+	}
+	data, err := x.outlines.get(record.Outline)
+	var item appwire.ThreadItem
+	if err != nil || json.Unmarshal(data, &item) != nil || item.Type == "" {
+		return appwire.ThreadItem{}, false
+	}
+	position := appwire.ThreadItemPosition{Entry: record.Entry, Item: record.Part}
+	item.TurnID = turnID
+	item.Position = &position
+	item.TranscriptKey = ItemKey(turnID, position)
+	item.Version = record.Version
+	return item, true
+}
+
 // outlineItem reads the stored stripped item when the record names one and
 // falls back to projecting and stripping the live item otherwise.
 func (x *Index) outlineItem(r *reader, record itemRecord, turnID string) (appwire.ThreadItem, error) {
-	if record.Outline.Len > 0 && x.outlines.file != nil {
-		data, err := x.outlines.get(record.Outline)
-		if err == nil {
-			var item appwire.ThreadItem
-			if json.Unmarshal(data, &item) == nil {
-				position := appwire.ThreadItemPosition{Entry: record.Entry, Item: record.Part}
-				item.TurnID = turnID
-				item.Position = &position
-				item.TranscriptKey = ItemKey(turnID, position)
-				item.Version = record.Version
-				return item, nil
-			}
-		}
+	if item, ok := x.storedOutline(record, turnID); ok {
+		return item, nil
 	}
 	item, err := r.item(record, turnID)
 	if err != nil {

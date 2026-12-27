@@ -208,14 +208,10 @@ func (item ThreadItem) IsMessage() bool {
 // Item projects a value copy. Kept payloads share immutable slices with the
 // source; no shared transcript or another subscriber's view is mutated.
 func (s ThreadContentSelection) Item(item ThreadItem) (ThreadItem, bool) {
-	switch item.Type {
-	case "userMessage", "agentMessage":
+	if item.IsMessage() {
 		return item, s&excludeConversation == 0
-	case "steering":
-		if item.Source == "user" {
-			return item, s&excludeConversation == 0
-		}
-		return item, s&excludeSystemMessages == 0
+	}
+	switch item.Type {
 	case "reasoning":
 		return item, s&excludeThinking == 0
 	case "commandExecution":
