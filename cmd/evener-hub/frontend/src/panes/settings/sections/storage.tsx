@@ -12,8 +12,6 @@ const CLASS = {
   help: requireClass(styles.help, "storage.module.css", "help"),
 };
 
-// pastCountCopy mirrors storage.html's own Go template conditional exactly
-// ({{if ne .PastCount 1}}s{{end}}) - plural for every count except exactly 1.
 function pastCountCopy(count: number): string {
   return `Currently tracking ${count} session${count !== 1 ? "s" : ""}.`;
 }
@@ -66,19 +64,19 @@ export function StorageSection() {
               {
                 label: "State dir",
                 value: data.storage?.stateDir ?? "",
-                help: "Root directory for hub state: auth token, credentials, and project sub-directories.",
+                help: "Evener derives this path from the project state pattern. The hub can store its token elsewhere.",
                 rowProps: { "data-field": "state-dir" },
               },
               {
                 label: "Run dir",
                 value: hub?.runDir ?? "",
-                help: "Per-PID rendezvous files; the hub watches this directory to discover live daemons.",
+                help: "The hub watches this directory for files that identify running sessions.",
                 rowProps: { "data-field": "run-dir" },
               },
               {
                 label: "Hub config",
                 value: <Code>~/.config/evener/hub.toml</Code>,
-                help: "Main configuration file. Edit it to change addresses, providers, and spawn defaults.",
+                help: "Default location. The service can select a different file with XDG_CONFIG_HOME or --config.",
                 rowProps: { "data-field": "hub-config" },
               },
               ...(pastIndex !== undefined
@@ -92,7 +90,8 @@ export function StorageSection() {
                       ),
                       help: (
                         <>
-                          SQLite database of past session metadata. Search results in <Code>⌘K</Code> come from here.{" "}
+                          The hub can rebuild this search index. To keep your archive decisions, favorites, and pins,
+                          stop writers and back up <Code>past_index_db</Code> with its SQLite companion files.{" "}
                           {pastCountCopy(pastIndex.count ?? 0)}
                         </>
                       ),

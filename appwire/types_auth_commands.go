@@ -1133,42 +1133,25 @@ type SettingsOperationStoreQuarantine struct {
 	QuarantineEpoch uint64 `json:"quarantineEpoch,omitempty"`
 }
 
-// SettingsPastIndexOverview describes the past-session SQLite index. Settings
-// → General renders Path/Size/PerPage; Settings → Storage renders Path/Size/
-// Count — both from this same object (the frontend reads hub.pastIndex for
-// both pages; the value is not duplicated under Storage).
-// Source: web_settings.go settingsData.PastIndexPath/PastIndexSize/
-// PastPerPage/PastCount.
+// SettingsPastIndexOverview combines file details for the rebuildable
+// metadata search mirror with settings and counts from the hub.
 type SettingsPastIndexOverview struct {
-	// Path is the past-index SQLite file path, tilde-shortened against $HOME.
-	// Source: web_settings.go tildeHome(cfg.PastIndexPath).
+	// Path names the mirror beside past_index_db, with the home directory
+	// abbreviated as ~.
 	Path string `json:"path,omitempty"`
-	// Size is a human-readable file size (e.g. "48 MB"), empty if the file
-	// does not exist yet. Source: web_settings.go fileSizeHuman(cfg.PastIndexPath).
+	// Size is the mirror file's human-readable size when available.
 	Size string `json:"size,omitempty"`
-	// PerPage is the configured /past results-per-page.
-	// Source: web_settings.go settingsData.PastPerPage (cfg.PastPerPage).
+	// PerPage reports past_results_per_page. Search has its own result limits.
 	PerPage int `json:"perPage,omitempty"`
-	// Count is the total number of indexed session metas, all-time — NOT a
-	// count of currently-live/running sessions. The legacy storage.html
-	// template's own copy calls this "currently tracking N sessions", which is
-	// this same all-time indexed total. A genuine live-daemon count exists
-	// (cfg.Roster) but is intentionally not surfaced here: no legacy settings
-	// template ever rendered one.
-	// Source: web_settings.go settingsData.PastCount (len(cfg.Past.AllMetas())).
+	// Count is the number of session entries in memory. It can include live
+	// sessions and can be positive before the hub builds the mirror.
 	Count int `json:"count,omitempty"`
 }
 
-// SettingsStorageOverview is the Settings → Storage section (cmd/evener-hub/
-// templates/partials/settings/storage.html). RunDir and the past-index
-// path/size/count that storage.html also renders are not duplicated here —
-// see SettingsHubOverview / SettingsPastIndexOverview, which the frontend
-// reads for those (single source of truth; both live in the one overview
-// response already).
+// SettingsStorageOverview supplies the State dir row in Storage. The hub
+// overview supplies Run dir and Past index.
 type SettingsStorageOverview struct {
-	// StateDir is the root directory for hub state: auth token, credentials,
-	// and project sub-directories.
-	// Source: web_settings.go settingsData.StateDir (cfg.StateDir).
+	// StateDir derives from state_glob and can differ from hub_state_root.
 	StateDir string `json:"stateDir,omitempty"`
 }
 

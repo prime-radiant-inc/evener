@@ -501,8 +501,8 @@ should replace it with.
 - `credentials-page-displays-sources.md` — `/credentials` shows
   correct effective source per provider with env/file shadow
   badges.
-- `search-finds-content-across-sessions.md` — `⌘K` overlay
-  searches transcripts.
+- `search-finds-content-across-sessions.md` — the web palette finds a
+  reply, combines metadata and message hits, and opens the right session.
 
 ## End-to-end software development
 

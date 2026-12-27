@@ -44,6 +44,36 @@ In the message box you can attach files and images, type `@` to mention a file, 
 
 The sidebar groups sessions into **Needs you**, **Working**, **Waiting** and **Idle**. A working session that goes silent reads **Quiet**, then **May be stuck**. Press `Cmd+J` (macOS) or `Ctrl+J` (Linux) to jump to the next one that needs you.
 
+### Find a conversation by what someone said
+
+Press `Cmd+K` on macOS or `Ctrl+K` on Linux. In the web palette, type
+a session name, ID, part of the opening prompt, or words from a reply.
+For a directory, type a fragment such as `work/repo`. Avoid a leading
+`/`. It starts a command, and pressing Enter on an unknown command
+can send the text to the focused session.
+
+| To find a message containing | Type |
+| --- | --- |
+| Both word beginnings, in either order, as in “the party kept searching” | `search party` |
+| Two consecutive words, as in “search, party” | `"search party"` |
+| That phrase and another word beginning with “met” | `"search party" met` |
+
+A message match for `search` includes “searching” and skips “research”.
+The palette shows the newest matching excerpt under the session title.
+Check **Live** and **Past** as well as **Found in messages**. Pick a
+session to open it, then use **Find in session** to locate the passage.
+
+**In session** scans the open conversation as you type. It ignores
+double quotes but keeps punctuation in the text. If a phrase matches
+only in the hub's index, try one distinctive word in Find. Choose
+**Search older messages in this session** when the passage predates
+the loaded history.
+
+The hub can return up to 20 past session matches and 20 sessions with
+matching messages. Narrow a broad query with quotes. A new message can
+take time to appear, especially after a restart. If you know the session,
+open it directly.
+
 ## Answer questions and approvals
 
 When the agent asks a question, a form replaces the message box. Choose an option or write your own answer, then **Send answers**.

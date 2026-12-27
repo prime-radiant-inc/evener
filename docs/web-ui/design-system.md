@@ -1508,8 +1508,8 @@ the same row explains that there's nowhere to hand off to yet, rather than silen
 **Body, listing and selection.** The palette body is 520px wide
 (`commandpalette.module.css` `.palette`, shrinking to the viewport below it). An empty query
 is a showcase, not a blank card: needs-you sessions lead (Mod+J's own tree-order list),
-then the app-global Commands list. A plain query puts matching commands ahead of live/past/
-in-session search, so typing "settings" finds "Open settings" without the `/` prefix.
+then the app-global Commands list. A plain query puts matching commands ahead of
+Live, Past, Found in messages, and In session, so typing "settings" finds "Open settings" without the `/` prefix.
 The side-effecting `upgrade` and `search` commands stay out of plain search:
 `pushCommandMatches` filters them from every plain listing, while a `/`-prefixed
 command-filter listing (`filterCommands` direct) still shows them for explicit invocation.
@@ -1519,9 +1519,15 @@ reader has picked one — arrowed, clicked, or typed a name — and only in the
 through rather than firing row 0 (`enterPressed`'s `picked` gate). In plain
 search mode Enter activates the highlighted row: for a non-empty ordinary search,
 `pickDefaultActiveIndex` prefers an exact command match (`id` or `title`), then
-the first non-command result (`Live`, `Past`, or `In session`), then `Search
-older messages in this session` when available; a partial command match with no
-session result leaves selection empty so Enter never fires an unpicked command.
+the first Live, Past, or In session result, then the first message-only row,
+then **Search older messages in this session**. A partial command match
+alone leaves selection empty.
+
+Show the newest matching snippet under the title. Highlight the marked
+parts. On narrow screens the snippet can hide its opening context to
+keep the match in view. Merge message matches into existing session rows
+by ref. See [browser search](../product/browser-data-flows.md#finding-a-session)
+for grouping and the focused session exception.
 
 **Touch search triggers, inline older-history paging, and Find handoff.** Ordinary touch
 layouts (mobile session headers, Welcome/workspace top bars, Duo edge gutters, and native
@@ -1530,11 +1536,10 @@ to the command palette in `searchFirst` mode via `openSearchPaletteFromTrigger` 
 `openSearchPalette`, preserving trigger focus restoration on WebKit/Safari where button taps
 do not move `document.activeElement`. In `searchFirst` mode, unmatched slash paths (such as
 `/home/jesse/file`) and bare `?` stay literal search text instead of falling through to
-command or help modes. Display order still lists matching global commands above Live, Past,
-and `In session` sections, while `pickDefaultActiveIndex` prefers the first `In session`
-match, then the first direct `Live` or `Past` result, waiting while a hub search is still
-pending before falling back to an exact command or older-history row so pressing Enter lands
-on the active conversation first.
+command or help modes. In this mode `pickDefaultActiveIndex` prefers
+an In session match, then a direct Live, Past, or message result. It
+skips indirect grouping rows in that pass. While hub results are pending,
+it waits before falling back to an exact command or older history.
 Desktop session headers and single-pane `/thread/{ref}` share links keep direct `Find in
 session`.
 

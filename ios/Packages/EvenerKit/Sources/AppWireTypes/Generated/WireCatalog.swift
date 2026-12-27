@@ -491,7 +491,7 @@ extension WireMethod where Params == SessionSeenSetParams, Result == SessionSeen
 }
 
 extension WireMethod where Params == SearchParams, Result == SearchResponse {
-    /// Searches the hub's sessions: live and ended ones whose ID, title or prompt match, each once, and (S14) the sessions whose messages match, with each one's newest hits and snippets. A message matches a query when it holds every unquoted word as a whole-word prefix and the text in double quotes as those words together and in order. A scope narrows every group; every result says whether it is archived. Each matching subagent names the top-level session it renders under, so clients group it there.
+    /// Searches live and past sessions by ID, title, prompt, or working directory. The separate inSessions group includes hits and snippets from indexed messages. Each message must contain every unquoted word as a word prefix and each quoted phrase as consecutive whole words in order. Scope filters all groups. Use sessionKind all to include subagents throughout. Group children by topLevel when present.
     public static var evenerSearch: WireMethod<SearchParams, SearchResponse> { WireMethod<SearchParams, SearchResponse>("evener/search") }
 }
 

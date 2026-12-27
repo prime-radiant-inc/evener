@@ -77,19 +77,23 @@ or paste private files into diagnostics.
 | Entire `hostops/` directory | Preserve journal, allocator/history, epochs, custody, quarantined payloads and companions, subject to the bounded adjustment below. |
 | `transcript-display/state.json`, `keybindings/state.json` | Preserve durable preferences and revisions. |
 | `search.db` and SQLite companions | Derived full-text search data, either copy the complete offline set or omit the set and rebuild. |
-| Session-search mirror at `<past_index_db>.session-search.db` | Derived full-text data, one file per durable index path. Copy it with the durable index or omit it and let startup rebuild it. |
 | `hub.lock`, `hub-endpoint.json`, `hub.sock` | Do not copy to the destination, leave the source alone. The new owner creates coordination state and publishes its fresh endpoint after acquiring ownership and binding. |
 | Logs | Sensitive, optionally retain a private archive. They are not reconstructed authority. |
 | Temporary leftovers | Not a reason to prune the source or discard durable companions. Investigate uncertain entries rather than deleting them. |
 
-`past_index_db` (by default `index.db`) is **not** disposable: it contains user
-archive/favorite/pin/seen state and hub identity. Startup limits the database
-and its SQLite companions to owner access (`0600`). Leave its selected pathname
-and data intact, even if it happens to be inside the old root. Its
-session-search mirror is a sibling file named `<past_index_db>.session-search.db`
-and is rebuildable. Settings → Storage
-reports the mirror path and size; `past_index_db` remains the durable config
-path.
+**Keep `past_index_db` (default `index.db`) and its companions at the
+selected path**, even if they sit inside the old root. The database
+holds archive decisions, favorites, pins, seen markers, and hub identity.
+Startup requests `0600` for the database. SQLite creates new companions
+with the database's mode. The hub ignores a failed mode change, so check
+the permissions on the database and existing companions yourself.
+
+The [session metadata mirror](session-search.md#session-metadata) lives
+beside it at `<past_index_db>.session-search.db`. Leave it in place when
+moving just the hub root. The hub can rebuild it on a later sweep.
+**Settings → Storage → Technical details → Past index** reports the
+mirror's path, its size when available, and the number of session entries
+in memory. Both search files can contain private text.
 
 Before serving requests, the hub checks the schema of `past_index_db` for a
 legacy session-search mirror. It drops only the recognized `past_sessions_fts`
