@@ -1837,11 +1837,9 @@ func registerThreadHandlers(
 		}
 		markHistoryTarget(ctx, params.Ref, params.ThreadID)
 		if params.TurnWindow != nil {
-			// A window request is served by the same path the Manager's turns
-			// operation uses: an initial window is a windowed read, and only a
-			// cursor-bearing request resumes one. The plain item listing below
-			// ignores a window entirely, and a saved session's window must come
-			// from the past index instead of an empty cursor.
+			// The Manager's turns path handles remote message windows, saved
+			// sessions and window continuations. The plain item listing below
+			// ignores a window entirely.
 			return operations.turns(ctx, params)
 		}
 		params, err := appitempaging.ApplyBefore(params)

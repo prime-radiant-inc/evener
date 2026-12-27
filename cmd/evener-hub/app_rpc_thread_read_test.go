@@ -2675,6 +2675,53 @@ func TestSessionOperationsFetchReadServesRetainedRemoteBytes(t *testing.T) {
 	}
 }
 
+func TestHubRPCRemoteMessageWindowsOnlyRequestTurns(t *testing.T) {
+	item := appwire.ThreadItem{Type: "agentMessage", ID: "reply", Text: "Done"}
+	page := appwire.ThreadTurnsListResponse{
+		Data:           []appwire.Turn{{ID: "turn", Items: []appwire.ThreadItem{item}}},
+		Window:         &appwire.ThreadWindowResult{ServedTurns: 1},
+		BootGeneration: "boot", Epoch: 3, Authoritative: true,
+		Snapshot: &appwire.SnapshotIdentity{Incarnation: "history", Length: 8},
+	}
+	remote, calls := newScriptedRemoteHub(t, scriptedRemoteHubReplying(appwire.MethodThreadTurnsList, page))
+	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
+	rpc := dialHubRPCInitialized(t, newWebSourceTestServer(t, source))
+	for _, window := range []*appwire.ThreadTurnWindow{
+		{Latest: 2},
+		{Before: &appwire.ThreadTurnBoundary{TurnID: "next", Limit: 2}},
+	} {
+		params := appwire.ThreadTurnsListParams{
+			Ref: "host-b:remote", TurnWindow: window, ItemTypes: []string{"messages"},
+			MessageBytes: 32768, WindowBudgetBytes: 65536,
+		}
+		start := len(calls())
+		got, err := rpc.ThreadTurnsList(t.Context(), params)
+		sent := calls()[start:]
+		var methods []string
+		for _, call := range sent {
+			methods = append(methods, call.method)
+		}
+		if !slices.Equal(methods, []string{appwire.MethodThreadTurnsList}) {
+			t.Fatalf("remote calls = %v, want a single turns request (error %v)", methods, err)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		params.Ref = "local:remote"
+		forwarded := scriptedRemoteHubParams[appwire.ThreadTurnsListParams](t, sent, appwire.MethodThreadTurnsList)
+		if !reflect.DeepEqual(forwarded[0], params) {
+			t.Fatalf("forwarded %+v, want %+v", forwarded[0], params)
+		}
+		want := page
+		want.Snapshot = &appwire.SnapshotIdentity{
+			Incarnation: params.ViewIncarnation("history", appwire.ThreadWindowItemLimitDefault), Length: 8,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("message page %+v with snapshot %+v, want %+v with snapshot %+v", got, got.Snapshot, want, want.Snapshot)
+		}
+	}
+}
+
 func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 	const turnCount = 80
 	turns := make([]appwire.Turn, 0, turnCount)
@@ -2694,6 +2741,7 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
 		case appwire.MethodThreadList:
+			t.Error("window request listed the remote roster")
 			return appwire.ThreadListResponse{Data: []appwire.Thread{{
 				ID: "remote", Source: "local", Evener: appwire.EvenerThread{Ref: "local:remote", Capabilities: appwire.ThreadCapabilities{WindowRead: true}},
 			}}}

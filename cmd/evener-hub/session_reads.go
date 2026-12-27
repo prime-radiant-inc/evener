@@ -229,30 +229,47 @@ func trimDiscoveryRows(rows []appwire.Thread) {
 	}
 }
 
+func (o *sessionOperations) turnsFromRead(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+	read, err := o.read(ctx, appwire.ThreadReadParams{
+		Ref: p.Ref, ThreadID: p.ThreadID, IncludeTurns: true, ItemLimit: p.ItemLimit,
+		ThreadWindowParams: p.ThreadWindowParams,
+	}, false)
+	if err != nil {
+		return appwire.ThreadTurnsListResponse{}, err
+	}
+	page := appsource.ReadHistoryIdentity(read).StampPage(appwire.ThreadTurnsListResponse{Data: read.Thread.Turns, NextCursor: read.OlderCursor})
+	// The identity stamp owns the history fields only; the windowed read's
+	// own page arrangement survives.
+	page.Window = read.Window
+	return page, nil
+}
+
 func (o *sessionOperations) turns(ctx context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 	p.Ref = canonicalTurnsListRef(p.Ref, p.ThreadID)
 	if p.Cursor == "" {
-		read, err := o.read(ctx, appwire.ThreadReadParams{
-			Ref: p.Ref, ThreadID: p.ThreadID, IncludeTurns: true, ItemLimit: p.ItemLimit,
-			ThreadWindowParams: p.ThreadWindowParams,
-		}, false)
-		if err != nil {
-			return appwire.ThreadTurnsListResponse{}, err
+		// The owning hub selects messages from both live and saved history.
+		// Asking it for the thread would also build unrelated metadata.
+		ref, err := appwire.ParseRef(p.Ref)
+		if err != nil || ref.SourceID == appwire.LocalSourceID || p.TurnWindow == nil || !slices.Equal(p.ItemTypes, []string{"messages"}) {
+			return o.turnsFromRead(ctx, p)
 		}
-		page := appsource.ReadHistoryIdentity(read).StampPage(appwire.ThreadTurnsListResponse{Data: read.Thread.Turns, NextCursor: read.OlderCursor})
-		// The identity stamp owns the history fields only; the windowed read's
-		// own page arrangement survives.
-		page.Window = read.Window
-		return page, nil
 	}
 	if err := appwire.ValidateThreadTurnsListParams(p); err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
 	source, err := sourceForThreadWithDeletionFence(ctx, o.cfg, o.sources, p.Ref, p.ThreadID)
+	if p.Cursor == "" {
+		remote, ok := source.(*appsource.RemoteHubSource)
+		if err != nil || !ok {
+			// The read path resolves local history and missing sources.
+			return o.turnsFromRead(ctx, p)
+		}
+		return liveTranscriptWindowOwned(ctx, remote, p, o)
+	}
 	liveAttempted := err == nil
 	if err == nil {
 		if p.TurnWindow != nil {
-			page, continuationErr := continueLiveTranscriptWindowOwned(ctx, source, p, o)
+			page, continuationErr := liveTranscriptWindowOwned(ctx, source, p, o)
 			if continuationErr == nil {
 				return page, nil
 			}
@@ -308,19 +325,18 @@ func canonicalTurnsListRef(ref, threadID string) string {
 }
 
 func continueLiveTranscriptWindow(ctx context.Context, source appsource.Source, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-	return continueLiveTranscriptWindowOwned(ctx, source, params, nil)
+	return liveTranscriptWindowOwned(ctx, source, params, nil)
 }
 
-func continueLiveTranscriptWindowOwned(
+func liveTranscriptWindowOwned(
 	ctx context.Context,
 	source appsource.Source,
 	params appwire.ThreadTurnsListParams,
 	owner *sessionOperations,
 ) (appwire.ThreadTurnsListResponse, error) {
-	advertised := sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
-	// A remote hub owns its saved window whether or not its thread row
-	// advertises the live daemon's capability, so the controller forwards every
-	// continuation form and passes the hub's typed failure through.
+	// A remote hub can serve saved windows without a live daemon. Consult
+	// the roster only if the peer cannot serve the requested window.
+	var refusal error
 	if remote, ok := source.(*appsource.RemoteHubSource); ok {
 		page, listErr := remote.ListTurns(ctx, params)
 		continuation := params.Cursor != ""
@@ -340,6 +356,10 @@ func continueLiveTranscriptWindowOwned(
 			}
 			return page, nil
 		}
+		if !continuation && latestWindow && owner != nil && (listErr == nil || isOlderPeerWindowRefusal(listErr)) {
+			// A controller can rebuild a latest window from a legacy read.
+			return owner.turnsFromRead(ctx, params)
+		}
 		if listErr == nil && !continuation && params.TurnWindow == nil {
 			return page, nil
 		}
@@ -349,10 +369,14 @@ func continueLiveTranscriptWindowOwned(
 		// A controller-owned continuation of a window this hub rebuilt, or a
 		// latest window, may still be answered from the peer's legacy pages
 		// below. The peer's own refusals of those requests carry no content.
-		fallBack := !advertised && isOlderPeerWindowRefusal(listErr) && (continuation || latestWindow)
-		if listErr != nil && !fallBack {
+		if listErr != nil && (!isOlderPeerWindowRefusal(listErr) || !(continuation || latestWindow)) {
 			return appwire.ThreadTurnsListResponse{}, listErr
 		}
+		refusal = listErr
+	}
+	advertised := sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
+	if refusal != nil && advertised {
+		return appwire.ThreadTurnsListResponse{}, refusal
 	}
 	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit, params.ItemsView)
 	if err != nil {

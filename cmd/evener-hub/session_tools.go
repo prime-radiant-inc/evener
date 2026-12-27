@@ -1489,17 +1489,13 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// source: older daemons and remote hubs decode thread/read params strictly.
 	sourceParams := params
 	sourceParams.LiveOnly = false
-	hubCompatibility := params.TurnWindow != nil && !sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
-	remoteSavedWindowAttempt := false
+	// A remote hub owns saved windows even when there is no live daemon.
+	// Its roster matters only for deciding whether to rebuild a refused page.
+	_, remoteHub := source.(*appsource.RemoteHubSource)
+	remoteWindowRequest := remoteHub && params.TurnWindow != nil
+	hubCompatibility := params.TurnWindow != nil && !remoteHub && !sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
 	if hubCompatibility {
-		if _, ok := source.(*appsource.RemoteHubSource); ok {
-			// A stopped remote session has no live daemon to advertise the window
-			// capability, but its owning hub can still serve the saved window.
-			// Ask it for every selector form and pass its typed failure through
-			// unchanged, instead of rebuilding the window here.
-			hubCompatibility = false
-			remoteSavedWindowAttempt = true
-		} else if params.TurnWindow.Latest <= 0 {
+		if params.TurnWindow.Latest <= 0 {
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				_, admissionErr := daemon.ResolveSubscriptionAdmission(params)
 				if isDeadSessionError(admissionErr) {
@@ -1520,10 +1516,8 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 			return appwire.ThreadReadResponse{}, appwire.WindowUnsupportedOnDaemon()
 		}
-		if hubCompatibility {
-			sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
-			sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
-		}
+		sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
+		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
 	}
 	readSource := func(readCtx context.Context, target appsource.Source, readParams appwire.ThreadReadParams) (*hubThreadReadResult, error) {
 		if directSnapshot {
@@ -1554,8 +1548,10 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
 		return readSource(readCtx, source, sourceParams)
 	})
-	if remoteSavedWindowAttempt && params.TurnWindow.Latest > 0 &&
-		((err != nil && isOlderPeerWindowRefusal(err)) || (err == nil && read.response.Window == nil)) {
+	remoteNeedsCompatibility := remoteWindowRequest &&
+		((params.TurnWindow.Latest > 0 && isOlderPeerWindowRefusal(err)) || (err == nil && read.response.Window == nil)) &&
+		!sourceAdvertisesWindowRead(ctx, source, params.Ref, params.ThreadID)
+	if remoteNeedsCompatibility && params.TurnWindow.Latest > 0 {
 		// An older remote hub cannot serve window fields for a live session.
 		// Rebuild the latest window from its legacy pages, exactly as a local
 		// older daemon's latest window is rebuilt; non-latest reads keep the
@@ -1564,7 +1560,6 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			read.finish(false)
 			read = nil
 		}
-		remoteSavedWindowAttempt = false
 		hubCompatibility = true
 		sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
 		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
@@ -1718,7 +1713,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		read.response.ServingFacts = resp.ServingFacts
 	}
 	var compatibilityCandidates *transcriptItemCandidateResult
-	if remoteSavedWindowAttempt && resp.Window == nil {
+	if remoteNeedsCompatibility && !hubCompatibility && resp.Window == nil {
 		read.finish(false)
 		return appwire.ThreadReadResponse{}, appwire.WindowUnsupportedOnDaemon()
 	}
