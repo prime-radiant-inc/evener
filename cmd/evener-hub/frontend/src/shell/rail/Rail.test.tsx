@@ -833,6 +833,7 @@ describe("Live session order", () => {
     render(<Rail />);
     const live = sectionRoot("Live");
     const sort = within(live).getByRole("button", { name: "Sort Live sessions" });
+    expect(screen.getByRole("heading", { name: "Live" }).parentElement?.contains(sort)).toBe(true);
     const refs = () =>
       [...live.querySelectorAll<HTMLElement>("[data-session-ref]")].map((row) => row.getAttribute("data-session-ref"));
     expect(refs()).toEqual(["local:new", "local:old"]);
@@ -3014,9 +3015,12 @@ describe("resource-backed Rail", () => {
 
       const drawer = screen.getByRole("dialog");
       const title = document.getElementById(drawer.getAttribute("aria-labelledby") ?? "");
+      const header = title?.closest("header");
+      const hide = within(drawer).getByRole("button", { name: "Hide Sessions" });
+      const settings = within(drawer).getByTestId("rail-settings");
       expect(title).not.toBeNull();
-      expect(within(drawer).getByRole("button", { name: "Hide Sessions" })).toBeTruthy();
-      expect(within(drawer).getByTestId("rail-settings")).toBeTruthy();
+      expect(header?.contains(hide)).toBe(true);
+      expect(header?.contains(settings)).toBe(true);
       expect(within(drawer).queryByTestId("rail-search")).toBeNull();
       expect(within(drawer).queryByRole("button", { name: "Close" })).toBeNull();
       expect(within(drawer).getByRole("searchbox")).toBeTruthy();
@@ -3978,7 +3982,7 @@ describe("host grouping (organize by)", () => {
     installState(hostGroupedResources(), remoteManifest());
     render(<Rail />);
     const organize = within(sectionRoot("Projects")).getByRole("button", { name: "Organize by" });
-    expect(organize).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Projects" }).parentElement?.contains(organize)).toBe(true);
     // Live groups by attention, never by host: the row away from this hub
     // names its host on its own line instead.
     const live = sectionRoot("Live");
@@ -4011,7 +4015,11 @@ describe("host grouping (organize by)", () => {
     const hosts = sectionRoot("Hosts");
     expect(screen.getByRole("heading", { name: "Hosts" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Projects" })).toBeNull();
-    expect(within(hosts).getByRole("button", { name: "Organize by" })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("heading", { name: "Hosts" })
+        .parentElement?.contains(within(hosts).getByRole("button", { name: "Organize by" })),
+    ).toBe(true);
     // Hosts are the top groups now, in the same host order Live uses.
     expect(
       within(sectionRoot("Hosts"))
