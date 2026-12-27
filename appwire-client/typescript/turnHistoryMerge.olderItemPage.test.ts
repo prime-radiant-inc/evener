@@ -1948,6 +1948,113 @@ test("mergeOlderItemPage preserves unmatched results and folds a result-only tur
   });
 });
 
+type ImageMergeRow = {
+  name: string;
+  liveItem: ThreadItem;
+  olderItem: ThreadItem;
+  before?: "empty" | "undefined";
+  after: { field: "outputImages"; expected: unknown } | { field: "images"; length: number };
+};
+
+const imageMergeRows: ImageMergeRow[] = [
+  // The hub says "this item's output images are gone" with an explicit [] on the
+  // item frame (appwire.ThreadItem.OutputImages is omitzero for exactly this). An
+  // absent field still means "this frame says nothing", where the other side's
+  // list is the only one anybody has.
+  {
+    name: "an explicit empty outputImages list removes the images an older page still carries",
+    liveItem: {
+      id: "live-k0",
+      transcriptKey: "k0",
+      position: { entry: 1, item: 1 },
+      turnId: "turn_1",
+      type: "commandExecution",
+      callId: "call_1",
+      outputImages: [],
+      status: "completed",
+    },
+    olderItem: {
+      id: "old-k0",
+      transcriptKey: "k0",
+      position: { entry: 1, item: 1 },
+      turnId: "turn_1",
+      type: "commandExecution",
+      callId: "call_1",
+      outputImages: [{ url: "stale-image", source: "tool-result" }],
+      status: "completed",
+    },
+    before: "empty",
+    after: { field: "outputImages", expected: [] },
+  },
+  {
+    name: "an absent outputImages field keeps the images the other page carries",
+    liveItem: {
+      id: "live-k0",
+      transcriptKey: "k0",
+      position: { entry: 1, item: 1 },
+      turnId: "turn_1",
+      type: "commandExecution",
+      callId: "call_1",
+      status: "completed",
+    },
+    olderItem: {
+      id: "old-k0",
+      transcriptKey: "k0",
+      position: { entry: 1, item: 1 },
+      turnId: "turn_1",
+      type: "commandExecution",
+      callId: "call_1",
+      outputImages: [{ url: "kept-image", source: "tool-result" }],
+      status: "completed",
+    },
+    before: "undefined",
+    after: { field: "outputImages", expected: [{ src: "kept-image", source: "tool-result" }] },
+  },
+  // Output images: see appwire.MergeOutputImages; input images: see appwire.MergeInputImages.
+  {
+    name: "an empty input images list never erases the images an older page carries",
+    liveItem: {
+      id: "live-k0",
+      transcriptKey: "k0",
+      position: { entry: 1, item: 1 },
+      turnId: "turn_1",
+      type: "userMessage",
+      text: "look at this",
+      images: [],
+      status: "completed",
+    },
+    olderItem: {
+      id: "old-k0",
+      transcriptKey: "k0",
+      position: { entry: 1, item: 1 },
+      turnId: "turn_1",
+      type: "userMessage",
+      text: "look at this",
+      images: [{ type: "image", mediaType: "image/png", data: "aGk=", name: "shot.png" }],
+      status: "completed",
+    },
+    after: { field: "images", length: 1 },
+  },
+];
+
+test.each(imageMergeRows)("$name", (row) => {
+  const model = testHydrateOlder({
+    turns: [wireTurn("turn_1", [row.liveItem])],
+  });
+  if (row.before === "empty") expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([]);
+  if (row.before === "undefined") expect(itemAt(turnAt(model, 0), 0).outputImages).toBeUndefined();
+
+  const merged = mergeOlderItemPage(model, {
+    data: [wireTurn("turn_1", [row.olderItem])],
+    nextCursor: "cursor_0",
+  });
+  if (row.after.field === "outputImages") {
+    expect(itemAt(turnAt(merged, 0), 0).outputImages).toEqual(row.after.expected);
+  } else {
+    expect(itemAt(turnAt(merged, 0), 0).images).toHaveLength(row.after.length);
+  }
+});
+
 // The hub says "this item's output images are gone" with an explicit [] on the
 // item frame (appwire.ThreadItem.OutputImages is omitzero for exactly this). An
 // absent field still means "this frame says nothing", where the other side's
