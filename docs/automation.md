@@ -43,13 +43,42 @@ To send a longer prompt, redirect a file you trust: add `< prompt.txt` and leave
 
 ## Get structured output
 
+Put fields your script needs under `output.data`. The command prints
+the final reply. With a nonempty `data` object, that reply normally
+contains `message`, `data`, and `artifacts`. A custom top-level field
+such as `output.summary` can pass validation and still disappear from
+stdout.
+
+This example uses `jq` to check for a single reply with a nonblank
+summary. Replace `provider/model` with your model.
+
 ```sh
-evener --model provider/model --timeout 2m --max-rounds 8 --sandbox read-only --sandbox-net off \
-  --output-schema '{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"],"additionalProperties":false}' \
-  'Summarize this repository in the summary field of your final structured output.'
+schema='{"type":"object","properties":{"data":{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"],"additionalProperties":false}},"required":["data"],"additionalProperties":false}'
+result=$(evener --model provider/model --timeout 2m --max-rounds 8 \
+  --sandbox read-only --sandbox-net off --output-schema "$schema" \
+  'Summarize this repository in output.data.summary in your final result.') || exit "$?"
+printf '%s\n' "$result" | jq -es '
+  length == 1 and (.[0].data.summary | type == "string" and test("\\S"))
+' >/dev/null || exit 1
+printf '%s\n' "$result" | jq -r '.data.summary'
 ```
 
-Parse stdout, validate it against the same schema and check the content. A model can return something that doesn't match, even with exit 0.
+Check the summary against the source. `--output-schema` constrains
+the result tool's `output` argument. Define fields inline as above.
+A reference such as `#/$defs/summary` can point outside your schema
+once Evener nests it under `output`. If compilation fails, the tool
+can keep its default fields.
+
+Evener can add fields to the printed reply, return text, or replace
+a reply through a hook. Test the fields you use even after a
+successful exit.
+
+For routing, set `EVENER_ALLOWED_DECISIONS` to a list such as
+`review,revise`. Use a self-contained object schema with a
+`properties` map, as above. Evener adds a required `decision` to the output.
+Check the printed `.decision` against your list before acting. A routing choice
+grants no tool permissions. Supply the schema and choices again when
+you resume.
 
 ## Handle completion, cancellation and retries
 

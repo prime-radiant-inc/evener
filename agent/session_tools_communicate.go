@@ -25,34 +25,11 @@ func callIDFromContext(ctx context.Context) string {
 	return callID
 }
 
-// registerCommunicateTool registers the session's result tool under its
-// configured name, refusing a name this session cannot own (issue #4218:
-// `--result-tool-name` could name a native tool and leave the session with no
-// usable result tool).
-//
-// Callers register it LAST, after every other intrinsic tool, so the live
-// registry — not a hand-maintained list that drifts as tools are added — is the
-// oracle. Two collisions are possible:
-//
-//   - Another registered tool already holds the name. The profile-definition
-//     adoption below and tool.Registry.Register's silent overwrite would give
-//     the session a result tool with that tool's parameters and executor.
-//   - The name is a registered tool's provider-visible alias. rebuildToolDefsCache
-//     drops a registry tool whose wire name is already advertised, so the
-//     result tool would never be advertised at all.
-//   - The name is ask_user, whose behavior is keyed on the name string rather
-//     than the registration: tool.Registry.executeCall normalizes arguments by
-//     the call's name, and restore keys ask semantics on "ask_user" results.
-//   - The name is in the memory_ namespace while this session has no memory.
-//     filterUnavailableMemoryTools removes every memory_-prefixed name by
-//     prefix, so even a name no tool currently holds — memory_future, say —
-//     would be stripped after registration.
-//
-// The default name is exempt: adopting the profile's communicate definition,
-// which is always named tool.DefaultResultToolName, is the point. A non-default
-// name removes that canonical registration after the configured result tool
-// registers: the profile registry seeded it with profilePlaceholderExecutor, so
-// leaving it would advertise a second, unwired result tool (issue #4906).
+// registerCommunicateTool binds the seeded or default result tool to one name.
+// Register it last among intrinsic tools to catch both local and provider
+// name collisions. Reserve ask_user even when unavailable because dispatch
+// and restore key question handling on its name. A session without memory
+// filters out every memory_ name, including unclaimed ones.
 func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 	resultToolName := deps.resultToolName()
 	if resultToolName != tool.DefaultResultToolName {
@@ -278,10 +255,8 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 	}
 	reg.SetResultToolName(resultToolName)
 	if resultToolName != tool.DefaultResultToolName {
-		// The profile registry seeded the canonical communicate definition with
-		// profilePlaceholderExecutor. This session's result tool now lives under
-		// resultToolName; leaving the canonical registration behind would
-		// advertise a second, unwired result tool (issue #4906).
+		// Drop the profile placeholder only after adopting its definition
+		// and registering the new name. A second name would have no handler.
 		reg.Remove(tool.DefaultResultToolName)
 	}
 	return nil

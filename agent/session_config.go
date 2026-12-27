@@ -287,9 +287,8 @@ type SessionConfig struct {
 	// the same task list, enabling cross-session task coordination.
 	ShareTasksWithChildren bool `json:"share_tasks_with_children,omitempty"`
 
-	// ResultToolName overrides the name of the result tool.
-	// When set, all internal references use this name instead of "communicate".
-	// Used for A/B testing tool names. Empty means "communicate".
+	// ResultToolName names the session's result tool. Empty selects
+	// communicate. A custom name replaces the canonical registration.
 	ResultToolName string `json:"result_tool_name,omitempty"`
 
 	// EnableLoopDetection toggles repeated-tool-call loop detection, which

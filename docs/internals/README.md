@@ -6,7 +6,7 @@ Every page at the top of `docs/` is published and written for people using Evene
 
 Start with [architecture](architecture.md), or find the owner of a behavior in [the subsystem map](../product/subsystems.md).
 
-- **Agent runtime:** [job control](job-control.md), [delegates](subagent-runtime-contracts.md), [sandbox](sandbox-internals.md), [session naming](session-auto-naming.md)
+- **Agent runtime:** [job control](job-control.md), [result tools](result-tools.md), [delegates](subagent-runtime-contracts.md), [sandbox](sandbox-internals.md), [session naming](session-auto-naming.md)
 - **Models:** [providers, credentials and launch](llm-provider-config-and-launch.md), [OpenAI spend diagnostics](openai-spend-diagnostics.md)
 - **Hub:** [operations](evener-hub-operations.md), [endpoints](evener-hub-endpoints.md), [state](evener-hub-state.md), [web routing](evener-hub-web-routing.md), [idle retirement](daemon-idle-retirement.md), [Managers](managers.md), [device pairing](device-pairing.md)
 - **Extensions:** [skills](skills.md), [hooks](hooks.md), [MCP](mcp.md)
