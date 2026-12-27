@@ -852,6 +852,96 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(enqueueAttempts).toBe(1);
   });
 
+  // The direct fallback answers only the composer's four send verbs. Stop,
+  // Clear, a note save and Promote keep their own durable contracts and stay
+  // fail-closed: nothing reaches the daemon and nothing is durably written.
+  type Actions = ReturnType<typeof threadsStore.getState>;
+  test.each<{
+    verb: string;
+    databaseName: string;
+    advanceMs: number;
+    wireMethod: string;
+    register: (fake: FakeClient) => void;
+    invoke: (actions: Actions) => Promise<unknown>;
+  }>([
+    {
+      // A Stop's enqueue is enqueueInterruptAndCancel: the ref's cancelable
+      // rows turn "canceled" in the same transaction that writes the
+      // turn/interrupt record, both land or neither does. A fallback that
+      // dispatched turn/interrupt while writing no cancels would interrupt the
+      // turn and leave the queued messages the click was cancelling still
+      // queued. Both enqueue attempts end on their own watchdog before the
+      // failure.
+      verb: "a Stop",
+      databaseName: "evener-mutation-outbox-stop-wedged",
+      advanceMs: 21_000,
+      wireMethod: "turn/interrupt",
+      register: (fake) => {
+        fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      },
+      invoke: (actions) => actions.interrupt("ref_a"),
+    },
+    {
+      // A fallback clear would skip applyClearResponse, leaving stale local
+      // state until the next read. The click-time capture read is the clear's
+      // first storage call; its watchdog ends the attempt.
+      verb: "a Clear",
+      databaseName: "evener-mutation-outbox-clear-wedged",
+      advanceMs: 11_000,
+      wireMethod: "thread/clear",
+      register: (fake) => {
+        fake.on("thread/clear", (params) => clearResponse(params, testThread("ref_a")));
+      },
+      invoke: (actions) => actions.clearThread("ref_a"),
+    },
+    {
+      // A fallback note would never fire setHumanNote's onCommitted, so the
+      // note panel never marks the draft saved.
+      verb: "a note save",
+      databaseName: "evener-mutation-outbox-note-wedged",
+      advanceMs: 11_000,
+      wireMethod: "notes/human/set",
+      register: (fake) => {
+        fake.on("notes/human/set", (params) => ({
+          note: "a note",
+          receipt: mutationReceipt(params.clientMutationId),
+        }));
+      },
+      invoke: (actions) => actions.setHumanNote("ref_a", "a note"),
+    },
+    {
+      // turn/promoteQueuedAsSteer is a queue action, not a composer send.
+      verb: "a Promote",
+      databaseName: "evener-mutation-outbox-promote-fenced",
+      advanceMs: 10_000,
+      wireMethod: "turn/promoteQueuedAsSteer",
+      register: () => {},
+      invoke: (actions) => actions.promoteQueuedAsSteer("ref_a", 0, "entry_1", { text: "promote while wedged" }),
+    },
+  ])(
+    "$verb whose storage never answers stays fail-closed: no $wireMethod reaches the daemon and no durable row is written",
+    async ({ databaseName, advanceMs, wireMethod, register, invoke }) => {
+      const indexedDB = new IDBFactory();
+      // Hydrate on working storage first, exactly like the send case: the
+      // runtime's connection opens here, so it is the verb that meets the
+      // wedge.
+      const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
+      register(fake);
+
+      // Retire the connection, then make the factory's next open never answer.
+      await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
+        const pending = invoke(threadsStore.getState());
+        const rejection = expect(pending).rejects.toBeInstanceOf(MutationStorageTimeoutError);
+        await vi.advanceTimersByTimeAsync(advanceMs);
+        await rejection;
+        // The verb must not fall back: the wire call never reaches the daemon.
+        expect(fake.calls.filter((call) => call.method === wireMethod)).toEqual([]);
+      });
+      // ...and no durable row was written for it.
+      await expectNoDurableRow({ indexedDB, databaseName });
+    },
+  );
+
   // A Stop is the one durable write that must NOT take the direct fallback.
   // Its enqueue is enqueueInterruptAndCancel: the ref's cancelable rows turn
   // "canceled" in the same transaction that writes the turn/interrupt record,

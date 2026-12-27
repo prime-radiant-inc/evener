@@ -1798,6 +1798,57 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     expect(await storage.listOutbox("ref_a")).toEqual([]);
   });
 
+  // The fallback set has four send verbs; behavior was pinned for turn/start
+  // and turn/steer, so pin the rest here. Queue and Drain go out as plain RPCs
+  // with no durable row; Promote stays fail-closed in the fail-closed verb
+  // table in threads.stopRetry.test.ts.
+  test.each<{
+    verb: string;
+    databaseName: string;
+    wireMethod: string;
+    missingMessage: string;
+    register: (fake: FakeClient) => void;
+    invoke: (actions: Actions) => Promise<unknown>;
+  }>([
+    {
+      verb: "a Queue",
+      databaseName: "evener-mutation-outbox-queue-fallback",
+      wireMethod: "turn/queue",
+      missingMessage: "the wedged queue never reached the daemon",
+      register: (fake) => {
+        fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      },
+      invoke: (actions) => actions.queue("ref_a", "queued while wedged"),
+    },
+    {
+      verb: "a Drain",
+      databaseName: "evener-mutation-outbox-drain-fallback",
+      wireMethod: "turn/drainAsSteer",
+      missingMessage: "the wedged drain never reached the daemon",
+      register: (fake) => {
+        fake.on("turn/drainAsSteer", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+      },
+      invoke: (actions) => actions.drainAsSteer("ref_a", "drain while wedged"),
+    },
+  ])(
+    "$verb whose storage never answers still reaches the daemon and leaves no durable row",
+    async ({ databaseName, wireMethod, missingMessage, register, invoke }) => {
+      const indexedDB = new IDBFactory();
+      const { storage, fake } = await hydratedFallbackTarget({ indexedDB, databaseName });
+      register(fake);
+
+      await withWedgedStorage({ storage, indexedDB, databaseName }, async () => {
+        const pending = invoke(threadsStore.getState());
+        await vi.advanceTimersByTimeAsync(10_000);
+        await pending;
+        const sent = fake.calls.find((call) => call.method === wireMethod);
+        expect(sent, missingMessage).toBeDefined();
+        expect((sent?.params as { clientMutationId?: string } | undefined)?.clientMutationId).toBeTruthy();
+      });
+      await expectNoDurableRow({ indexedDB, databaseName });
+    },
+  );
+
   // Round-12 Low: the fallback set has four send verbs; behavior was pinned for
   // turn/start and turn/steer, so pin the rest. Queue and Drain go out as plain
   // RPCs with no durable row; Promote stays fail-closed.
