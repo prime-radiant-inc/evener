@@ -1223,9 +1223,10 @@ to latest**. The command, when available, scrolls away as the first
 row of the log. Jump to latest resumes following the tail.
 
 [Scrolling](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogWindow.ts)
-uses the same backward read in both directions. For earlier output
-pass the first loaded offset as `beforeBytes` while it exceeds the
-floor. To fill a gap going forward, start at the first missing byte
+uses the same backward read in both directions. When scrolling
+back into a gap, set `beforeBytes` to the gap's end, where the
+next loaded range starts. Stop at the retention floor. To fill
+a gap going forward, start at the first missing byte
 or the current floor, whichever is later. Request up to 64 KiB
 within the gap, skipping empty requests. For example, to read
 `[120, 184)`, send `beforeBytes: 184` and `maxBytes: 64`.
