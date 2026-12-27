@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -13,11 +14,12 @@ import (
 // runs shellcheck at warning severity: a clean tracked script passes and a
 // script with a clear warning-level defect fails the gate.
 func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
-	if _, err := exec.LookPath("shellcheck"); err != nil {
-		t.Skipf("shellcheck is not on PATH (%v), so the gate cannot be exercised", err)
-	}
+	// The fixture pins the shellcheck on PATH, whatever version a runner
+	// holds, so the gate under test accepts it and the scripts' behavior
+	// does not depend on the runner's version.
+	have := shellcheckVersionOnPath(t)
 	fixture, target := lintFixture(t)
-	copyRepositoryFile(t, ".", fixture, ".tool-versions", 0o644)
+	writeTestFile(t, filepath.Join(fixture, ".tool-versions"), []byte("shellcheck "+have+"\n"), 0o644)
 
 	writeTestFile(t, filepath.Join(fixture, "scripts", "clean.sh"), []byte("#!/usr/bin/env bash\nprintf '%s\\n' ok\n"), 0o644)
 	gittest.Run(t, fixture, "add", "--", "scripts/clean.sh")
@@ -58,9 +60,18 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 	if out, err := target("lint-shellcheck").CombinedOutput(); err == nil {
 		t.Fatalf("lint-shellcheck accepted an extensionless sh script whose path has a space:\n%s", out)
 	}
+}
 
-	// The gate judges by the pinned shellcheck only: another version on PATH
-	// reports a different set of warnings than CI's.
+// TestLintShellcheckRefusesAnotherShellcheckVersion proves the gate judges by
+// the version .tool-versions pins: a shellcheck reporting another version
+// fails the gate even when every script is clean, and whether or not the
+// pinned binary is installed.
+func TestLintShellcheckRefusesAnotherShellcheckVersion(t *testing.T) {
+	fixture, target := lintFixture(t)
+	copyRepositoryFile(t, ".", fixture, ".tool-versions", 0o644)
+	writeTestFile(t, filepath.Join(fixture, "scripts", "clean.sh"), []byte("#!/usr/bin/env bash\nprintf '%s\\n' ok\n"), 0o644)
+	gittest.Run(t, fixture, "add", "--", "scripts/clean.sh")
+
 	other := filepath.Join(fixture, "other-shellcheck")
 	if err := os.Mkdir(other, 0o755); err != nil {
 		t.Fatal(err)
@@ -71,4 +82,26 @@ func TestLintShellcheckRejectsWarningDefect(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("lint-shellcheck ran a shellcheck other than the pinned version:\n%s", out)
 	}
+}
+
+// shellcheckVersionOnPath returns the version of the shellcheck on PATH, or
+// skips the test when there is none, as the gate cannot be exercised.
+func shellcheckVersionOnPath(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("shellcheck")
+	if err != nil {
+		t.Skipf("shellcheck is not on PATH (%v), so the gate cannot be exercised", err)
+	}
+	version, err := exec.CommandContext(t.Context(), path, "--version").Output()
+	if err != nil {
+		t.Skipf("shellcheck --version failed (%v), so the gate cannot be exercised", err)
+	}
+	for _, line := range strings.Split(string(version), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "version:" {
+			return fields[1]
+		}
+	}
+	t.Skipf("shellcheck --version reported no version line, so the gate cannot be exercised")
+	return ""
 }
