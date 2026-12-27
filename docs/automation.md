@@ -67,8 +67,9 @@ Starting sessions from your own program? See [Integrations](integrations.md).
 Look for repeated tool errors and loop warnings without a hub or a
 model call. These commands scan recent sessions across projects on
 this host. For a separate history directory, add the same `--state-dir`
-to both commands. A directory under `evener/projects` can still
-include sibling projects in the scan.
+to both commands and every follow-up, including `jobs` and `watches`.
+A directory under `evener/projects` can still include sibling projects
+in the scan.
 
 ```sh
 evener doctor sessions --since 24h --json

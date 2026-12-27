@@ -24,15 +24,17 @@ Even a delivered end notice cannot prove the condition matched.
 ## CLASSIFY
 
 - For a watch without a send target, check the receiving session's
-  transcript for the notification. `deliveries` lists only settled
-  watch sends. An empty list cannot establish a loss. If the evidence
-  is inconclusive, record the outcome as unknown.
+  transcript for the notification. Check the session that owns the watch journal
+  for a runaway diagnostic. The two sessions can differ.
+  `deliveries` lists only settled watch sends. An empty list cannot
+  establish a loss. If the evidence is inconclusive, record the
+  outcome as unknown.
 - Check `jobs` for the same selector. Read `diagnostics` even when
   `watches` reports no failures. A `job_journal_torn_tail` can hide
   the final drop or leave a send apparently pending. Repeat both reads
   once writes stop. If the gap remains, mark coverage incomplete.
-- For each row in `deliveries`, check `terminal` and `diagnostic_reason`. For a confirmed
-  unexpected drop or eviction, report a medium-severity
+- For each row in `deliveries`, check `terminal` and `diagnostic_reason`.
+  For a confirmed unexpected drop or eviction, report a medium-severity
   `dropped_delivery` with signature
   `watch-delivery-health:dropped_delivery:<ISO-week>`. Group the
   affected watches and deliveries. Explain why each loss mattered.

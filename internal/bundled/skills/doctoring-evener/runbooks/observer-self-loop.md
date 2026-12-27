@@ -37,6 +37,10 @@ and `failures` before concluding that the sweep covered every watch.
   description. Check who sent and received each notification.
 - An empty `watches` array in a complete filtered report means no
   recorded runaway drops. Emit nothing for bounded self-influence.
+- For a watch without a send target, look for `watch notification
+  dropped: runaway` in the transcript of the session that owns the watch journal.
+  This guard can stop a chain without recording a dropped send.
+  The usual receiver can be another session.
 
 ## Interpret the depth
 
@@ -44,7 +48,3 @@ The runtime counts distinct prior deliveries across generations for
 the fuse. It can combine ancestry when pending updates coalesce.
 At depth eight or more it drops the send. A short diagnostic chain
 cannot rule this out. Use the saved outcome instead of counting hops.
-
-This check covers recorded sends. A watch without a send target has a
-separate guard that can issue a runaway notice without a dropped send.
-Inspect the recipient's transcript for that notice.
