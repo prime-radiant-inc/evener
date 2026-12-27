@@ -42,7 +42,6 @@ import { NeedsYouProvider, useNeedsYou } from "./NeedsYouProvider";
 import * as needsYouActionsModule from "./needsYouActions";
 import { paletteStore } from "./palette/paletteController";
 import { conversationPaneLifetime } from "./paneLifetime";
-import * as routingModule from "./routing";
 import { navigate, routeHistoryEntryId } from "./routing";
 import { getDockviewApi, type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -1642,116 +1641,32 @@ test("held Next stays cancelled through repeated A to X to A traversal", async (
 });
 
 // --- one shared needs-you owner for the committed shell lifetime ----------
-// Call-through observation of the real owner factory and the registration
-// surfaces the controller itself owns. The factory returns the real
-// controller and every method forwards in full; the record only counts the
-// synchronous resources the real factory/cleanup registered. `creating` bounds
-// attribution to the factory call, so the shell's own subscriptions on the
-// same stores are not miscounted. Consumer subscriptions (the provider's
-// useSyncExternalStore hook) are counted separately and must balance.
+// Call-through observation of the real owner factory. The factory returns the
+// real controller and next, select and dispose forward in full. The
+// controller-level suite proves the owned subscriptions and observer are
+// registered and released exactly once; the shell only needs one live owner
+// per committed shell.
 type NeedsYouOwnerRecord = {
   controller: ReturnType<typeof needsYouActionsModule.createNeedsYouController>;
-  disposed: boolean;
   disposeCalls: number;
   nextCalls: number;
   selectRefs: string[];
-  consumerSubscriptions: number;
-  consumerUnsubscribes: number;
-  navigationSubscriptions: number;
-  workspaceSubscriptions: number;
-  paletteSubscriptions: number;
-  routeObservations: number;
-  popstateListeners: EventListenerOrEventListenerObject[];
-  popstateRemovals: number;
-  observer: MutationObserver | null;
-  observeCalls: number;
-  disconnects: number;
-  releases: Array<ReturnType<typeof vi.fn>>;
 };
 
 function trackNeedsYouOwners() {
   const realCreate = needsYouActionsModule.createNeedsYouController;
-  const realSubscribeNavigation = navigationStore.subscribe;
-  const realSubscribeWorkspace = workspaceStore.subscribe;
-  const realSubscribePalette = paletteStore.subscribe;
-  const realObserveRoute = routingModule.observeRouteHistory;
   const records: NeedsYouOwnerRecord[] = [];
-  let creating: NeedsYouOwnerRecord | null = null;
-
-  vi.spyOn(navigationStore, "subscribe").mockImplementation((listener) => {
-    const release = realSubscribeNavigation(listener);
-    if (!creating) return release;
-    creating.navigationSubscriptions += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  vi.spyOn(workspaceStore, "subscribe").mockImplementation((listener) => {
-    const release = realSubscribeWorkspace(listener);
-    if (!creating) return release;
-    creating.workspaceSubscriptions += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  vi.spyOn(paletteStore, "subscribe").mockImplementation((listener) => {
-    const release = realSubscribePalette(listener);
-    if (!creating) return release;
-    creating.paletteSubscriptions += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  vi.spyOn(routingModule, "observeRouteHistory").mockImplementation((observer) => {
-    const release = realObserveRoute(observer);
-    if (!creating) return release;
-    creating.routeObservations += 1;
-    const tracked = vi.fn(release);
-    creating.releases.push(tracked);
-    return tracked;
-  });
-  const addListener = vi.spyOn(window, "addEventListener");
-  const removeListener = vi.spyOn(window, "removeEventListener");
-  const observeSpy = vi.spyOn(MutationObserver.prototype, "observe");
-  const disconnectSpy = vi.spyOn(MutationObserver.prototype, "disconnect");
 
   vi.spyOn(needsYouActionsModule, "createNeedsYouController").mockImplementation((options) => {
     const record: NeedsYouOwnerRecord = {
       controller: null as unknown as ReturnType<typeof realCreate>,
-      disposed: false,
       disposeCalls: 0,
       nextCalls: 0,
       selectRefs: [],
-      consumerSubscriptions: 0,
-      consumerUnsubscribes: 0,
-      navigationSubscriptions: 0,
-      workspaceSubscriptions: 0,
-      paletteSubscriptions: 0,
-      routeObservations: 0,
-      popstateListeners: [],
-      popstateRemovals: 0,
-      observer: null,
-      observeCalls: 0,
-      disconnects: 0,
-      releases: [],
     };
     records.push(record);
-    const addBefore = addListener.mock.calls.length;
-    const observeBefore = observeSpy.mock.calls.length;
-    let owner: ReturnType<typeof realCreate>;
-    creating = record;
-    try {
-      owner = realCreate(options);
-    } finally {
-      creating = null;
-    }
+    const owner = realCreate(options);
     record.controller = owner;
-    record.observeCalls = observeSpy.mock.calls.length - observeBefore;
-    record.observer = (observeSpy.mock.contexts[observeBefore] as MutationObserver | undefined) ?? null;
-    record.popstateListeners = addListener.mock.calls
-      .slice(addBefore)
-      .filter(([type]) => type === "popstate")
-      .map((call) => call[1] as EventListenerOrEventListenerObject);
 
     const realNext = owner.next.bind(owner);
     vi.spyOn(owner, "next").mockImplementation(() => {
@@ -1763,68 +1678,18 @@ function trackNeedsYouOwners() {
       record.selectRefs.push(ref);
       realSelect(ref);
     });
-    const realSubscribe = owner.subscribe.bind(owner);
-    vi.spyOn(owner, "subscribe").mockImplementation((listener) => {
-      record.consumerSubscriptions += 1;
-      // The controller defers observation to its first subscriber, so the
-      // observer and popstate listener it registers belong to this record even
-      // though they appear after creation.
-      const addBeforeSubscribe = addListener.mock.calls.length;
-      const observeBeforeSubscribe = observeSpy.mock.calls.length;
-      let release: () => void;
-      creating = record;
-      try {
-        release = realSubscribe(listener);
-      } finally {
-        creating = null;
-      }
-      const startedHere = observeSpy.mock.calls.length - observeBeforeSubscribe;
-      if (startedHere > 0) {
-        record.observeCalls += startedHere;
-        record.observer = (observeSpy.mock.contexts[observeBeforeSubscribe] as MutationObserver | undefined) ?? null;
-        record.popstateListeners = [
-          ...record.popstateListeners,
-          ...addListener.mock.calls
-            .slice(addBeforeSubscribe)
-            .filter(([type]) => type === "popstate")
-            .map((call) => call[1] as EventListenerOrEventListenerObject),
-        ];
-      }
-      return () => {
-        record.consumerUnsubscribes += 1;
-        release();
-      };
-    });
     const realDispose = owner.dispose.bind(owner);
     vi.spyOn(owner, "dispose").mockImplementation(() => {
       record.disposeCalls += 1;
-      if (record.disposed) {
-        realDispose();
-        return;
-      }
-      record.disposed = true;
-      const removeBefore = removeListener.mock.calls.length;
-      const disconnectBefore = disconnectSpy.mock.calls.length;
       realDispose();
-      for (let index = removeBefore; index < removeListener.mock.calls.length; index += 1) {
-        const call = removeListener.mock.calls[index];
-        if (call?.[0] !== "popstate") continue;
-        if (record.popstateListeners.includes(call[1] as EventListenerOrEventListenerObject))
-          record.popstateRemovals += 1;
-      }
-      for (let index = disconnectBefore; index < disconnectSpy.mock.calls.length; index += 1) {
-        if (disconnectSpy.mock.contexts[index] === record.observer) record.disconnects += 1;
-      }
     });
     return owner;
   });
 
   return {
     records,
-    active: () => records.filter((record) => !record.disposed),
-    activeCount: () => records.filter((record) => !record.disposed).length,
-    observing: () => records.filter((record) => record.observeCalls > 0 && !record.disposed),
-    retired: () => records.filter((record) => record.disposed),
+    active: () => records.filter((record) => record.disposeCalls === 0),
+    activeCount: () => records.filter((record) => record.disposeCalls === 0).length,
     restore: () => vi.restoreAllMocks(),
   };
 }
