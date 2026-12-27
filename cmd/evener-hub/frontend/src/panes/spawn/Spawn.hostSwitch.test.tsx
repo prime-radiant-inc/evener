@@ -1649,64 +1649,6 @@ test("a remote host submission is not blocked by controller-local plugin issues"
 // model ladder) belong to THIS controller. A value supported only by the
 // selected host must not be refused locally - the value rides thread/start and
 // the remote hub validates it.
-test("a remote host does not pre-validate /model against the controller catalog", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-model");
-  renderSpawn(fake);
-  await settled();
-
-  await chooseHost("buildbox");
-  // A model absent from the controller's catalog: a local target would toast
-  // `unknown value` and never reach thread/start.
-  await user.type(promptField(), "/model buildbox-only/model-x");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.modelProvider).toBe("buildbox-only");
-  expect(params.model).toBe("model-x");
-  // The builtin is consumed, not forwarded as a literal first turn.
-  expect(params.input).toEqual([]);
-  expect(getToasts()).toEqual([]);
-});
-
-test("a remote host does not pre-validate /reasoning-effort against the controller ladder", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const fake = readyClient();
-  window.history.pushState({}, "", "/new?dir=/tmp/remote-effort");
-  renderSpawn(fake);
-  await settled();
-
-  await chooseHost("buildbox");
-  // A level outside the controller's ladder: a local target would toast
-  // `unknown value` and never reach thread/start.
-  await user.type(promptField(), "/reasoning-effort ultra");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
-
-  const params = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.source).toBe("buildbox");
-  expect(params.reasoningEffort).toBe("ultra");
-  expect(params.input).toEqual([]);
-  expect(getToasts()).toEqual([]);
-});
-
-// The model and effort catalogs the form validates against (model/list, the
-// model ladder) belong to THIS controller. A value supported only by the
-// selected host must not be refused locally - the value rides thread/start and
-// the remote hub validates it.
 test.each([
   ["/model buildbox-only/model-x", "/tmp/remote-model", { modelProvider: "buildbox-only", model: "model-x" }],
   ["/reasoning-effort ultra", "/tmp/remote-effort", { reasoningEffort: "ultra" }],
