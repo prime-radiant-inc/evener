@@ -368,6 +368,96 @@ func TestManagerSinceWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	}
 }
 
+func TestManagerWindowReadWalksBoundedUpstreamPagesByDirection(t *testing.T) {
+	const upstreamCap = 12 << 10
+	const budget = 16 << 10
+	tests := []struct {
+		name            string
+		sessionID       string
+		turnCount       int
+		firstTurnNumber int
+		turnWindow      appwire.ThreadTurnWindow
+		itemTypes       []string
+		itemType        string
+		minTurns        int
+		firstTurnID     string
+		trimmedEnd      string
+	}{
+		{
+			name:            "latest window serves from turn-10 with oldest trimmed",
+			sessionID:       "bounded-window-upstream",
+			turnCount:       12,
+			firstTurnNumber: 1,
+			turnWindow:      appwire.ThreadTurnWindow{Latest: 12},
+			itemTypes:       []string{"messages"},
+			itemType:        "userMessage",
+			minTurns:        3,
+			firstTurnID:     "turn-10",
+			trimmedEnd:      "oldest",
+		},
+		{
+			name:            "since window serves from turn-01 with newest trimmed",
+			sessionID:       "bounded-since-upstream",
+			turnCount:       13,
+			firstTurnNumber: 0,
+			turnWindow:      appwire.ThreadTurnWindow{Since: "turn-00", Limit: 12},
+			itemTypes:       []string{"messages"},
+			itemType:        "userMessage",
+			minTurns:        2,
+			firstTurnID:     "turn-01",
+			trimmedEnd:      "newest",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ref := "local:" + test.sessionID
+			daemon := &boundedWindowDaemon{capBytes: upstreamCap}
+			for i := range test.turnCount {
+				number := i + test.firstTurnNumber
+				id := fmt.Sprintf("turn-%02d", number)
+				position := appwire.ThreadItemPosition{Entry: uint64(i + 1)}
+				daemon.turns = append(daemon.turns, appwire.Turn{
+					ID: id, Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment,
+					Items: []appwire.ThreadItem{{
+						ID: id + "-message", Type: test.itemType, TurnID: id, TranscriptKey: id + "-message",
+						Text: strings.Repeat(fmt.Sprintf("%02d", number), 2_000), Position: &position, Version: 1,
+					}},
+				})
+			}
+			owner, caller := newWindowReadHub(t, daemon.handler(test.sessionID, ref), test.sessionID, ref)
+
+			page := managerWindowRead(t, owner, caller, ref, test.turnWindow, test.itemTypes, budget)
+			if page == nil {
+				t.Fatal("Manager windowed read returned no turns page")
+			}
+			if daemon.pageCalls < 2 {
+				t.Fatalf("hub read %d upstream window page(s), want more than one bounded page", daemon.pageCalls)
+			}
+			assertWithinUpstreamCap(t, daemon.maxResponseBytes, upstreamCap)
+			assertWithinBudget(t, page, budget)
+			if len(page.Data) < test.minTurns {
+				t.Fatalf("served %d turn(s), want at least %d", len(page.Data), test.minTurns)
+			}
+			if len(page.Data) == 0 || page.Data[0].ID != test.firstTurnID {
+				t.Fatalf("served turns = %v, want the page to start with %s", turnIDsFromTurns(page.Data), test.firstTurnID)
+			}
+			if page.Window.WithheldTurns == 0 || page.Window.ContinuationCursor == "" {
+				t.Fatalf("window result = %+v, want the unwalked turns withheld with a continuation", page.Window)
+			}
+			for _, turn := range page.Data {
+				for _, item := range turn.Items {
+					if item.Type != test.itemType {
+						t.Fatalf("served item type %q, want only %s items", item.Type, test.itemType)
+					}
+				}
+			}
+			if page.Window.TrimmedEnd != test.trimmedEnd {
+				t.Fatalf("trimmed end = %q, want %s", page.Window.TrimmedEnd, test.trimmedEnd)
+			}
+		})
+	}
+}
+
 // oversizedTurnWindowDaemon serves one turn larger than its transfer page as
 // item pages: the newest page first, then the older remainder wherever the hub
 // resumes. It records how many pages the hub asked for and how it resumed.
