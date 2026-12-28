@@ -154,105 +154,40 @@ test("omitting subagents leaves a subagent-only wait blank instead of the frozen
   ).toBe("completed");
 });
 
-interface ActivityAfterRow {
-  name: string;
-  candidate: string | undefined;
-  current: string | undefined;
-  expected: boolean;
-}
+type ActivityAfterRow = [name: string, candidate: string | undefined, current: string | undefined, expected: boolean];
 
 const activityAfterRows: ActivityAfterRow[] = [
-  {
-    name: "a later timestamp wins",
-    candidate: "2026-01-03T00:00:00Z",
-    current: "2026-01-01T00:00:00Z",
-    expected: true,
-  },
-  {
-    name: "a timestamp one day later wins",
-    candidate: "2026-01-02T00:00:00Z",
-    current: "2026-01-01T00:00:00Z",
-    expected: true,
-  },
-  {
-    name: "an earlier timestamp loses",
-    candidate: "2026-01-01T00:00:00Z",
-    current: "2026-01-02T00:00:00Z",
-    expected: false,
-  },
-  {
-    name: "a later fraction below a millisecond wins",
-    candidate: "2026-01-01T00:00:00.000900Z",
-    current: "2026-01-01T00:00:00.000100Z",
-    expected: true,
-  },
-  {
-    name: "an earlier fraction below a millisecond loses",
-    candidate: "2026-01-01T00:00:00.000500Z",
-    current: "2026-01-01T00:00:00.000900Z",
-    expected: false,
-  },
+  ["a later timestamp wins", "2026-01-03T00:00:00Z", "2026-01-01T00:00:00Z", true],
+  ["a timestamp one day later wins", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z", true],
+  ["an earlier timestamp loses", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", false],
+  ["a later fraction below a millisecond wins", "2026-01-01T00:00:00.000900Z", "2026-01-01T00:00:00.000100Z", true],
+  [
+    "an earlier fraction below a millisecond loses",
+    "2026-01-01T00:00:00.000500Z",
+    "2026-01-01T00:00:00.000900Z",
+    false,
+  ],
   // Equal to the millisecond, later by one nanosecond.
-  {
-    name: "a fraction below a microsecond orders by nanosecond",
-    candidate: "2026-01-01T00:00:00.000000002Z",
-    current: "2026-01-01T00:00:00.000000001Z",
-    expected: true,
-  },
+  [
+    "a fraction below a microsecond orders by nanosecond",
+    "2026-01-01T00:00:00.000000002Z",
+    "2026-01-01T00:00:00.000000001Z",
+    true,
+  ],
   // Date normalizes 31 February into March; the projector's parser rejects it.
-  {
-    name: "a calendar-invalid candidate never wins",
-    candidate: "2026-02-31T00:00:00Z",
-    current: "2026-01-01T00:00:00Z",
-    expected: false,
-  },
+  ["a calendar-invalid candidate never wins", "2026-02-31T00:00:00Z", "2026-01-01T00:00:00Z", false],
   // JS parses this one and the projector's RFC3339Nano does not, so it must not win.
-  {
-    name: "a Date.parse-only candidate never wins",
-    candidate: "2026-01-02 00:00:00",
-    current: "2026-01-01T00:00:00Z",
-    expected: false,
-  },
-  {
-    name: "a comma fraction candidate never orders",
-    candidate: "2026-01-01T00:00:01,500Z",
-    current: "2026-01-01T00:00:00.500Z",
-    expected: false,
-  },
-  {
-    name: "an unparseable candidate never wins",
-    candidate: "not-a-date",
-    current: "2026-01-01T00:00:00Z",
-    expected: false,
-  },
-  {
-    name: "a parseable candidate does not win against an unparseable current",
-    candidate: "2026-02-02T00:00:00Z",
-    current: "not-a-date",
-    expected: false,
-  },
-  {
-    name: "a missing candidate never wins",
-    candidate: undefined,
-    current: "2026-01-01T00:00:00Z",
-    expected: false,
-  },
-  {
-    name: "a missing current takes the candidate",
-    candidate: "2026-01-01T00:00:00Z",
-    current: undefined,
-    expected: true,
-  },
-  {
-    name: "an equal timestamp never wins",
-    candidate: "2026-01-01T00:00:00Z",
-    current: "2026-01-01T00:00:00Z",
-    expected: false,
-  },
+  ["a Date.parse-only candidate never wins", "2026-01-02 00:00:00", "2026-01-01T00:00:00Z", false],
+  ["a comma fraction candidate never orders", "2026-01-01T00:00:01,500Z", "2026-01-01T00:00:00.500Z", false],
+  ["an unparseable candidate never wins", "not-a-date", "2026-01-01T00:00:00Z", false],
+  ["a parseable candidate does not win against an unparseable current", "2026-02-02T00:00:00Z", "not-a-date", false],
+  ["a missing candidate never wins", undefined, "2026-01-01T00:00:00Z", false],
+  ["a missing current takes the candidate", "2026-01-01T00:00:00Z", undefined, true],
+  ["an equal timestamp never wins", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", false],
 ];
 
-test.each(activityAfterRows)("$name", ({ candidate, current, expected }) => {
-  expect(activityAfter(candidate, current)).toBe(expected);
+test.each(activityAfterRows)("%s", (name, candidate, current, expected) => {
+  expect(activityAfter(candidate, current), name).toBe(expected);
 });
 
 interface RevisionOfRow {
@@ -278,6 +213,12 @@ interface DelegateJoinState {
   latestActivityAt?: string;
 }
 
+const delegateState = (projectionRevision: number, status: string, latestActivityAt?: string): DelegateJoinState => ({
+  projectionRevision,
+  status,
+  latestActivityAt,
+});
+
 interface DelegateJoinRow {
   name: string;
   incoming: DelegateJoinState;
@@ -291,126 +232,126 @@ const delegateJoinRows: DelegateJoinRow[] = [
   // Same revision, later activity
   {
     name: "an equal revision with a later incoming activity takes the later timestamp",
-    incoming: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-03T00:00:00Z" },
-    current: { projectionRevision: 1, status: "running", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(1, "idle", "2026-01-03T00:00:00Z"),
+    current: delegateState(1, "running", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 1, status: "running", latestActivityAt: "2026-01-03T00:00:00Z" },
+    expected: delegateState(1, "running", "2026-01-03T00:00:00Z"),
     keepsWinner: false,
   },
   {
     name: "an equal revision with an earlier incoming activity keeps the current row",
-    incoming: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00.000500Z" },
-    current: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00.000900Z" },
+    incoming: delegateState(1, "idle", "2026-01-01T00:00:00.000500Z"),
+    current: delegateState(1, "idle", "2026-01-01T00:00:00.000900Z"),
     incomingWins: false,
-    expected: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00.000900Z" },
+    expected: delegateState(1, "idle", "2026-01-01T00:00:00.000900Z"),
     keepsWinner: true,
   },
   // Incoming with unparseable activity
   {
     name: "an unparseable incoming activity leaves the current activity",
-    incoming: { projectionRevision: 1, status: "idle", latestActivityAt: "not-a-date" },
-    current: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(1, "idle", "not-a-date"),
+    current: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
+    expected: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
     keepsWinner: true,
   },
   {
     name: "an unparseable incoming activity at the same revision keeps the current row",
-    incoming: { projectionRevision: 1, status: "completed", latestActivityAt: "not-a-date" },
-    current: { projectionRevision: 1, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(1, "completed", "not-a-date"),
+    current: delegateState(1, "completed", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 1, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" },
+    expected: delegateState(1, "completed", "2026-01-01T00:00:00Z"),
     keepsWinner: true,
   },
   // no latestActivityAt
   {
     name: "a missing incoming activity leaves the current activity",
-    incoming: { projectionRevision: 1, status: "idle" },
-    current: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(1, "idle"),
+    current: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
+    expected: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
     keepsWinner: true,
   },
   // no latestActivityAt
   {
     name: "a missing current activity takes the incoming activity",
-    incoming: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
-    current: { projectionRevision: 1, status: "idle" },
+    incoming: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
+    current: delegateState(1, "idle"),
     incomingWins: false,
-    expected: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
+    expected: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
     keepsWinner: false,
   },
   // Same delegate again
   {
     name: "an identical row gives the winner itself",
-    incoming: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
-    current: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
+    current: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 1, status: "idle", latestActivityAt: "2026-01-01T00:00:00Z" },
+    expected: delegateState(1, "idle", "2026-01-01T00:00:00Z"),
     keepsWinner: true,
   },
   {
     name: "a stale incoming row loses to the current row",
-    incoming: { projectionRevision: 3, status: "running" },
-    current: { projectionRevision: 5, status: "completed" },
+    incoming: delegateState(3, "running"),
+    current: delegateState(5, "completed"),
     incomingWins: false,
-    expected: { projectionRevision: 5, status: "completed" },
+    expected: delegateState(5, "completed"),
     keepsWinner: true,
   },
   {
     name: "a lower-revision incoming row's later activity advances only the timestamp",
-    incoming: { projectionRevision: 3, status: "running", latestActivityAt: "2026-01-02T00:00:00Z" },
-    current: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(3, "running", "2026-01-02T00:00:00Z"),
+    current: delegateState(5, "completed", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-02T00:00:00Z" },
+    expected: delegateState(5, "completed", "2026-01-02T00:00:00Z"),
     keepsWinner: false,
   },
   {
     name: "an incoming row with a higher revision wins the fields and keeps the current row's later activity",
-    incoming: { projectionRevision: 6, status: "failed", latestActivityAt: "2026-01-01T00:00:00Z" },
-    current: { projectionRevision: 5, status: "running", latestActivityAt: "2026-01-02T00:00:00Z" },
+    incoming: delegateState(6, "failed", "2026-01-01T00:00:00Z"),
+    current: delegateState(5, "running", "2026-01-02T00:00:00Z"),
     incomingWins: true,
-    expected: { projectionRevision: 6, status: "failed", latestActivityAt: "2026-01-02T00:00:00Z" },
+    expected: delegateState(6, "failed", "2026-01-02T00:00:00Z"),
     keepsWinner: false,
   },
   {
     name: "a calendar-invalid incoming activity leaves the current row",
-    incoming: { projectionRevision: 3, status: "running", latestActivityAt: "2026-02-31T00:00:00Z" },
-    current: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(3, "running", "2026-02-31T00:00:00Z"),
+    current: delegateState(5, "completed", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" },
+    expected: delegateState(5, "completed", "2026-01-01T00:00:00Z"),
     keepsWinner: true,
   },
   {
     name: "a sub-millisecond later incoming activity advances only the timestamp",
-    incoming: { projectionRevision: 3, status: "running", latestActivityAt: "2026-01-01T00:00:00.000000002Z" },
-    current: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00.000000001Z" },
+    incoming: delegateState(3, "running", "2026-01-01T00:00:00.000000002Z"),
+    current: delegateState(5, "completed", "2026-01-01T00:00:00.000000001Z"),
     incomingWins: false,
-    expected: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00.000000002Z" },
+    expected: delegateState(5, "completed", "2026-01-01T00:00:00.000000002Z"),
     keepsWinner: false,
   },
   {
     name: "a Date.parse-only incoming activity leaves the current row",
-    incoming: { projectionRevision: 3, status: "running", latestActivityAt: "2026-01-02 00:00:00" },
-    current: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" },
+    incoming: delegateState(3, "running", "2026-01-02 00:00:00"),
+    current: delegateState(5, "completed", "2026-01-01T00:00:00Z"),
     incomingWins: false,
-    expected: { projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" },
+    expected: delegateState(5, "completed", "2026-01-01T00:00:00Z"),
     keepsWinner: true,
   },
   {
     name: "a parseable incoming activity displaces an unparseable current one at a higher revision",
-    incoming: { projectionRevision: 2, status: "completed", latestActivityAt: "2026-02-02T00:00:00Z" },
-    current: { projectionRevision: 1, status: "completed", latestActivityAt: "not-a-date" },
+    incoming: delegateState(2, "completed", "2026-02-02T00:00:00Z"),
+    current: delegateState(1, "completed", "not-a-date"),
     incomingWins: true,
-    expected: { projectionRevision: 2, status: "completed", latestActivityAt: "2026-02-02T00:00:00Z" },
+    expected: delegateState(2, "completed", "2026-02-02T00:00:00Z"),
     keepsWinner: true,
   },
   {
     name: "a winning incoming row without activity takes the current row's parseable activity",
-    incoming: { projectionRevision: 2, status: "completed" },
-    current: { projectionRevision: 1, status: "completed", latestActivityAt: "2026-01-01T00:00:00.500Z" },
+    incoming: delegateState(2, "completed"),
+    current: delegateState(1, "completed", "2026-01-01T00:00:00.500Z"),
     incomingWins: true,
-    expected: { projectionRevision: 2, status: "completed", latestActivityAt: "2026-01-01T00:00:00.500Z" },
+    expected: delegateState(2, "completed", "2026-01-01T00:00:00.500Z"),
     keepsWinner: false,
   },
 ];
