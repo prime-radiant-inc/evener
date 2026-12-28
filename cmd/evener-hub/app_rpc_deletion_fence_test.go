@@ -35,24 +35,15 @@ func deletedTargetStore(t *testing.T, projectID, ref, threadID string) *hubcore.
 }
 
 func TestDeletionFenceRejectsSourceResolution(t *testing.T) {
-	store, err := hubcore.NewDeletionStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	ref := localAppRef(webTestSessionID)
-	if _, err := store.Begin("project-fence-0123456789", []hubcore.DeletionTarget{{
-		Ref:      ref,
-		ThreadID: webTestSessionID,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	store := deletedTargetStore(t, "project-fence-0123456789", ref, webTestSessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
 	}
 	sources := newHubSourceRegistry(cfg)
 
-	_, err = sourceForThreadWithDeletionFence(t.Context(), cfg, sources, ref, webTestSessionID)
+	_, err := sourceForThreadWithDeletionFence(t.Context(), cfg, sources, ref, webTestSessionID)
 	var wire appwire.WireError
 	if !errors.As(err, &wire) {
 		t.Fatalf("deleting source resolution error = %T %v, want WireError", err, err)
@@ -75,17 +66,8 @@ func TestDeletionFenceDoesNotFallBackToPastThread(t *testing.T) {
 	stateDir := filepath.Join(root, "projects", project.ID)
 	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	store, err := hubcore.NewDeletionStore(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ref := localAppRef(sessionID)
-	if _, err := store.Begin(project.ID, []hubcore.DeletionTarget{{
-		Ref:      ref,
-		ThreadID: sessionID,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	store := deletedTargetStore(t, project.ID, ref, sessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
@@ -118,17 +100,8 @@ func TestDeletionFenceRejectsResumeBeforeSpawner(t *testing.T) {
 	stateDir := filepath.Join(root, "projects", project.ID)
 	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	store, err := hubcore.NewDeletionStore(root)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ref := localAppRef(sessionID)
-	if _, err := store.Begin(project.ID, []hubcore.DeletionTarget{{
-		Ref:      ref,
-		ThreadID: sessionID,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	store := deletedTargetStore(t, project.ID, ref, sessionID)
 	resumeCalls := 0
 	spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		resumeCalls++
@@ -157,41 +130,23 @@ func TestDeletionFenceRejectsResumeBeforeSpawner(t *testing.T) {
 }
 
 func TestDeletionFenceRejectsResumeWithNilSpawner(t *testing.T) {
-	store, err := hubcore.NewDeletionStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
 	ref := localAppRef(sessionID)
-	if _, err := store.Begin("project-resume-nil-0123456789", []hubcore.DeletionTarget{{
-		Ref:      ref,
-		ThreadID: sessionID,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	store := deletedTargetStore(t, "project-resume-nil-0123456789", ref, sessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
 	}
 
-	_, err = hubThreadResume(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadResumeParams{Ref: ref})
+	_, err := hubThreadResume(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadResumeParams{Ref: ref})
 	if !isTargetDeletedError(err) {
 		t.Fatalf("deleting resume error with nil spawner = %T %v, want targetDeleted", err, err)
 	}
 }
 
 func TestDeletionFenceRejectsMutationWithTargetDeletedOutcome(t *testing.T) {
-	store, err := hubcore.NewDeletionStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	ref := localAppRef(webTestSessionID)
-	if _, err := store.Begin("project-mutate-0123456789", []hubcore.DeletionTarget{{
-		Ref:      ref,
-		ThreadID: webTestSessionID,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	store := deletedTargetStore(t, "project-mutate-0123456789", ref, webTestSessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
@@ -260,18 +215,9 @@ func TestDeletionFenceRejectsMutationWithTargetDeletedOutcome(t *testing.T) {
 }
 
 func TestDeletionFenceRejectsRelayBeforeSubscribe(t *testing.T) {
-	store, err := hubcore.NewDeletionStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	threadID := "02wMz5Txv1C3Hut0M8GCeB"
 	ref := localAppRef(threadID)
-	if _, err := store.Begin("project-relay-0123456789", []hubcore.DeletionTarget{{
-		Ref:      ref,
-		ThreadID: threadID,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	store := deletedTargetStore(t, "project-relay-0123456789", ref, threadID)
 	source := &deletionFenceRelaySource{
 		thread: appwire.Thread{
 			ID:     threadID,
@@ -285,7 +231,7 @@ func TestDeletionFenceRejectsRelayBeforeSubscribe(t *testing.T) {
 	server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
 	relays := newHubRelay(server, cfg, appsource.NewRegistry())
 
-	err = relays.startRelay(context.Background(), source, appwire.ThreadReadParams{Ref: ref}, source.thread)
+	err := relays.startRelay(context.Background(), source, appwire.ThreadReadParams{Ref: ref}, source.thread)
 	if !isTargetDeletedError(err) {
 		t.Fatalf("deleting relay error = %T %v, want targetDeleted", err, err)
 	}
@@ -488,18 +434,9 @@ func TestDeletionFenceTurnStartDoesNotWaitForRelayWhileOwningTarget(t *testing.T
 }
 
 func TestDeletionFenceRejectsForkBeforeLaunchingChild(t *testing.T) {
-	store, err := hubcore.NewDeletionStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	threadID := "02wMz5Txv1C3Hut0M8GCeB"
 	ref := localAppRef(threadID)
-	if _, err := store.Begin("project-fork-0123456789", []hubcore.DeletionTarget{{
-		Ref:      ref,
-		ThreadID: threadID,
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	store := deletedTargetStore(t, "project-fork-0123456789", ref, threadID)
 	oldAside := hubAsideSession
 	t.Cleanup(func() { hubAsideSession = oldAside })
 	launchCalls := 0
@@ -513,7 +450,7 @@ func TestDeletionFenceRejectsForkBeforeLaunchingChild(t *testing.T) {
 		StateDir:      t.TempDir(),
 	}
 
-	_, err = hubThreadFork(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadForkParams{
+	_, err := hubThreadFork(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadForkParams{
 		Ref:   ref,
 		Aside: true,
 	})
