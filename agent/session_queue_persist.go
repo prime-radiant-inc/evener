@@ -103,7 +103,7 @@ func (s *Session) persistQueuesSnapshot() {
 	s.queuePersistMu.Lock()
 	defer s.queuePersistMu.Unlock()
 	s.mu.Lock()
-	steering := daemonSourcedSteering(s.steeringQueue)
+	steering := daemonSourcedSteering(s.inbox.steeringQueue)
 	stateDir := s.stateDir
 	id := s.id
 	s.mu.Unlock()

@@ -1,6 +1,6 @@
 package agent
 
-// Tests for queue persistence: Session.steeringQueue and Session.inputQueue
+// Tests for queue persistence: the inbox steeringQueue and inputQueue
 // must survive a daemon crash/restart exactly like every other piece of
 // session state (Jesse's restart-parity ruling). Before this feature, both
 // queues lived only in memory (session.go's own field-grouping comment listed

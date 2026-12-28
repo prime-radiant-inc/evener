@@ -275,7 +275,7 @@ func TestClientMutation_QueuePublicationRejectsOlderRevision(t *testing.T) {
 	sess.queueEventsMu.Lock()
 	sess.publishedQueueRevision = 2
 	sess.mu.Lock()
-	sess.inputQueue = []queuedInput{{ID: "newer", Text: "newer projection"}}
+	sess.inbox.inputQueue = []queuedInput{{ID: "newer", Text: "newer projection"}}
 	sess.mu.Unlock()
 	sess.queueEventsMu.Unlock()
 
@@ -3483,7 +3483,7 @@ func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
 		t.Fatalf("remove scratch file: %v", err)
 	}
 	s.mu.Lock()
-	msg := s.steeringQueue[0]
+	msg := s.inbox.steeringQueue[0]
 	s.mu.Unlock()
 	if got := s.consumeSteeringMessage(msg); got != steeringRetired {
 		t.Fatalf("consumeSteeringMessage = %v, want steeringRetired", got)

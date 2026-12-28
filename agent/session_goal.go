@@ -826,10 +826,10 @@ func (s *Session) settleGoalOnIdle() bool {
 	held := s.goalDependentsHeld || s.goalParkedOnDependents
 	s.goalDependentsHeld = false
 	// No kick while user steering is parked after a failed attempt
-	// (Session.steeringParked): the continuation would drain the parked steer
+	// (inbox.steeringParked): the continuation would drain the parked steer
 	// under its own turn id. The goal stays active; the settle after the
 	// carrier the next external wake runs kicks it.
-	parked := s.steeringParked && s.hasPendingUserSteeringLocked()
+	parked := s.inbox.steeringParkedNow(pendingAsk)
 	var prompt string
 	var stayParked bool
 	if kick != nil && !pendingAsk && !awaiting && !parked {

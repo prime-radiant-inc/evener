@@ -130,11 +130,11 @@ func (s *Session) CancelQueued(_ context.Context, index int, expectedID string) 
 func (s *Session) QueuePreview() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.inputQueue) == 0 {
+	if len(s.inbox.inputQueue) == 0 {
 		return nil
 	}
-	out := make([]string, len(s.inputQueue))
-	for i, entry := range s.inputQueue {
+	out := make([]string, len(s.inbox.inputQueue))
+	for i, entry := range s.inbox.inputQueue {
 		out[i] = queuedEntryPreviewLine(entry)
 	}
 	return out
@@ -148,11 +148,11 @@ func (s *Session) QueuePreview() []string {
 func (s *Session) QueueIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.inputQueue) == 0 {
+	if len(s.inbox.inputQueue) == 0 {
 		return nil
 	}
-	out := make([]string, len(s.inputQueue))
-	for i, entry := range s.inputQueue {
+	out := make([]string, len(s.inbox.inputQueue))
+	for i, entry := range s.inbox.inputQueue {
 		out[i] = entry.ID
 	}
 	return out
@@ -166,11 +166,11 @@ func (s *Session) QueueIDs() []string {
 func (s *Session) QueueTexts() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.inputQueue) == 0 {
+	if len(s.inbox.inputQueue) == 0 {
 		return nil
 	}
-	out := make([]string, len(s.inputQueue))
-	for i, entry := range s.inputQueue {
+	out := make([]string, len(s.inbox.inputQueue))
+	for i, entry := range s.inbox.inputQueue {
 		out[i] = entry.Text
 	}
 	return out
@@ -217,11 +217,11 @@ type SteeringEntry struct {
 func (s *Session) SteeringQueueSnapshot() []SteeringEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.steeringQueue) == 0 {
+	if len(s.inbox.steeringQueue) == 0 {
 		return nil
 	}
-	out := make([]SteeringEntry, len(s.steeringQueue))
-	for i, entry := range s.steeringQueue {
+	out := make([]SteeringEntry, len(s.inbox.steeringQueue))
+	for i, entry := range s.inbox.steeringQueue {
 		copyImages := append([]ImageAttachment(nil), entry.Images...)
 		out[i] = SteeringEntry{Text: entry.Text, Images: copyImages, SkillNames: append([]string(nil), entry.SkillNames...), CommandNames: append([]string(nil), entry.CommandNames...)}
 	}

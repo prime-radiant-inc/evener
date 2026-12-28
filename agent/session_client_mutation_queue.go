@@ -325,7 +325,7 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 		// A wake the daemon buffered before the last attempt failed -- the
 		// steer's own acceptance wake, held while the input that then ran the
 		// carrier inline was still running. That attempt spent it; the next
-		// wake sender unparks (Session.steeringParked).
+		// wake sender unparks (inbox.steeringParked).
 		return "", false, nil
 	}
 	if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.hasPendingUserSteering() {
@@ -595,7 +595,7 @@ func (s *Session) carrierSteerOutcome(identity queuedClientMutationIdentity) car
 	}
 	snapshot := s.clientMutations.committed()
 	s.mu.Lock()
-	recorded, inFlight := s.steeringInFlight[identity.ClientMutationID]
+	recorded, inFlight := s.inbox.steeringInFlight[identity.ClientMutationID]
 	s.mu.Unlock()
 	if recorded == "failed" || snapshot.Journal[identity.ClientMutationID].ExecutionState == "failed" {
 		return carrierSteerFailed
@@ -793,8 +793,8 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 		queue = append(queue, queuedInputFromClientMutation(entry))
 	}
 	s.mu.Lock()
-	s.inputQueue = queue
-	data := s.queueChangedDataLocked()
+	s.inbox.inputQueue = queue
+	data := s.inbox.queueChangedData()
 	data.Revision = snapshot.QueueRevision
 	data.ClientMutationIDs = clientMutationQueueClientMutationIDs(snapshot.InputQueue)
 	s.mu.Unlock()
@@ -1641,28 +1641,16 @@ func (s *Session) reflectDurableClientSteering() {
 	snapshot := s.clientMutations.committed()
 	client := clientSteeringFromSnapshot(snapshot)
 	s.mu.Lock()
-	daemon := s.steeringQueue[:0]
-	for _, entry := range s.steeringQueue {
-		if entry.ClientMutationID == "" {
-			daemon = append(daemon, entry)
-		}
-	}
-	for _, entry := range client {
-		// A steer a turn has popped and is appending is accepted in the store
-		// until its incorporation lands; it is not back in the queue.
-		if _, inFlight := s.steeringInFlight[entry.ClientMutationID]; !inFlight {
-			daemon = append(daemon, entry)
-		}
-	}
-	s.steeringQueue = daemon
+	s.inbox.reflectClientSteering(client)
 	s.mu.Unlock()
 }
 
 // snapshotHasPendingUserSteering reports whether the durable store holds user
 // steering that could still be delivered -- the steering a Stop has something
-// to park. It reads the durable store rather than s.steeringQueue because a
-// steer is recorded there first (AcceptClientMutationSteer commits, then reflects)
-// and stays there across a restart, which is the delivery this answer governs.
+// to park. It reads the durable store rather than the in-memory steering
+// queue because a steer is recorded there first (AcceptClientMutationSteer
+// commits, then reflects) and stays there across a restart, which is the
+// delivery this answer governs.
 // A steer is pending from its acceptance until its transcript append is
 // recorded (finalizeIncorporatedSteering), a turn appending it included: if
 // that append fails the steer is still deliverable and still needs parking,
@@ -1766,12 +1754,12 @@ func (s *Session) restoreDurableClientMutationQueues() {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore client mutations failed: %v", err)})
 	}
 	snapshot := s.clientMutations.committed()
-	s.inputQueue = make([]queuedInput, 0, len(snapshot.InputQueue))
+	s.inbox.inputQueue = make([]queuedInput, 0, len(snapshot.InputQueue))
 	for _, entry := range snapshot.InputQueue {
-		s.inputQueue = append(s.inputQueue, queuedInputFromClientMutation(entry))
+		s.inbox.inputQueue = append(s.inbox.inputQueue, queuedInputFromClientMutation(entry))
 	}
 	s.publishedQueueRevision = snapshot.QueueRevision
-	s.steeringQueue = append(s.steeringQueue, clientSteeringFromSnapshot(snapshot)...)
+	s.inbox.steeringQueue = append(s.inbox.steeringQueue, clientSteeringFromSnapshot(snapshot)...)
 }
 
 // reconcileClientMutationsWithTranscript settles a snapshot whose process is

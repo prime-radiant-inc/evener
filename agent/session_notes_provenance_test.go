@@ -55,7 +55,7 @@ func TestRestoredKindlessOrdinarySteerWithNotePrefixKeepsBytes(t *testing.T) {
 	// path that produced the finding.
 	reloadHumanNoteStore(t, s)
 	s.mu.Lock()
-	queue := append([]steeringMessage(nil), s.steeringQueue...)
+	queue := append([]steeringMessage(nil), s.inbox.steeringQueue...)
 	s.mu.Unlock()
 	if len(queue) != 1 {
 		t.Fatalf("restored steering queue = %+v, want one entry", queue)

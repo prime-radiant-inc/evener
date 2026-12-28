@@ -78,16 +78,9 @@ func (s *Session) wakeQuotaWait() {
 // a request still retries for it.
 func (s *Session) wakeQuotaWaitForSteer() {
 	s.mu.Lock()
-	s.steerArrivals++
+	s.inbox.noteSteerArrival()
 	s.wakeQuotaWaitLocked()
 	s.mu.Unlock()
-}
-
-// noteSteeringDrainLocked records that a steering drain begins: user
-// steering accepted before now is in the drain, already delivered, or parked by
-// a Stop. The caller holds s.mu.
-func (s *Session) noteSteeringDrainLocked() {
-	s.steerArrivalsDrained = s.steerArrivals
 }
 
 // waitingForQuota reports whether a model call is waiting out a usage limit.
@@ -150,7 +143,7 @@ func (s *Session) waitOutUsageLimit(ctx context.Context, callErr error, model st
 	// A wake that came while the request was in flight, a switch already
 	// picked, or a steer that arrived after the last steering drain began
 	// (and so may not be in this request) retries at once.
-	if s.quotaWakes != wakesBefore || s.modelSelection.hasAnyQueued() || s.steerArrivals != s.steerArrivalsDrained {
+	if s.quotaWakes != wakesBefore || s.modelSelection.hasAnyQueued() || s.inbox.steerArrivedSinceDrain() {
 		wait.wake <- struct{}{}
 	}
 	s.mu.Unlock()

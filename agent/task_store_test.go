@@ -356,7 +356,7 @@ func TestTaskListTool_UpdateAutoAdvanceFiresSteeringNotOutput(t *testing.T) {
 
 	// Drop any steering already queued from the append.
 	sess.mu.Lock()
-	sess.steeringQueue = nil
+	sess.inbox.steeringQueue = nil
 	sess.mu.Unlock()
 
 	// Mark A done — auto-advance should start B via steering, not via tool output.
@@ -397,8 +397,8 @@ func TestTaskListTool_UpdateAutoAdvanceFiresSteeringNotOutput(t *testing.T) {
 
 	// Steering queue should carry the current-task SYSTEM-REMINDER for task 2.
 	sess.mu.Lock()
-	queue := make([]string, 0, len(sess.steeringQueue))
-	for _, m := range sess.steeringQueue {
+	queue := make([]string, 0, len(sess.inbox.steeringQueue))
+	for _, m := range sess.inbox.steeringQueue {
 		queue = append(queue, m.Text)
 	}
 	sess.mu.Unlock()
@@ -489,7 +489,7 @@ func TestTaskListTool_ManualInProgressFiresSteering(t *testing.T) {
 	})
 
 	sess.mu.Lock()
-	sess.steeringQueue = nil
+	sess.inbox.steeringQueue = nil
 	sess.mu.Unlock()
 
 	// Agent manually marks task 2 in_progress.
@@ -526,8 +526,8 @@ func TestTaskListTool_ManualInProgressFiresSteering(t *testing.T) {
 
 	// Steering should include the current-task reminder for task 2.
 	sess.mu.Lock()
-	queue := make([]string, 0, len(sess.steeringQueue))
-	for _, m := range sess.steeringQueue {
+	queue := make([]string, 0, len(sess.inbox.steeringQueue))
+	for _, m := range sess.inbox.steeringQueue {
 		queue = append(queue, m.Text)
 	}
 	sess.mu.Unlock()
@@ -800,7 +800,7 @@ func singleTaskCompletionLLMPayload(t *testing.T, sess *Session) taskCompletionL
 	t.Helper()
 	sess.mu.Lock()
 	var matches []steeringMessage
-	for _, message := range sess.steeringQueue {
+	for _, message := range sess.inbox.steeringQueue {
 		if message.Kind == events.SteeringKindTasksDone {
 			matches = append(matches, message)
 		}

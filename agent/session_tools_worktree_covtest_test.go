@@ -449,8 +449,8 @@ func TestCovTrySteerEnqueue_Success(t *testing.T) {
 		t.Fatal("valid msg should return true")
 	}
 	s.mu.Lock()
-	if len(s.steeringQueue) != 1 || s.steeringQueue[0].Text != "hello" {
-		t.Fatalf("steering queue: %+v", s.steeringQueue)
+	if len(s.inbox.steeringQueue) != 1 || s.inbox.steeringQueue[0].Text != "hello" {
+		t.Fatalf("steering queue: %+v", s.inbox.steeringQueue)
 	}
 	s.mu.Unlock()
 }
@@ -464,8 +464,8 @@ func TestCovTrySteerEnqueue_UserSource(t *testing.T) {
 	}
 	// User-sourced steering is not persisted by the snapshot; verify it's queued.
 	s.mu.Lock()
-	if len(s.steeringQueue) != 1 || s.steeringQueue[0].Text != "user msg" || s.steeringQueue[0].Source != events.SteeringSourceUser {
-		t.Fatalf("user steering queue = %+v", s.steeringQueue)
+	if len(s.inbox.steeringQueue) != 1 || s.inbox.steeringQueue[0].Text != "user msg" || s.inbox.steeringQueue[0].Source != events.SteeringSourceUser {
+		t.Fatalf("user steering queue = %+v", s.inbox.steeringQueue)
 	}
 	s.mu.Unlock()
 }
@@ -486,7 +486,7 @@ func TestCovPopSteeringHead_Success(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{{Text: "msg1"}}
+	s.inbox.steeringQueue = []steeringMessage{{Text: "msg1"}}
 	s.mu.Unlock()
 	msg, ok := s.popSteeringHead()
 	if !ok || msg.Text != "msg1" {
@@ -494,8 +494,8 @@ func TestCovPopSteeringHead_Success(t *testing.T) {
 	}
 	// Queue should now be empty.
 	s.mu.Lock()
-	if len(s.steeringQueue) != 0 {
-		t.Fatalf("queue should be empty, got %d", len(s.steeringQueue))
+	if len(s.inbox.steeringQueue) != 0 {
+		t.Fatalf("queue should be empty, got %d", len(s.inbox.steeringQueue))
 	}
 	s.mu.Unlock()
 }
@@ -508,7 +508,7 @@ func TestCovPushQueueHead_Empty(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	if len(s.inputQueue) != 0 {
+	if len(s.inbox.inputQueue) != 0 {
 		t.Fatal("empty entry should be no-op")
 	}
 	s.mu.Unlock()
@@ -523,8 +523,8 @@ func TestCovPushQueueHead_NoClientMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	if len(s.inputQueue) != 1 || s.inputQueue[0].Text != "hello" {
-		t.Fatalf("input queue: %+v", s.inputQueue)
+	if len(s.inbox.inputQueue) != 1 || s.inbox.inputQueue[0].Text != "hello" {
+		t.Fatalf("input queue: %+v", s.inbox.inputQueue)
 	}
 	s.mu.Unlock()
 }

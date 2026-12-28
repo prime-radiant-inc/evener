@@ -915,7 +915,7 @@ func (s *Session) attachRestoredJobManager(jm *jobManager) {
 	if steering, err := loadQueues(s.stateDir, s.id); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
 	} else {
-		s.steeringQueue = daemonSourcedSteering(steering)
+		s.inbox.steeringQueue = daemonSourcedSteering(steering)
 	}
 }
 
