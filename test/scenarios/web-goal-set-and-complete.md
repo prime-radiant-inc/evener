@@ -9,7 +9,7 @@ Run the capability, transcript, and composer checks from the
 repository root. Verify that the intended tests ran.
 
 ```bash
-go test -v -count=1 ./cmd/evener-hub -run '^TestHubRPCGoalSetGatedByCapability$'
+go test -v -count=1 ./cmd/evener-hub -run '^TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource$'
 go test -v -count=1 ./internal/apptranscript -run '^TestGoalContinuationSavedProjection$'
 (cd cmd/evener-hub/frontend && npm run test:unit -- /CurrentWork.test.tsx /transcriptVisibility.test.ts)
 ```
