@@ -259,16 +259,22 @@ type listedPackage struct {
 // scanAgentLockFields lists every production Go file in the agent module,
 // including files excluded by build constraints, and returns every struct
 // field whose type is sync.Mutex or sync.RWMutex, including embedded fields
-// and pointers to those types. The scan covers both platforms the repository
-// ships on and ignores the caller's Go environment, so the inventory does not
-// depend on the host.
+// and pointers to those types. The scan covers both platform pairs the
+// repository ships on (linux/amd64 and darwin/arm64) and ignores the caller's
+// Go environment, so the inventory does not depend on the host.
 func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
 	t.Helper()
 
 	found := map[lockFieldKey]bool{}
 	seenFiles := map[string]bool{}
-	for _, goos := range []string{"linux", "darwin"} {
-		for _, pkg := range listAgentPackages(t, goos) {
+	for _, platform := range []struct {
+		goos   string
+		goarch string
+	}{
+		{"linux", "amd64"},
+		{"darwin", "arm64"},
+	} {
+		for _, pkg := range listAgentPackages(t, platform.goos, platform.goarch) {
 			for _, name := range slices.Concat(pkg.GoFiles, pkg.IgnoredGoFiles, pkg.CgoFiles) {
 				if strings.HasSuffix(name, "_test.go") {
 					continue
@@ -285,15 +291,16 @@ func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
 	return found
 }
 
-// listAgentPackages runs go list for one target platform with an offline
-// environment that ignores the caller's Go settings.
-func listAgentPackages(t *testing.T, goos string) []listedPackage {
+// listAgentPackages runs go list for one target GOOS/GOARCH pair with an
+// offline environment that ignores the caller's Go settings.
+func listAgentPackages(t *testing.T, goos, goarch string) []listedPackage {
 	t.Helper()
 
 	cmd := exec.Command("go", "list", "-json", "-e", "./...")
 	cmd.Dir = "."
 	cmd.Env = append(os.Environ(),
 		"GOOS="+goos,
+		"GOARCH="+goarch,
 		"GOPROXY=off",
 		"GOSUMDB=off",
 		"GOFLAGS=",
@@ -306,7 +313,7 @@ func listAgentPackages(t *testing.T, goos string) []listedPackage {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("go list -json -e ./... with GOOS=%s: %v\n%s", goos, err, stderr.String())
+		t.Fatalf("go list -json -e ./... with GOOS=%s GOARCH=%s: %v\n%s", goos, goarch, err, stderr.String())
 	}
 
 	var packages []listedPackage
@@ -346,10 +353,11 @@ func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFiel
 	if err != nil {
 		t.Fatalf("parse %s: %v", path, err)
 	}
-	for _, alias := range lockTypeAliases(file, syncNames, dotSync) {
+	owners, aliases := structOwnersAndAliases(file, fset, path, syncNames, dotSync)
+	for _, alias := range aliases {
 		t.Errorf("%s declares lock type alias %s; lock types may not be aliased", path, alias)
 	}
-	for st, owner := range structOwnerNames(file, fset, path) {
+	for st, owner := range owners {
 		if st.Fields == nil {
 			continue
 		}
@@ -367,28 +375,6 @@ func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFiel
 			}
 		}
 	}
-}
-
-// lockTypeAliases returns the package-level type aliases in file whose right
-// side is a sync mutex type.
-func lockTypeAliases(file *ast.File, syncNames map[string]bool, dotSync bool) []string {
-	var aliases []string
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.TYPE {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			ts, ok := spec.(*ast.TypeSpec)
-			if !ok || !ts.Assign.IsValid() {
-				continue
-			}
-			if syncLockTypeName(ts.Type, syncNames, dotSync) != "" {
-				aliases = append(aliases, ts.Name.Name)
-			}
-		}
-	}
-	return aliases
 }
 
 // syncImportNames resolves the local names a file gives the "sync" import,
@@ -446,11 +432,12 @@ func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync bool) st
 	}
 }
 
-// structOwnerNames maps each struct type in file to the name reported as its
-// owner. Named types use the type name, a package variable whose value is an
-// anonymous struct uses the variable name, and any other anonymous struct is
-// named by file and line.
-func structOwnerNames(file *ast.File, fset *token.FileSet, path string) map[*ast.StructType]string {
+// structOwnersAndAliases maps each struct type in file to the name reported as
+// its owner and returns the names of type aliases to a sync mutex type,
+// wherever they are declared. Named types use the type name, a package
+// variable whose value is an anonymous struct uses the variable name, and any
+// other anonymous struct is named by file and line.
+func structOwnersAndAliases(file *ast.File, fset *token.FileSet, path string, syncNames map[string]bool, dotSync bool) (map[*ast.StructType]string, []string) {
 	owners := map[*ast.StructType]string{}
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
@@ -479,17 +466,21 @@ func structOwnerNames(file *ast.File, fset *token.FileSet, path string) map[*ast
 			}
 		}
 	}
+	var aliases []string
 	ast.Inspect(file, func(n ast.Node) bool {
-		st, ok := n.(*ast.StructType)
-		if !ok {
-			return true
-		}
-		if _, ok := owners[st]; !ok {
-			owners[st] = fmt.Sprintf("<anonymous@%s:%d>", filepath.Base(path), fset.Position(st.Pos()).Line)
+		switch n := n.(type) {
+		case *ast.StructType:
+			if _, ok := owners[n]; !ok {
+				owners[n] = fmt.Sprintf("<anonymous@%s:%d>", filepath.Base(path), fset.Position(n.Pos()).Line)
+			}
+		case *ast.TypeSpec:
+			if n.Assign.IsValid() && syncLockTypeName(n.Type, syncNames, dotSync) != "" {
+				aliases = append(aliases, n.Name.Name)
+			}
 		}
 		return true
 	})
-	return owners
+	return owners, aliases
 }
 
 // compositeStructType returns the struct type of an anonymous struct composite
