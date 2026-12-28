@@ -100,7 +100,7 @@ From the repository root:
 
 ```sh
 go test ./llm/providers/difftest -run '^TestProviderHTTPErrorGolden$' -count=1
-go test ./llm/providers/{anthropic,responses,chatcompletions,google} -run '^TestStream(AppendsTheAttemptBeforeTheTerminalEvent|ClassifiesAnSSEReadTimeoutAsAProviderTimeout|CompressedWireProgressDoesNotRequireDecodedSSEBytes|DoneClosesOpenBodyWithoutIdleTimeout)$' -count=1
+go test ./llm/providers/{anthropic,responses,chatcompletions,google} -run '^TestStream(AttemptRecords|CompressedWireProgressDoesNotRequireDecodedSSEBytes|DoneClosesOpenBodyWithoutIdleTimeout)$' -count=1
 go test ./llm -run '^FuzzClassifyHTTPError$' -count=1
 go test ./llm/...
 ```
