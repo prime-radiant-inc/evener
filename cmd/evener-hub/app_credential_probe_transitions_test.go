@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -119,11 +120,7 @@ func (b *probeBoundary) requests() []probeRequest {
 
 func (b *probeBoundary) acknowledge(t *testing.T) {
 	t.Helper()
-	select {
-	case <-b.held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the held probe never reached the local model-list boundary")
-	}
+	testwait.Receive(t, "the held probe to reach the local model-list boundary", b.held)
 }
 
 func (b *probeBoundary) unleash() { b.releaseOnce.Do(func() { close(b.release) }) }
@@ -208,11 +205,7 @@ func joinProbe(t *testing.T, c *hubAuthController, name string) <-chan probeOutc
 	var once sync.Once
 	c.credentialTestJoined = func() { once.Do(func() { close(joined) }) }
 	done := startProbe(c, name)
-	select {
-	case <-joined:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the second caller did not join the pending probe")
-	}
+	testwait.Receive(t, "the second caller to join the pending probe", joined)
 	return done
 }
 
@@ -485,21 +478,13 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 			_, err := f.inst.Edit(appwire.InstanceEditParams{Name: "local", CredentialHeader: "Authorization=Bearer $KEY_B"})
 			edited <- err
 		}()
-		select {
-		case <-published:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the edit never published the replacement access")
-		}
+		testwait.Receive(t, "the edit to publish the replacement access", published)
 		// The replacement is current but the edit has not advanced the fence,
 		// and the edit holds credMu exclusively while it is parked here.
 		// Release the provider's answer and wait for the acknowledgment: the
 		// probe's outcome is back and settlement has reached credMu.
 		b.unleash()
-		select {
-		case <-settled:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the probe's outcome never reached settlement")
-		}
+		testwait.Receive(t, "the probe's outcome to reach settlement", settled)
 		// Bounded observation, in line with the repository's existing lock
 		// test (TestInstances_MutationsWaitForAnInFlightCredentialWrite): no
 		// outcome about key A is expected while the edit holds credMu between
