@@ -1325,9 +1325,7 @@ func TestAuth_DeviceStart_ReturnsCodeAndStoresFlow(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
 	c := newTestAuthController(t, dir, dir, "")
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	got, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
 		t.Fatalf("DeviceStart: %v", err)
@@ -1341,9 +1339,7 @@ func TestAuth_DeviceStart_ReportsTheFlowTTL(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
 	c := newTestAuthController(t, dir, dir, "")
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	got, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
 		t.Fatalf("DeviceStart: %v", err)
@@ -1373,9 +1369,7 @@ func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
 	c := newTestAuthController(t, dir, t.TempDir(), "")
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	scriptCodexDevice(c, codexDeviceCode, nil, nil)
 	pending := true
 	c.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
 		if pending {
@@ -1383,9 +1377,6 @@ func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 			return authopenai.DeviceCodeSuccess{}, true, nil
 		}
 		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	c.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
 	}
 	start, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
@@ -1420,9 +1411,7 @@ func TestAuth_DevicePoll_ExistingFlowExpiresAfter15Min(t *testing.T) {
 	c := newTestAuthController(t, dir, dir, "")
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	scriptCodexDevice(c, codexDeviceCode, nil, nil)
 	pollCalls := 0
 	c.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
 		pollCalls++
@@ -1529,18 +1518,11 @@ func TestAuth_LoginCompleteRechecksTheInstanceBeforeItSavesTheRecord(t *testing.
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+	scriptCodexLogin(ctrl, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, `[providers.work2]
 base = "openai-codex"
 `)
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			TokenType:    "Bearer",
-			Scope:        "openid profile email",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
+	})
 
 	start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
 	if err != nil {
@@ -1573,18 +1555,11 @@ func TestAuth_DevicePollRechecksTheInstanceBeforeItSavesTheRecord(t *testing.T) 
 	stateDir := t.TempDir()
 	tomlPath := writeProvidersToml(t, dir, codexInstanceToml)
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
-	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+	scriptCodexDevice(ctrl, codexDeviceCode, nil, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, `[providers.work2]
 base = "openai-codex"
 `)
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+	})
 
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {

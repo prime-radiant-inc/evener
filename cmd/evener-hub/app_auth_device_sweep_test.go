@@ -10,12 +10,10 @@ package hub
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
-	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/auth/openai/oaitest"
 )
 
@@ -28,9 +26,7 @@ func newDeviceSweepTestController(t *testing.T) (*hubAuthController, *time.Time)
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
 	c := newTestAuthController(t, dir, dir, "")
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	now := time.Now()
 	c.now = func() time.Time { return now }
 	return c, &now
