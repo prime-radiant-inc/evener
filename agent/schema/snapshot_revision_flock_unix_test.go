@@ -10,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/spf13/afero"
 
@@ -66,13 +65,9 @@ func TestSaveSessionMetaWaitsForCrossProcessLock(t *testing.T) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("SaveSessionMeta after releasing the lock: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("SaveSessionMeta did not complete after the lock was released")
+	err = testwait.Receive(t, "SaveSessionMeta to complete after the lock was released", done)
+	if err != nil {
+		t.Fatalf("SaveSessionMeta after releasing the lock: %v", err)
 	}
 }
 
@@ -116,13 +111,9 @@ func TestAppendSessionObservedByLoadsUnderCrossProcessLock(t *testing.T) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("append after release: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("AppendSessionObservedBy did not complete after the lock was released")
+	err = testwait.Receive(t, "AppendSessionObservedBy to complete after the lock was released", done)
+	if err != nil {
+		t.Fatalf("append after release: %v", err)
 	}
 
 	got, err := LoadSessionMeta(dir, id)

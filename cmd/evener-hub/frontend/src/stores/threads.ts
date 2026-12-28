@@ -5,7 +5,6 @@ import {
   isTurnError,
   liveBootGeneration,
   needsHarnessReconnect,
-  retiresBootGeneration,
   retryEligibility,
   runsWithoutDaemon,
   servedWithoutDaemon,
@@ -30,7 +29,6 @@ import type {
   MethodName,
   MethodTypes,
   ModelListResponse,
-  SnapshotIdentity,
   TaskListResponse,
   ThreadClearResponse,
   ThreadForkResponse,
@@ -41,7 +39,6 @@ import type {
 import {
   acquireThreadSubscription,
   applyHistoryReadFailure,
-  applyNotification,
   applyReadModel,
   applyReadResponse,
   attachmentMarkerKey,
@@ -49,12 +46,8 @@ import {
   buildDehydratedInput,
   buildInput,
   ClientNotReadyError,
-  canonicalSkillNames,
-  collectAuthoritativeMutationIds,
   compareBootGeneration,
   comparePositions,
-  DAEMONLESS_BOOT_GENERATION,
-  ErrorTranscriptHistoryFailed,
   errorText,
   frontierFromCursor,
   historyFallback,
@@ -64,32 +57,23 @@ import {
   invalidateHistory,
   isOutlineUnsupportedError,
   isStaleCursorError,
-  issueLatestWindowRead,
   isTranscriptHistoryFailedError,
   isTranscriptIndexRebuildingError,
-  itemIsIdentityOnly,
   LOCAL_HOST,
   mergeOlderItemPage,
   mutationErrorData,
-  notificationPreservesConversation,
   notificationRoutingKey,
-  notificationsPastRead,
   olderFrontierOf,
   olderPageBefore,
   oldestConnectedPosition,
   pruneBackgroundHistoryBodies,
   RequestTimeoutError,
   readDisposition,
-  refreshHeldRows,
   refuseOlderCursor,
   resolvePendingEscalation,
   retireThreadSubscriptions,
-  SHUT_DOWN_STATUSES,
   StoreMessageError,
-  type ThreadSubscriptionLease,
   UnansweredForks,
-  WireError,
-  wireRejectionPayload,
   wireThreadSubscriptions,
   withDisplay,
   withHeldWaitingInput,
@@ -101,7 +85,6 @@ import {
   type ConsumedQueueEntry,
   canEditQueuedMessage,
   canRemoveQueuedMessage,
-  DIRECT_FALLBACK_METHODS,
   deliveredSourceIds,
   isUnansweredStop,
   type MutationDiscoveryReason,
@@ -124,16 +107,9 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createStore } from "zustand/vanilla";
 import { releaseSubagentRows } from "../panes/session/transcript/tools/subagentModuleStore";
-import {
-  attachmentPreviewUrls,
-  base64ToBytes,
-  computeBase64Digest,
-  computeBlobDigest,
-  hydrateMutationPayload,
-  type WebInputAttachment,
-} from "./attachmentHydration";
+import { attachmentPreviewUrls, hydrateMutationPayload } from "./attachmentHydration";
 import { backgroundTranscriptOptions } from "./backgroundTranscriptOptions";
-import { type BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
+import type { BodyHydrator } from "./bodyHydrator";
 import { browserBroadcastChannelFactory } from "./browserBroadcastChannel";
 import {
   applyCacheGapRule,
@@ -191,9 +167,7 @@ import {
   commitOutlineRead,
   countOutlineCache,
   deleteOutlineCacheRefs,
-  hasIdentityOnlyRows,
   hasOutlineSession,
-  hasTranscriptCachePort,
   hubOutlineGap,
   hydrateOmittedAskUser,
   limitOutlineTurns,
@@ -206,7 +180,6 @@ import {
   outlineDeltaDiscarded,
   outlineHydratorFor,
   outlineProtocolEnabled,
-  outlineReadParams,
   outlineReadsDisabled,
   outlineWriteFence,
   pausedOutlineSession,
@@ -227,14 +200,11 @@ import { filterOverlayNotices } from "./overlayNotices";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
 import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
 import { createSecureUUID } from "./secureUUID";
-import { adoptSessionActivityBootGeneration } from "./sessionActivity";
 import { ShardedMap, shardedMap } from "./shardedMap";
 import { resetTasksPanelStoreForTests } from "./tasksPanel";
 import {
   backgroundHeldRefs,
-  backgroundHolds,
   backgroundLeaseSequence,
-  bumpOwnerGeneration,
   canonicalThreadOwnerActive,
   clearFinalReleaseOwner,
   foregroundHolds,
@@ -242,23 +212,124 @@ import {
   heldCountsAtStore,
   holdBackground,
   holdForeground,
-  holdHistory,
   isFinalReleaseOwner,
   isMutationPinned,
   mutationPinnedRefs,
   nextBackgroundLeaseSequence,
-  ownedOnlyByMutationPin,
   ownerGeneration,
-  pinMutation,
   releaseBackground,
   releaseForeground,
-  releaseHistory,
   resetThreadOwnersForTests,
   setFinalReleaseOwner,
-  unpinMutation,
 } from "./threadOwners";
-import { appendFrameTime, isStorageFailure, isStorageTimeout, mapConflict, StopCanceledError } from "./threadsErrors";
-import { encodedPayloadBytes } from "./transcriptPayloadBudget";
+import {
+  acquireCacheLifetimeForeground,
+  beginCanonicalThreadClaim,
+  beginHistoryHold,
+  canPreviewCachedThread,
+  displayConfirmedLive,
+  dropCachedPreviewIfUnowned,
+  dropCachedPreviews,
+  endHistoryHold,
+  ensureCacheLease,
+  hasLiveThreadOwner,
+  invalidateCachedPreviewTokens,
+  needsClearLifetimeReconciliation,
+  pinMutationRef,
+  releaseCacheLifetime,
+  releaseCacheShell,
+  releaseThreadSubscriptions,
+  retireCanonicalThreadIfUnowned,
+  retirePendingSubscriptionAcquisition,
+  settleCacheLifetimeAfterHydration,
+  syncCacheLifetimeForeground,
+  syncThreadSubscription,
+  unpinMutationRef,
+} from "./threadsClaims";
+import { appendFrameTime, isStorageFailure, mapConflict, StopCanceledError } from "./threadsErrors";
+import {
+  adoptThreadSourceBootGeneration,
+  applyHydrationResponseCut,
+  collectPendingRefs,
+  type HydrationOwnerKind,
+  type HydrationRead,
+  heldSnapshotFor,
+  hydrationAttemptOwnsRef,
+  isDiscardedReadResult,
+  issuedGenerationFor,
+  notificationRef,
+  type PendingHydrationRetirementForTests,
+  type PendingThreadHydration,
+  pendingHydrationRouting,
+  publishThreadRepairing,
+  readErrorBootGeneration,
+  readThreadForgettingConfirmed,
+  retirePendingHydration as retirePendingHydrationInPeer,
+  setPendingHydrationRetirementObserver,
+  setThreadRepairing,
+  shouldRetryWithoutHeldSnapshot,
+  shownWithHeldBackRows,
+  type ThreadHydration,
+  targetsPendingHydration,
+  threadReadParams,
+  withHeldBackRows,
+  withoutResolvedEscalations,
+} from "./threadsHydration";
+import {
+  authoritativeMutationIds,
+  cacheReplayedHistory,
+  hasDisplayableItems,
+  hasPrunedIdentityRows,
+  heldTranscriptMutationIds,
+  mergeCachedOutline,
+  needsBackgroundBodyRefresh,
+  newThreadModelIndex,
+  normalizeBackgroundHistoryBodies,
+  preserveLiveActiveTurn,
+  putThreadModels as putThreadModelsInPeer,
+  releaseHeldBackgroundOverlay,
+  removeThreadModelIndex,
+  replayHydrationNotifications,
+  routeByNotificationKey,
+  statusLeavesWaitUnread,
+  threadInstanceID,
+} from "./threadsPublication";
+import {
+  applyThreadUpdates,
+  applyToMap,
+  foldCanonicalNotification,
+  isFallbackInvalidatingPush,
+  newlyInvalidatedHistoryRefs,
+  retryFailedAcceptedCopyReplay,
+  runAcceptedCopyReplay,
+  unwindStopCanceledRefresh,
+} from "./threadsResync";
+import {
+  admitDirectSend,
+  type ComposerSubmission,
+  captureComposerStopBarrier,
+  clearMutationIntent,
+  composerMutationIntent,
+  connectsByItself,
+  dehydratedAttachmentRefs,
+  directSendEligible,
+  disarmQuiescedMutationArm,
+  dispatchMutationDirectly,
+  durableAttachments,
+  durableComposerMentions,
+  enqueueDurableMutation,
+  expectedInstanceID,
+  type MutationRuntime,
+  markInputSubmission,
+  noteCommittedOutboxRows,
+  type OutboxWriteDeps,
+  previewImageRef,
+  RECOVERY_FENCE_REFUSALS,
+  releaseInflightDurableEnqueue,
+  trackedThreadModel as trackedThreadModelInPeer,
+  trackOutboxWrite,
+  waitsForConnection,
+} from "./threadsSend";
 import {
   createTranscriptResidency,
   type ReceivedTranscriptUpdate,
@@ -664,116 +735,6 @@ const previewEntries = new Map<string, PreviewEntry>();
 // historical notice must never be the only content painted for an opening, so
 // the pruned notice-only projection is held here across the cache lookup.
 const heldBackgroundOverlays = new Map<string, ThreadModel["overlay"]>();
-
-// Returns notices withheld while a pruned display restored its recorded
-// bodies. The restoring paint consumes the hold itself; this covers a lookup
-// that was superseded or outpaced by the read.
-function releaseHeldBackgroundOverlay(ref: string): void {
-  const held = heldBackgroundOverlays.get(ref);
-  if (held === undefined) return;
-  heldBackgroundOverlays.delete(ref);
-  const withheld = threadsStore.getState().threads.get(ref);
-  if (withheld?.history === undefined) return;
-  putThreadModel(ref, withDisplay(withheld, withheld.history, { ...held, ...(withheld.overlay ?? {}) }));
-}
-
-type HeldHistoryItem = NonNullable<ThreadModel["history"]>["turns"][number]["items"][number];
-
-function historyItemKey(item: HeldHistoryItem): string {
-  return item.transcriptKey ?? item.id;
-}
-
-function hasPrunedIdentityRows(model: ThreadModel | undefined): boolean {
-  return hasIdentityOnlyRows(model);
-}
-
-function hasDisplayableItems(model: ThreadModel): boolean {
-  return model.turns.some((turn) => turn.items.length > 0);
-}
-
-function hasOmittedBodyRows(model: ThreadModel | undefined): boolean {
-  return model?.history?.turns.some((turn) => turn.items.some((item) => item.bodyOmitted === true)) === true;
-}
-
-// A background-normalized display cannot act as a held-snapshot baseline: an
-// empty delta from the source would leave its omitted bodies missing. An
-// outline session keeps a complete slim outline, so only a pruned display or a
-// legacy session's stripped bodies need a fresh window.
-function needsBackgroundBodyRefresh(ref: string, model: ThreadModel | undefined): boolean {
-  if (hasPrunedIdentityRows(model)) return true;
-  return !hasOutlineSession(ref) && hasOmittedBodyRows(model);
-}
-
-// A background session keeps a readable transcript resident. An outline
-// session's capture already normalized its rows and reclaims heavy bodies when
-// the tab leaves; a legacy session is normalized here so only heavy bodies
-// move out of memory, keeping every summary, message and event kind.
-function normalizeBackgroundHistoryBodies(ref: string, model: ThreadModel): ThreadModel {
-  if (hasOutlineSession(ref) || model.history === undefined) return model;
-  let stripped = false;
-  const history = {
-    ...model.history,
-    turns: model.history.turns.map((turn) => {
-      let turnStripped = false;
-      const items = turn.items.map((item) => {
-        if (item.bodyOmitted === true) return item;
-        const outline = normalizeItemToOutline(item);
-        if (outline.bodyOmitted === true) turnStripped = true;
-        return outline;
-      });
-      if (!turnStripped) return turn;
-      stripped = true;
-      return { ...turn, items };
-    }),
-  };
-  if (!stripped) return model;
-  return withDisplay(model, history, model.overlay ?? {});
-}
-
-/**
- * Completes a live projection from the durable outline. Identity-only rows from
- * background pruning take their cached outline (including stripped tool rows
- * whose text and output are empty) when the cached row is at least as new; live
- * history identity and newer live rows are preserved.
- */
-function mergeCachedOutline(
-  current: ThreadModel,
-  cached: ThreadModel,
-  held: ThreadModel["overlay"] | undefined,
-): ThreadModel {
-  const cachedHistory = cached.history;
-  if (cachedHistory === undefined) return current;
-  // Durable notices paint first, then notices withheld during opening; live
-  // models keep stream/preview/tool overlays solely from current.overlay.
-  const cachedOverlay = displayConfirmedLive(current) ? filterOverlayNotices(cached.overlay, true) : cached.overlay;
-  const overlay = { ...(cachedOverlay ?? {}), ...(held ?? {}), ...(current.overlay ?? {}) };
-  if (current.history === undefined) return withDisplay(cached, cachedHistory, overlay);
-  const cachedItems = new Map<string, HeldHistoryItem>();
-  for (const turn of cachedHistory.turns) {
-    for (const item of turn.items) cachedItems.set(historyItemKey(item), item);
-  }
-  // The live projection owns turn order: it carries the chronological and
-  // live-turn placement the pane is already anchored to. The durable rows only
-  // supply outlines for the identity-only rows that projection holds.
-  const turns = current.history.turns.map((turn) => ({
-    ...turn,
-    items: turn.items.map((item) => {
-      if (!itemIsIdentityOnly(item)) return item;
-      const row = cachedItems.get(historyItemKey(item));
-      return row !== undefined && !itemIsIdentityOnly(row) && (row.version ?? 0) >= (item.version ?? 0) ? row : item;
-    }),
-  }));
-  const history = {
-    ...cachedHistory,
-    ...current.history,
-    turns,
-    ...(cachedHistory.outlineComplete === undefined ? {} : { outlineComplete: cachedHistory.outlineComplete }),
-    ...(cachedHistory.oldestOutlinePosition === undefined
-      ? {}
-      : { oldestOutlinePosition: cachedHistory.oldestOutlinePosition }),
-  };
-  return withDisplay({ ...current, history }, history, overlay);
-}
 // A generation changes at every local goal request and every accepted goal
 // authority (a matching notification or full hydration). A request response may
 // publish its derived local state only while its generation is still current, so
@@ -788,54 +749,6 @@ function invalidateGoalResponseFallback(ref: string): void {
   goalUpdateGenerations.set(ref, (goalUpdateGenerations.get(ref) ?? 0) + 1);
 }
 
-function beginCanonicalThreadClaim(ref: string, supersedePinnedOnly = false): void {
-  if (canonicalThreadOwnerActive(ref) && !(supersedePinnedOnly && ownedOnlyByMutationPin(ref))) return;
-  bumpOwnerGeneration(ref);
-}
-
-function hasLiveThreadOwner(ref: string): boolean {
-  return canonicalThreadOwnerActive(ref) || hasFinalReleaseOwner(ref) || (watchRefCounts.get(ref) ?? 0) > 0;
-}
-
-function dropCachedPreviewIfUnowned(ref: string): void {
-  if (hasLiveThreadOwner(ref)) return;
-  const model = threadsStore.getState().threads.get(ref);
-  if (model !== undefined && displayConfirmedLive(model)) return;
-  if (model !== undefined) {
-    removeThreadModelIndex(threadsIndex, model);
-    threadsStore.setState((s) => {
-      if (!s.threads.has(ref)) return s;
-      return { threads: shardedMap(s.threads).without(ref) };
-    });
-  }
-  closeOutlineSession(ref);
-}
-
-function invalidateCachedPreviewTokens(): void {
-  for (const entry of previewEntries.values()) entry.token = undefined;
-}
-
-function dropCachedPreviews(refs?: readonly string[]): void {
-  const targets = refs === undefined ? [...previewEntries.keys()] : refs;
-  for (const ref of targets) {
-    const entry = previewEntries.get(ref);
-    if (entry !== undefined) entry.token = undefined;
-    dropCachedPreviewIfUnowned(ref);
-  }
-}
-
-function canPreviewCachedThread(ref: string): boolean {
-  const state = threadsStore.getState();
-  const existing = state.threads.get(ref);
-  return (
-    (existing === undefined || hasPrunedIdentityRows(existing)) &&
-    !state.deletedRefs.has(ref) &&
-    !outlineWritesSuppressed(ref) &&
-    !outlineReadsDisabled(ref) &&
-    hasTranscriptCachePort()
-  );
-}
-
 export async function previewCachedThread(ref: string): Promise<void> {
   const existing = previewEntries.get(ref);
   if (existing !== undefined) {
@@ -844,11 +757,13 @@ export async function previewCachedThread(ref: string): Promise<void> {
   }
   const entry: PreviewEntry = { count: 1 };
   previewEntries.set(ref, entry);
-  if (!canPreviewCachedThread(ref)) return;
+  if (!canPreviewCachedThread(threadsStore, ref, outlineWritesSuppressed)) return;
   const openingToken = beginLocalOpening(ref);
   entry.token = openingToken;
   const stillValid = (): boolean =>
-    previewEntries.get(ref) === entry && entry.token === openingToken && canPreviewCachedThread(ref);
+    previewEntries.get(ref) === entry &&
+    entry.token === openingToken &&
+    canPreviewCachedThread(threadsStore, ref, outlineWritesSuppressed);
   try {
     entry.open = openCachedOutline(undefined, ref, { readerOpened: true, stillValid });
     const opened = await entry.open;
@@ -867,7 +782,7 @@ export async function previewCachedThread(ref: string): Promise<void> {
       opened.model.history?.incarnation === undefined ||
       current.history.incarnation === opened.model.history.incarnation;
     if (!sameIncarnation) return;
-    const restored = mergeCachedOutline(current, opened.model, undefined);
+    const restored = mergeCachedOutline(current, opened.model, undefined, displayConfirmedLive);
     putThreadModel(ref, restored);
     hydrateOmittedAskUser(ref, restored);
   } finally {
@@ -886,38 +801,20 @@ export function releaseCachedThreadPreview(ref: string): void {
   // reader, before that reader's first microtask can take the lookup.
   if (entry.open && canonicalThreadOwnerActive(ref)) entry.count = 0;
   else previewEntries.delete(ref);
-  if (hasLiveThreadOwner(ref)) {
+  if (hasLiveThreadOwner(ref, watchRefCounts)) {
     if (isEntryTranscriptBackgroundOnly(ref)) reclaimOutlineBodiesForBackground(ref);
     return;
   }
-  dropCachedPreviewIfUnowned(ref);
+  dropCachedPreviewIfUnowned(threadsStore, ref, watchRefCounts, (model) => removeThreadModelIndex(threadsIndex, model));
 }
 
-function retireCanonicalThreadIfUnowned(ref: string): void {
-  if (canonicalThreadOwnerActive(ref)) return;
-  if (previewEntries.get(ref)?.count === 0) previewEntries.delete(ref);
+function retireCanonicalHydrationOwnership(ref: string): void {
   retireOwnedHydration("thread", ref);
   // The final cache drain retains the model, subscription and pending payload,
   // not the departed owner's repair verdict. Fence that verdict separately so
   // even a reacquisition cannot let this read publish a late repairing status.
   const pending = pendingThreadHydrations.get(ref);
   if (pending) pending.repairingRetired = true;
-  clearThreadRepairingIfUnowned(ref);
-}
-
-function beginHistoryHold(ref: string): void {
-  beginCanonicalThreadClaim(ref);
-  holdHistory(ref);
-  syncTranscriptResidencyOwners(ref);
-  syncThreadSubscription(ref);
-}
-
-async function endHistoryHold(ref: string): Promise<void> {
-  if (releaseHistory(ref) > 0) return;
-  syncTranscriptResidencyOwners(ref);
-  retireCanonicalThreadIfUnowned(ref);
-  syncThreadSubscription(ref);
-  if (!canonicalThreadOwnerActive(ref)) dropUnpinnedModel(ref);
 }
 
 function hydrationIntentFor(ref: string): HydrationIntent {
@@ -939,15 +836,6 @@ const notesUpdateGenerations = new Map<string, number>();
 
 function invalidateNotesResponseFallback(ref: string): void {
   notesUpdateGenerations.set(ref, (notesUpdateGenerations.get(ref) ?? 0) + 1);
-}
-
-// Pushes whose acceptance retires a response-derived local commit: the goal
-// push retires setGoal's, the notes push retires setHumanNote's. The
-// pending-hydration path (targeted sets below) and the steady-state path
-// (the per-method blocks in handleNotification) must agree on exactly this
-// set, so it lives here rather than inline in both.
-function isFallbackInvalidatingPush(method: string): boolean {
-  return method === "evener/goal/updated" || method === "evener/notes/updated";
 }
 // A ref's in-flight hydration read with the client and ready epoch it was
 // issued under, so a waiter can tell a failure on the current connection from
@@ -1000,9 +888,6 @@ class InflightHydrations {
 }
 const inflightHydrates = new InflightHydrations();
 
-// This process-local token scopes current checkpoints to this browser instance.
-// It is deliberately regenerated on reload and never persisted as identity.
-const currentAppliedSequences = new Map<string, number>();
 const currentThreadIds = new Map<string, string>();
 const currentRefsByThreadId = new Map<string, Set<string>>();
 function setCurrentThreadId(ref: string, threadId: string): void {
@@ -1065,62 +950,6 @@ function retireTrackedHydrationRegistration(ref: string): void {
   trackedHydrationCompletions.delete(ref);
 }
 
-// The identity a pending hydration accepts frames for. Both facts come from an
-// authority, never from the stream: the routing is seeded from the published
-// model when the read starts and re-seeded from the authoritative snapshot at
-// the response cut, which is what lets a ref-less (threadId-only) frame after
-// the cut be judged against the thread the snapshot actually named.
-//
-// threadId is therefore absent only before the cut of a hydration that had no
-// published model to seed from - and in exactly that window there is no model
-// at this ref for a ref-less frame to reach, and the cut discards whatever the
-// buffer took anyway (pinned by "frames before the response cut leave no
-// trace" in threads.test.ts). Learning an id from a buffered frame there is
-// unobservable, which is why nothing does (kata j4b0).
-type PendingHydrationRouting = {
-  ref: string;
-  threadId?: string;
-};
-type PendingTranscriptUpdate = ReceivedTranscriptUpdate;
-type PendingThreadHydration = {
-  client: AppwireClientLike;
-  epoch: number;
-  // The ref's mutation-state generation when this read was issued. A
-  // successful authoritative publication marks the read current only while
-  // the generation still matches: a durable outbox change during the read
-  // (a receipt, a refusal, a settle) outranks the snapshot it predates, so
-  // discovery must read again.
-  mutationGeneration: number;
-  notifications: PendingTranscriptUpdate[];
-  backgroundBytes: number;
-  backgroundInvalidated?: boolean;
-  routing: PendingHydrationRouting;
-  // The tracked-hydration attempt that owns this pending entry (tracked
-  // hydrations only): the per-ref sequence beginThreadHydration stamps from
-  // trackedHydrationAttempts, which the Stop-cancellation unwind compares
-  // against that map so only the ref's newest attempt may unwind.
-  attempt?: number;
-  // The model this hydration's latest-window read was issued against
-  // (already carrying the bumped history.issuedGeneration - see
-  // issuedGenerationFor), when the ref already held a v6 model. undefined for
-  // a ref's very first read, or one whose held model predates v6: there is no
-  // held history for issueLatestWindowRead/applyReadResponse to work from, so
-  // the response goes through hydrateThread's plain-replace path instead.
-  baseModel?: ThreadModel;
-  // The request generation this hydration's thread/read carries
-  // (ThreadReadParams.requestGeneration), echoed by the response and used to
-  // discard a superseded ErrorTranscriptHistoryFailed rejection.
-  requestGeneration?: number;
-  // The per-ref read sequence history-requesting hydration reads stamp from
-  // (threadReadSequences): pending-entry currency is per-kind, so only this
-  // shared counter orders reads across the tracked and watched maps — an
-  // older read of one kind cannot publish over a newer read of the other.
-  // A lean watched read (no turns) neither advances it nor publishes a
-  // repair-clearing verdict: it does not touch the transcript index, so it
-  // has no cross-kind repair verdict to order.
-  readSequence: number;
-  repairingRetired?: boolean;
-};
 // A thread/read subscribes before it returns its snapshot. Notifications can
 // therefore arrive in the gap between the source subscription and snapshot
 // response. Keep the newest hydration's notifications out of the old model,
@@ -1146,140 +975,44 @@ const pendingMutationReconciliations = new Map<string, Promise<void>>();
 const pendingWatchedHydrations = new Map<string, PendingThreadHydration>();
 // Clear retires response ownership, not the mounted owner's need for a read.
 const clearHydrationDemands = new Map<HydrationOwnerKind, Map<string, number>>();
+// This process-local token scopes current checkpoints to this browser instance.
+// It is deliberately regenerated on reload and never persisted as identity.
+const currentAppliedSequences = new Map<string, number>();
+// Escalations this client resolved, per ref. A resolved escalation never
+// returns, but the resolving client learns of it by its own acknowledgment,
+// which the daemon's snapshot cut does not order: a read issued before the
+// resolve, or one that starts while the approved tool is still rerunning, can
+// carry the escalation. Every model this client builds from a read drops these.
+const resolvedEscalationsByRef = new Map<string, Set<string>>();
 
-// --- Notification routing index ---------------------------------------------
-//
-// handleNotification fires for EVERY notification on the socket. During a
-// streaming turn that is dozens of delta frames per second, and its old shape
-// ran notificationTargetsThread over EVERY entry of threads/watchedThreads for
-// EVERY frame — O(tracked threads) per token. notificationRoutingKey
-// (protocol/reducer.ts) is the single source of the routing precedence: a
-// frame targets models by its own params.ref first, else by its
-// params.threadId, else nothing. The models a frame can target are therefore
-// fully determined by the frame's own keys, and only threadId needs an index:
-// the ref route is the map itself (model.ref === its map key — every model
-// enters a map through hydrateThread(resp, ref, ...), see the put/remove
-// helpers below, which are the only membership paths).
-//
-// byThreadId: threadId -> Set<ref>  (several models may share a threadId: the
-// same thread watched lean in watchedThreads while pane-owned in threads, or
-// distinct refs the daemon maps to one id). A threadId-routed frame resolves
-// each ref back through the map at route time, so it always folds onto the
-// live model — a stale model object cannot linger, only a stale ref could,
-// and one ref per slot is exactly what the map's own key invariant already
-// guarantees.
-//
-// Index stability — why model identity changes never desynchronize it:
-// applyNotification, prependOlderTurns and resolvePendingEscalation all build
-// their results with `...model`, and hydrateThread is the ONLY function that
-// ever sets a model's ref/threadId (protocol/reducer.ts). A model's routing
-// keys are therefore stable for its lifetime in a map, so the index only
-// needs maintenance on membership changes (add/replace/remove) — a reducer
-// fold that produces a new model object under the same keys costs ZERO index
-// work. The put helpers' ref invariant is the loud failure mode: a future
-// code path that somehow violated it throws there rather than silently
-// mis-routing.
-type ThreadModelIndex = Map<string, Set<string>>;
-
-function newThreadModelIndex(): ThreadModelIndex {
-  return new Map();
-}
-
-// Record ref under model.threadId. `previous` is the model being replaced in
-// the same map slot (or undefined for a pure add); a replace whose threadId
-// moved is handled exactly — both memberships are updated.
-function putThreadModelIndex(index: ThreadModelIndex, previous: ThreadModel | undefined, model: ThreadModel): void {
-  if (previous && previous.threadId !== model.threadId) removeThreadModelIndex(index, previous);
-  let refs = index.get(model.threadId);
-  if (!refs) {
-    refs = new Set();
-    index.set(model.threadId, refs);
+function resolvedEscalationsFor(ref: string): Set<string> {
+  let resolved = resolvedEscalationsByRef.get(ref);
+  if (!resolved) {
+    resolved = new Set();
+    resolvedEscalationsByRef.set(ref, resolved);
   }
-  refs.add(model.ref);
+  return resolved;
 }
 
-function removeThreadModelIndex(index: ThreadModelIndex, model: ThreadModel): void {
-  const refs = index.get(model.threadId);
-  if (!refs) return;
-  refs.delete(model.ref);
-  if (refs.size === 0) index.delete(model.threadId);
-}
-
-// routeByNotificationKey selects the models a frame targets: the single
-// model for a ref-routed frame (no wrapper array), the model list for a
-// threadId-routed frame, or null when the frame routes nowhere. Routing
-// equivalence with the pre-index scan lives on applyToMap — one-line version:
-// ref route = map.get(ref), threadId route = byThreadId.get(threadId)
-// resolved through the map. `skippedRefs` mirrors the scan's own exclusion
-// set (a pending hydration owns the ref for this frame).
-function routeByNotificationKey(
-  map: ReadonlyMap<string, ThreadModel>,
-  index: ThreadModelIndex,
-  n: AnyNotification,
-  skippedRefs: ReadonlySet<string> | undefined,
-): ThreadModel | ThreadModel[] | null {
-  const key = notificationRoutingKey(n);
-  if (!key) return null;
-  if ("ref" in key) {
-    const model = map.get(key.ref);
-    // model.ref === map key is the store's invariant (see the put helpers);
-    // the check keeps this route exactly equivalent to the scan even for a
-    // model that somehow violates it, instead of folding onto it.
-    if (!model || model.ref !== key.ref) return null;
-    return skippedRefs?.has(model.ref) ? null : model;
-  }
-  const refs = index.get(key.threadId);
-  if (!refs) return null;
-  const candidates: ThreadModel[] = [];
-  for (const ref of refs) {
-    if (skippedRefs?.has(ref)) continue;
-    const model = map.get(ref);
-    if (model) candidates.push(model);
-  }
-  return candidates.length > 0 ? candidates : null;
-}
-
-const threadsIndex = newThreadModelIndex();
-const watchedThreadsIndex = newThreadModelIndex();
+// A live read issued after an escalation was resolved that no longer advertises
+// it shows the daemon is done with it (it is dropped when the approved tool's
+// rerun finishes), so that id can never come back and is forgotten. Ids resolved
+// after the read was issued are kept: the read says nothing of them. Saved
+// history is not a live snapshot and confirms nothing.
+//
+// Reads are answered out of order and adopted after they return, so a confirmed
+// id is forgotten only while no read for the ref is in flight and no hydration
+// is still adopting a response; each response is also stripped of resolved ids
+// on arrival. The Set is trimmed in place; the transcript repository holds this
+// same Set.
+const threadReadsByRef = new Map<string, { inFlight: number; confirmed: Set<string> }>();
 
 // Shared empty pending-ref set: handleNotification's steady state (no
 // hydration in flight) allocates nothing per frame.
 const EMPTY_PENDING_REFS: ReadonlySet<string> = new Set();
 
-// The membership maintenance surface for threads/watchedThreads — the ONLY
-// places a model enters or leaves either map, so no future mutation site can
-// forget its index line. Each computes the next map at the call site and
-// passes a plain patch to setState (matching the release paths' shape): a
-// zustand updater must stay a pure compute-next-state function, not a home
-// for module-level side effects an updater rerun would replay.
-//
-// putThreadModel is exported for the dev harness seeders
-// (dev/surface-sections/composer.tsx, dev/overflowharness-entry.tsx), which
-// seed fixture panes exactly the way production hydration publishes real
-// ones — through the same membership path, index maintenance included, so
-// dev-seeded models are routable by ref AND threadId like any other.
-// assertModelRefMatchesKey guards BOTH membership paths — pure add and
-// replace. The replace path used to be the only one that threw, but a pure
-// add filed under a key its own ref contradicts breaks the same map key ===
-// model.ref invariant every ref-routed frame's map.get (and the index) leans
-// on, so it throws for the same reason: loudly, before it can mis-route.
-function assertModelRefMatchesKey(
-  ref: string,
-  model: ThreadModel,
-  watched: boolean,
-  previous: ThreadModel | undefined,
-): void {
-  if (model.ref === ref) return;
-  const mapName = watched ? "watched " : "";
-  if (!previous) {
-    throw new Error(
-      `threads store: added ${mapName}model ref disagrees with map key (${ref} != ${model.ref}) — map key and model.ref must agree`,
-    );
-  }
-  throw new Error(
-    `threads store: replaced ${mapName}model ref moved (${previous.ref} -> ${model.ref}) — map key and model.ref must agree`,
-  );
-}
+const threadsIndex = newThreadModelIndex();
+const watchedThreadsIndex = newThreadModelIndex();
 
 export function putThreadModel(ref: string, model: ThreadModel): void {
   putThreadModels(ref, model, undefined);
@@ -1289,69 +1022,24 @@ function putWatchedThreadModel(ref: string, model: ThreadModel): void {
   putThreadModels(ref, undefined, model);
 }
 
-// putThreadModels is the dual-map variant the combined actions use: the SAME
-// model (or its two per-map resolutions) lands in threads and watchedThreads
-// through ONE setState, so a synchronous subscriber between the two halves
-// of the update — the split the sequential putThreadModel +
-// putWatchedThreadModel pair introduced — cannot observe threads updated
-// while watchedThreads still holds the stale model. `threadModel`/
-// `watchedModel` are the models to file (the caller computes them first:
-// hydrateThread for clearThread, resolvePendingEscalation for
-// resolveEscalation); pass undefined for either to leave that map untouched,
-// matching the old single-setState patch shape exactly. Both routing indexes
-// are maintained in the same step, and both put helpers' ref invariant is
-// re-checked here (the same assertModelRefMatchesKey) rather than trusted.
 function putThreadModels(
   ref: string,
   threadModel: ThreadModel | undefined,
   watchedModel: ThreadModel | undefined,
 ): void {
-  const state = threadsStore.getState();
-  const previousThread = state.threads.get(ref);
-  const previousWatched = state.watchedThreads.get(ref);
-  if (threadModel) assertModelRefMatchesKey(ref, threadModel, false, previousThread);
-  if (watchedModel) assertModelRefMatchesKey(ref, watchedModel, true, previousWatched);
+  putThreadModelsInPeer(
+    threadsStore,
+    threadsIndex,
+    watchedThreadsIndex,
+    ref,
+    threadModel,
+    watchedModel,
+    discardSupersededInstanceCanceled,
+  );
+}
 
-  const patch: Partial<ThreadsStoreState> = {};
-  if (threadModel) {
-    putThreadModelIndex(threadsIndex, previousThread, threadModel);
-    patch.threads = shardedMap(state.threads).with(ref, threadModel);
-  }
-  if (watchedModel) {
-    putThreadModelIndex(watchedThreadsIndex, previousWatched, watchedModel);
-    patch.watchedThreads = shardedMap(state.watchedThreads).with(ref, watchedModel);
-  }
-  if (!threadModel && !watchedModel) return;
-  threadsStore.setState(patch);
-  // stop-cancellation-outbox §6, the cross-tab half: a published model whose
-  // thread id differs from the one it replaces is a clear that landed
-  // somewhere else - another tab dispatched it, and its response and
-  // best-effort removal never reach this tab. The publication is the one clear
-  // signal every tab observes on its own (the BroadcastChannel wakeup is a
-  // timing hint, never an authority), so whichever tab sees the transition
-  // completes the removal, scoped to the instance the transition provably
-  // replaced: the current instance's canceled rows keep their explicit-Retry
-  // contract.
-  const supersededInstances = new Set<string>();
-  // The comparison is the fused identity the fence uses (instanceId ??
-  // threadId), never threadId alone: a replacement can rotate the instance
-  // while retaining the thread id, and RoboRev's fresh review caught exactly
-  // that rotation passing a threadId-only check.
-  const supersededThreadInstance = threadInstanceID(previousThread);
-  const supersededWatchedInstance = threadInstanceID(previousWatched);
-  if (
-    threadModel &&
-    supersededThreadInstance !== undefined &&
-    supersededThreadInstance !== threadInstanceID(threadModel)
-  )
-    supersededInstances.add(supersededThreadInstance);
-  if (
-    watchedModel &&
-    supersededWatchedInstance !== undefined &&
-    supersededWatchedInstance !== threadInstanceID(watchedModel)
-  )
-    supersededInstances.add(supersededWatchedInstance);
-  for (const instanceThreadId of supersededInstances) discardSupersededInstanceCanceled(ref, instanceThreadId);
+function trackedThreadModel(ref: string): ThreadModel | undefined {
+  return trackedThreadModelInPeer(threadsStore, ref);
 }
 
 // The observing half of §6's cross-tab removal. Observation only: a model
@@ -1441,7 +1129,6 @@ function removeWatchedThreadModel(ref: string): void {
 // epoch, and owner generation are the correctness fences, and they are all
 // enforced by one mechanism: each of them retires this record, and retiring a
 // record cancels the retry it holds (closeOwnedHydration).
-type HydrationOwnerKind = "thread" | "watched";
 type HydrationIntent = "foreground" | "background" | "final";
 
 interface OwnedHydration {
@@ -1872,60 +1559,6 @@ function discoveryReadIsCurrent(ref: string): boolean {
 // proof, and only the fallback's ordering guard reads it.
 const inflightDurableEnqueues = new Map<string, number>();
 
-// Pane, watch and durable outbox holders share one local lease. Activity views
-// hold their own leases on the same routing ref and actual client identity.
-const threadSubscriptions = new Map<string, { client: AppwireClientLike; lease: ThreadSubscriptionLease }>();
-
-function syncThreadSubscription(ref: string, client = getWiredClient()): ThreadSubscriptionLease | undefined {
-  const previous = threadSubscriptions.get(ref);
-  const held = hasLiveThreadOwner(ref);
-  if (previous && (!held || previous.client !== client)) {
-    previous.lease.release();
-    threadSubscriptions.delete(ref);
-  }
-  if (!held) {
-    closeOutlineSession(ref);
-    return;
-  }
-  if (!client) return;
-  const existing = threadSubscriptions.get(ref);
-  if (existing) return existing.lease;
-  const lease = acquireThreadSubscription(client, ref);
-  threadSubscriptions.set(ref, { client, lease });
-  return lease;
-}
-
-function releaseThreadSubscriptions(): void {
-  for (const { lease } of threadSubscriptions.values()) lease.release();
-  threadSubscriptions.clear();
-}
-
-function pinMutationRef(ref: string): void {
-  beginCanonicalThreadClaim(ref);
-  pinMutation(ref);
-  syncTranscriptResidencyOwners(ref);
-  syncThreadSubscription(ref);
-}
-
-function unpinMutationRef(ref: string): void {
-  unpinMutation(ref);
-  syncTranscriptResidencyOwners(ref);
-  retireCanonicalThreadIfUnowned(ref);
-  syncThreadSubscription(ref);
-}
-
-interface MutationRuntime {
-  storage: MutationOutboxIndexedDB;
-  // Bound to the attachment shape this host stages, like the outbox above.
-  dispatcher: MutationDispatcher<MutationAttachment>;
-  // The web's attachments carry bytes, so its outbox is the shared class bound
-  // to the record shape with a Blob in it.
-  outbox: MutationOutbox<MutationAttachment>;
-  idleRecovery: Map<string, { key: string; retryAt: number }>;
-  start: Promise<void>;
-  active: boolean;
-}
-
 let mutationRuntime: MutationRuntime | null = null;
 let mutationStorageForTests: MutationOutboxIndexedDB | null = null;
 let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["createBroadcastChannel"]> | undefined;
@@ -2293,17 +1926,24 @@ async function refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterabl
         .map((record) => record.clientMutationId),
     );
     if (outbox.length > 0) {
-      pinMutationRef(targetRef);
+      pinMutationRef(targetRef, watchRefCounts, syncTranscriptResidencyOwners);
       continue;
     }
     if (optimistic.length > 0) {
-      pinMutationRef(targetRef);
+      pinMutationRef(targetRef, watchRefCounts, syncTranscriptResidencyOwners);
       // An optimistic row is accepted (settled), never undelivered work - the
       // empty outbox above already says so in the ids.
       dispatchableMutationRefs.delete(targetRef);
       continue;
     }
-    unpinMutationRef(targetRef);
+    unpinMutationRef(
+      targetRef,
+      previewEntries,
+      watchRefCounts,
+      syncTranscriptResidencyOwners,
+      retireCanonicalHydrationOwnership,
+      clearThreadRepairingIfUnowned,
+    );
     dispatchableMutationRefs.delete(targetRef);
     dropUnpinnedModel(targetRef);
   }
@@ -2339,10 +1979,17 @@ async function refreshMutationPinAfterRemoval(runtime: MutationRuntime, targetRe
       .map((record) => record.clientMutationId),
   );
   if (outbox.length > 0 || optimistic.length > 0) {
-    pinMutationRef(targetRef);
+    pinMutationRef(targetRef, watchRefCounts, syncTranscriptResidencyOwners);
     return;
   }
-  unpinMutationRef(targetRef);
+  unpinMutationRef(
+    targetRef,
+    previewEntries,
+    watchRefCounts,
+    syncTranscriptResidencyOwners,
+    retireCanonicalHydrationOwnership,
+    clearThreadRepairingIfUnowned,
+  );
   dropUnpinnedModel(targetRef);
 }
 
@@ -2448,7 +2095,7 @@ function handleDiscoveredMutations(
   ];
   // An empty discovery requests a global projection; a fully deferred one does not.
   if (idleKeys && refs.length === 0) return;
-  for (const targetRef of refs) pinMutationRef(targetRef);
+  for (const targetRef of refs) pinMutationRef(targetRef, watchRefCounts, syncTranscriptResidencyOwners);
   notifyMutationPersistence(refs);
   scheduleMutationDispatch(runtime, refs);
 
@@ -2468,7 +2115,13 @@ function handleDiscoveredMutations(
       !refState.mutationReconciliationStorageBlocked.has(targetRef)
     ) {
       // This ref owes no read, so no resync retries its failed replay.
-      retryFailedAcceptedCopyReplay(runtime, targetRef, refState.mutationAuthorityRefs.has(targetRef));
+      retryFailedAcceptedCopyReplay(
+        runtime,
+        targetRef,
+        refState.mutationAuthorityRefs.has(targetRef),
+        failedAcceptedCopyReplays,
+        isCurrentMutationRuntime,
+      );
       // Another tab can block a shared record after this tab's snapshot.
       // Cached authority cannot settle that newly uncertain send.
       void refreshUncertainMutationAuthority(runtime, client, epoch, targetRef).catch(() => {
@@ -2495,7 +2148,7 @@ function handleDiscoveredMutations(
       !refState.mutationReconciliationStorageBlocked.has(targetRef) &&
       discoveryReadIsCurrent(targetRef)
     ) {
-      retryFailedAcceptedCopyReplay(runtime, targetRef, true);
+      retryFailedAcceptedCopyReplay(runtime, targetRef, true, failedAcceptedCopyReplays, isCurrentMutationRuntime);
       void hydrateDiscoveryRefForWork(runtime, client, epoch, targetRef, mutationStateGenerations.get(targetRef) ?? 0);
       continue;
     }
@@ -3698,8 +3351,8 @@ async function retargetParkedMutations(
   }
   noteMutationStateChange(fromRef);
   noteMutationStateChange(toRef);
-  disarmQuiescedMutationArm(fromRef);
-  pinMutationRef(toRef);
+  disarmQuiescedMutationArm(fromRef, hasUndeliveredMutation, inflightDurableEnqueues, deleteDispatchableRef);
+  pinMutationRef(toRef, watchRefCounts, syncTranscriptResidencyOwners);
   if (dispatchReplayGateOpen(toRef)) dispatchableMutationRefs.add(toRef);
   // BOTH refs: the destination's projection must show the moved rows, and the
   // superseded ref's projection still holds them (retargetOutbox removed them
@@ -3846,6 +3499,7 @@ export async function retryBlockedMutation(
       () => runtime.storage.mintRetryFromRow(clientMutationId, { record, stopEpoch, displayedStopEpoch }),
       (fresh) =>
         fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
+      outboxWriteDeps(),
     );
     if (!minted) return false;
     if (minted.method === "turn/interrupt") runtime.dispatcher.noteStoppedTurn(minted, pressModel?.runningTurnId);
@@ -3903,6 +3557,7 @@ export async function retryBlockedMutation(
         () => runtime.storage.mintRetryFromRow(clientMutationId, { record, stopEpoch, displayedStopEpoch }),
         (fresh) =>
           fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
+        outboxWriteDeps(),
       );
       if (minted) {
         // The predecessor settled terminal superseded - its delivery is now
@@ -4166,9 +3821,11 @@ export async function resendRecoveryMutation(
   // a row a later refusal bounces from it restores into its authoring pane
   // instead of landing ownerless.
   const intent = await composerMutationIntent(
+    threadsStore,
     targetRef,
     route,
     { text, attachments, skillNames, commandNames, mentions },
+    threadInstanceID,
     compositionOwnerId,
   );
   const barrier = await barrierRead;
@@ -4211,13 +3868,17 @@ async function dispatchRecoveryResend(
 ): Promise<MutationRecoveryResendResult> {
   // Registered around the write: the resent row is undelivered work, and a
   // fallback send must see it before the async refresh can.
-  const result = await trackOutboxWrite(targetRef, resend, (outcome) =>
-    outcome.status !== "sent"
-      ? undefined
-      : {
-          clientMutationId: outcome.record.clientMutationId,
-          undelivered: outcome.record.state !== "canceled",
-        },
+  const result = await trackOutboxWrite(
+    targetRef,
+    resend,
+    (outcome) =>
+      outcome.status !== "sent"
+        ? undefined
+        : {
+            clientMutationId: outcome.record.clientMutationId,
+            undelivered: outcome.record.state !== "canceled",
+          },
+    outboxWriteDeps(),
   );
   if (result.status !== "sent") return result;
   const { record } = result;
@@ -4229,7 +3890,7 @@ async function dispatchRecoveryResend(
   // delivery left to owe.
   noteHandledMutation(clientMutationId);
   for (const retired of result.retiredIds) noteHandledMutation(retired);
-  pinMutationRef(targetRef);
+  pinMutationRef(targetRef, watchRefCounts, syncTranscriptResidencyOwners);
   notifyMutationPersistence([targetRef], { record, recoveryId: clientMutationId });
   handleDiscoveredMutations(runtime, [targetRef], "enqueue");
   // A resent row on the Send-resumes face parks like an ordinary send: drive the
@@ -4274,93 +3935,6 @@ const watchIncludeTurns = new Map<string, boolean>();
 // was released before either response arrived.
 const watchHydratedIncludeTurns = new Map<string, boolean>();
 
-// heldSnapshot lets the server answer with HistoryChanges instead of a full
-// re-read when nothing outside the client's window changed (spec "Reads":
-// "Later completions of held items"). Sent whenever the request carries a
-// held v6 model's identity - the server decides whether the read is
-// daemon-served or daemonless; the client sends what it holds either way.
-function threadReadParams(
-  ref: string,
-  client: AppwireClientLike,
-  includeTurns: boolean,
-  requestGeneration?: number,
-  heldSnapshot?: SnapshotIdentity,
-) {
-  if (outlineProtocolEnabled(client) && !outlineReadsDisabled(ref))
-    return outlineReadParams(ref, includeTurns, requestGeneration, heldSnapshot);
-  return {
-    includeTurns,
-    itemsView: "full",
-    itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE,
-    ...(requestGeneration !== undefined ? { requestGeneration } : {}),
-    ...(heldSnapshot !== undefined && !outlineReadsDisabled(ref) ? { heldSnapshot } : {}),
-  } as const;
-}
-
-// The heldSnapshot a pending hydration's thread/read carries: the base
-// model's held history identity, when it has one with a recorded
-// incarnation (a v6 model that has completed at least one latest-window
-// read).
-function heldSnapshotFor(baseModel: ThreadModel | undefined): SnapshotIdentity | undefined {
-  const history = baseModel?.history;
-  return history?.incarnation === undefined ? undefined : { incarnation: history.incarnation, length: history.length };
-}
-
-// A held snapshot whose length the kept update log no longer reaches (spec's
-// "Below-floor update-log requests" follow-up) cannot be answered with the
-// window alone - held items outside it may have changed with no way to tell
-// - so the hub rejects it with TranscriptItemCursorStale rather than
-// silently merging a bare window. shouldRetryWithoutHeldSnapshot, called
-// from a thread/read catch block that already has `held` and `err` in
-// scope, reports whether that is what happened and the caller should retry
-// once with no held snapshot (for a full latest-window replacement). Both
-// call sites inline that retry in their own nested try/catch (rather than
-// wrapping transcript history recovery in the membership helper). The
-// hydration owner retains all history and response-cut ordering authority.
-function shouldRetryWithoutHeldSnapshot(held: SnapshotIdentity | undefined, err: unknown): boolean {
-  return held !== undefined && isStaleCursorError(err);
-}
-
-// setThreadRepairing records the ref's latest latest-window read outcome for
-// #4343's rebuilding status: true when the read answered the hub's
-// transcriptIndexRebuilding discriminant, false when it answered anything
-// else or succeeded. The rule is per-ref and per-read — the flag never
-// outlives the read that set it — so the loading surface reading it stays
-// honest through the whole repair-and-retry cycle, including the
-// budget-exhausted transition to the history-failed diagnostic.
-function setThreadRepairing(ref: string, repairing: boolean): void {
-  threadsStore.setState((s) => {
-    if (s.repairingRefs.has(ref) === repairing) return s;
-    const next = new Set(s.repairingRefs);
-    if (repairing) next.add(ref);
-    else next.delete(ref);
-    return { repairingRefs: next };
-  });
-}
-
-// publishThreadRepairing is setThreadRepairing behind the same ownership fence
-// publishThreadHydration and scheduleOwnedHydrationRetry use, plus what that
-// fence cannot see across kinds: only the ref's CURRENT pending hydration,
-// on the current client and ready epoch, whose read is the ref's newest of
-// EITHER kind, may publish its repair outcome. A late resolution from an
-// attempt a newer one superseded, from a lifetime its owner released (the
-// releases retire its repair verdict or delete the pending entry), or from an
-// older read of the other kind — still current in its own map — must not clear a flag a newer
-// read set or recreate one a newer read already answered.
-function publishThreadRepairing(
-  kind: HydrationOwnerKind,
-  ref: string,
-  pending: PendingThreadHydration,
-  repairing: boolean,
-): void {
-  const pendingHydrations = kind === "watched" ? pendingWatchedHydrations : pendingThreadHydrations;
-  if (pending.repairingRetired) return;
-  if (pendingHydrations.get(ref) !== pending) return;
-  if (getWiredClient() !== pending.client || getReadyEpoch() !== pending.epoch) return;
-  if ((threadReadSequences.get(ref) ?? 0) !== pending.readSequence) return;
-  setThreadRepairing(ref, repairing);
-}
-
 // The repair flag never outlives its owners: the release that drops the ref's
 // last holder of either kind clears it, because no read that could answer it
 // honestly is still in flight — this release already fenced the pending
@@ -4370,99 +3944,7 @@ function publishThreadRepairing(
 function clearThreadRepairingIfUnowned(ref: string): void {
   if (canonicalThreadOwnerActive(ref)) return;
   if ((watchRefCounts.get(ref) ?? 0) > 0) return;
-  setThreadRepairing(ref, false);
-}
-
-interface ThreadHydration {
-  model: ThreadModel;
-  response: ThreadReadResponse;
-  heldSnapshotLength?: number;
-  fixtureNotifications: ReceivedTranscriptUpdate[];
-  // The source identity this read names for the ref, already filtered through
-  // `liveBootGeneration`: a `daemonless` success is saved-history provenance
-  // and names no source. The publication gates below adopt it, so a superseded
-  // attempt's late response cannot re-adopt the daemon a replacement resync
-  // already retired.
-  sourceBootGeneration?: string;
-}
-
-// The two hydration lifecycles read a ref the same way and differ in these
-// explicit places. A tracked read (a pane or background owner) always asks for
-// turns, may run under a background AbortSignal with its own subscription
-// lease, starts from the entry route's cached-unverified fence, and records a
-// history failure on the entry repository. A watched read asks for turns only
-// when a watcher wants them (lean watches omit them until an expanded card
-// asks), has no signal, and records a history failure on the watched model.
-type HydrationRead =
-  | { kind: "thread"; signal?: AbortSignal; renewsOlderCursor?: boolean }
-  | { kind: "watched"; includeTurns: boolean };
-
-// The source identity a successful read, a live frame or a confirmed-absence
-// failure establishes reaches this tab's activity store for the ref: the store
-// that holds a delegate row must know whose daemon numbered its hold, or a
-// replacement inherits a wait nothing can release. A token naming no owner
-// adopts nothing, so an older peer's omission and the hub's `unknown-owner`
-// refusal leave an established source's hold standing.
-//
-// A success carrying `daemonless` is saved-history provenance, not proof the
-// daemon exited (docs/product/history-content.md): the hub fell back to
-// recorded history, so the still-running source keeps its holds and the frames
-// it publishes are not judged retired. `liveBootGeneration` is what reads that
-// token; a *failed* read is the case that attests absence and calls here with
-// the raw token.
-//
-// `heldBootGeneration` is what the ref's history already adopted. A token that
-// generation IGNORES is a departed daemon's late frame — the reducer discards
-// its content for the same reason — so it adopts nothing and retires nothing:
-// the live source's holds are not a stale frame's to clear.
-function adoptThreadSourceBootGeneration(
-  client: AppwireClientLike,
-  ref: string,
-  bootGeneration: string | undefined,
-  heldBootGeneration: string | undefined,
-): void {
-  if (retiresBootGeneration(heldBootGeneration, bootGeneration)) return;
-  adoptSessionActivityBootGeneration(client, ref, bootGeneration);
-}
-
-// Whether the attempt that produced a read's outcome still owns the ref's
-// hydration: its pending entry is the current one for its map, no newer
-// history read of either kind has been issued since (`readSequence`, the only
-// ordering that spans the tracked and watched maps), it read under the
-// connection and ready generation still wired, and (tracked reads) the ref
-// still has a canonical owner. Publication re-decides the same facts, and
-// publishThreadRepairing already fences its verdict on the same sequence.
-//
-// An adoption that skipped them would let a superseded attempt re-adopt the
-// daemon it was issued against — an initial read answering after a replacement
-// resync already adopted the daemon that replaced it, or a watched rejection
-// landing after the tracked read that published over it — and retire the
-// replacement's holds. Nothing corrects that: an unchanged hold emits no
-// update of its own.
-function hydrationAttemptOwnsRef(ref: string, pending: PendingThreadHydration, tracked: boolean): boolean {
-  if (pending.client !== getWiredClient() || pending.epoch !== getReadyEpoch()) return false;
-  if ((threadReadSequences.get(ref) ?? 0) !== pending.readSequence) return false;
-  if (!tracked) return pendingWatchedHydrations.get(ref) === pending;
-  return pendingThreadHydrations.get(ref) === pending && canonicalThreadOwnerActive(ref);
-}
-
-// `daemonless` is the one token that needs the hub's word too. A peer too old
-// to attest stamps it on every failed saved read, whether or not a daemon still
-// runs the thread, and a forwarding layer passes that error through unchanged
-// (`appwire.NormalizeForwardedHistoryError` demotes it where the forwarding is
-// known, which is not here). Only `absenceAttested` turns the token into
-// positive evidence that nobody owns the thread; an unqualified one names no
-// source, so it adopts nothing and retires nothing. A numeric live-owner stamp
-// ("2", "3@root") is evidence of a serving daemon on its own and still adopts;
-// `unknown-owner` and an omission stay no-ops in `adoptBootGeneration`.
-function readErrorBootGeneration(err: unknown): string | undefined {
-  const attested =
-    wireRejectionPayload(err, ErrorTranscriptHistoryFailed, "absenceAttested", (value) => value === true) === true;
-  return wireRejectionPayload(err, ErrorTranscriptHistoryFailed, "bootGeneration", (value) => {
-    if (typeof value !== "string") return undefined;
-    if (value === DAEMONLESS_BOOT_GENERATION && !attested) return undefined;
-    return value;
-  });
+  setThreadRepairing(threadsStore, ref, false);
 }
 
 // A pending Clear fences storage immediately. Retire displayed pages only
@@ -4507,7 +3989,7 @@ async function readThreadHydration(
     discardHeldHistory = true;
     closeOutlineSession(ref);
   }
-  const ownerLease = syncThreadSubscription(ref, client);
+  const ownerLease = syncThreadSubscription(ref, watchRefCounts, client);
   if (!ownerLease) throw new Error("Thread hydration has no subscription holder");
   // A background attempt gets its own lease so retirement can invalidate a
   // read deferred behind another membership transition without dropping the
@@ -4543,7 +4025,7 @@ async function readThreadHydration(
     if (openingToken === undefined) return;
     settleLocalOpening(ref, openingToken);
     openingToken = undefined;
-    releaseHeldBackgroundOverlay(ref);
+    releaseHeldBackgroundOverlay(threadsStore, ref, heldBackgroundOverlays, putThreadModel);
   };
   const applyCachedOpen = (opened: Awaited<ReturnType<typeof openCachedOutline>>): void => {
     openedOutline = opened;
@@ -4576,7 +4058,7 @@ async function readThreadHydration(
       }
       const heldOverlay = heldBackgroundOverlays.get(ref);
       heldBackgroundOverlays.delete(ref);
-      restored = mergeCachedOutline(current, cached, heldOverlay);
+      restored = mergeCachedOutline(current, cached, heldOverlay, displayConfirmedLive);
     }
     if (tracked) putThreadModel(ref, restored);
     else putWatchedThreadModel(ref, restored);
@@ -4623,7 +4105,14 @@ async function readThreadHydration(
         displayedPreview === undefined &&
         pending.baseModel === undefined &&
         !threadsStore.getState().threads.has(ref) &&
-        hydrationAttemptOwnsRef(ref, pending, tracked) &&
+        hydrationAttemptOwnsRef(
+          ref,
+          pending,
+          tracked,
+          pendingThreadHydrations,
+          pendingWatchedHydrations,
+          threadReadSequences,
+        ) &&
         !outlineReadsDisabled(ref);
       const stillValid = () =>
         (choosingBase ? stillOwned() : canPreviewLate()) &&
@@ -4669,7 +4158,15 @@ async function readThreadHydration(
       throw new Error("Thread hydration attempt was retired");
     }
     try {
-      response = await readThreadForgettingConfirmed(ref, lease, params);
+      response = await readThreadForgettingConfirmed(
+        ref,
+        lease,
+        params,
+        resolvedEscalationsByRef,
+        threadReadsByRef,
+        pendingThreadHydrations,
+        pendingWatchedHydrations,
+      );
     } catch (err) {
       if (signal?.aborted) throw err;
       const outlineUnsupported = isOutlineUnsupportedError(err);
@@ -4681,7 +4178,15 @@ async function readThreadHydration(
       // full view for this ref, in this and every later read.
       if (outlineUnsupported) noteOutlineUnsupported(ref);
       params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
-      response = await readThreadForgettingConfirmed(ref, lease, params);
+      response = await readThreadForgettingConfirmed(
+        ref,
+        lease,
+        params,
+        resolvedEscalationsByRef,
+        threadReadsByRef,
+        pendingThreadHydrations,
+        pendingWatchedHydrations,
+      );
       discardHeldHistory = true;
     }
   } catch (err) {
@@ -4699,7 +4204,16 @@ async function readThreadHydration(
     // transcript index, so it must not replace a tracked read's repair status
     // (the rejection-side twin of the success gate below).
     if (includeTurns || isTranscriptIndexRebuildingError(err)) {
-      publishThreadRepairing(read.kind, ref, pending, isTranscriptIndexRebuildingError(err));
+      publishThreadRepairing(
+        threadsStore,
+        read.kind,
+        ref,
+        pending,
+        isTranscriptIndexRebuildingError(err),
+        pendingThreadHydrations,
+        pendingWatchedHydrations,
+        threadReadSequences,
+      );
     }
     // A structured "history failed" response is not a transport hiccup: the
     // spec says the client shows one visible diagnostic and waits for a later
@@ -4712,7 +4226,14 @@ async function readThreadHydration(
       const late = await cachedOpen.catch(() => undefined);
       const state = threadsStore.getState();
       if (
-        hydrationAttemptOwnsRef(ref, pending, tracked) &&
+        hydrationAttemptOwnsRef(
+          ref,
+          pending,
+          tracked,
+          pendingThreadHydrations,
+          pendingWatchedHydrations,
+          threadReadSequences,
+        ) &&
         !state.deletedRefs.has(ref) &&
         !outlineWritesSuppressed(ref)
       ) {
@@ -4721,7 +4242,14 @@ async function readThreadHydration(
       }
     }
     if (isTranscriptHistoryFailedError(err) && pending.baseModel) {
-      const ownsAttempt = hydrationAttemptOwnsRef(ref, pending, tracked);
+      const ownsAttempt = hydrationAttemptOwnsRef(
+        ref,
+        pending,
+        tracked,
+        pendingThreadHydrations,
+        pendingWatchedHydrations,
+        threadReadSequences,
+      );
       // A rejection from a superseded attempt may change no activity: the
       // replacement's resync already adopted the source now serving the ref,
       // and this read's own token names the daemon it was issued against.
@@ -4772,7 +4300,15 @@ async function readThreadHydration(
     if (!canIssue()) throw new Error("Thread hydration attempt was retired");
     renewsOlderCursor = false;
     params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, heldSnapshotFor(pending.baseModel));
-    response = await readThreadForgettingConfirmed(ref, ownerLease, params);
+    response = await readThreadForgettingConfirmed(
+      ref,
+      ownerLease,
+      params,
+      resolvedEscalationsByRef,
+      threadReadsByRef,
+      pendingThreadHydrations,
+      pendingWatchedHydrations,
+    );
   }
   // A delta that no longer answers the history this client holds is a stale
   // reply, not a page. Re-read without a held snapshot so the session is
@@ -4780,7 +4316,15 @@ async function readThreadHydration(
   if (outlineProtocolEnabled(client) && outlineDeltaDiscarded(pending.baseModel?.history, response)) {
     if (!canIssue()) throw new Error("Thread hydration attempt was retired");
     params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
-    response = await readThreadForgettingConfirmed(ref, ownerLease, params);
+    response = await readThreadForgettingConfirmed(
+      ref,
+      ownerLease,
+      params,
+      resolvedEscalationsByRef,
+      threadReadsByRef,
+      pendingThreadHydrations,
+      pendingWatchedHydrations,
+    );
     discardHeldHistory = true;
   }
   if (signal?.aborted) throw new Error("Thread hydration attempt was retired");
@@ -4789,7 +4333,17 @@ async function readThreadHydration(
   // Only a history-requesting read observed the index: a lean watch the hub
   // can answer without touching it saw nothing about the repair, so its
   // success must not clear a status a tracked read owns.
-  if (includeTurns) publishThreadRepairing(read.kind, ref, pending, false);
+  if (includeTurns)
+    publishThreadRepairing(
+      threadsStore,
+      read.kind,
+      ref,
+      pending,
+      false,
+      pendingThreadHydrations,
+      pendingWatchedHydrations,
+      threadReadSequences,
+    );
   // A retry that dropped the held snapshot asked for, and must be treated
   // as, a full latest-window replacement: applyReadResponse would still
   // merge it (same incarnation/epoch, length >= held's), leaving every held
@@ -4832,7 +4386,7 @@ async function readThreadHydration(
   // can be enriched under recorded coverage, never replacing response-owned
   // overlay slots or replaying their already-represented deltas.
   const fixtureNotifications = pending.notifications.slice();
-  const cutModel = withoutResolvedEscalations(ref, pending, model);
+  const cutModel = withoutResolvedEscalations(ref, pending, model, resolvedEscalationsByRef);
   const heldSnapshotLength = params.heldSnapshot?.length;
   if (outlineProtocolEnabled(client) && stillOwned() && !isDiscardedReadResult(pending, cutModel)) {
     // A superseded reply must not replace the cache or retire a reader's page.
@@ -4853,7 +4407,7 @@ async function readThreadHydration(
       stillValid: () => ownsRef() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
     });
   }
-  applyHydrationResponseCut(pending, ref, cutModel);
+  applyHydrationResponseCut(pending, ref, cutModel, releaseResidencyPending);
   // The read names the source that served it, and a `daemonless` answer names
   // none (saved-history provenance, not proof the daemon exited). Adopting it
   // is the publication gates' call, not this attempt's: only an attempt that
@@ -4986,272 +4540,6 @@ function olderItemsParams(
     return { ...edge, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT } as const;
   }
   return { ...edge, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE } as const;
-}
-
-function attachmentBlob(attachment: InputAttachment): Blob {
-  if (attachment.data === undefined) throw new Error("attachment bytes are not hydrated");
-  return new Blob([base64ToBytes(attachment.data)], { type: attachment.mediaType });
-}
-
-// The durable form of a composer composition's attachments: one staging per
-// attachment, carrying the bytes a picker produced (or the legacy caller's
-// base64, decoded once) and the identifying metadata the dehydrated payload
-// names. The hash is measured from the bytes this record actually holds, so a
-// restore can pair a tile with bytes it already has.
-async function durableAttachments(attachments?: readonly InputAttachment[]): Promise<MutationAttachment[]> {
-  return Promise.all(
-    (attachments ?? []).map(async (attachment) => {
-      const withBlob = attachment as WebInputAttachment;
-      const blob = withBlob.blob ?? attachmentBlob(attachment);
-      // A recovery autosave hands back the composition it restored, hash
-      // included; re-reading and re-hashing an unchanged Blob there would only
-      // spend the press's window. Base64 bytes hash synchronously for the same
-      // reason.
-      const contentSha =
-        attachment.contentSha ??
-        (withBlob.blob === undefined && attachment.data !== undefined
-          ? computeBase64Digest(attachment.data)
-          : await computeBlobDigest(blob));
-      return {
-        presentationId: attachment.attachmentRefId ?? createSecureUUID(),
-        marker: attachment.marker,
-        kind: attachment.kind ?? "image",
-        name: attachment.name ?? "attachment",
-        mediaType: attachment.mediaType,
-        size: attachment.size ?? blob.size,
-        contentSha,
-        blob,
-      };
-    }),
-  );
-}
-
-// The durable outbox holds the payload without bytes; each placeholder names
-// the staging hydration reads the bytes from. Names come from the caller's own
-// attachment so an unnamed image stays unnamed on the wire.
-function dehydratedAttachmentRefs(
-  durable: readonly MutationAttachment[],
-  attachments?: readonly InputAttachment[],
-): InputAttachment[] {
-  return durable.map((attachment, index) => ({
-    marker: attachment.marker,
-    kind: attachment.kind,
-    mediaType: attachment.mediaType,
-    ...(attachments?.[index]?.name === undefined ? {} : { name: attachments[index].name }),
-    size: attachment.size,
-    contentSha: attachment.contentSha,
-    attachmentRefId: attachment.presentationId,
-  }));
-}
-
-// A queue preview's image, as the promoted row's own attachment. A preview
-// served from an attachment takes the bytes this page served its URL from as a
-// staged attachment beside it (see promoteQueuedAsSteer), so the item carries
-// the attachment's identity; an inline data URL's bytes ride the item itself.
-// After a reload the cache starts empty, and a served preview with no staged
-// bytes resolves nothing until the daemon publishes the promoted turn.
-function previewImageRef(image: PendingMessageImage, marker: number): InputAttachment {
-  const comma = image.src.startsWith("data:") ? image.src.indexOf(",") : -1;
-  const header = comma < 0 ? "" : image.src.slice(5, comma);
-  const [mediaType = "", ...parameters] = header.split(";");
-  const inline = comma >= 0 && parameters.includes("base64");
-  return {
-    marker,
-    kind: "image",
-    mediaType: mediaType || "image/png",
-    ...(image.name === undefined ? {} : { name: image.name }),
-    ...(inline
-      ? { data: image.src.slice(comma + 1) }
-      : {
-          ...(image.attachmentRefId === undefined ? {} : { attachmentRefId: image.attachmentRefId }),
-          ...(image.contentSha === undefined ? {} : { contentSha: image.contentSha }),
-        }),
-  };
-}
-
-function trackedThreadModel(ref: string): ThreadModel | undefined {
-  const state = threadsStore.getState();
-  return state.threads.get(ref) ?? state.watchedThreads.get(ref);
-}
-
-function threadInstanceID(model: ThreadModel | undefined): string | undefined {
-  return model?.instanceId ?? model?.threadId;
-}
-
-// The click's own Stop capture, requested before any await in the click's
-// handler. The composer's intent now hashes the staged Blobs asynchronously,
-// and a Stop pressed inside that hashing window must still land inside the
-// enqueue's cancel comparison: reading the epoch later would see the
-// post-Stop value and commit the row born un-canceled, where it would then
-// dispatch after the Stop.
-function captureComposerStopBarrier(ref: string): Promise<number> | undefined {
-  const captured = getMutationRuntime()?.storage.readStopEpoch(ref);
-  // The capture is taken before the enqueue knows whether it will be admitted
-  // (a fence refusal, a not-ready client, no storage), so a refused click never
-  // awaits this read. Attaching a handler now keeps that read's own rejection -
-  // a superseded open, a storage timeout - from surfacing as an unhandled
-  // rejection, while the promise handed to the write still rejects for the
-  // enqueue that does await it.
-  captured?.catch(() => {});
-  return captured;
-}
-
-// Resolves to the id of the durable row it wrote; a send that went out directly
-// has none.
-async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined> {
-  // The recovery fence is enforced at the shared admission every durable
-  // action funnels through (enqueueMutationIntent's central check), so the
-  // alternate send paths - the palette's slash fallthrough, the ask dock's
-  // batch send, a failed turn's Retry - hear the same refusal the surfaces
-  // render, with nothing parked behind it.
-  //
-  // The Send-resumes face is the one shape the fence admits: its send parks
-  // (no RPC leaves while the obligation stands). After the durable write the
-  // store runs the resume the standalone button used to, and the deferred
-  // dispatch tails drain the parked row once the resume reconciles. The face
-  // is read AFTER the write: a hydration that landed while the write was in
-  // flight is the snapshot the admission saw, and re-reading here keeps the
-  // drive from being skipped (or spuriously started) across that window.
-  // Mark the composer's shared per-session submission guard for every ordinary
-  // send path, not only the ones wrapped by submitWithPendingTracking: the
-  // command palette's slash fallthrough and the ask dock call send() directly.
-  // The marker must exist before the durable enqueue, because Retry can look
-  // at an empty projection while that write is still in flight. A submission
-  // the composer already marked owns the marker, so this call does not end it.
-  const release = markInputSubmission(intent.targetRef);
-  try {
-    const record = await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
-    if (sendResumesModel(intent.targetRef)) void resumeFencedForSend(intent.targetRef);
-    return record?.clientMutationId;
-  } finally {
-    release();
-  }
-}
-
-// Returns the release for a submission marker this call owns, or a no-op when
-// an enclosing submission (submitWithPendingTracking, or Retry's own begin)
-// already holds the ref's shared guard.
-function markInputSubmission(ref: string): () => void {
-  if (!beginSharedSubmission(ref)) return () => {};
-  return () => endSharedSubmission(ref);
-}
-
-interface ComposerSubmission {
-  text: string;
-  attachments?: InputAttachment[];
-  skillNames?: readonly string[];
-  commandNames?: readonly string[];
-  mentions?: readonly ComposerMention[];
-  /** The adopted anchors this composition's text spells with no bytes behind
-   * them, by exact position, so a bounced row's repair deletes the adopted
-   * spelling and not an identical literal beside it. */
-  adoptedImageMarkers?: readonly number[];
-  adoptedImageRanges?: readonly ImageMarkerRange[];
-}
-
-/** Mentions a durable record may carry. File mention identity is
- * editing-layer only: composerText already spells the inclusion, and the
- * contract restores a queued or recovered row's file mention as ordinary
- * text, so a durable row keeps skill and command identities but never a
- * pill. */
-function durableComposerMentions(mentions?: readonly ComposerMention[]): readonly ComposerMention[] | undefined {
-  return mentions?.filter((mention) => mention.kind !== "file");
-}
-
-async function composerMutationIntent(
-  ref: string,
-  route: ComposerMutationRoute,
-  {
-    text,
-    attachments,
-    skillNames,
-    commandNames,
-    mentions,
-    adoptedImageMarkers,
-    adoptedImageRanges,
-  }: ComposerSubmission,
-  compositionOwnerId?: string,
-): Promise<MutationIntent> {
-  const createdAt = Date.now();
-  const model = trackedThreadModel(ref);
-  // The store-side half of the skillInput gate (Task 12 gates the hub's
-  // forwarding the same way): a target that does not advertise the
-  // capability never receives a request carrying a selection, so no queue
-  // entry, journal payload, or turn is created for it. An absent capability
-  // reads exactly like a false one - an older daemon never sends it.
-  // The gate measures what the request will actually carry: the dehydrated builder
-  // canonicalizes (trims, drops empties and duplicates), so a whitespace-only
-  // or empty-name list would send zero skill items and must not be refused.
-  if (canonicalSkillNames(skillNames).length > 0 && model?.capabilities?.skillInput !== true) {
-    throw new Error("skill selections are not supported on this target");
-  }
-  if (canonicalSkillNames(commandNames).length > 0 && model?.capabilities?.commandInput !== true) {
-    throw new Error("command selections are not supported on this target");
-  }
-  // The file half of the same capability gate: the daemon materializes files
-  // only when the target advertises it, so a payload carrying one is refused
-  // here rather than journaled as a request the target cannot serve.
-  if (
-    (attachments ?? []).some((attachment) => (attachment.kind ?? "image") === "file") &&
-    model?.capabilities?.fileInput !== true
-  ) {
-    throw new Error("file attachments are not supported on this target");
-  }
-  // Translated HERE, at the submit boundary. The untranslated text rides along
-  // as composerText so a record that fails and lands in recovery can be
-  // restored into a composer with its marker anchors intact - the tiles remove
-  // those anchors, and prose is not one.
-  const durable = await durableAttachments(attachments);
-  const refs = dehydratedAttachmentRefs(durable, attachments);
-  const input = buildDehydratedComposerInput(text, refs, skillNames, commandNames, mentions);
-  const expectedInstanceId = threadInstanceID(model);
-  const base = {
-    targetRef: ref,
-    threadId: model?.threadId,
-    // The enqueue-time instance identity, persisted beside the thread id so
-    // cleanup and Retry can compare the fused identity (instanceId ??
-    // threadId) the fence uses — see discardCanceledOfInstance.
-    instanceId: model?.instanceId,
-    createdAt,
-    attachments: durable,
-    composerText: text,
-    composerMentions: durableComposerMentions(mentions),
-    // The missing-reference provenance rides the row: a record that restores
-    // the text but not this fact would send the adopted anchor as prose, and
-    // a number list alone would mark an identical literal beside it too.
-    ...(adoptedImageMarkers?.length ? { adoptedImageMarkers: [...adoptedImageMarkers] } : {}),
-    ...(adoptedImageRanges?.length ? { adoptedImageRanges: adoptedImageRanges.map((range) => ({ ...range })) } : {}),
-    // The acting composer pane's seat, so a refusal's bounced row restores
-    // into the pane that wrote it and no other.
-    compositionOwnerId,
-  };
-  if (route === "send") {
-    return {
-      ...base,
-      method: COMPOSER_METHODS.send,
-      payload: { ref, expectedInstanceId, input },
-      optimisticDisplay: { method: COMPOSER_METHODS.send, input },
-    };
-  }
-  if (route === "queue" || route === "steer") {
-    const method = COMPOSER_METHODS[route];
-    return {
-      ...base,
-      method,
-      payload: { ref, expectedInstanceId, input },
-      optimisticDisplay: { method, input },
-    };
-  }
-  // Drain's precondition is the queue revision it is swapping against, not a
-  // turn: draining is destructive, so a queue that changed since the user saw
-  // it must be rejected rather than swallowed into a steer they did not intend.
-  const expectedQueueRevision = model?.queue?.revision ?? 0;
-  return {
-    ...base,
-    method: COMPOSER_METHODS.drain,
-    payload: { ref, expectedInstanceId, expectedQueueRevision, input },
-    optimisticDisplay: { method: COMPOSER_METHODS.drain, input },
-  };
 }
 
 // The pending-turns projection's synchronous view of a ref's durable outbox,
@@ -5444,76 +4732,6 @@ export function resumeOnlyDispatchable(ref: string): boolean {
   );
 }
 
-// The verbs the shared admission fences, each mapped to the refusal its own
-// surface already renders (Composer's Send/Steer sentences, the pending rows'
-// queue-actions sentence, the typed /clear idiom): the hub's recovery
-// admission refuses exactly these methods for an obligation's whole window -
-// turn/start, turn/steer, turn/queue, turn/drainAsSteer,
-// turn/promoteQueuedAsSteer and turn/cancelQueued via
-// withDeletionTargetOwnership, thread/clear through clearThreadWithResume's
-// durable leg, notes/human/set through relayWithResume's - so an enqueue for
-// a fenced ref could only mint durable intent that parks until the explicit
-// Resume action clears the fence. turn/interrupt is the deliberate exemption:
-// Stop is how the fenced window ends, the Stop button never disables for the
-// fence, and the typed /interrupt agrees with the button
-// (shell/palette/commands.ts's own carve-out, pinned there), so interrupt
-// still enqueues and settles after Resume rather than refusing here. Any
-// method absent from this table is therefore not fenced at admission - the
-// table is the whole policy. turn/start is carved out for BOTH Send-driven
-// shapes (sendDrivenModel): the merely-resumable fold
-// (isResumeOnly), whose resume the hub folds into turn/start, and the
-// Send-resumes face (isSendResumes), whose send parks and drives the
-// store's resume. A live Stop drain or a restartRequired daemon is neither and
-// still refuses it. turn/queue is carved out for the Send-resumes face alone: a
-// message behind a waiting one parks and drives that resume too.
-const RECOVERY_FENCE_REFUSALS: Record<string, string> = {
-  "turn/start": "Send isn't available until this session is resumed",
-  "turn/steer": "Steer isn't available until this session is resumed",
-  "turn/queue": "Queue isn't available until this session is resumed",
-  "turn/drainAsSteer": "Drain isn't available until this session is resumed",
-  "turn/promoteQueuedAsSteer": "Queue actions aren't available until this session is resumed",
-  "turn/cancelQueued": "Queue actions aren't available until this session is resumed",
-  "thread/clear": "Clear isn't available until this session is resumed",
-  "notes/human/set": "Notes aren't available until this session is resumed",
-};
-
-// DIRECT_FALLBACK_METHODS (the package's composer-verb map) holds the only
-// mutations the direct fallback answers when storage fails their durable write
-// (isStorageFailure): each has no response-side local commit beyond the wire
-// call itself, so a plain RPC looks to the rest of the store exactly like the
-// dispatched row would have. Every other durable write keeps its own contract
-// and stays fail-closed - see the catch in enqueueMutationIntent.
-
-// The one eligibility rule for a send that may take the direct path with no
-// durable row: an ordinary enqueue of one of the four composer send verbs.
-// turn/interrupt's cancel transaction and every non-send durable write keep
-// their own contracts, so they never qualify.
-function directSendEligible(method: string, durableWrite: "enqueue" | "interruptAndCancel"): boolean {
-  return durableWrite === "enqueue" && DIRECT_FALLBACK_METHODS.has(method);
-}
-
-// The messages a person writes in a composer. Drain is left out: it acts on the
-// daemon's queue as this client last saw it, like the other queue actions.
-const MESSAGE_METHODS: ReadonlySet<string> = new Set([
-  COMPOSER_METHODS.send,
-  COMPOSER_METHODS.queue,
-  COMPOSER_METHODS.steer,
-]);
-
-// Whether a client that is not ready is still on its way there: a closed one
-// never gets there by itself.
-function connectsByItself(client: AppwireClientLike): boolean {
-  return (client.state === "connecting" || client.state === "reconnecting") && client.terminalReason === null;
-}
-
-// Whether a write made without a ready connection may wait in the outbox for
-// one. A failed turn's Retry (preserveComposer) is no message of the person's,
-// and it judges a turn this client cannot see now, so it is refused like the
-// controls.
-function waitsForConnection(client: AppwireClientLike, intent: MutationIntent): boolean {
-  return connectsByItself(client) && MESSAGE_METHODS.has(intent.method) && intent.preserveComposer !== true;
-}
-
 // Whether a due note save must keep waiting in its draft: the client is away,
 // the session's read on this connection has not landed, or the session takes no
 // notes now. An ended or deleted session never takes the note, so its save goes
@@ -5533,114 +4751,6 @@ export function noteSaveWaits(ref: string): boolean {
   );
 }
 
-// The direct-dispatch admission for a composer send with no durable row behind
-// it, shared by the two callers that may take that path: the storage-failure
-// fallback in enqueueMutationIntent and its no-IndexedDB branch. It re-earns the
-// admission the dispatcher would grant (currentDispatchClient, which re-checks
-// the wired client and the ref's fences) and refuses to jump earlier durable
-// work for the ref: undeliveredMutationIds holds the committed rows this tab has
-// not proven delivered, and inflightDurableEnqueues counts durable enqueues
-// whose write has not settled yet. Returns the client to dispatch against, or
-// null when a fence or either ordering guard refuses it - the caller decides
-// what a refusal raises.
-function admitDirectSend(
-  ref: string,
-  intent: MutationIntent,
-  options?: { storageBlockedAdmissible?: boolean },
-): AppwireClientLike | null {
-  const client = currentDispatchClient(ref, intent.method, false, options);
-  if (client === null || hasUndeliveredMutation(ref) || (inflightDurableEnqueues.get(ref) ?? 0) > 0) return null;
-  return client;
-}
-
-// Decrement a ref's in-flight durable-enqueue count, dropping the entry at
-// zero. Paired exactly with the increment in enqueueMutationIntent and
-// trackOutboxWrite, on both the settle and the throw path. A release with no
-// matching acquire is a bookkeeping bug, not a normal case, so it throws rather
-// than defaulting the missing entry to 1 - that default would also hide a
-// double release or a mid-flight reset.
-function releaseInflightDurableEnqueue(ref: string): void {
-  const current = inflightDurableEnqueues.get(ref);
-  if (current === undefined) {
-    throw new Error(`threads store: released an in-flight durable enqueue for ${ref} that was never acquired`);
-  }
-  if (current > 1) inflightDurableEnqueues.set(ref, current - 1);
-  else inflightDurableEnqueues.delete(ref);
-}
-
-// Register an outbox write that can create or re-queue rows this tab now owes
-// delivery (resendRecovery, the Retry mint, the reconcile's automatic
-// requeue), not only the send funnel. It is counted in flight for the
-// fallback's concurrent-enqueue guard, and the ref is marked as holding
-// undelivered work for every row the write commits that is not canceled.
-// Without this the guard's in-memory state stays stale-empty until an async
-// refresh reads the rows back - and if storage wedges first, a fallback send
-// jumps the rows that were just written. Every caller names the rows it wrote:
-// a reopened recovery row keeps its id, a resend returns the new record, and
-// the reconcile's restore returns the rows it re-queued, so the settle that
-// proves delivery can resolve each. (Writes that only REMOVE or cancel rows -
-// discardRecovery, updateRecoveryInput, discardCanceled, discardCanceledOfInstance,
-// cancelUnattempted - need no registration: they never create undelivered
-// work, and the next refresh/hydration recomputes the ids from the records
-// when it can read them.)
-// The registration rule for rows an outbox write committed, in one place: the
-// write changed the ref's outbox (in-flight reads are stale whether or not the
-// rows it touched are undelivered work), and every committed row that is not
-// canceled is undelivered work this tab owes. Both the in-flight-counting
-// wrapper and the reconcile's registration-only requeue call this.
-function noteCommittedOutboxRows(
-  ref: string,
-  committed: Array<{ clientMutationId: string; undelivered: boolean }>,
-): void {
-  if (committed.length === 0) return;
-  noteMutationStateChange(ref);
-  for (const row of committed) if (row.undelivered) noteUndeliveredMutation(ref, row.clientMutationId);
-}
-
-async function trackOutboxWriteRows<T>(
-  ref: string,
-  write: () => Promise<T>,
-  committedRows: (result: T) => Array<{ clientMutationId: string; undelivered: boolean }>,
-): Promise<T> {
-  inflightDurableEnqueues.set(ref, (inflightDurableEnqueues.get(ref) ?? 0) + 1);
-  try {
-    const result = await write();
-    noteCommittedOutboxRows(ref, committedRows(result));
-    return result;
-  } finally {
-    releaseInflightDurableEnqueue(ref);
-  }
-}
-
-// The single-row shape most writes take, delegating to the rows primitive so
-// the in-flight accounting and the read-invalidation rule keep one home.
-async function trackOutboxWrite<T>(
-  ref: string,
-  write: () => Promise<T>,
-  committedRow: (result: T) => { clientMutationId: string; undelivered: boolean } | undefined,
-): Promise<T> {
-  return trackOutboxWriteRows(ref, write, (result) => {
-    const committed = committedRow(result);
-    return committed === undefined ? [] : [committed];
-  });
-}
-
-// Remove a ref's dispatch arm once the ref is genuinely idle: it has no
-// undelivered durable work (a non-canceled outbox row) and no durable enqueue
-// still in flight. Ownership is deliberately NOT consulted - the arm is shared
-// state, and with ownership two clicks can each decline to remove it (A's
-// because B was still in flight at A's failure, B's because B never added it),
-// leaving a stale arm with no durable row behind it. Quiescence is exactly the
-// state in which an arm has nothing left to dispatch, so a stale one should go.
-// the mutation pins is NOT read here either: it is a retention pin, and a ref
-// whose only row is canceled (which leaves only on an explicit Retry or the
-// thread going away) stays pinned forever.
-function disarmQuiescedMutationArm(ref: string): void {
-  if (!hasUndeliveredMutation(ref) && (inflightDurableEnqueues.get(ref) ?? 0) === 0) {
-    dispatchableMutationRefs.delete(ref);
-  }
-}
-
 // The hydrated-replay gate: a matching pending hydration for the ref keeps
 // dispatch closed while its replay is in flight. Read at the moment it is
 // consulted, never from a value captured earlier - the click's arming and the
@@ -5652,6 +4762,74 @@ function disarmQuiescedMutationArm(ref: string): void {
 function dispatchReplayGateOpen(ref: string): boolean {
   const pending = pendingThreadHydrations.get(ref);
   return pending?.client !== getWiredClient() || pending.epoch !== getReadyEpoch();
+}
+
+// A small listener registry for module seams: publish isolates a throwing
+// listener from the operation that is notifying it.
+function createListenerSet<T>(label: string) {
+  const listeners = new Set<(value: T) => void>();
+  return {
+    subscribe(listener: (value: T) => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    publish(value: T): void {
+      for (const listener of listeners) {
+        try {
+          listener(value);
+        } catch (error) {
+          console.error(`${label} listener failed`, error);
+        }
+      }
+    },
+  };
+}
+
+// The id a storage-fallback send minted; see pendingTurns' recordDirectSend
+// for why the pending store needs it.
+export interface DirectSendAdmission {
+  clientMutationId: string;
+  createdAt: number;
+}
+
+const directSendAdmissions = createListenerSet<DirectSendAdmission>("Direct-send admission");
+
+export function subscribeDirectSendAdmission(listener: (admission: DirectSendAdmission) => void): () => void {
+  return directSendAdmissions.subscribe(listener);
+}
+
+// Resolves to the id of the durable row it wrote; a send that went out directly
+// has none.
+async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined> {
+  // The recovery fence is enforced at the shared admission every durable
+  // action funnels through (enqueueMutationIntent's central check), so the
+  // alternate send paths - the palette's slash fallthrough, the ask dock's
+  // batch send, a failed turn's Retry - hear the same refusal the surfaces
+  // render, with nothing parked behind it.
+  //
+  // The Send-resumes face is the one shape the fence admits: its send parks
+  // (no RPC leaves while the obligation stands). After the durable write the
+  // store runs the resume the standalone button used to, and the deferred
+  // dispatch tails drain the parked row once the resume reconciles. The face
+  // is read AFTER the write: a hydration that landed while the write was in
+  // flight is the snapshot the admission saw, and re-reading here keeps the
+  // drive from being skipped (or spuriously started) across that window.
+  // Mark the composer's shared per-session submission guard for every ordinary
+  // send path, not only the ones wrapped by submitWithPendingTracking: the
+  // command palette's slash fallthrough and the ask dock call send() directly.
+  // The marker must exist before the durable enqueue, because Retry can look
+  // at an empty projection while that write is still in flight. A submission
+  // the composer already marked owns the marker, so this call does not end it.
+  const release = markInputSubmission(intent.targetRef, beginSharedSubmission, endSharedSubmission);
+  try {
+    const record = await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
+    if (sendResumesModel(intent.targetRef)) void resumeFencedForSend(intent.targetRef);
+    return record?.clientMutationId;
+  } finally {
+    release();
+  }
 }
 
 async function enqueueMutationIntent(
@@ -5703,11 +4881,15 @@ async function enqueueMutationIntent(
     // refuses to dispatch - a Send-resumes local session whose obligation still
     // stands, say - is refused here too, just as the storage-failure fallback
     // below refuses it.
-    const dispatchClient = directSendEligible(intent.method, durableWrite) ? admitDirectSend(ref, intent) : null;
+    const dispatchClient = directSendEligible(intent.method, durableWrite)
+      ? admitDirectSend(ref, intent, currentDispatchClient, hasUndeliveredMutation, inflightDurableEnqueues)
+      : null;
     if (dispatchClient === null) {
       throw new Error(INDEXEDDB_UNAVAILABLE);
     }
-    await dispatchMutationDirectly(dispatchClient, intent);
+    await dispatchMutationDirectly(dispatchClient, intent, requireClient, requireReadyClient, (admission) =>
+      directSendAdmissions.publish(admission),
+    );
     return undefined;
   }
   // §4's stop barrier, the click-time half: the capture's read transaction is
@@ -5748,7 +4930,7 @@ async function enqueueMutationIntent(
     record = await enqueueDurableMutation(runtime, intent, onCommitted, durableWrite, barrierRead, takenBack);
   } catch (error) {
     // This click's write has settled; only OTHER enqueues remain counted.
-    releaseInflightDurableEnqueue(ref);
+    releaseInflightDurableEnqueue(ref, inflightDurableEnqueues);
     // The direct fallback answers ONLY a durable enqueue whose method is one of
     // the composer's four send verbs (DIRECT_FALLBACK_METHODS). Every other
     // durable write keeps its own contract and fails closed here:
@@ -5766,7 +4948,7 @@ async function enqueueMutationIntent(
     // disarmQuiescedMutationArm. (A Stop therefore lands here, not in the
     // fallback below, so its fail-closed decision lives with its invariant.)
     if (!directSendEligible(intent.method, durableWrite) || !isStorageFailure(error)) {
-      disarmQuiescedMutationArm(ref);
+      disarmQuiescedMutationArm(ref, hasUndeliveredMutation, inflightDurableEnqueues, deleteDispatchableRef);
       throw error;
     }
     // Storage failed a composer send's durable write - timed out or refused
@@ -5828,14 +5010,21 @@ async function enqueueMutationIntent(
         mutationReconciliationStorageBlocked: new Set(state.mutationReconciliationStorageBlocked).add(ref),
       }));
     }
-    const dispatchClient = admitDirectSend(ref, intent, { storageBlockedAdmissible: true });
+    const dispatchClient = admitDirectSend(
+      ref,
+      intent,
+      currentDispatchClient,
+      hasUndeliveredMutation,
+      inflightDurableEnqueues,
+      { storageBlockedAdmissible: true },
+    );
     if (dispatchClient === null) {
-      disarmQuiescedMutationArm(ref);
+      disarmQuiescedMutationArm(ref, hasUndeliveredMutation, inflightDurableEnqueues, deleteDispatchableRef);
       throw error;
     }
     // The admission above proved the ref has no undelivered work and no enqueue
     // in flight, so it is idle: drop the arm - see disarmQuiescedMutationArm.
-    disarmQuiescedMutationArm(ref);
+    disarmQuiescedMutationArm(ref, hasUndeliveredMutation, inflightDurableEnqueues, deleteDispatchableRef);
     //
     // The forfeited cross-tab Stop fence: this send carries no click-time stop
     // epoch - whether the capture read failed, or the capture succeeded and only
@@ -5846,7 +5035,9 @@ async function enqueueMutationIntent(
     // window therefore cannot be honoured for it; the composer's draft is
     // untouched (it lives in localStorage), and a send is retryable by hand -
     // the trade the fallback makes against failing closed.
-    await dispatchMutationDirectly(dispatchClient, intent);
+    await dispatchMutationDirectly(dispatchClient, intent, requireClient, requireReadyClient, (admission) =>
+      directSendAdmissions.publish(admission),
+    );
     return undefined;
   }
   // The success path releases exactly once, here, BEFORE the post-commit
@@ -5856,12 +5047,12 @@ async function enqueueMutationIntent(
   // try means a throw from it can no longer re-enter a release (the
   // double-release bug), and this release is unreachable from an error path
   // because the only other exit from the try is the catch above.
-  releaseInflightDurableEnqueue(ref);
+  releaseInflightDurableEnqueue(ref, inflightDurableEnqueues);
   // Every commit bumps the generation refreshes check against: a born-canceled
   // row's pin must survive a stale refresh just as an undelivered row's markers
   // must.
   noteMutationStateChange(ref);
-  pinMutationRef(ref);
+  pinMutationRef(ref, watchRefCounts, syncTranscriptResidencyOwners);
   // A committed row is undelivered work unless the stop barrier committed it
   // born-canceled.
   const committedUndelivered = record.state !== "canceled";
@@ -5878,167 +5069,6 @@ async function enqueueMutationIntent(
   }
   notifyMutationPersistence([ref], { record });
   return record;
-}
-
-// A durable write that timed out may mean only that storage is slow to
-// answer, so try it a second time before giving up. The click-time capture is
-// awaited ONCE here, before the ladder, and every attempt reuses that same
-// observation: re-reading it would let a Stop landing between attempts become
-// the retry's own baseline (the fence the capture exists to hold). Only a
-// timeout is retried: a write the browser refused outright would be refused
-// again. A rejecting
-// capture, or a write that is not retried, propagates, and
-// enqueueMutationIntent decides between the fallback and a hard failure.
-const MUTATION_DURABLE_WRITE_ATTEMPTS = 2;
-const MUTATION_DURABLE_WRITE_RETRY_DELAY_MS = 50;
-
-async function enqueueDurableMutation(
-  runtime: MutationRuntime,
-  intent: MutationIntent,
-  onCommitted: ((record: MutationOutboxRecord) => void) | undefined,
-  durableWrite: "enqueue" | "interruptAndCancel",
-  barrierRead: Promise<number> | undefined,
-  takenBack?: MutationIntent,
-): Promise<MutationOutboxRecord> {
-  const barrier: MutationStopBarrier | undefined =
-    barrierRead === undefined ? undefined : { stopEpoch: await barrierRead };
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return durableWrite === "interruptAndCancel"
-        ? await runtime.outbox.enqueueInterruptAndCancel(intent, onCommitted)
-        : await runtime.outbox.enqueueIntent(intent, onCommitted, barrier, takenBack);
-    } catch (error) {
-      if (!isStorageTimeout(error) || attempt >= MUTATION_DURABLE_WRITE_ATTEMPTS) throw error;
-      await new Promise((resolve) => setTimeout(resolve, MUTATION_DURABLE_WRITE_RETRY_DELAY_MS));
-    }
-  }
-}
-
-// The fallback send's RPC is its only transport, so a failure on the wire is
-// retried rather than surfaced. Only a transport failure earns the second
-// attempt: a settled WireError is the daemon's own answer (a conflict or a
-// malformed request cannot succeed on an identical retry), while a timeout or a
-// dropped connection leaves the outcome unknown. The clientMutationId is minted
-// ONCE, before the ladder, and every attempt reuses it - the daemon dedups by
-// clientMutationId, so a reply lost after the mutation applied replays as a
-// no-op on the retry instead of applying twice.
-const MUTATION_FALLBACK_SEND_ATTEMPTS = 2;
-// A dropped connection leaves the client "reconnecting", where a retry fired
-// now only meets the client's own synchronous not-ready rejection. Wait for a
-// ready client before the second attempt, bounded so a wedged hub cannot hang
-// the send: 10s is the durable-write watchdog's own scale, which the composer
-// already tolerates. The read paths never wait like this for a mutation because
-// a blind retry could land twice - but every attempt here reuses one
-// clientMutationId, so the daemon dedups them.
-const MUTATION_FALLBACK_SEND_READY_WAIT_MS = 10_000;
-
-// A small listener registry for module seams: publish isolates a throwing
-// listener from the operation that is notifying it.
-function createListenerSet<T>(label: string) {
-  const listeners = new Set<(value: T) => void>();
-  return {
-    subscribe(listener: (value: T) => void): () => void {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    publish(value: T): void {
-      for (const listener of listeners) {
-        try {
-          listener(value);
-        } catch (error) {
-          console.error(`${label} listener failed`, error);
-        }
-      }
-    },
-  };
-}
-
-// The id a storage-fallback send minted; see pendingTurns' recordDirectSend
-// for why the pending store needs it.
-export interface DirectSendAdmission {
-  clientMutationId: string;
-  createdAt: number;
-}
-
-const directSendAdmissions = createListenerSet<DirectSendAdmission>("Direct-send admission");
-
-export function subscribeDirectSendAdmission(listener: (admission: DirectSendAdmission) => void): () => void {
-  return directSendAdmissions.subscribe(listener);
-}
-
-// The imperative transport for a mutation whose durable write could not be
-// made: the same plain RPC the non-durable operations issue. Delivery here is
-// at-least-once, not deduplicated: the id is freshly minted and NOTHING durable
-// holds it, so if this RPC lands but its response is lost, a retry of the same
-// action mints a different id and the daemon cannot recognise the duplicate
-// (the same gap Jesse's ruling documents in issue #3313). A rejection maps a
-// conflict the same way the non-durable operations do.
-async function dispatchMutationDirectly(client: AppwireClientLike, intent: MutationIntent): Promise<void> {
-  const clientMutationId = createSecureUUID();
-  // The fallback carries a dehydrated composer payload just like the durable
-  // row does: hydrate the record's own Blobs here, since no outbox row and no
-  // dispatcher will do it for this transport.
-  const record: MutationRecord = {
-    ...intent,
-    payload: { ...intent.payload, clientMutationId },
-    version: 1,
-    clientMutationId,
-    intentSequence: 0,
-    createdAt: Date.now(),
-  };
-  const payload = await hydrateMutationPayload(record);
-  let target = client;
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      // Resolve the transport from the CURRENT target: a retry may run against
-      // a rewired or waited-ready client, so the first client's request must
-      // not be reused.
-      const request = target.request as unknown as (
-        method: string,
-        params: Record<string, unknown>,
-      ) => Promise<unknown>;
-      await request.call(target, intent.method, payload);
-      // Provenance for the id no durable row records: see pendingTurns'
-      // recordDirectSend.
-      directSendAdmissions.publish({ clientMutationId, createdAt: Date.now() });
-      return;
-    } catch (err) {
-      if (err instanceof WireError || attempt >= MUTATION_FALLBACK_SEND_ATTEMPTS) throw mapConflict(err);
-      // A failed client that has closed for good can never become ready again,
-      // but a manual retry (ConnectionBanner) may already have wired a
-      // replacement - which can itself still be connecting. Retry against it
-      // once it is ready (bounded); surface at once only when no replacement
-      // has been wired at all, rather than waiting out the bound for a failed
-      // client that can never recover. requireClient() is rewire-aware, so it
-      // reads the current client, not the failed one.
-      if (target.state === "closed" || target.terminalReason !== null) {
-        let replacement: AppwireClientLike | null = null;
-        try {
-          const current = requireClient();
-          if (current !== target) replacement = current;
-        } catch {
-          replacement = null;
-        }
-        if (replacement === null) throw mapConflict(err);
-        if (replacement.state !== "ready") {
-          try {
-            replacement = await requireReadyClient(MUTATION_FALLBACK_SEND_READY_WAIT_MS);
-          } catch {
-            throw mapConflict(err);
-          }
-        }
-        target = replacement;
-        continue;
-      }
-      try {
-        target = await requireReadyClient(MUTATION_FALLBACK_SEND_READY_WAIT_MS);
-      } catch {
-        throw mapConflict(err);
-      }
-    }
-  }
 }
 
 // A non-send durable write (thread/clear, notes/human/set,
@@ -6086,180 +5116,10 @@ async function enqueueMutation(
   notifyMutationPersistence([ref]);
 }
 
-function clearMutationIntent(ref: string): MutationIntent {
-  const model = trackedThreadModel(ref);
-  if (!model) throw new Error(`threads store: cannot clear unhydrated thread ${ref}`);
-  const expectedInstanceId = threadInstanceID(model);
-  if (!expectedInstanceId) throw new Error(`threads store: thread ${ref} has no instance identity`);
-  return {
-    targetRef: ref,
-    threadId: model.threadId,
-    instanceId: model.instanceId,
-    method: "thread/clear",
-    payload: { ref, expectedInstanceId },
-    attachments: [],
-    optimisticDisplay: { method: "thread/clear" },
-  };
-}
-
-function expectedInstanceID(ref: string): string | undefined {
-  return threadInstanceID(trackedThreadModel(ref));
-}
-
-function notificationRef(n: AnyNotification): string | undefined {
-  const params = n.params as { ref?: unknown };
-  return typeof params.ref === "string" ? params.ref : undefined;
-}
-
-function notificationThreadId(n: AnyNotification): string | undefined {
-  const params = n.params as { threadId?: unknown };
-  return typeof params.threadId === "string" ? params.threadId : undefined;
-}
-
-// Escalations this client resolved, per ref. A resolved escalation never
-// returns, but the resolving client learns of it by its own acknowledgment,
-// which the daemon's snapshot cut does not order: a read issued before the
-// resolve, or one that starts while the approved tool is still rerunning, can
-// carry the escalation. Every model this client builds from a read drops these.
-const resolvedEscalationsByRef = new Map<string, Set<string>>();
-
-function resolvedEscalationsFor(ref: string): Set<string> {
-  let resolved = resolvedEscalationsByRef.get(ref);
-  if (!resolved) {
-    resolved = new Set();
-    resolvedEscalationsByRef.set(ref, resolved);
-  }
-  return resolved;
-}
-
-// A live read issued after an escalation was resolved that no longer advertises
-// it shows the daemon is done with it (it is dropped when the approved tool's
-// rerun finishes), so that id can never come back and is forgotten. Ids resolved
-// after the read was issued are kept: the read says nothing of them. Saved
-// history is not a live snapshot and confirms nothing.
-//
-// Reads are answered out of order and adopted after they return, so a confirmed
-// id is forgotten only while no read for the ref is in flight and no hydration
-// is still adopting a response; each response is also stripped of resolved ids
-// on arrival. The Set is trimmed in place; the transcript repository holds this
-// same Set.
-const threadReadsByRef = new Map<string, { inFlight: number; confirmed: Set<string> }>();
-
-function forgetConfirmedEscalations(ref: string): void {
-  const reads = threadReadsByRef.get(ref);
-  if (!reads || reads.inFlight > 0 || pendingThreadHydrations.has(ref) || pendingWatchedHydrations.has(ref)) return;
-  for (const escalationId of reads.confirmed) resolvedEscalationsByRef.get(ref)?.delete(escalationId);
-  threadReadsByRef.delete(ref);
-}
-
-function readThreadForgettingConfirmed(
-  ref: string,
-  lease: ThreadSubscriptionLease,
-  params: Parameters<ThreadSubscriptionLease["read"]>[0],
-): ReturnType<ThreadSubscriptionLease["read"]> {
-  const resolvedAtIssue = [...(resolvedEscalationsByRef.get(ref) ?? [])];
-  const reads = threadReadsByRef.get(ref) ?? { inFlight: 0, confirmed: new Set<string>() };
-  threadReadsByRef.set(ref, reads);
-  reads.inFlight += 1;
-  const settle = () => {
-    reads.inFlight -= 1;
-    forgetConfirmedEscalations(ref);
-  };
-  return lease.read(params).then(
-    (response) => {
-      const evener = response.thread.evener;
-      const advertised = evener?.pendingEscalations ?? [];
-      if (evener?.mutationStateAuthoritative === true) {
-        const advertisedIds = new Set(advertised.map((e) => e.escalationId));
-        for (const escalationId of resolvedAtIssue)
-          if (!advertisedIds.has(escalationId)) reads.confirmed.add(escalationId);
-      }
-      const resolved = resolvedEscalationsByRef.get(ref);
-      const kept = resolved ? advertised.filter((e) => !resolved.has(e.escalationId)) : advertised;
-      settle();
-      if (!evener || kept.length === advertised.length) return response;
-      return { ...response, thread: { ...response.thread, evener: { ...evener, pendingEscalations: kept } } };
-    },
-    (error) => {
-      settle();
-      throw error;
-    },
-  );
-}
-
-function withoutResolvedEscalations(ref: string, pending: PendingThreadHydration, model: ThreadModel): ThreadModel {
-  // A discarded response is the base model itself (isDiscardedReadResult).
-  if (model === pending.baseModel) return model;
-  let kept = model;
-  for (const escalationId of resolvedEscalationsByRef.get(ref) ?? []) {
-    kept = resolvePendingEscalation(kept, escalationId);
-  }
-  return kept;
-}
-
-function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string, model: ThreadModel): void {
-  // What the source sent before the response is represented by this model,
-  // except a resolved escalation (see withoutResolvedEscalations). A hub that
-  // forwards the read can deliver later notifications ahead of the response:
-  // those stay. Notifications delivered after the response enter the buffer
-  // later, and all of them remain ordered for replay.
-  const later = new Set(
-    notificationsPastRead(
-      model,
-      pending.notifications.map((update) => update.notification),
-    ),
-  );
-  pending.notifications = pending.notifications.filter((update) => later.has(update.notification));
-  const laterBytes = pending.notifications.reduce((bytes, update) => bytes + update.bytes, 0);
-  releasePendingHydrationBytes(ref, pending, laterBytes);
-  pending.routing = pendingHydrationRouting(ref, model);
-}
-
-// An answer of whole rows names only its window, so an update held back for it
-// is the only word on a held row outside that window. An outline answer names
-// every change since the held snapshot, or replaces the window.
-function withHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
-  if (outlineProtocolEnabled(pending.client) && !outlineReadsDisabled(ref)) return model;
-  return refreshHeldRows(
-    model,
-    pending.notifications.map((update) => update.notification),
-  );
-}
-
-// The page's own model takes the rows of a read that ends without an answer. An
-// offscreen conversation keeps no bodies, as with a live update.
-function shownWithHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
-  const refreshed = withHeldBackRows(model, ref, pending);
-  return refreshed !== model && isEntryTranscriptBackgroundOnly(ref)
-    ? normalizeBackgroundHistoryBodies(ref, refreshed)
-    : refreshed;
-}
-
-function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration, keep = 0): void {
-  const released = pending.backgroundBytes - keep;
-  if (released <= 0) return;
-  residencyIfCreated?.releasePending(ref, released);
-  pending.backgroundBytes = keep;
-}
-
-type PendingHydrationRetirementForTests = (retirement: {
-  ref: string;
-  retainedNotificationCount: number;
-  hadBaseModel: boolean;
-  notificationCount: number;
-  hasBaseModel: boolean;
-}) => void;
-
-let pendingHydrationRetirementForTests: PendingHydrationRetirementForTests | undefined;
-
 export function observePendingHydrationRetirementsForTests(
   observer: PendingHydrationRetirementForTests | undefined,
 ): () => void {
-  const previous = pendingHydrationRetirementForTests;
-  pendingHydrationRetirementForTests = observer;
-  return () => {
-    pendingHydrationRetirementForTests = previous;
-  };
+  return setPendingHydrationRetirementObserver(observer);
 }
 
 // Test-only: the mutation runtime's outbox broadcasts its cross-tab wakeups on
@@ -6275,229 +5135,29 @@ export function installMutationBroadcastChannelForTests(
   };
 }
 
+function releaseResidencyPending(ref: string, bytes: number): void {
+  residencyIfCreated?.releasePending(ref, bytes);
+}
+
+function reserveResidencyPending(ref: string, bytes: number): boolean {
+  return transcriptResidency().reservePending(ref, bytes);
+}
+
 function retirePendingHydration(
   ref: string,
   pending: PendingThreadHydration,
   pendingHydrations: Map<string, PendingThreadHydration>,
 ): void {
-  const isCurrent = pendingHydrations.get(ref) === pending;
-  if (!isCurrent && pending.backgroundBytes <= 0 && pending.notifications.length === 0 && !pending.baseModel) return;
-  const retainedNotificationCount = pending.notifications.length;
-  const hadBaseModel = pending.baseModel !== undefined;
-  pending.notifications = [];
-  pending.baseModel = undefined;
-  releasePendingHydrationBytes(ref, pending);
-  if (isCurrent) pendingHydrations.delete(ref);
-  forgetConfirmedEscalations(ref);
-  pendingHydrationRetirementForTests?.({
+  retirePendingHydrationInPeer(
     ref,
-    retainedNotificationCount,
-    hadBaseModel,
-    notificationCount: pending.notifications.length,
-    hasBaseModel: pending.baseModel !== undefined,
-  });
-}
-
-function preserveLiveActiveTurn(snapshot: ThreadModel, live: ThreadModel | undefined): ThreadModel {
-  const activeTurnId = snapshot.activeTurnId;
-  if (
-    activeTurnId === undefined ||
-    live?.threadId !== snapshot.threadId ||
-    threadInstanceID(live) !== threadInstanceID(snapshot) ||
-    live?.activeTurnId !== activeTurnId ||
-    snapshot.turns.some((turn) => turn.id === activeTurnId)
-  )
-    return snapshot;
-  const liveTurn = live.turns.find((turn) => turn.id === activeTurnId);
-  if (!liveTurn) return snapshot;
-  return { ...snapshot, turns: [...snapshot.turns, liveTurn] };
-}
-
-// Buffering is decided by IDENTITY alone, the same rule applyToMap follows for
-// live delivery: where a frame lands inside a model is the reducer's call, not
-// this buffer's. turn/completed used to additionally need the routing's active
-// turn to match, and the cost was the same as it was in the live router — a
-// no-active-turn announcement carries a synthetic turn that is never anyone's
-// active turn, so the gate dropped it, and a frame this buffer refuses is
-// dropped outright: handleNotification also withholds it from the stale
-// published model while the hydration is pending.
-function targetsPendingHydration(n: AnyNotification, pending: PendingThreadHydration): boolean {
-  const routing = pending.routing;
-  const ref = notificationRef(n);
-  const threadId = notificationThreadId(n);
-  if (ref !== undefined) {
-    if (ref !== routing.ref) return false;
-    if (n.method === "evener/jobs/treeUpdated") return true;
-    // A ref-targeted frame is authoritative for the requested subscription,
-    // but once that subscription has also taught us its thread id, a
-    // contradictory id is a different thread and must not enter this buffer.
-    if (threadId !== undefined && routing.threadId !== undefined && threadId !== routing.threadId) return false;
-    return true;
-  }
-  return threadId !== undefined && threadId === routing.threadId;
-}
-
-function pendingHydrationRouting(ref: string, model: ThreadModel | undefined): PendingHydrationRouting {
-  return { ref, threadId: model?.threadId };
-}
-
-// Collects the refs a notification must skip in applyToMap because a pending
-// hydration owns them for this frame — either the frame targets the pending
-// record's own routing (so it is buffered for replay onto the eventual
-// snapshot) or it is a contradictory ref-targeted frame: it belongs to this
-// subscription's identity space, but its thread identity is unsafe to replay
-// onto the stale model, so it is dropped. Only called when the pending map is
-// non-empty (handleNotification guards), so the steady state allocates
-// nothing for this.
-function collectPendingRefs(
-  pendingHydrations: Map<string, PendingThreadHydration>,
-  n: AnyNotification,
-  refs: Set<string>,
-  targetedRefs?: Set<string>,
-): void {
-  const ref = notificationRef(n);
-  for (const [pendingRef, pending] of pendingHydrations) {
-    if (targetsPendingHydration(n, pending)) {
-      bufferPendingNotification(pendingRef, pending, n, pendingHydrations);
-      // Admission may retire this read. It no longer retains the frame or
-      // owns a future publication, so it must not withhold the store fold.
-      if (pendingHydrations.get(pendingRef) !== pending) continue;
-      refs.add(pendingRef);
-      targetedRefs?.add(pendingRef);
-    } else if (ref === pendingRef) {
-      refs.add(pendingRef);
-    }
-  }
-}
-
-// Records a new latest-window read against a v6 model's held history
-// (issueLatestWindowRead), synchronously - before the request goes out - so
-// two reads issued back to back (a targeted resync racing an initial read,
-// say) get strictly increasing generations and the held model reflects the
-// newer one immediately. A model with no history (not yet v6, or the ref's
-// very first read) gets no generation: applyReadResponse has nothing to
-// discard against, and hydrateThread's plain-replace path is what applies
-// its response.
-function issuedGenerationFor(model: ThreadModel | undefined): {
-  baseModel: ThreadModel | undefined;
-  requestGeneration: number | undefined;
-} {
-  if (!model?.history) return { baseModel: model, requestGeneration: undefined };
-  const { model: bumped, requestGeneration } = issueLatestWindowRead(model);
-  return { baseModel: bumped, requestGeneration };
-}
-
-// applyReadResponse (reducer.ts) discarded a hydration's response - it
-// answered a request generation a later one already superseded (readDisposition
-// "discard") - by returning the base model itself. The held model already
-// reflects the newer read; publishing this response, or reconciling mutations
-// against it, would overwrite that with older state.
-function isDiscardedReadResult(pending: PendingThreadHydration, model: ThreadModel): boolean {
-  return pending.baseModel !== undefined && model === pending.baseModel;
-}
-
-function ensureCacheLease(ref: string): void {
-  threadsStore.setState((state) =>
-    state.cacheLifetimes.get(ref)?.leaseEpoch !== undefined
-      ? state
-      : {
-          cacheLifetimes: new Map(state.cacheLifetimes).set(ref, {
-            ...state.cacheLifetimes.get(ref),
-            leaseEpoch: observedCacheEpoch() ?? 0,
-          }),
-        },
+    pending,
+    pendingHydrations,
+    releaseResidencyPending,
+    resolvedEscalationsByRef,
+    threadReadsByRef,
+    pendingThreadHydrations,
+    pendingWatchedHydrations,
   );
-}
-
-// The store-level mirror of the residency's clear lifetime record, driven from
-// the same owner-change call sites (syncTranscriptResidencyOwners). Once the
-// pre-clear holders release, the next explicit foreground acquisition is fresh;
-// background churn and reconnect never make one.
-function syncCacheLifetimeForeground(ref: string): void {
-  const nowHeld = heldCountsAtStore(ref);
-  const wasHeld = cacheLifetimeHeld.get(ref) ?? false;
-  cacheLifetimeHeld.set(ref, nowHeld);
-  if (wasHeld === nowHeld) return;
-  const lifetime = threadsStore.getState().cacheLifetimes.get(ref);
-  if (!lifetime?.clearSuppressed) return;
-  if (wasHeld && !nowHeld) {
-    // The last pre-clear holder released: a later acquisition may be fresh.
-    if (lifetime.suppressionHoldsPreClearHolders) {
-      threadsStore.setState((state) => {
-        const current = state.cacheLifetimes.get(ref);
-        if (!current?.suppressionHoldsPreClearHolders) return state;
-        const cacheLifetimes = new Map(state.cacheLifetimes);
-        cacheLifetimes.set(ref, { ...current, suppressionHoldsPreClearHolders: undefined });
-        return { cacheLifetimes };
-      });
-    }
-  }
-}
-
-// Retention alone grants no permission: automatic outbox pins and history
-// work can hold a ref after Clear without starting a writable cache lifetime.
-function acquireCacheLifetimeForeground(ref: string): void {
-  threadsStore.setState((state) => {
-    const current = state.cacheLifetimes.get(ref);
-    if (!current?.clearSuppressed || current.suppressionHoldsPreClearHolders) return state;
-    if (current.freshForegroundLifetime) return state;
-    const cacheLifetimes = new Map(state.cacheLifetimes);
-    cacheLifetimes.set(ref, { ...current, freshForegroundLifetime: true });
-    return { cacheLifetimes };
-  });
-}
-
-// An authoritative hydration ends the cached-shell window. A clear suppression
-// is lifted only for a qualifying fresh explicit foreground lifetime; otherwise
-// the suppression stands (deletion suppression is never lifted here because it
-// carries no clearSuppressed marker).
-function settleCacheLifetimeAfterHydration(ref: string): void {
-  threadsStore.setState((state) => {
-    const lifetime = state.cacheLifetimes.get(ref);
-    if (lifetime?.clearSuppressed && lifetime.freshForegroundLifetime && heldCountsAtStore(ref)) {
-      const cacheLifetimes = new Map(state.cacheLifetimes);
-      cacheLifetimes.set(ref, { leaseEpoch: observedCacheEpoch() ?? 0 });
-      return { cacheLifetimes };
-    }
-    const cacheLifetimes = releaseCacheShell(state.cacheLifetimes, ref);
-    return cacheLifetimes === state.cacheLifetimes ? state : { cacheLifetimes };
-  });
-}
-
-// A clear-suppressed ref whose pre-clear holders have released and whose new
-// explicit foreground lifetime has begun: it must reconcile authoritatively
-// even if a resident display model still exists. The ordinary healthy resident
-// path is untouched (no clear suppression, no fresh lifetime).
-function needsClearLifetimeReconciliation(ref: string): boolean {
-  const lifetime = threadsStore.getState().cacheLifetimes.get(ref);
-  return lifetime?.clearSuppressed === true && lifetime.freshForegroundLifetime === true && heldCountsAtStore(ref);
-}
-
-// A model assembled from the durable cache carries no live status yet
-// (transcriptCache.ts's threadModelFromCache writes the empty type); every
-// model confirmed by a read or a status frame carries a real one. The
-// difference decides whether a display still owes the source a confirming
-// read: the cache cannot answer live-only session fields such as skills and
-// capabilities.
-function displayConfirmedLive(model: ThreadModel | undefined): boolean {
-  return model !== undefined && model.status.type !== "";
-}
-
-// Final release removes every part of the lifetime, but only after the
-// release flush has checked the still-armed shell/suppression gates.
-function releaseCacheLifetime(lifetimes: Map<string, CacheLifetime>, ref: string): Map<string, CacheLifetime> {
-  const next = new Map(lifetimes);
-  next.delete(ref);
-  return next;
-}
-
-// An authoritative publish ends verification, not ownership. Keep even epoch
-// zero and suppression without a lease; neither may disappear with the shell.
-function releaseCacheShell(lifetimes: Map<string, CacheLifetime>, ref: string): Map<string, CacheLifetime> {
-  const lifetime = lifetimes.get(ref);
-  if (!lifetime?.shell && lifetime?.anchor === undefined) return lifetimes;
-  if (lifetime.leaseEpoch === undefined && !lifetime.suppressed) return releaseCacheLifetime(lifetimes, ref);
-  return new Map(lifetimes).set(ref, { leaseEpoch: lifetime.leaseEpoch, suppressed: lifetime.suppressed });
 }
 
 function beginThreadHydration(
@@ -6509,11 +5169,14 @@ function beginThreadHydration(
   // Restored mutations hydrate pinned refs without an ensureThread claim.
   // Capture their lifetime before any base publishes or read starts, so a
   // clear during hydration suppresses them through their final release too.
-  ensureCacheLease(ref);
+  ensureCacheLease(threadsStore, ref);
   const attempt = (trackedHydrationAttempts.get(ref) ?? 0) + 1;
   trackedHydrationAttempts.set(ref, attempt);
   const previousPending = pendingThreadHydrations.get(ref);
-  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
+  const held =
+    model && previousPending
+      ? shownWithHeldBackRows(model, ref, previousPending, normalizeBackgroundHistoryBodies)
+      : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingThreadHydrations);
   const readSequence = (threadReadSequences.get(ref) ?? 0) + 1;
   threadReadSequences.set(ref, readSequence);
@@ -6543,7 +5206,10 @@ function beginWatchedHydration(
   includeTurns: boolean,
 ): PendingThreadHydration {
   const previousPending = pendingWatchedHydrations.get(ref);
-  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
+  const held =
+    model && previousPending
+      ? shownWithHeldBackRows(model, ref, previousPending, normalizeBackgroundHistoryBodies)
+      : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingWatchedHydrations);
   // Only a history-requesting read orders the repair-status sequence: a
   // lean watch the hub can answer without touching the transcript index
@@ -6576,92 +5242,6 @@ function beginWatchedHydration(
   return pending;
 }
 
-function bufferPendingNotification(
-  ref: string,
-  pending: PendingThreadHydration,
-  notification: AnyNotification,
-  pendingHydrations: Map<string, PendingThreadHydration>,
-): void {
-  const sequence = (currentAppliedSequences.get(ref) ?? 0) + 1;
-  const update: PendingTranscriptUpdate = {
-    sequence,
-    now: Date.now(),
-    notification,
-    bytes: encodedPayloadBytes(notification),
-  };
-  if (backgroundHolds(ref) > 0) {
-    if (!transcriptResidency().reservePending(ref, update.bytes)) {
-      // The claim cannot retain the frame: arm paced replacement while the
-      // pending claim still exists. This never frees the issued request's slot
-      // before it settles.
-      scheduleOwnedHydrationRetry(pendingHydrations === pendingWatchedHydrations ? "watched" : "thread", ref, pending);
-      return;
-    }
-    pending.backgroundBytes += update.bytes;
-  }
-  currentAppliedSequences.set(ref, sequence);
-  pending.notifications.push(update);
-}
-
-function replayHydrationNotifications(
-  model: ThreadModel,
-  notifications: ReceivedTranscriptUpdate[],
-): { model: ThreadModel; appliedAt: number[]; waitUnread: boolean } {
-  let hydrated = model;
-  const appliedAt: number[] = [];
-  let waitUnread = false;
-  for (const update of notifications) {
-    const folded = foldCanonicalNotification(hydrated, update.notification, update.now);
-    const updated = folded.model;
-    if (updated === hydrated) continue;
-    if (statusLeavesWaitUnread(update.notification, hydrated, updated)) waitUnread = true;
-    hydrated = updated;
-    appliedAt.push(update.now);
-  }
-  return { model: hydrated, appliedAt, waitUnread };
-}
-
-// An older daemon's status frame carries no askPending, so the fold keeps the
-// flags of the last read. They are out of date once the session starts to
-// wait, or leaves a wait the model still shows; only a read says which
-// question waits, or that none does. Counting changes of status alone keeps
-// this to one read per change: neither a restated status nor the read itself
-// is one. A session that shut down answered nothing, so its flags stand.
-function statusLeavesWaitUnread(n: AnyNotification, before: ThreadModel, after: ThreadModel): boolean {
-  return (
-    n.method === "thread/status/changed" &&
-    n.params.askPending === undefined &&
-    before.status.type !== after.status.type &&
-    !SHUT_DOWN_STATUSES.has(after.status.type) &&
-    (after.status.type === "awaiting" || after.askPending || after.awaitingAnswer)
-  );
-}
-
-// The outline cache takes a read at the read's own cut. Rows replayed onto it
-// are written like any live update, or the next one would advance the saved
-// snapshot past them.
-function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
-  if (replayed.history !== read.history) captureOutlineHistory(ref, replayed, read, true);
-}
-
-// The clientMutationIds a published model holds. A delta read names only the
-// rows that changed, so the rows held before it are still present even though
-// the response does not repeat them.
-function heldTranscriptMutationIds(model: ThreadModel | undefined): Set<string> {
-  return transcriptMutationIds(model, model?.history?.turns);
-}
-
-// The mutation identities a tracked hydration's response proves present. A
-// delta response proves nothing about rows it did not repeat, so the held
-// identities join it; a full read's own set stands alone.
-function authoritativeMutationIds(response: ThreadReadResponse, published: ThreadModel): Set<string> {
-  const ids = collectAuthoritativeMutationIds(response);
-  if (response.deltaOnly === true) {
-    for (const id of heldTranscriptMutationIds(published)) ids.add(id);
-  }
-  return ids;
-}
-
 // A snapshot may publish only for the client and ready generation that own
 // its hydration. Retired connections cannot overwrite replacement state.
 function publishThreadHydration(
@@ -6692,7 +5272,9 @@ function publishThreadHydration(
   // held rows leave in the same step the replacement's history lands - and a
   // superseded read's late response, which returned null above, adopts
   // nothing and retires nothing.
-  if (hydrationAttemptOwnsRef(ref, pending, true)) {
+  if (
+    hydrationAttemptOwnsRef(ref, pending, true, pendingThreadHydrations, pendingWatchedHydrations, threadReadSequences)
+  ) {
     adoptThreadSourceBootGeneration(
       pending.client,
       ref,
@@ -6703,7 +5285,11 @@ function publishThreadHydration(
 
   const live = threadsStore.getState().threads.get(ref);
   const read = preserveLiveActiveTurn(model, live);
-  const { model: hydrated, appliedAt, waitUnread } = replayHydrationNotifications(read, pending.notifications);
+  const {
+    model: hydrated,
+    appliedAt,
+    waitUnread,
+  } = replayHydrationNotifications(read, pending.notifications, foldNotificationForStore);
   cacheReplayedHistory(ref, read, hydrated);
   // Normalize recorded items into outline rows and remember resident bodies
   // before background pruning strips them, matching the live-frame path so
@@ -6744,7 +5330,7 @@ function publishThreadHydration(
   // read's publish (spec, "The load seam"); the lease outlives
   // the window — until the ref's final release — for the clear's suppression
   // (Task 10).
-  settleCacheLifetimeAfterHydration(ref);
+  settleCacheLifetimeAfterHydration(threadsStore, ref);
   invalidateGoalResponseFallback(ref);
   invalidateNotesResponseFallback(ref);
   threadsStore.setState((s) => {
@@ -6767,6 +5353,55 @@ function publishThreadHydration(
   return outlineModel;
 }
 
+function publishWatchedHydration(
+  ref: string,
+  pending: PendingThreadHydration,
+  model: ThreadModel,
+  includeTurns: boolean,
+  generation: number,
+  sourceBootGeneration: string | undefined,
+): ThreadModel | null {
+  // Same ready-generation gate as publishThreadHydration, for the same reason.
+  // No owner check beside it: unlike a pinned thread ref, a watched ref cannot
+  // outlive its claim while holding a pending entry — releaseWatchedThread is
+  // the only decrementer and deletes the pending entry in the same block, and
+  // the generation only advances while the count is zero, i.e. while no pending
+  // entry exists. storeWatchedModel re-decides both a call later regardless.
+  if (pendingWatchedHydrations.get(ref) !== pending) return null;
+  if (getReadyEpoch() !== pending.epoch) return null;
+  // Same gate on the adoption, for the same reason as publishThreadHydration:
+  // a watched read superseded by a newer one may not name the source.
+  //
+  // A watched attempt and a tracked attempt hold separate pending entries, so
+  // the entry check above does not prove this read is the ref's newest. A late
+  // watched read from the daemon a tracked read has already replaced would
+  // otherwise adopt that older generation back and retire the replacement's
+  // hold - which nothing corrects, because an unchanged hold emits no update of
+  // its own. `hydrationAttemptOwnsRef` spans both maps through `readSequence`,
+  // so a tracked read issued since does retire this attempt's say.
+  if (
+    hydrationAttemptOwnsRef(ref, pending, false, pendingThreadHydrations, pendingWatchedHydrations, threadReadSequences)
+  ) {
+    adoptThreadSourceBootGeneration(
+      pending.client,
+      ref,
+      sourceBootGeneration,
+      pending.baseModel?.history?.bootGeneration,
+    );
+  }
+
+  const live = threadsStore.getState().watchedThreads.get(ref);
+  const read = preserveLiveActiveTurn(model, live);
+  const replayed = replayHydrationNotifications(read, pending.notifications, foldNotificationForStore);
+  cacheReplayedHistory(ref, read, replayed.model);
+  retirePendingHydration(ref, pending, pendingWatchedHydrations);
+  storeWatchedModel(ref, replayed.model, includeTurns, generation);
+  settleOwnedHydration("watched", ref, replayed.model);
+  if (replayed.waitUnread && getWiredClient() === pending.client) {
+    void refreshWatchedThread(pending.client, pending.epoch, ref, true).catch(() => {});
+  }
+  return replayed.model;
+}
 // The identity set each ref last replayed with. A repository read that proves
 // the same set again has nothing new to ask the journal until the ref's outbox
 // state changes (noteMutationStateChange), and these reads are
@@ -6877,7 +5512,7 @@ async function publishAndReconcileThreadHydration(
   mutationStateGeneration?: number,
 ): Promise<ThreadModel | null> {
   if (pendingThreadHydrations.get(ref) !== pending || !canonicalThreadOwnerActive(ref)) return null;
-  const clearingSuppression = needsClearLifetimeReconciliation(ref);
+  const clearingSuppression = needsClearLifetimeReconciliation(threadsStore, ref);
   const published = publishThreadHydration(ref, pending, hydration.model, hydration.sourceBootGeneration);
   if (!published) return null;
   // A fresh explicit foreground open after Settings Clear lifts suppression
@@ -7131,6 +5766,7 @@ async function publishAndReconcileThreadHydration(
           noteCommittedOutboxRows(
             ref,
             requeued.map((row) => ({ clientMutationId: row.clientMutationId, undelivered: row.state !== "canceled" })),
+            outboxWriteDeps(),
           );
         }
         if (!current()) return;
@@ -7235,187 +5871,25 @@ async function publishAndReconcileThreadHydration(
   return published;
 }
 
-function publishWatchedHydration(
-  ref: string,
-  pending: PendingThreadHydration,
-  model: ThreadModel,
-  includeTurns: boolean,
-  generation: number,
-  sourceBootGeneration: string | undefined,
-): ThreadModel | null {
-  // Same ready-generation gate as publishThreadHydration, for the same reason.
-  // No owner check beside it: unlike a pinned thread ref, a watched ref cannot
-  // outlive its claim while holding a pending entry — releaseWatchedThread is
-  // the only decrementer and deletes the pending entry in the same block, and
-  // the generation only advances while the count is zero, i.e. while no pending
-  // entry exists. storeWatchedModel re-decides both a call later regardless.
-  if (pendingWatchedHydrations.get(ref) !== pending) return null;
-  if (getReadyEpoch() !== pending.epoch) return null;
-  // Same gate on the adoption, for the same reason as publishThreadHydration:
-  // a watched read superseded by a newer one may not name the source.
-  //
-  // A watched attempt and a tracked attempt hold separate pending entries, so
-  // the entry check above does not prove this read is the ref's newest. A late
-  // watched read from the daemon a tracked read has already replaced would
-  // otherwise adopt that older generation back and retire the replacement's
-  // hold - which nothing corrects, because an unchanged hold emits no update of
-  // its own. `hydrationAttemptOwnsRef` spans both maps through `readSequence`,
-  // so a tracked read issued since does retire this attempt's say.
-  if (hydrationAttemptOwnsRef(ref, pending, false)) {
-    adoptThreadSourceBootGeneration(
-      pending.client,
-      ref,
-      sourceBootGeneration,
-      pending.baseModel?.history?.bootGeneration,
-    );
-  }
-
-  const live = threadsStore.getState().watchedThreads.get(ref);
-  const read = preserveLiveActiveTurn(model, live);
-  const replayed = replayHydrationNotifications(read, pending.notifications);
-  cacheReplayedHistory(ref, read, replayed.model);
-  retirePendingHydration(ref, pending, pendingWatchedHydrations);
-  storeWatchedModel(ref, replayed.model, includeTurns, generation);
-  settleOwnedHydration("watched", ref, replayed.model);
-  if (replayed.waitUnread && getWiredClient() === pending.client) {
-    void refreshWatchedThread(pending.client, pending.epoch, ref, true).catch(() => {});
-  }
-  return replayed.model;
-}
-
-// Fold one notification into matching models; real-pane updates also append
-// the same timestamp to their liveness trace.
-//
-// Routing equivalence argument (why routeByNotificationKey is the scan):
-// notificationTargetsThread (protocol/reducer.ts) targets a model by
-// params.ref first, else by params.threadId, and both are read off the
-// frame's own params — method-agnostic, so the equivalence holds for EVERY
-// notification, in the generated catalog or not, and no per-method gate or
-// fallback scan is needed:
-//   - ref present: exactly the model with model.ref === params.ref, which is
-//     map.get(params.ref) (model.ref === map key, hydrateThread
-//     construction). A ref matching no map entry means the scan would select
-//     nothing.
-//   - ref absent, threadId present: exactly the models with
-//     model.threadId === params.threadId, which is byThreadId.get(threadId)
-//     resolved through the map. The reducer never rewrites threadId (only
-//     hydrateThread sets it), so the index is authoritative.
-//   - both absent: notificationTargetsThread returns false for every model —
-//     the scan is a guaranteed no-op, and routeByNotificationKey's null
-//     return produces the same result (no changedRefs, no frame-time writes).
-// A reducer fold that produces a new model object keeps its ref/threadId
-// (index-stability note above), so routing needs NO re-index here. For a
-// ref-routed frame the router returns the single model directly (no wrapper
-// array); changedRefs order differs from the scan's map-iteration order, but
-// its only consumer (handleNotification's frameTimes loop) is
-// order-insensitive, and applyToMap is module-private.
-//
-// The result names the entries the frame changed rather than a rewritten map.
-// The caller applies them to the published map one entry at a time, so a frame
-// that changes one model never copies the entries it did not touch.
-function applyToMap(
-  map: ReadonlyMap<string, ThreadModel>,
-  index: ThreadModelIndex,
-  n: AnyNotification,
-  now: number,
-  skippedRefs?: ReadonlySet<string>,
-  previousModels: ReadonlyMap<string, ThreadModel> = map,
-): {
-  // The models this frame rewrote, keyed by ref, in fold order. Empty when the
-  // frame changed nothing; the caller then publishes no new map at all. The
-  // caller owns this bag and may project an entry before publishing it.
-  updated: Map<string, ThreadModel>;
-  changedRefs: string[];
-  acceptedRefs: string[];
-  // Refs whose thread/status/changed fold moved them OFF the shut-down set: the
-  // merely-resumable window those refs' snapshots described has ended, so their
-  // recovery obligation is the caller's to clear (see handleNotification).
-  endedResumeOnlyRefs: string[];
-} {
-  const updates = new Map<string, ThreadModel>();
-  const changedRefs: string[] = [];
-  const acceptedRefs: string[] = [];
-  const endedResumeOnlyRefs: string[] = [];
-  const routed = routeByNotificationKey(map, index, n, skippedRefs);
-  if (!routed) return { updated: updates, changedRefs, acceptedRefs, endedResumeOnlyRefs };
-  for (const model of Array.isArray(routed) ? routed : [routed]) {
-    acceptedRefs.push(model.ref);
-    const folded = foldCanonicalNotification(model, n, now, previousModels.get(model.ref));
-    if (folded.model === model) continue;
-    updates.set(model.ref, folded.model);
-    if (folded.endedResumeOnly) endedResumeOnlyRefs.push(model.ref);
-    changedRefs.push(model.ref);
-  }
-  return { updated: updates, changedRefs, acceptedRefs, endedResumeOnlyRefs };
-}
-
-// applyThreadUpdates publishes `updates` over `map`, sharing every entry the
-// frame did not rewrite. `project` may replace a rewritten model with the
-// surface this map publishes for it. Returns null when there is nothing to
-// publish, so a no-op frame keeps the published instance and its subscribers
-// never run.
-function applyThreadUpdates(
-  map: ReadonlyMap<string, ThreadModel>,
-  updates: ReadonlyMap<string, ThreadModel>,
-  project?: (ref: string, model: ThreadModel) => ThreadModel,
-): ReadonlyMap<string, ThreadModel> | null {
-  if (updates.size === 0) return null;
-  let next = shardedMap(map);
-  for (const [ref, model] of updates) next = next.with(ref, project ? project(ref, model) : model);
-  return next;
-}
-
-// A folded notification that moved a ref OFF the shut-down set ends the
-// merely-resumable shape that ref's snapshot described: the resume the hub bit
-// was stamped for has started, so the snapshot's resumeOnlyFoldable bit must
-// not outlive the status that carried it. The bit is written ONLY by a snapshot
-// hydration (reducer.ts's threadFields), while the thread/status/changed branch
-// keeps ...model, so without this a stale bit would ride a live status. The
-// predicate reads no status of its own, so this is where a bit whose shut-down
-// snapshot has ended is cleared - the bit belongs to the snapshot, not to every
-// later frame. The ref is reported so the caller clears the recovery obligation
-// the same snapshot armed. Only the off-set direction counts: a fold onto the
-// set (or within it) keeps the window, and the reverse transition is a shutdown,
-// not a resume.
-function settleResumeOnlyOffShutdown(previous: ThreadModel, updated: ThreadModel, endedRefs: string[]): ThreadModel {
-  if (!SHUT_DOWN_STATUSES.has(previous.status.type) || SHUT_DOWN_STATUSES.has(updated.status.type)) {
-    return updated;
-  }
-  // Only a model that genuinely carried the snapshot's resume-only shape ends
-  // here. A ref that was never resume-only - a restart-required daemon, an
-  // unconfirmed force-stop exit, connection recovery - keeps both its bit
-  // (already false) and its recovery obligation: an off-shut-down status fold
-  // alone is not evidence the hub resumed it, so clearing that ref's fence
-  // would admit mutations the hub still rejects.
-  if (previous.resumeOnlyFoldable !== true) {
-    return updated;
-  }
-  // A Stop this page started still owns the ref's obligation until its RPC
-  // settles (the hub holds Stopping > 0, refusing even turn/start, for that
-  // whole window), so the ref is not reported for the obligation clear. Its bit
-  // still clears with the snapshot.
-  if (!activeStops.has(updated.ref)) endedRefs.push(updated.ref);
-  return invalidateResumeOnlyForReconnect(updated);
-}
-
 // The reader and composer share one snapshot across activity-only frames.
 // Keep one base per live model, never a chain of revisions.
 const conversationSnapshots = new WeakMap<ThreadModel, ThreadModel>();
 
-function foldCanonicalNotification(
+function foldNotificationForStore(
   model: ThreadModel,
   notification: AnyNotification,
   now: number,
   previous: ThreadModel = model,
 ): { model: ThreadModel; endedResumeOnly: boolean } {
-  const endedRefs: string[] = [];
-  const display = isEntryTranscriptBackgroundOnly(model.ref) ? "onRead" : "immediate";
-  const folded = applyNotification(model, notification, now, display);
-  const updated = settleResumeOnlyOffShutdown(previous, folded, endedRefs);
-  if (updated !== model && notificationPreservesConversation(notification.method, model, updated)) {
-    conversationSnapshots.set(updated, conversationSnapshots.get(model) ?? model);
-  }
-  return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };
+  return foldCanonicalNotification(
+    conversationSnapshots,
+    activeStops,
+    invalidateResumeOnlyForReconnect,
+    model,
+    notification,
+    now,
+    previous,
+  );
 }
 
 // The exact previous/next pair the notification currently being folded is
@@ -7515,13 +5989,31 @@ function handleNotification(n: AnyNotification): void {
   let pendingRefs: ReadonlySet<string> = EMPTY_PENDING_REFS;
   if (pendingThreadHydrations.size > 0) {
     const refs = new Set<string>();
-    collectPendingRefs(pendingThreadHydrations, n, refs, acceptedPendingRefs);
+    collectPendingRefs(
+      pendingThreadHydrations,
+      "thread",
+      n,
+      refs,
+      acceptedPendingRefs,
+      currentAppliedSequences,
+      reserveResidencyPending,
+      scheduleOwnedHydrationRetry,
+    );
     if (refs.size > 0) pendingRefs = refs;
   }
   let pendingWatchedRefs: ReadonlySet<string> = EMPTY_PENDING_REFS;
   if (pendingWatchedHydrations.size > 0) {
     const refs = new Set<string>();
-    collectPendingRefs(pendingWatchedHydrations, n, refs, acceptedPendingRefs);
+    collectPendingRefs(
+      pendingWatchedHydrations,
+      "watched",
+      n,
+      refs,
+      acceptedPendingRefs,
+      currentAppliedSequences,
+      reserveResidencyPending,
+      scheduleOwnedHydrationRetry,
+    );
     if (refs.size > 0) pendingWatchedRefs = refs;
   }
   // Read after the frame was offered to the pending reads: one that cannot hold
@@ -7532,13 +6024,30 @@ function handleNotification(n: AnyNotification): void {
     changedRefs: changedThreads,
     acceptedRefs: acceptedThreads,
     endedResumeOnlyRefs: endedThreadsResumeOnly,
-  } = applyToMap(threads, threadsIndex, n, now, pendingRefs, previousThreads);
+  } = applyToMap(
+    routeByNotificationKey,
+    foldNotificationForStore,
+    threads,
+    threadsIndex,
+    n,
+    now,
+    pendingRefs,
+    previousThreads,
+  );
   const {
     updated: watchedUpdates,
     changedRefs: changedWatchedThreads,
     acceptedRefs: acceptedWatchedThreads,
     endedResumeOnlyRefs: endedWatchedResumeOnly,
-  } = applyToMap(watchedThreads, watchedThreadsIndex, n, now, pendingWatchedRefs);
+  } = applyToMap(
+    routeByNotificationKey,
+    foldNotificationForStore,
+    watchedThreads,
+    watchedThreadsIndex,
+    n,
+    now,
+    pendingWatchedRefs,
+  );
   // The background-only projection belongs to the entry the frame rewrote, so
   // it is folded into that entry as it is published rather than into a second
   // whole-map pass.
@@ -7858,26 +6367,6 @@ function handleNotification(n: AnyNotification): void {
   }
 }
 
-// Refs among `candidates` whose history.invalidatedAtGeneration is set in
-// `next` and differs from what it was in `prev` - a fresh invalidation
-// (first set, or re-armed at a newer signal; reducer.ts's classifySignal).
-// Not every accepted notification invalidates, so this scans only the refs
-// applyToMap actually changed, not the whole map.
-function newlyInvalidatedHistoryRefs(
-  prev: ReadonlyMap<string, ThreadModel>,
-  next: ReadonlyMap<string, ThreadModel> | null,
-  candidates: readonly string[],
-): string[] {
-  if (!next) return [];
-  const refs: string[] = [];
-  for (const ref of candidates) {
-    const before = prev.get(ref)?.history?.invalidatedAtGeneration;
-    const after = next.get(ref)?.history?.invalidatedAtGeneration;
-    if (after !== undefined && after !== before) refs.push(ref);
-  }
-  return refs;
-}
-
 function storeWatchedModel(ref: string, model: ThreadModel, includeTurns: boolean, generation: number): void {
   if ((watchRefCounts.get(ref) ?? 0) <= 0) return;
   if ((watchGenerations.get(ref) ?? 0) !== generation) return;
@@ -7982,7 +6471,7 @@ function scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pend
   // The retry may answer with whole rows, which name no older change.
   const { threads, watchedThreads } = threadsStore.getState();
   const shown = (kind === "watched" ? watchedThreads : threads).get(ref);
-  const kept = shown && shownWithHeldBackRows(shown, ref, pending);
+  const kept = shown && shownWithHeldBackRows(shown, ref, pending, normalizeBackgroundHistoryBodies);
   if (kept && kept !== shown) (kind === "watched" ? putWatchedThreadModel : putThreadModel)(ref, kept);
   retirePendingHydration(ref, pending, pendingHydrations);
   // A durably deleted target is terminal (see the `deletedRefs` field doc):
@@ -8035,35 +6524,24 @@ async function retryWatchedHydration(client: AppwireClientLike, epoch: number, r
   await refreshWatchedThread(client, epoch, ref, true);
 }
 
-// Both of a fenced refreshThread's fence evaluations owe the ref they cancel
-// the same unwind: a Stop-canceled refresh must not leave standing what its
-// session banked on the way - the dispatch gate the enqueue path or an
-// earlier refresh opened, and the restart-blocking obligation a proven
-// snapshot cleared - or the outbox's own later discovery scan would dispatch
-// queued mutations on the strength of both despite the acknowledged Stop. The
-// ref leaves the dispatchable set, and the obligation re-arms (the forceStop
-// tail's own retention rule) until a fresh snapshot proves it can clear.
-//
-// But only the ref's NEWEST tracked-hydration attempt may unwind (the attempt
-// is the caller's own beginThreadHydration stamp): a superseded refresh
-// published nothing to bank, and an overtaken one's banking belongs to the
-// newer attempt's fresh proof, so a stale cancellation re-arming recovery
-// here would clobber a resume that already succeeded - including closing the
-// newer attempt's reconciliation out of its own clear, whose captured
-// obligation symbol would no longer match. A refresh that never began
-// (no attempt) banked nothing either and does not unwind.
-function unwindStopCanceledRefresh(ref: string, attempt?: number): void {
-  if (attempt === undefined || trackedHydrationAttempts.get(ref) !== attempt) return;
+function outboxWriteDeps(): OutboxWriteDeps {
+  return {
+    noteMutationStateChange,
+    noteUndeliveredMutation,
+    inflightDurableEnqueues,
+  };
+}
+
+function deleteDispatchableRef(ref: string): void {
   dispatchableMutationRefs.delete(ref);
+}
+
+function rearmRestartBlockingObligation(ref: string): void {
   threadsStore.setState((state) => ({
     restartBlockingObligations: new Map(state.restartBlockingObligations).set(ref, Symbol()),
   }));
 }
 
-// refreshTrackedThread re-subscribes one real-pane/pinned ref and replaces its
-// model wholesale from the fresh snapshot (hydrateThread) — snapshot recovery
-// for notifications the old relay missed. A rejection keeps the last published
-// model and leaves the next read to this ref's owned retry lifecycle.
 interface TrackedRefreshOptions {
   /** Rethrow a failed read instead of leaving recovery to the owned retry. */
   reportFailure?: boolean;
@@ -8179,7 +6657,13 @@ async function refreshTrackedThreadNow(
       // hydration performs it: a superseded read's late cancellation is
       // still its caller's honest rejection, but it banked nothing, and the
       // newer attempt owns the ref's convergence from fresh state.
-      unwindStopCanceledRefresh(ref, pending.attempt);
+      unwindStopCanceledRefresh(
+        ref,
+        pending.attempt,
+        trackedHydrationAttempts,
+        dispatchableMutationRefs,
+        rearmRestartBlockingObligation,
+      );
       throw error;
     }
     if (isDiscardedReadResult(pending, result.model)) return pending.baseModel ?? null;
@@ -8357,7 +6841,7 @@ async function handleReady(
     // so reset or reconnect can land inside it; re-check both owners before
     // mutating the shared pin set or putting reads on the wire.
     if (!isCurrentMutationRuntime(runtime)) return;
-    for (const ref of discovered) pinMutationRef(ref);
+    for (const ref of discovered) pinMutationRef(ref, watchRefCounts, syncTranscriptResidencyOwners);
     for (const ref of discovered) replayRefs.add(ref);
     if (getWiredClient() !== client || getReadyEpoch() !== epoch || client.state !== "ready") return;
     await Promise.all(
@@ -8388,14 +6872,14 @@ async function handleReady(
         failedAcceptedCopyReplays.delete(ref);
         if (authoritativePublishedRefs.has(ref)) {
           acceptedCopyReplayRefs.add(ref);
-          runAcceptedCopyReplay(runtime, ref, false);
+          runAcceptedCopyReplay(runtime, ref, false, failedAcceptedCopyReplays, isCurrentMutationRuntime);
           continue;
         }
         // A saved session publishes no live mutation authority, so nothing there
         // proves a payload replay is safe (a peer's queue verb resumes a retired
         // daemon): ask the journal for its retained copies instead, naming each
         // copy's own threadId, and leave them when the hub cannot answer.
-        runAcceptedCopyReplay(runtime, ref, true);
+        runAcceptedCopyReplay(runtime, ref, true, failedAcceptedCopyReplays, isCurrentMutationRuntime);
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
@@ -8409,9 +6893,15 @@ async function handleReady(
     // empty authoritative set makes each of them eligible. The flag exists to
     // cover the reconnect, not to become a permanent re-send policy.
     acceptedCopyReplayRefs.delete(targetRef);
-    runAcceptedCopyReplay(runtime, targetRef, false);
+    runAcceptedCopyReplay(runtime, targetRef, false, failedAcceptedCopyReplays, isCurrentMutationRuntime);
   } else {
-    retryFailedAcceptedCopyReplay(runtime, targetRef, authoritative);
+    retryFailedAcceptedCopyReplay(
+      runtime,
+      targetRef,
+      authoritative,
+      failedAcceptedCopyReplays,
+      isCurrentMutationRuntime,
+    );
   }
 }
 
@@ -8420,30 +6910,6 @@ async function handleReady(
 // Discovery scans and resyncs retry it, at a distance that widens with each
 // failure: a hub can refuse the same copy for as long as it waits.
 const failedAcceptedCopyReplays = new Map<string, { failures: number; retryAt: number }>();
-
-function runAcceptedCopyReplay(runtime: MutationRuntime, ref: string, statusOnly: boolean): void {
-  runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly }).then(
-    () => {
-      if (isCurrentMutationRuntime(runtime)) failedAcceptedCopyReplays.delete(ref);
-    },
-    () => {
-      if (!isCurrentMutationRuntime(runtime)) return;
-      const failures = (failedAcceptedCopyReplays.get(ref)?.failures ?? 0) + 1;
-      // The first retry takes the next opportunity, later ones wait up to a minute.
-      const delay = Math.min(2_000 * (2 ** (failures - 1) - 1), 60_000);
-      failedAcceptedCopyReplays.set(ref, { failures, retryAt: performance.now() + delay });
-    },
-  );
-}
-
-function retryFailedAcceptedCopyReplay(runtime: MutationRuntime, ref: string, authoritative: boolean): void {
-  const failed = failedAcceptedCopyReplays.get(ref);
-  if (!failed || performance.now() < failed.retryAt) return;
-  // The attempt in flight owns the claim until it answers.
-  failed.retryAt = Number.POSITIVE_INFINITY;
-  // Only a live read proves a payload replay safe; a status ask always is.
-  runAcceptedCopyReplay(runtime, ref, !authoritative);
-}
 
 // rewireClient is the single place this store's onNotification/onReady
 // handlers move to a new client. It is idempotent (a no-op once `client` is
@@ -9122,18 +7588,18 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       ensureGenerations.set(ref, (ensureGenerations.get(ref) ?? 0) + 1);
       beginCanonicalThreadClaim(ref, true);
       // A pinned model keeps its lifetime after the last pane releases it.
-      ensureCacheLease(ref);
+      ensureCacheLease(threadsStore, ref);
     }
     const generation = ensureGenerations.get(ref) ?? 0;
     holdForeground(ref);
     syncTranscriptResidencyOwners(ref);
-    if (count === 0) acquireCacheLifetimeForeground(ref);
-    syncThreadSubscription(ref, client);
+    if (count === 0) acquireCacheLifetimeForeground(threadsStore, ref);
+    syncThreadSubscription(ref, watchRefCounts, client);
     // Already hydrated: no re-read. The exception is a clear-suppressed ref
     // whose new explicit foreground lifetime owes an authoritative hydration
     // even while its stale display model is still resident.
     const displayed = threadsStore.getState().threads.get(ref);
-    if (displayed !== undefined && !needsClearLifetimeReconciliation(ref)) {
+    if (displayed !== undefined && !needsClearLifetimeReconciliation(threadsStore, ref)) {
       // Another mounted reader already owns the live bodies, so this claim
       // joins its display instead of arming a second hydration. A fresh
       // foreground lifetime over a cache-backed display still owes a
@@ -9160,7 +7626,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       count === 0 &&
       hasOutlineSession(ref) &&
       hasPrunedIdentityRows(displayed) &&
-      !needsClearLifetimeReconciliation(ref) &&
+      !needsClearLifetimeReconciliation(threadsStore, ref) &&
       !inflightHydrates.has(ref) &&
       client.state === "ready"
     ) {
@@ -9190,7 +7656,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // arming that serves it. The creator alone chooses the base and publishes,
     // and a joiner sees the shell (threads.has) or the hydration
     // (inflightHydrates) and joins that instead.
-    const currentBeforeRead = needsClearLifetimeReconciliation(ref)
+    const currentBeforeRead = needsClearLifetimeReconciliation(threadsStore, ref)
       ? undefined
       : threadsStore.getState().threads.get(ref);
     let cachedBase: ThreadModel | undefined = currentBeforeRead;
@@ -9199,7 +7665,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       hydrationClient: AppwireClientLike,
       hydrationEpoch: number,
     ): Promise<ThreadModel | null> => {
-      const storeModel = needsClearLifetimeReconciliation(ref) ? undefined : threadsStore.getState().threads.get(ref);
+      const storeModel = needsClearLifetimeReconciliation(threadsStore, ref)
+        ? undefined
+        : threadsStore.getState().threads.get(ref);
       const pending = beginThreadHydration(ref, hydrationClient, cachedBase ?? storeModel, hydrationEpoch);
       const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
       const hydration = readThreadHydration(hydrationClient, ref, Date.now(), pending, { kind: "thread" })
@@ -9246,7 +7714,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // frees a slot. Clear reconciliation needs its own authoritative base,
     // and a confirmed model still needing its bodies is refreshed by the
     // foreground read below; both retire an unstarted queued task instead.
-    if (needsClearLifetimeReconciliation(ref)) {
+    if (needsClearLifetimeReconciliation(threadsStore, ref)) {
       if (!inflightHydrates.has(ref)) residencyIfCreated?.removed(ref);
     } else if (displayed === undefined || !displayConfirmedLive(displayed)) {
       residencyIfCreated?.promoteQueuedHydration(ref);
@@ -9359,8 +7827,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // acquisition before the store drops its own hold. A reopened pane then
     // issues its own read instead of adopting an answer it never asked for
     // and cannot fence against its own model.
-    if (pendingThreadHydrations.has(ref)) threadSubscriptions.get(ref)?.lease.retirePendingAcquisition();
-    syncThreadSubscription(ref);
+    if (pendingThreadHydrations.has(ref)) retirePendingSubscriptionAcquisition(ref);
+    syncThreadSubscription(ref, watchRefCounts);
     releaseSubagentRows(ref);
     if (canonicalThreadOwnerActive(ref)) {
       // Final visible departure keeps completed outline rows with the
@@ -9371,7 +7839,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     }
     // Release is terminal for this owner generation: cancel its scheduled
     // retry and wake anything still awaiting its first model.
-    retireCanonicalThreadIfUnowned(ref);
+    retireCanonicalThreadIfUnowned(
+      ref,
+      previewEntries,
+      retireCanonicalHydrationOwnership,
+      clearThreadRepairingIfUnowned,
+    );
     // A pending read belongs to this released pane lifecycle. Retire it
     // before a new ensureThread(ref) can claim the same ref; the old promise's
     // identity-guarded finally blocks must not remove a newer hydration.
@@ -9410,7 +7883,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     }
     const generation = watchGenerations.get(ref) ?? 0;
     watchRefCounts.set(ref, (watchRefCounts.get(ref) ?? 0) + 1);
-    syncThreadSubscription(ref, client);
+    syncThreadSubscription(ref, watchRefCounts, client);
     // Monotonic per-ref turns flag: once any watcher wants turns, keep them
     // for every watcher until the last release (yd16 §4.2).
     const hadTurns = watchIncludeTurns.get(ref) ?? false;
@@ -9519,7 +7992,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       return;
     }
     watchRefCounts.delete(ref);
-    syncThreadSubscription(ref);
+    syncThreadSubscription(ref, watchRefCounts);
     retireOwnedHydration("watched", ref);
     watchGenerations.set(ref, (watchGenerations.get(ref) ?? 0) + 1);
     // A retired lifecycle must not lend its pending hydrate to a new watcher.
@@ -9576,7 +8049,13 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // while the newer attempt's fresh proof owns the ref now; unwinding
       // here would re-arm recovery over it, closing the newer attempt's
       // reconciliation out of its own clear.
-      unwindStopCanceledRefresh(ref, attempt);
+      unwindStopCanceledRefresh(
+        ref,
+        attempt,
+        trackedHydrationAttempts,
+        dispatchableMutationRefs,
+        rearmRestartBlockingObligation,
+      );
       throw error;
     }
     const runtime = getMutationRuntime();
@@ -9598,7 +8077,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async loadOlderTurns(ref, afterRefusal = false) {
-    beginHistoryHold(ref);
+    beginHistoryHold(ref, watchRefCounts, syncTranscriptResidencyOwners);
     try {
       // A shell's cursor belongs to whichever window the reconcile settles on;
       // paging below a shell the gap rule is about to replace races that
@@ -9719,17 +8198,27 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       }
       publish(local ? withOlderFrontier(current, resp.nextCursor) : mergeOlderItemPage(current, resp));
     } finally {
-      await endHistoryHold(ref);
+      await endHistoryHold(
+        ref,
+        previewEntries,
+        watchRefCounts,
+        syncTranscriptResidencyOwners,
+        retireCanonicalHydrationOwnership,
+        clearThreadRepairingIfUnowned,
+        dropUnpinnedModel,
+      );
     }
   },
 
   async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId, onEnqueued) {
-    const stopBarrier = captureComposerStopBarrier(ref);
+    const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
     const clientMutationId = await sendMutationIntent(
       await composerMutationIntent(
+        threadsStore,
         ref,
         "send",
         { text, attachments, skillNames, commandNames, mentions },
+        threadInstanceID,
         compositionOwnerId,
       ),
       stopBarrier,
@@ -9769,11 +8258,17 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // continuation that dispatches after the new message. The same guard
     // refuses a second Retry press while this one's enqueue is in flight.
     if (!beginSharedSubmission(ref)) return;
-    const stopBarrier = captureComposerStopBarrier(ref);
+    const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
     try {
       await sendMutationIntent(
         {
-          ...(await composerMutationIntent(ref, "send", { text: TURN_CONTINUATION_TEXT })),
+          ...(await composerMutationIntent(
+            threadsStore,
+            ref,
+            "send",
+            { text: TURN_CONTINUATION_TEXT },
+            threadInstanceID,
+          )),
           preserveComposer: true,
         },
         stopBarrier,
@@ -9784,12 +8279,14 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async steer(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
-    const stopBarrier = captureComposerStopBarrier(ref);
+    const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
     await enqueueMutationIntent(
       await composerMutationIntent(
+        threadsStore,
         ref,
         "steer",
         { text, attachments, skillNames, commandNames, mentions },
+        threadInstanceID,
         compositionOwnerId,
       ),
       undefined,
@@ -9802,14 +8299,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // A queue is composer input too: mark the shared guard for the enqueue's
     // window so Retry cannot enqueue a continuation ahead of the queued row
     // becoming visible in the projection.
-    const release = markInputSubmission(ref);
-    const stopBarrier = captureComposerStopBarrier(ref);
+    const release = markInputSubmission(ref, beginSharedSubmission, endSharedSubmission);
+    const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
     try {
       await sendMutationIntent(
         await composerMutationIntent(
+          threadsStore,
           ref,
           "queue",
           { text, attachments, skillNames, commandNames, mentions },
+          threadInstanceID,
           compositionOwnerId,
         ),
         stopBarrier,
@@ -9836,7 +8335,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     await enqueueMutation(
       ref,
       "turn/interrupt",
-      { ref, expectedInstanceId: expectedInstanceID(ref) },
+      { ref, expectedInstanceId: expectedInstanceID(threadsStore, threadInstanceID, ref) },
       { method: "turn/interrupt" },
       undefined,
       // The click is the cancel moment (stop-cancellation-outbox §4): the
@@ -9848,12 +8347,14 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async drainAsSteer(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
-    const stopBarrier = captureComposerStopBarrier(ref);
+    const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
     await enqueueMutationIntent(
       await composerMutationIntent(
+        threadsStore,
         ref,
         "drain",
         { text, attachments, skillNames, commandNames, mentions },
+        threadInstanceID,
         compositionOwnerId,
       ),
       undefined,
@@ -9950,7 +8451,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     await enqueueMutation(
       ref,
       COMPOSER_METHODS.promote,
-      { ref, index, expectedInstanceId: expectedInstanceID(ref), expectedEntryId },
+      {
+        ref,
+        index,
+        expectedInstanceId: expectedInstanceID(threadsStore, threadInstanceID, ref),
+        expectedEntryId,
+      },
       {
         method: COMPOSER_METHODS.promote,
         // The promoted row's own identity: the queue entry's source
@@ -9982,20 +8488,30 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     await enqueueMutation(
       ref,
       "turn/cancelQueued",
-      { ref, index, expectedInstanceId: expectedInstanceID(ref), expectedEntryId },
+      {
+        ref,
+        index,
+        expectedInstanceId: expectedInstanceID(threadsStore, threadInstanceID, ref),
+        expectedEntryId,
+      },
       { method: "turn/cancelQueued", index, expectedEntryId },
     );
   },
 
   async editQueued(ref, index, expectedEntryId, message) {
-    const takenBack = await composerMutationIntent(ref, "queue", message);
+    const takenBack = await composerMutationIntent(threadsStore, ref, "queue", message, threadInstanceID);
     const cancel = await enqueueCommittedMutation(
       {
         targetRef: ref,
         threadId: takenBack.threadId,
         instanceId: takenBack.instanceId,
         method: "turn/cancelQueued",
-        payload: { ref, index, expectedInstanceId: expectedInstanceID(ref), expectedEntryId },
+        payload: {
+          ref,
+          index,
+          expectedInstanceId: expectedInstanceID(threadsStore, threadInstanceID, ref),
+          expectedEntryId,
+        },
         attachments: [],
         optimisticDisplay: { method: "turn/cancelQueued", index, expectedEntryId },
       },
@@ -10102,7 +8618,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     const createdAt = Date.now();
     const runtime = requireMutationRuntime();
     await runtime.start;
-    await enqueueCommittedMutation({ ...clearMutationIntent(ref), createdAt });
+    await enqueueCommittedMutation({
+      ...clearMutationIntent(threadsStore, threadInstanceID, ref),
+      createdAt,
+    });
     // A clear is fenced by the model's instance id, so it can dispatch while
     // an older resync read is in flight. applyClearResponse retires that read
     // and issues a fresh one.
@@ -10327,7 +8846,9 @@ installEntryRouteHost({ store: threadsStore });
 
 function onCacheEpochObserved(observed: number): void {
   if (!observeCacheEpoch(observed)) return;
-  dropCachedPreviews();
+  dropCachedPreviews(threadsStore, previewEntries, watchRefCounts, (model) =>
+    removeThreadModelIndex(threadsIndex, model),
+  );
   threadsStore.setState((s) => ({
     cacheLifetimes: suppressCacheLifetimesBefore(s.cacheLifetimes, observed, heldCountsAtStore),
   }));
@@ -10375,7 +8896,13 @@ export function markCacheSessionsDeleted(refs: string[]): void {
 // Durable healing deletes every stored incarnation of each ref. Retirement of
 // the tab's in-memory claims is synchronous and already happened above.
 function deleteCachedRefs(refs: string[]): void {
-  dropCachedPreviews(refs);
+  dropCachedPreviews(
+    threadsStore,
+    previewEntries,
+    watchRefCounts,
+    (model) => removeThreadModelIndex(threadsIndex, model),
+    refs,
+  );
   void deleteOutlineCacheRefs(refs).catch(() => {
     // Durable storage is best-effort; the outbox owns no cache obligation.
   });
@@ -10433,7 +8960,7 @@ export async function clearCachedSessions(): Promise<{ committed: boolean }> {
     }
   }
   residencyIfCreated?.retireClaims();
-  invalidateCachedPreviewTokens();
+  invalidateCachedPreviewTokens(previewEntries);
   // The outline cache is the tab's only durable Clear boundary.
   const result = await clearOutlineCache();
   if (!result.committed) {
@@ -10492,7 +9019,7 @@ function transcriptResidency(): TranscriptResidency {
 
 function syncTranscriptResidencyOwners(ref: string): void {
   residencyIfCreated?.connection(getReadyEpoch(), getWiredClient()?.state === "ready");
-  syncCacheLifetimeForeground(ref);
+  syncCacheLifetimeForeground(threadsStore, ref, cacheLifetimeHeld);
 }
 
 export async function settleBackgroundTranscriptsForTests(): Promise<void> {
@@ -10539,7 +9066,7 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
   syncTranscriptResidencyOwners(ref);
   nextBackgroundLeaseSequence(ref);
   const ownerGenerationAtAcquire = ownerGeneration(ref);
-  syncThreadSubscription(ref);
+  syncThreadSubscription(ref, watchRefCounts);
 
   let settleRetired: (() => void) | undefined;
   let stopWatchingReadyGeneration: (() => void) | undefined;
@@ -10592,7 +9119,12 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
       if (!canonicalThreadOwnerActive(ref)) {
         // A held attempt cannot certify a released owner's final state. Retire
         // it synchronously so its late response cannot publish into a new life.
-        retireCanonicalThreadIfUnowned(ref);
+        retireCanonicalThreadIfUnowned(
+          ref,
+          previewEntries,
+          retireCanonicalHydrationOwnership,
+          clearThreadRepairingIfUnowned,
+        );
         const pending = pendingThreadHydrations.get(ref);
         if (pending) retirePendingHydration(ref, pending, pendingThreadHydrations);
         inflightHydrates.delete(ref);
@@ -10605,7 +9137,7 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
         if (isFinalReleaseOwner(ref, releaseGeneration)) clearFinalReleaseOwner(ref);
         if (backgroundLeaseSequence(ref) !== releaseGeneration || canonicalThreadOwnerActive(ref)) return;
         dropUnpinnedModel(ref);
-        syncThreadSubscription(ref);
+        syncThreadSubscription(ref, watchRefCounts);
       })();
       return releasePromise;
     },
