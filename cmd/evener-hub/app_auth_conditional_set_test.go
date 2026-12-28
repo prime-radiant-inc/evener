@@ -357,13 +357,6 @@ func TestAuth_ConfigRevisionCoversTheCredentialDestination(t *testing.T) {
 	}
 }
 
-// TestAuth_ApiKeyConditionalSet_SkipsAnAuthoredCredentialThatResolvesToNothing
-// pins the other direction of the same class the authored-header skip closes:
-// an authored credential that resolves to nothing — an unset variable, an
-// empty ${VAR:-} default, a scheme-word placeholder — is terminal, so the
-// instance resolves "none" (registry.credential returns there without
-// consulting the file store or the environment) while a stored key is never
-// read. Reported as "added" it is a live credential that is dead.
 // TestAuth_ApiKeyConditionalSet_RefusesCommandExpression pins the stored-key
 // contract on the conditional surface too: the store never expands
 // $(command) expressions, so a push carrying one would store the literal
@@ -385,33 +378,64 @@ func TestAuth_ApiKeyConditionalSet_RefusesCommandExpression(t *testing.T) {
 	}
 }
 
-func TestAuth_ApiKeyConditionalSet_SkipsAnAuthoredCredentialThatResolvesToNothing(t *testing.T) {
-	cases := []struct {
-		name     string
-		toml     string
-		instance string
-		layer    string
-	}{
-		{name: "api-key-var-unset", toml: authoredGapInstanceToml, instance: "authored-gap", layer: "api_key"},
-		{name: "credential-headers-var-unset", toml: authoredHeaderGapInstanceToml, instance: "authored-gap", layer: "credential_headers"},
-		{name: "api-key-empty-default", toml: authoredGapEmptyDefaultInstanceToml, instance: "authored-gap", layer: "api_key"},
-		{name: "api-key-scheme-word-default", toml: authoredGapSchemeWordInstanceToml, instance: "authored-gap", layer: "api_key"},
-		{name: "credential-header-empty-default", toml: authoredHeaderGapEmptyDefaultInstanceToml, instance: "authored-gap", layer: "credential_headers"},
-		{name: "credential-header-scheme-word-default", toml: authoredHeaderGapSchemeWordInstanceToml, instance: "authored-gap", layer: "credential_headers"},
-	}
-	for _, tc := range cases {
+type conditionalSetRow struct {
+	name     string
+	toml     string
+	instance string
+	env      map[string]string
+	// stored is a key written through the auth surface before the
+	// conditional set, which makes the instance resolve from "store" rather
+	// than "none" — the other writable classification. The header-authored
+	// cases resolve "credential_headers" whether or not a key was stored
+	// first: the authored header shadows a seeded store too (spec §10), so
+	// the over-store cases pin the same skip.
+	stored string
+	layer  string
+	// wantSource, when set, pins the source the fixture must actually resolve
+	// from: a case that skipped for a different reason than it claims would
+	// otherwise pass for the wrong reason.
+	wantSource string
+	// wantReason, when set, pins the exact Reason the classification must
+	// produce. The Reason strings are user-visible, and for a source an
+	// explicit branch names it is also what tells that branch apart from the
+	// switch's catch-all skip: without this, moving credential_headers out of
+	// its branch would still skip (via default) with a vaguer message, and no
+	// test would notice.
+	wantReason string
+	// wantScheme pins the auth scheme the fixture must actually resolve, so a
+	// case cannot pass by skipping for some reason other than the header it
+	// is about.
+	wantScheme string
+	// wantAction is skipped for a shadowed instance and added for the
+	// control, so the test cannot pass by skipping on the header scheme
+	// wholesale.
+	wantAction string
+}
+
+type conditionalSetOutcome struct {
+	dir     string
+	before  appwire.AuthStatusResponse
+	inst    registry.Instance
+	hasInst bool
+	resp    appwire.ApiKeyConditionalSetResponse
+}
+
+func runConditionalSetRows(t *testing.T, rows []conditionalSetRow, check func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome)) {
+	t.Helper()
+	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			stateDir := t.TempDir()
-			ctrl := newTestAuthController(t, dir, stateDir, writeProvidersToml(t, dir, tc.toml))
+			ctrl := newTestAuthController(t, dir, stateDir, writeProvidersToml(t, dir, tc.toml), tc.env)
+			if tc.stored != "" {
+				if _, err := ctrl.ApiKeySet(appwire.AuthApiKeySetParams{Provider: tc.instance, Value: tc.stored}); err != nil {
+					t.Fatalf("seed %s: %v", tc.instance, err)
+				}
+			}
+			inst, hasInst := ctrl.registry().Instance(tc.instance)
 			before, err := ctrl.Status(appwire.AuthStatusParams{Provider: tc.instance})
 			if err != nil {
 				t.Fatalf("Status(%s): %v", tc.instance, err)
-			}
-			// The premise, from the client's own read: nothing resolves here, so
-			// "none" is what the push echoes back as ExpectedSource.
-			if before.ActiveSource != "none" {
-				t.Fatalf("ActiveSource = %q, want none", before.ActiveSource)
 			}
 			resp, err := ctrl.ApiKeyConditionalSet(appwire.ApiKeyConditionalSetParams{
 				Provider:       tc.instance,
@@ -421,17 +445,46 @@ func TestAuth_ApiKeyConditionalSet_SkipsAnAuthoredCredentialThatResolvesToNothin
 			if err != nil {
 				t.Fatalf("ApiKeyConditionalSet(%s): %v", tc.instance, err)
 			}
-			if resp.Action != appwire.ApiKeyConditionalSetActionSkipped {
-				t.Fatalf("Action = %q, want skipped: providers.toml authors this instance's %s and outranks the store", resp.Action, tc.layer)
-			}
-			if !strings.Contains(resp.Reason, tc.layer) {
-				t.Fatalf("Reason = %q, want it to name the authored %s layer", resp.Reason, tc.layer)
-			}
-			if _, has := loadStoredKey(t, dir, tc.instance); has {
-				t.Fatal("a key was stored for an instance whose authored credential outranks the store")
-			}
+			check(t, tc, conditionalSetOutcome{
+				dir: dir, before: before, inst: inst, hasInst: hasInst, resp: resp,
+			})
 		})
 	}
+}
+
+var authoredUnresolvedLayers = []conditionalSetRow{
+	{name: "api-key-var-unset", toml: authoredGapInstanceToml, instance: "authored-gap", layer: "api_key"},
+	{name: "credential-headers-var-unset", toml: authoredHeaderGapInstanceToml, instance: "authored-gap", layer: "credential_headers"},
+	{name: "api-key-empty-default", toml: authoredGapEmptyDefaultInstanceToml, instance: "authored-gap", layer: "api_key"},
+	{name: "api-key-scheme-word-default", toml: authoredGapSchemeWordInstanceToml, instance: "authored-gap", layer: "api_key"},
+	{name: "credential-header-empty-default", toml: authoredHeaderGapEmptyDefaultInstanceToml, instance: "authored-gap", layer: "credential_headers"},
+	{name: "credential-header-scheme-word-default", toml: authoredHeaderGapSchemeWordInstanceToml, instance: "authored-gap", layer: "credential_headers"},
+}
+
+// TestAuth_ApiKeyConditionalSet_SkipsAnAuthoredCredentialThatResolvesToNothing
+// pins the other direction of the same class the authored-header skip closes:
+// an authored credential that resolves to nothing — an unset variable, an
+// empty ${VAR:-} default, a scheme-word placeholder — is terminal, so the
+// instance resolves "none" (registry.credential returns there without
+// consulting the file store or the environment) while a stored key is never
+// read. Reported as "added" it is a live credential that is dead.
+func TestAuth_ApiKeyConditionalSet_SkipsAnAuthoredCredentialThatResolvesToNothing(t *testing.T) {
+	runConditionalSetRows(t, authoredUnresolvedLayers, func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome) {
+		// The premise, from the client's own read: nothing resolves here, so
+		// "none" is what the push echoes back as ExpectedSource.
+		if got.before.ActiveSource != "none" {
+			t.Fatalf("ActiveSource = %q, want none", got.before.ActiveSource)
+		}
+		if got.resp.Action != appwire.ApiKeyConditionalSetActionSkipped {
+			t.Fatalf("Action = %q, want skipped: providers.toml authors this instance's %s and outranks the store", got.resp.Action, tc.layer)
+		}
+		if !strings.Contains(got.resp.Reason, tc.layer) {
+			t.Fatalf("Reason = %q, want it to name the authored %s layer", got.resp.Reason, tc.layer)
+		}
+		if _, has := loadStoredKey(t, got.dir, tc.instance); has {
+			t.Fatal("a key was stored for an instance whose authored credential outranks the store")
+		}
+	})
 }
 
 // TestAuth_ConfigRevisionCoversTheAuthoredUnresolvedLayer pins the marker in the
@@ -453,17 +506,7 @@ func TestAuth_ConfigRevisionCoversTheAuthoredUnresolvedLayer(t *testing.T) {
 		t.Fatalf("ActiveSource = %q, want none", credentialless.ActiveSource)
 	}
 
-	for _, tc := range []struct {
-		name string
-		toml string
-	}{
-		{name: "api-key-var-unset", toml: authoredGapInstanceToml},
-		{name: "credential-headers-var-unset", toml: authoredHeaderGapInstanceToml},
-		{name: "api-key-empty-default", toml: authoredGapEmptyDefaultInstanceToml},
-		{name: "api-key-scheme-word-default", toml: authoredGapSchemeWordInstanceToml},
-		{name: "credential-header-empty-default", toml: authoredHeaderGapEmptyDefaultInstanceToml},
-		{name: "credential-header-scheme-word-default", toml: authoredHeaderGapSchemeWordInstanceToml},
-	} {
+	for _, tc := range authoredUnresolvedLayers {
 		t.Run(tc.name, func(t *testing.T) {
 			writeProvidersToml(t, dir, tc.toml)
 			if err := ctrl.reg.Reload(); err != nil {
@@ -485,10 +528,24 @@ func TestAuth_ConfigRevisionCoversTheAuthoredUnresolvedLayer(t *testing.T) {
 	}
 }
 
-// TestAuth_InstanceEntryExposesConfigRevision proves the evener/instance/list
-// row carries the same revision AuthStatusResponse does, so the credential
-// push's implicit-provider fallback has a defined source for
-// ExpectedRevision too.
+// configRevisionFor rewrites providers.toml, reloads the registry, and returns
+// gateway-key's ConfigRevision.
+func configRevisionFor(t *testing.T, ctrl *hubAuthController, dir, toml string) string {
+	t.Helper()
+	writeProvidersToml(t, dir, toml)
+	if err := ctrl.reg.Reload(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	status, err := ctrl.Status(appwire.AuthStatusParams{Provider: "gateway-key"})
+	if err != nil {
+		t.Fatalf("Status(gateway-key): %v", err)
+	}
+	if status.ConfigRevision == "" {
+		t.Fatal("ConfigRevision is empty for a resolvable instance under a usable key")
+	}
+	return status.ConfigRevision
+}
+
 // TestAuth_ConfigRevisionCoversTheCredentialHeaderNames pins the last
 // field of the fence: which credential headers exist decides whether a
 // stored key is sent at all, so a configuration that adds one must fence
@@ -504,31 +561,8 @@ func TestAuth_ConfigRevisionCoversTheCredentialHeaderNames(t *testing.T) {
 	stateDir := t.TempDir()
 	tomlPath := filepath.Join(dir, "providers.toml")
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	revisionFor := func(t *testing.T, toml string) string {
-		t.Helper()
-		writeProvidersToml(t, dir, toml)
-		if err := ctrl.reg.Reload(); err != nil {
-			t.Fatalf("reload: %v", err)
-		}
-		status, err := ctrl.Status(appwire.AuthStatusParams{Provider: "gateway-key"})
-		if err != nil {
-			t.Fatalf("Status(gateway-key): %v", err)
-		}
-		if status.ConfigRevision == "" {
-			t.Fatal("ConfigRevision is empty for a resolvable instance under a usable key")
-		}
-		return status.ConfigRevision
-	}
-	one := revisionFor(t, `[providers.gateway-key]
-base = "openai-compatible"
-base_url = "http://127.0.0.1:9/v1"
-auth = "header"
-auth_header = "X-Custom-Key"
-
-[providers.gateway-key.credential_headers]
-X-Custom-Key = "hdr-token"
-`)
-	two := revisionFor(t, `[providers.gateway-key]
+	one := configRevisionFor(t, ctrl, dir, authoredAuthHeaderInstanceToml)
+	two := configRevisionFor(t, ctrl, dir, `[providers.gateway-key]
 base = "openai-compatible"
 base_url = "http://127.0.0.1:9/v1"
 auth = "header"
@@ -544,7 +578,7 @@ X-Other = "other-token"
 	// A command-bearing header counts as present without running: the
 	// fence must see the name even though the value stays unexpanded on
 	// this read path (spec §10.1).
-	withCommand := revisionFor(t, `[providers.gateway-key]
+	withCommand := configRevisionFor(t, ctrl, dir, `[providers.gateway-key]
 base = "openai-compatible"
 base_url = "http://127.0.0.1:9/v1"
 auth = "header"
@@ -569,31 +603,8 @@ func TestAuth_ConfigRevisionIgnoresDroppedCredentialHeaders(t *testing.T) {
 	stateDir := t.TempDir()
 	tomlPath := filepath.Join(dir, "providers.toml")
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	revisionFor := func(t *testing.T, toml string) string {
-		t.Helper()
-		writeProvidersToml(t, dir, toml)
-		if err := ctrl.reg.Reload(); err != nil {
-			t.Fatalf("reload: %v", err)
-		}
-		status, err := ctrl.Status(appwire.AuthStatusParams{Provider: "gateway-key"})
-		if err != nil {
-			t.Fatalf("Status(gateway-key): %v", err)
-		}
-		if status.ConfigRevision == "" {
-			t.Fatal("ConfigRevision is empty for a resolvable instance under a usable key")
-		}
-		return status.ConfigRevision
-	}
-	plain := revisionFor(t, `[providers.gateway-key]
-base = "openai-compatible"
-base_url = "http://127.0.0.1:9/v1"
-auth = "header"
-auth_header = "X-Custom-Key"
-
-[providers.gateway-key.credential_headers]
-X-Custom-Key = "hdr-token"
-`)
-	withDropped := revisionFor(t, `[providers.gateway-key]
+	plain := configRevisionFor(t, ctrl, dir, authoredAuthHeaderInstanceToml)
+	withDropped := configRevisionFor(t, ctrl, dir, `[providers.gateway-key]
 base = "openai-compatible"
 base_url = "http://127.0.0.1:9/v1"
 auth = "header"
@@ -608,6 +619,10 @@ X-Never = "$NEVER_SET_ANYWHERE"
 	}
 }
 
+// TestAuth_InstanceEntryExposesConfigRevision proves the evener/instance/list
+// row carries the same revision AuthStatusResponse does, so the credential
+// push's implicit-provider fallback has a defined source for
+// ExpectedRevision too.
 func TestAuth_InstanceEntryExposesConfigRevision(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := t.TempDir()
@@ -915,23 +930,7 @@ func TestAuth_ApiKeyConditionalSet_RefusesStaleSource(t *testing.T) {
 // write.
 func TestAuth_ApiKeyConditionalSet_ClassifiesNonWritableSchemes(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
-	cases := []struct {
-		name     string
-		toml     string
-		instance string
-		env      map[string]string
-		// wantSource, when set, pins the source the fixture must actually resolve
-		// from: a case that skipped for a different reason than it claims would
-		// otherwise pass for the wrong reason.
-		wantSource string
-		// wantReason, when set, pins the exact Reason the classification must
-		// produce. The Reason strings are user-visible, and for a source an
-		// explicit branch names it is also what tells that branch apart from the
-		// switch's catch-all skip: without this, moving credential_headers out of
-		// its branch would still skip (via default) with a vaguer message, and no
-		// test would notice.
-		wantReason string
-	}{
+	runConditionalSetRows(t, []conditionalSetRow{
 		{name: "codex-oauth", toml: codexInstanceToml, instance: "work"},
 		{name: "gcp-adc", toml: gcpADCInstanceToml, instance: "vertexish"},
 		{name: "auth-none", toml: authNoneInstanceToml, instance: "gateway"},
@@ -942,41 +941,23 @@ func TestAuth_ApiKeyConditionalSet_ClassifiesNonWritableSchemes(t *testing.T) {
 			wantReason: "gateway-hdr resolves its credential from providers.toml (credential_headers), which outranks the file layer",
 		},
 		{name: "environment", toml: bearerInstanceToml, instance: "work-ant", env: map[string]string{"WORK_ANT_KEY": "sk-env"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			stateDir := t.TempDir()
-			ctrl := newTestAuthController(t, dir, stateDir, writeProvidersToml(t, dir, tc.toml), tc.env)
-			before, err := ctrl.Status(appwire.AuthStatusParams{Provider: tc.instance})
-			if err != nil {
-				t.Fatalf("Status(%s): %v", tc.instance, err)
-			}
-			if tc.wantSource != "" && before.ActiveSource != tc.wantSource {
-				t.Fatalf("Status(%s).ActiveSource = %q, want %q: the fixture does not resolve from the source this case is about", tc.instance, before.ActiveSource, tc.wantSource)
-			}
-			resp, err := ctrl.ApiKeyConditionalSet(appwire.ApiKeyConditionalSetParams{
-				Provider:       tc.instance,
-				Value:          "sk-pushed",
-				ExpectedSource: before.ActiveSource,
-			})
-			if err != nil {
-				t.Fatalf("ApiKeyConditionalSet(%s): %v", tc.instance, err)
-			}
-			if resp.Action != appwire.ApiKeyConditionalSetActionSkipped {
-				t.Fatalf("Action = %q, want skipped", resp.Action)
-			}
-			if resp.Reason == "" {
-				t.Fatal("Reason is empty for a skip; the report cannot say why")
-			}
-			if tc.wantReason != "" && resp.Reason != tc.wantReason {
-				t.Fatalf("Reason = %q, want %q", resp.Reason, tc.wantReason)
-			}
-			if _, has := loadStoredKey(t, dir, tc.instance); has {
-				t.Fatalf("a key was stored for a skipped instance %q", tc.instance)
-			}
-		})
-	}
+	}, func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome) {
+		if tc.wantSource != "" && got.before.ActiveSource != tc.wantSource {
+			t.Fatalf("Status(%s).ActiveSource = %q, want %q: the fixture does not resolve from the source this case is about", tc.instance, got.before.ActiveSource, tc.wantSource)
+		}
+		if got.resp.Action != appwire.ApiKeyConditionalSetActionSkipped {
+			t.Fatalf("Action = %q, want skipped", got.resp.Action)
+		}
+		if got.resp.Reason == "" {
+			t.Fatal("Reason is empty for a skip; the report cannot say why")
+		}
+		if tc.wantReason != "" && got.resp.Reason != tc.wantReason {
+			t.Fatalf("Reason = %q, want %q", got.resp.Reason, tc.wantReason)
+		}
+		if _, has := loadStoredKey(t, got.dir, tc.instance); has {
+			t.Fatalf("a key was stored for a skipped instance %q", tc.instance)
+		}
+	})
 }
 
 // TestAuth_ApiKeyConditionalSet_SkipsWhenTheAuthoredHeaderShadowsTheKey pins
@@ -989,27 +970,7 @@ func TestAuth_ApiKeyConditionalSet_ClassifiesNonWritableSchemes(t *testing.T) {
 // reporting "added"/"updated" here would report a live credential that is
 // dead — while the control case (no authored header) still writes.
 func TestAuth_ApiKeyConditionalSet_SkipsWhenTheAuthoredHeaderShadowsTheKey(t *testing.T) {
-	cases := []struct {
-		name     string
-		toml     string
-		instance string
-		// stored is a key written through the auth surface before the
-		// conditional set, which makes the instance resolve from "store" rather
-		// than "none" — the other writable classification. The header-authored
-		// cases resolve "credential_headers" whether or not a key was stored
-		// first: the authored header shadows a seeded store too (spec §10), so
-		// the over-store cases pin the same skip.
-		stored string
-		// wantScheme pins the auth scheme the fixture must actually resolve, so a
-		// case cannot pass by skipping for some reason other than the header it
-		// is about.
-		wantScheme string
-		wantSource string
-		// wantAction is skipped for a shadowed instance and added for the
-		// control, so the test cannot pass by skipping on the header scheme
-		// wholesale.
-		wantAction string
-	}{
+	runConditionalSetRows(t, []conditionalSetRow{
 		{
 			name: "header-authored-header-exact", toml: authoredAuthHeaderInstanceToml, instance: "gateway-key",
 			wantScheme: registry.AuthHeader, wantSource: "credential_headers", wantAction: appwire.ApiKeyConditionalSetActionSkipped,
@@ -1030,62 +991,38 @@ func TestAuth_ApiKeyConditionalSet_SkipsWhenTheAuthoredHeaderShadowsTheKey(t *te
 			name: "control-header-without-authored-header", toml: headerWithoutAuthoredHeaderInstanceToml, instance: "gateway-key",
 			wantScheme: registry.AuthHeader, wantSource: "none", wantAction: appwire.ApiKeyConditionalSetActionAdded,
 		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			stateDir := t.TempDir()
-			ctrl := newTestAuthController(t, dir, stateDir, writeProvidersToml(t, dir, tc.toml))
-			if tc.stored != "" {
-				if _, err := ctrl.ApiKeySet(appwire.AuthApiKeySetParams{Provider: tc.instance, Value: tc.stored}); err != nil {
-					t.Fatalf("seed %s: %v", tc.instance, err)
+	}, func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome) {
+		if !got.hasInst {
+			t.Fatalf("%s does not resolve on this fixture", tc.instance)
+		}
+		if got.inst.Auth != tc.wantScheme {
+			t.Fatalf("%s resolves auth = %q, want %q: the fixture does not exercise the scheme this case is about", tc.instance, got.inst.Auth, tc.wantScheme)
+		}
+		if got.inst.CredentialSource != tc.wantSource {
+			t.Fatalf("%s resolves its credential source = %q, want %q", tc.instance, got.inst.CredentialSource, tc.wantSource)
+		}
+		if got.resp.Action != tc.wantAction {
+			t.Fatalf("Action = %q, want %q (reason %q)", got.resp.Action, tc.wantAction, got.resp.Reason)
+		}
+		if tc.wantAction == appwire.ApiKeyConditionalSetActionSkipped && got.resp.Reason == "" {
+			t.Fatal("Reason is empty for a skip; the report cannot say why")
+		}
+		value, has := loadStoredKey(t, got.dir, tc.instance)
+		switch tc.wantAction {
+		case appwire.ApiKeyConditionalSetActionAdded:
+			if !has || value != "sk-pushed" {
+				t.Fatalf("stored key = %q present=%v, want the pushed value", value, has)
+			}
+		default:
+			if tc.stored == "" {
+				if has {
+					t.Fatalf("a key was stored for a skipped instance: %q", value)
 				}
+			} else if !has || value != tc.stored {
+				t.Fatalf("stored key = %q present=%v, want the pre-existing %q untouched", value, has, tc.stored)
 			}
-			inst, ok := ctrl.registry().Instance(tc.instance)
-			if !ok {
-				t.Fatalf("%s does not resolve on this fixture", tc.instance)
-			}
-			if inst.Auth != tc.wantScheme {
-				t.Fatalf("%s resolves auth = %q, want %q: the fixture does not exercise the scheme this case is about", tc.instance, inst.Auth, tc.wantScheme)
-			}
-			if inst.CredentialSource != tc.wantSource {
-				t.Fatalf("%s resolves its credential source = %q, want %q", tc.instance, inst.CredentialSource, tc.wantSource)
-			}
-			before, err := ctrl.Status(appwire.AuthStatusParams{Provider: tc.instance})
-			if err != nil {
-				t.Fatalf("Status(%s): %v", tc.instance, err)
-			}
-			resp, err := ctrl.ApiKeyConditionalSet(appwire.ApiKeyConditionalSetParams{
-				Provider:       tc.instance,
-				Value:          "sk-pushed",
-				ExpectedSource: before.ActiveSource,
-			})
-			if err != nil {
-				t.Fatalf("ApiKeyConditionalSet(%s): %v", tc.instance, err)
-			}
-			if resp.Action != tc.wantAction {
-				t.Fatalf("Action = %q, want %q (reason %q)", resp.Action, tc.wantAction, resp.Reason)
-			}
-			if tc.wantAction == appwire.ApiKeyConditionalSetActionSkipped && resp.Reason == "" {
-				t.Fatal("Reason is empty for a skip; the report cannot say why")
-			}
-			value, has := loadStoredKey(t, dir, tc.instance)
-			switch tc.wantAction {
-			case appwire.ApiKeyConditionalSetActionAdded:
-				if !has || value != "sk-pushed" {
-					t.Fatalf("stored key = %q present=%v, want the pushed value", value, has)
-				}
-			default:
-				if tc.stored == "" {
-					if has {
-						t.Fatalf("a key was stored for a skipped instance: %q", value)
-					}
-				} else if !has || value != tc.stored {
-					t.Fatalf("stored key = %q present=%v, want the pre-existing %q untouched", value, has, tc.stored)
-				}
-			}
-		})
-	}
+		}
+	})
 }
 
 // TestAuth_ApiKeyConditionalSet_SkipsACorruptCodexRecordInsteadOfConflicting
