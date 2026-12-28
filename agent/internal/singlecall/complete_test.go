@@ -276,12 +276,13 @@ func TestCallerIgnoresRefusalWordingOnARetryableError(t *testing.T) {
 // nothing to fall back to, so a refusal must surface after a single request
 // rather than repeating the identical call.
 func TestCallerDoesNotRetryWhenTheCheapModelIsTheSessionModel(t *testing.T) {
-	adapter := servesOnly("openai", "unreachable", refusal(400, "The provided model identifier is invalid."))
+	refusalErr := llm.ErrorFromHTTPStatus("openai", 400, "The provided model identifier is invalid.", nil, nil)
+	adapter := servesOnly("openai", "unreachable", func(string, string) error { return refusalErr })
 	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.WithCheapModel(provider.NewOpenAIProfile("main"), "main")
 
 	_, err := completeAux(t, caller, profile)
-	if err == nil || !strings.Contains(err.Error(), "model identifier") {
+	if !errors.Is(err, refusalErr) {
 		t.Fatalf("Complete error = %v, want the refusal", err)
 	}
 	if got, want := adapter.Models(), []string{"main"}; !slices.Equal(got, want) {
