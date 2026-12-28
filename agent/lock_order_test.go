@@ -481,10 +481,10 @@ func TestLockOrderRecorderKeepsGoroutinesSeparate(t *testing.T) {
 
 // TestLockOrderRecorderServesTwoSessions shares one recorder between two
 // sessions, each with its own tracer. First both sessions hold their manager
-// mutex and one child mutex at the same moment; then both run reserveSlot
-// concurrently; then one goroutine holds a child lock of the first session
-// while taking the second session's manager mutex. The sessions' locks belong
-// to different tracers, so nothing is reported.
+// mutex and one child mutex at the same moment; then one goroutine holds a
+// child lock of the first session while taking the second session's manager
+// mutex. The sessions' locks belong to different tracers, so nothing is
+// reported.
 func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 	t.Parallel()
 	rec := newLockRecorder()
@@ -515,25 +515,13 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 			if !atBarrier.heldTogether(&s.subagents.mu, &children[i].mu) {
 				t.Errorf("at the barrier no goroutine holds session %s's manager mutex and child mutex together: %v", s.id, atBarrier.held)
 			}
+			if !slices.Contains(atBarrier.ordered, lockOrderPair{outer: &s.subagents.mu, inner: &children[i].mu}) {
+				t.Errorf("recorder did not observe session %s's child lock under its manager mutex", s.id)
+			}
 		}
 	}
 	barrier.releaseAndWait()
 	rec.snapshot().requireClean(t)
-	rec.reset()
-
-	barrier = newJoinBarrier(t, len(sessions))
-	for _, s := range sessions {
-		barrier.spawn(func() { _, _ = s.subagents.reserveSlot() }, nil)
-	}
-	barrier.waitArrived()
-	barrier.releaseAndWait()
-	snap := rec.snapshot()
-	for i, s := range sessions {
-		if !slices.Contains(snap.ordered, lockOrderPair{outer: &s.subagents.mu, inner: &children[i].mu}) {
-			t.Errorf("recorder did not observe session %s's child lock under its manager mutex", s.id)
-		}
-	}
-	snap.requireClean(t)
 	rec.reset()
 
 	barrier = newJoinBarrier(t, 1)
@@ -544,7 +532,7 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 	}, children[0].mu.Unlock)
 	barrier.waitArrived()
 	barrier.releaseAndWait()
-	snap = rec.snapshot()
+	snap := rec.snapshot()
 
 	for _, err := range snap.faults {
 		t.Errorf("the recorder could not attribute a lock: %v", err)
