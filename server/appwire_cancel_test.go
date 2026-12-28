@@ -13,9 +13,9 @@ package server
 import (
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -42,11 +42,7 @@ func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
 		_, _ = sess.ProcessInput(ctx, "keep turn active", nil)
 		close(turnDone)
 	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("session did not enter active turn")
-	}
+	testwait.Receive(t, "the session to enter an active turn", started)
 
 	for _, msg := range []string{"alpha\nwith a second line", "bravo"} {
 		if err := enqueueText(sess, msg); err != nil {
@@ -96,11 +92,7 @@ func TestServerAppWireTurnCancelQueuedThroughSession(t *testing.T) {
 	}
 	cancel()
 	close(release)
-	select {
-	case <-turnDone:
-	case <-time.After(time.Second):
-		t.Fatal("session turn did not finish after cancel")
-	}
+	testwait.Receive(t, "the session turn to finish", turnDone)
 }
 
 // TestServerAppWireTurnCancelQueued tables the handlers' dispatch, refusal and
