@@ -321,6 +321,39 @@ func TestHubRPCInstanceCreateBroadcastWithoutOriginClientIdHasNone(t *testing.T)
 	assertInstanceBroadcastShape(t, appwire.NotifyEvenerAuthUpdated, waitForAuthUpdatedRaw(t, client), "")
 }
 
+// TestHubRPCInstanceMutationBroadcastsAuthUpdated pins that a successful
+// instance mutation with no origin client id still broadcasts
+// evener/auth/updated and that the broadcast is the next notification on the
+// caller's connection. Each row runs against its own hub, so only its mutation
+// can produce the broadcast.
+func TestHubRPCInstanceMutationBroadcastsAuthUpdated(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		params any
+	}{
+		{"create", appwire.MethodEvenerInstanceCreate, appwire.InstanceCreateParams{Base: "anthropic", Name: "mywork"}},
+		{"edit", appwire.MethodEvenerInstanceEdit, appwire.InstanceEditParams{Name: "base", BaseURL: "https://example.test"}},
+		{"remove", appwire.MethodEvenerInstanceRemove, appwire.InstanceRemoveParams{Name: "base"}},
+		{"setDefault", appwire.MethodEvenerInstanceSetDefault, appwire.InstanceSetDefaultParams{Name: "base"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newAuthOriginTestClient(t)
+
+			var resp appwire.InstanceListResponse
+			if err := client.Request(context.Background(), tc.method, tc.params, &resp); err != nil {
+				t.Fatalf("%s: %v", tc.method, err)
+			}
+
+			got := testwait.Receive(t, "the evener/auth/updated broadcast after "+tc.name, client.Notifications())
+			if got.Method != appwire.NotifyEvenerAuthUpdated {
+				t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
+			}
+		})
+	}
+}
+
 // A rename whose credential move fails still reached providers.toml and the
 // registry, so every other client's instance list is stale by exactly as much
 // as it would be on success: the broadcast has to fire even though the call
