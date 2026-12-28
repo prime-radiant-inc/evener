@@ -2619,18 +2619,6 @@ func (s *perCaptureRetitleSource) Capture(ctx context.Context, generation string
 	return s.inner.Capture(ctx, generation, now)
 }
 
-// captureCountingSource counts Capture calls for pacing assertions.
-type captureCountingSource struct {
-	inner    navigationSource
-	captures *atomic.Int64
-}
-
-func (c *captureCountingSource) Revision() navigationSourceRevision { return c.inner.Revision() }
-func (c *captureCountingSource) Capture(ctx context.Context, generation string, now time.Time) (navigationSourceSnapshot, error) {
-	c.captures.Add(1)
-	return c.inner.Capture(ctx, generation, now)
-}
-
 func TestNavigationServiceStartRetriesFailedForcedRefreshWithoutWaitingForBoundary(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	source := newTestNavigationSource(now)
@@ -2640,7 +2628,7 @@ func TestNavigationServiceStartRetriesFailedForcedRefreshWithoutWaitingForBounda
 	source.nextBoundary = now.Add(24 * time.Hour)
 	retitling := &perCaptureRetitleSource{inner: source}
 	var attempts atomic.Int64
-	counted := &captureCountingSource{inner: retitling, captures: &attempts}
+	counted := &countingSource{inner: retitling, captures: &attempts}
 	created := make(chan *fakeNavigationTimer, 16)
 	service := newTestNavigationService(t, source, func(cfg *navigationServiceConfig) {
 		cfg.Source = counted
