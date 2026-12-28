@@ -31,8 +31,7 @@ import (
 )
 
 // newAuthOriginTestClient stands up a hub of its own - registry and credential
-// store both rooted in this test's temp dirs, the shape
-// TestHubRPCInstanceCreateBroadcastsAuthUpdated uses - and returns a connected,
+// store both rooted in this test's temp dirs - and returns a connected,
 // initialised RPC client for it. One client per hub means the single client
 // connection is both the originator of the mutation and the recipient of the
 // broadcast, so the notification read below can only have come from this
