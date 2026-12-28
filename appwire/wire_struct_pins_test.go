@@ -571,7 +571,7 @@ var wireStructPins = []wireShapePin{
 	},
 	{
 		name: "ModelDescriptor", typ: reflect.TypeFor[ModelDescriptor](),
-		fields: "provider model displayName,omitempty contextWindow,omitempty maxInputTokens,omitempty compactionThreshold,omitempty supportsTools,omitempty supportsVision,omitempty maxOutputTokens,omitempty supportsWebSearch,omitempty supportsReasoning,omitempty inputCostPerMillion,omitempty outputCostPerMillion,omitempty reasoningEffortLevels,omitempty warnings,omitempty instanceDefault,omitempty instanceDisabled,omitempty",
+		fields: "provider model displayName,omitempty contextWindow,omitempty maxInputTokens,omitempty compactionThreshold,omitempty supportsTools,omitempty supportsVision,omitempty maxOutputTokens,omitempty supportsWebSearch,omitempty supportsReasoning,omitempty inputCostPerMillion,omitempty outputCostPerMillion,omitempty reasoningEffortLevels,omitempty defaultReasoningEffort,omitempty warnings,omitempty instanceDefault,omitempty instanceDisabled,omitempty",
 		cases: []wireShapeCase{
 			{
 				name: "rich metadata roundtrip",

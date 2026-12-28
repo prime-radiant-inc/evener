@@ -3217,6 +3217,11 @@ export interface ModelDescriptor {
   outputCostPerMillion?: number;
   reasoningEffortLevels?: string[];
   /**
+   * DefaultReasoningEffort names the tier used without a configured effort,
+   * when the model states it or the provider adapter actually uses it.
+   */
+  defaultReasoningEffort?: string;
+  /**
    * Warnings carries the registry's resolved-row notes (e.g. a global-only
    * model under a regional Vertex location) so the model picker can flag a
    * row the resolver itself warns about.

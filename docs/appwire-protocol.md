@@ -3478,6 +3478,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `inputCostPerMillion` | \*float64 | yes |  |
 | `outputCostPerMillion` | \*float64 | yes |  |
 | `reasoningEffortLevels` | []string | yes |  |
+| `defaultReasoningEffort` | string | yes |  |
 | `warnings` | []string | yes |  |
 | `instanceDefault` | bool | yes |  |
 | `instanceDisabled` | bool | yes |  |

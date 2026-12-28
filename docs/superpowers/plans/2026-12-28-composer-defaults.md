@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Confirm the proposed `model/list` field with Jesse before implementation. No new request, preference, or change to model selection, external harnesses, or provider requests.
+- Include the resolved effort in `model/list` when known. No new request, preference, or change to model selection, external harnesses, or provider requests.
 - Keep `high (default)` distinct from `high` in the menu. Closed controls show only the value. Never infer a default from the order of supported levels.
 - Test data, selection state and outgoing requests. Check human-readable copy in the browser.
 

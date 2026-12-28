@@ -8,7 +8,7 @@ Use the winning explicit selection first, then the launch configuration, then th
 
 Show `Provider decides` only when the provider chooses the effort without disclosing a level. A pending or failed lookup gives no such evidence. Use neutral control names until values resolve. Keep the existing unsupported-effort behavior. When the hub confirms there is no model, keep `Choose a model` and disable submission.
 
-## Proposed catalog contract
+## Approved catalog contract
 
 New session already reads `model/list`. Add an optional `defaultReasoningEffort` string to each model descriptor. Use the running session’s `agent.DefaultReasoningEffort` to name a tier only when the model declares it or the adapter actually uses it. Leave the field out otherwise. A missing field alone does not establish provider choice.
 

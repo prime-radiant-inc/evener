@@ -418,6 +418,9 @@ type ModelDescriptor struct {
 	InputCostPerMillion   *float64 `json:"inputCostPerMillion,omitempty"`
 	OutputCostPerMillion  *float64 `json:"outputCostPerMillion,omitempty"`
 	ReasoningEffortLevels []string `json:"reasoningEffortLevels,omitempty"`
+	// DefaultReasoningEffort names the tier used without a configured effort,
+	// when the model states it or the provider adapter actually uses it.
+	DefaultReasoningEffort string `json:"defaultReasoningEffort,omitempty"`
 	// Warnings carries the registry's resolved-row notes (e.g. a global-only
 	// model under a regional Vertex location) so the model picker can flag a
 	// row the resolver itself warns about.

@@ -37,7 +37,7 @@ func TestHubRPCModelListFallsBackToLocalDaemonWithoutLaunchContract(t *testing.T
 // provider listing again.
 func TestHubRPCModelListCachesLaunchContract(t *testing.T) {
 	spawner := &countLaunchContractSpawner{modelsFn: func(int, string) appwire.ModelListResponse {
-		return appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-5.5"}}}
+		return appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-5.5", DefaultReasoningEffort: "high"}}}
 	}}
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{Spawner: spawner})
 	defer hub.Close()
@@ -47,7 +47,7 @@ func TestHubRPCModelListCachesLaunchContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ModelList: %v", err)
 		}
-		if len(resp.Data) != 1 || resp.Data[0].Model != "gpt-5.5" {
+		if len(resp.Data) != 1 || resp.Data[0].Model != "gpt-5.5" || resp.Data[0].DefaultReasoningEffort != "high" {
 			t.Fatalf("models=%+v", resp.Data)
 		}
 	}
