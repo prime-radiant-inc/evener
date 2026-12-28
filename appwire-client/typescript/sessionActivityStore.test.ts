@@ -41,6 +41,18 @@ function wireThread(overrides: Partial<ThreadReadResponse["thread"]> = {}): Thre
   return { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", ...overrides };
 }
 
+function escalation(escalationId: string) {
+  return {
+    threadId: "wire-root",
+    ref: activityRef,
+    escalationId,
+    mode: "read-only",
+    tool: "read_file",
+    kind: "file",
+    deniedPath: "/outside",
+  };
+}
+
 function runtimeClient() {
   const client = activityClient();
   client.on("thread/read", () => ({
@@ -77,15 +89,6 @@ test("summary-only runtime is qualified by resolved session without adding any w
 
 test("escalation frames clear one approval at a time from the activity runtime", async () => {
   const client = activityClient();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   client.on("thread/read", () => ({
     thread: wireThread({
       evener: {
@@ -230,15 +233,6 @@ test("a resolved frame before the initial response keeps the other approval in t
   const client = activityClient(),
     late = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   client.on("thread/read", () => {
     entered.resolve();
     return late.promise;
@@ -271,18 +265,9 @@ test("a resolved frame before the initial response keeps the other approval in t
 
 test("a resync keeps an approval that remains pending in the activity runtime", async () => {
   const client = activityClient();
-  const escalation = {
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId: "esc_1",
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  };
   client.on("thread/read", () => ({
     thread: wireThread({
-      evener: { ...threadFixture().thread.evener, pendingEscalations: [escalation] },
+      evener: { ...threadFixture().thread.evener, pendingEscalations: [escalation("esc_1")] },
     }),
   }));
   client.on("evener/thread/activity/read", () => ({
@@ -302,21 +287,12 @@ test("a resync keeps an approval that remains pending in the activity runtime", 
 
 test("a resync with no pending approvals clears the activity runtime approval", async () => {
   const client = activityClient();
-  const escalation = {
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId: "esc_1",
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  };
   let pending = true;
   client.on("thread/read", () => ({
     thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
-        ...(pending ? { pendingEscalations: [escalation] } : {}),
+        ...(pending ? { pendingEscalations: [escalation("esc_1")] } : {}),
       },
     }),
   }));
@@ -338,15 +314,6 @@ test("a resync with no pending approvals clears the activity runtime approval", 
 
 test("a collection runtime seeds pending approvals before the summary recovers", async () => {
   const client = activityClient();
-  const escalation = (escalationId: string) => ({
-    threadId: "wire-root",
-    ref: activityRef,
-    escalationId,
-    mode: "read-only",
-    tool: "read_file",
-    kind: "file",
-    deniedPath: "/outside",
-  });
   client.on("thread/read", () => ({
     thread: wireThread({
       evener: {
