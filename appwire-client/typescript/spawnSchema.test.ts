@@ -15,7 +15,7 @@ function option(partial: Partial<LaunchOption> & { wireField: string; kind: stri
   };
 }
 
-describe("perLaunchEvenerOptions (floor §1.11, spawn.js:618-626)", () => {
+describe("perLaunchEvenerOptions (spawn.js:618-626)", () => {
   test("keeps only perLaunch options whose evener driver support is not explicitly false", () => {
     const options: LaunchOption[] = [
       option({ wireField: "keep", kind: "text", perLaunch: true }),
@@ -29,7 +29,7 @@ describe("perLaunchEvenerOptions (floor §1.11, spawn.js:618-626)", () => {
   });
 });
 
-describe("collectAdvancedOverrides (floor §1.11, spawn.js:1077-1120)", () => {
+describe("collectAdvancedOverrides (spawn.js:1077-1120)", () => {
   test("a boolean tri-state maps true/false but drops the (default)", () => {
     const options = [
       option({ wireField: "apiLog", kind: "boolean" }),
@@ -133,7 +133,7 @@ describe("collectAdvancedOverrides (floor §1.11, spawn.js:1077-1120)", () => {
     const state: LaunchFormState = { scalars: raw, lists: {}, envMaps: {}, mcpLists: {}, explicitEmpty: {} };
     // The spawn pane's advanced collector and the settings form's collectConfig
     // must agree on every scalar shape - that shared rule is the whole point of
-    // routing both through launchSchema.collectScalar (#1444). A fractional
+    // routing both through launchSchema.collectScalar. A fractional
     // "12.5" is dropped (not sent as 12.5) because the Go wire type is *int.
     expect(advanced).toEqual(collectConfig(options, state));
     expect(advanced).toEqual({ agent: "evener", apiLog: true });
@@ -164,7 +164,7 @@ describe("collectAdvancedOverrides (floor §1.11, spawn.js:1077-1120)", () => {
     expect(collectConfig(options, state)).toEqual({ maxRounds: 9007199254740991 });
   });
 
-  test("drops any field flagged invalid by path validation (floor §1.11, data-launch-invalid)", () => {
+  test("drops any field flagged invalid by path validation (data-launch-invalid)", () => {
     const options = [option({ wireField: "systemPromptFile", kind: "text", pathKind: "file" })];
     const layer = collectAdvancedOverrides(options, {
       systemPromptFile: { value: "/bad/path", invalid: true },
@@ -173,7 +173,7 @@ describe("collectAdvancedOverrides (floor §1.11, spawn.js:1077-1120)", () => {
   });
 });
 
-describe("resolveScalars (schema model/reasoning win over chip, floor §1.11)", () => {
+describe("resolveScalars (schema model/reasoning win over chip)", () => {
   test("the chip values are used when the schema sets neither", () => {
     expect(
       resolveScalars({ modelProvider: "anthropic", model: "claude-sonnet-4-5", reasoningEffort: "low" }, {}),

@@ -124,7 +124,7 @@ test("a daemon queue row and its local pending row project as one message", () =
 test("a foreign text+image queue row carries the wire's image count", () => {
   // No local family: another client queued this entry, so the wire's
   // FIFO-aligned imageCounts is the only image evidence the projection
-  // can read (#6360). The preview grammar stays silent for a text-bearing
+  // can read. The preview grammar stays silent for a text-bearing
   // entry, so the count must come from the wire field or be lost.
   const model = threadModel({
     queue: {
@@ -450,7 +450,7 @@ test("a refused promote does not render when its queue entry is already delivere
   expect(rows).toEqual([]);
 });
 
-// The settled state (roborev round 1): the winning drain incorporated, so
+// The settled state: the winning drain incorporated, so
 // pendingMutations no longer holds the consumer and its entry ownership
 // vanished with it. The transcript item that replaced the entry is all the
 // proof left, and it speaks in the consumed input's lineage - the entry's
@@ -494,7 +494,7 @@ test("a refused promote stays suppressed after its entry's consumer settles", ()
 // (compositionRevision above zero): delivery of the ORIGINAL entry must not
 // hide it - the row the reader sees is the edited text, not the delivered
 // message, and suppressing it would strand the composition with no surface
-// at all (roborev round 3, finding 1). The row renders as refused work.
+// at all. The row renders as refused work.
 test("an edited refused promote renders its own composition after its entry's source delivery", () => {
   const model = threadModel({
     queue: { depth: 0, revision: 6, ids: [] },
@@ -534,7 +534,7 @@ test("an edited refused promote renders its own composition after its entry's so
 // userMessage's own clientMutationId, with no conversationInputIds (the
 // daemon's Go projection omits lineage for that path). The suppression and
 // the retirement evidence must both read THAT shape: the recorded item's own
-// identity is the proof the entry delivered (roborev round 5, finding 1).
+// identity is the proof the entry delivered.
 test("a refused promote suppresses through a recorded item's own mutation id, no lineage needed", () => {
   const model = threadModel({
     queue: { depth: 0, revision: 6, ids: [] },
@@ -570,7 +570,7 @@ test("a refused promote suppresses through a recorded item's own mutation id, no
 // matches) consumed nothing. The message sits in the daemon's queue, so the
 // merged row must be the QUEUE's row - method, state, and controls included -
 // or the user's queued message renders as refused work with no Steer, Edit,
-// or Remove until something else delivers it (roborev round 8, finding 1).
+// or Remove until something else delivers it.
 test("a refused promote whose entry is still queued renders as the queue's row with its controls", () => {
   const model = threadModel({
     queue: {
@@ -602,8 +602,7 @@ test("a refused promote whose entry is still queued renders as the queue's row w
 // Two distinct refused promotions of the same still-queued entry - two tabs
 // steering during the same index shift - leave two recoveries. The queue's
 // presentation must win for BOTH: each unedited recovery merges into the
-// queue row, and neither may render as a second refused row (roborev round
-// 10, finding 1).
+// queue row, and neither may render as a second refused row.
 test("two refused promotions of one still-queued entry leave one queue row, not a refused twin", () => {
   const model = threadModel({
     queue: {

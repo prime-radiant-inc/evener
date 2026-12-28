@@ -87,8 +87,8 @@ test("decodes a normalized snapshot and rejects dangling children", () => {
   ).toThrow();
 });
 
-// A folded row from an unreachable source carries the hub's offline marker
-// (component 06). It is an optional boolean beside dormant: a row that ran on
+// A folded row from an unreachable source carries the hub's offline marker.
+// It is an optional boolean beside dormant: a row that ran on
 // an offline host stays a valid session row, and a non-boolean value is still
 // a schema error rather than a silently ignored field.
 test("codec accepts the offline source marker on a session row", () => {
@@ -221,7 +221,7 @@ test("codec accepts stateless records and rejects obsolete entity and container 
 
 // --- Additive keys on value records ------------------------------------------
 // A newer hub adds optional keys to value records without a protocol version
-// bump (appwire/types_protocol.go ProtocolVersion; #1208, #2453). The codec accepts a
+// bump (appwire/types_protocol.go ProtocolVersion). The codec accepts a
 // value record carrying a key it does not know, still validates every key it
 // does know, and drops the unknown key before anything installs the record:
 // it never reaches the normalized graph, the rendered rows, or merge's
@@ -1311,7 +1311,7 @@ test("codec rejects an armed count above the watch total", () => {
   expect(() => statusFor(undefined, 1)).toThrow();
 });
 
-// S4: a live row carries when its last turn ended and whether that turn is
+// A live row carries when its last turn ended and whether that turn is
 // unseen. The codec accepts both and refuses a malformed value, which the hub
 // never sends.
 test("codec accepts a row's turn end and unseen mark and refuses malformed ones", () => {
@@ -1331,7 +1331,7 @@ test("codec accepts a row's turn end and unseen mark and refuses malformed ones"
   expect(() => statusFor({ unseen: "yes" })).toThrow();
 });
 
-// #4199: a row the rail files as archived carries that fact so the Board can
+// A row the rail files as archived carries that fact so the Board can
 // suppress its unread dot. The codec keeps a true flag on the materialized row
 // and refuses a non-boolean value, which the hub never sends.
 test("codec keeps a session's archived flag and refuses a non-boolean one", () => {
@@ -1362,7 +1362,7 @@ const snapshotWithSessionField = (field: string, value: unknown): NavigationSnap
   ],
 });
 
-// A live session's task-list progress (S13a) is a nested value record the hub
+// A live session's task-list progress is a nested value record the hub
 // carries only when the list is non-empty. The codec keeps every key it knows,
 // drops a key inside the record that it does not know, and holds the record to
 // the hub schema's bounds (navigation_schema.go navigationTaskProgressValid).
@@ -1403,7 +1403,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("tasks", tasks));
 });
 
-// A live root's whole-tree subagent tally (S3) is a nested value record the hub
+// A live root's whole-tree subagent tally is a nested value record the hub
 // carries only when the tree has a subagent. The codec keeps every count it
 // knows, drops a key inside the record that it does not know, and holds each
 // count to the hub schema's bound (navigation_schema.go
@@ -1437,7 +1437,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("subagents", subagents));
 });
 
-// A live row asking a question names it (S1b): a nested value record the hub
+// A live row asking a question names it: a nested value record the hub
 // carries only while the row's ask flag is set. The codec keeps it, drops a
 // key inside it that it does not know, and holds it to the hub schema's
 // bounds (navigation_schema.go navigationQuestionValid).
@@ -1477,7 +1477,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("question", question));
 });
 
-// A Failed row says why (S1c): a nested value record of the failure's title,
+// A Failed row says why: a nested value record of the failure's title,
 // its cause's kind, provider and status, and when a quota wait resumes. The
 // codec keeps it, drops a key
 // inside it that it does not know, and holds it to the hub schema's bounds
@@ -1523,7 +1523,7 @@ test.each([
   expectContentFreeRejection(key, snapshotWithSessionField("failure", failure));
 });
 
-// A row carries the opening of its session's last agent message (S1d). The
+// A row carries the opening of its session's last agent message. The
 // codec keeps one within the hub schema's bound and refuses anything else.
 test("codec keeps a row's last message within its bound and refuses one past it", () => {
   const onTheBound = "😀".repeat(200);
@@ -1535,7 +1535,7 @@ test("codec keeps a row's last message within its bound and refuses one past it"
   }
 });
 
-// A row names its session's model (S17). The codec keeps a name within the hub
+// A row names its session's model. The codec keeps a name within the hub
 // schema's label bound and refuses anything else.
 test("codec keeps a row's model name within its bound and refuses one past it", () => {
   const onTheBound = "😀".repeat(512);
@@ -1548,7 +1548,7 @@ test("codec keeps a row's model name within its bound and refuses one past it", 
   }
 });
 
-// #2477: a value record's key table is mapped over its generated interface, so
+// A value record's key table is mapped over its generated interface, so
 // a key the interface drops, a key missing from a table, and a key whose
 // required/optional mark does not match the interface's `?` all stop
 // compiling. These deliberate drifts pin that; an unused directive means the
@@ -1615,8 +1615,8 @@ test("codec keeps every field the hub's value records carry", () => {
 // A snapshot read used to run each session value's full validator five times:
 // once in validateSnapshotForResource's entity loop, twice inside the
 // validateGraphForResource it then called, and twice more when merge's
-// reconcileSnapshot re-validated the graph decode had already validated
-// (#2478). Decode now leaves the entity pass to validateGraphForResource, but
+// reconcileSnapshot re-validated the graph decode had already validated.
+// Decode now leaves the entity pass to validateGraphForResource, but
 // reconcileSnapshot still validates the graph it installs because it is an
 // exported entry a caller can hand a resource built outside decode. That
 // leaves two passes. The rfc3339 check runs once per session value and never
