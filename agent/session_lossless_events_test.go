@@ -172,9 +172,9 @@ func TestBlockedAuthoritativeSendReleasedByTheSessionLifetime(t *testing.T) {
 	// saturated channel; the callback is the deterministic synchronization.
 	testwait.Receive(t, "the ordinary emitter to reach the saturated channel", blocked)
 
-	s.shutdown.mu.RLock()
+	s.shutdown.budgetMu.RLock()
 	published := s.shutdown.ctx
-	s.shutdown.mu.RUnlock()
+	s.shutdown.budgetMu.RUnlock()
 	if published != nil {
 		t.Fatal("a close budget was already published; this test covers the window before one exists")
 	}
@@ -209,10 +209,10 @@ func TestPublishedCloseBudgetOutranksTheSessionLifetimeForBlockedSends(t *testin
 
 	// A live budget: t.Context() runs out only when this test does, so the
 	// window round 1 opened for a wedged bridge is genuinely still open here.
-	s.shutdown.mu.Lock()
+	s.shutdown.budgetMu.Lock()
 	s.shutdown.ctx = t.Context()
 	s.shutdown.signal = make(chan struct{})
-	s.shutdown.mu.Unlock()
+	s.shutdown.budgetMu.Unlock()
 
 	type sendResult struct{ delivered bool }
 	results := make(chan sendResult, 1)
@@ -302,9 +302,9 @@ func TestBudgetPublishedAfterAParkStillOwnsTheEvent(t *testing.T) {
 	}
 
 	// Close's own order: publish the budget, then cancel the session context.
-	s.shutdown.mu.Lock()
+	s.shutdown.budgetMu.Lock()
 	s.shutdown.ctx = t.Context()
-	s.shutdown.mu.Unlock()
+	s.shutdown.budgetMu.Unlock()
 	s.cancelFunc()
 
 	// The parked send must come back to the freshly published budget rather
@@ -409,9 +409,9 @@ func TestNotificationHookDeclinedOnceTheSessionLifetimeIsOver(t *testing.T) {
 	}))
 	shutdown()
 
-	s.shutdown.mu.RLock()
+	s.shutdown.budgetMu.RLock()
 	published := s.shutdown.ctx
-	s.shutdown.mu.RUnlock()
+	s.shutdown.budgetMu.RUnlock()
 	if published != nil {
 		t.Fatal("a close budget was already published; this test covers the window before one exists")
 	}

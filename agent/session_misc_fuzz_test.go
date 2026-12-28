@@ -186,7 +186,7 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 			t.Fatal("the all-done task reminder must be non-empty")
 		}
 		eventCh := make(chan events.SessionEvent)
-		if got := (&Session{events: eventCh}).Events(); got != eventCh {
+		if got := (&Session{stream: eventStream{queue: eventCh}}).Events(); got != eventCh {
 			t.Fatal("Events returned a different channel")
 		}
 	})

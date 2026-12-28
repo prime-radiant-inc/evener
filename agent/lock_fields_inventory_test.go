@@ -102,7 +102,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 
 	// Mode rules.
 	{agentPackagePath, "eventStream", "mu"}:                  lockMode, // emit holds the read lock; Close takes the write lock
-	{agentPackagePath, "closeDeadline", "mu"}:                lockMode, // hot path reads; the first emitter upgrades to write
+	{agentPackagePath, "closeDeadline", "budgetMu"}:          lockMode, // hot path reads; the first emitter upgrades to write
 	{agentPackagePath, "Session", "clientMutationsInitMu"}:   lockMode, // one-time store initialization instance
 	{agentPackagePath, "Session", "outputReductionMu"}:       lockMode, // guards outputReductionWarned alone
 	{agentPackagePath, "Session", "delegateAttentionWarnMu"}: lockMode, // guards delegateAttentionWarned alone

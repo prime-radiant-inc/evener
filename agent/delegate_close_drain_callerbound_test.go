@@ -91,13 +91,13 @@ func publishCloseBudgetForTest(t *testing.T, s *Session, budget time.Duration) c
 	// point is that a much shorter caller deadline releases the send first.
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	t.Cleanup(cancel)
-	s.shutdown.mu.Lock()
+	s.shutdown.budgetMu.Lock()
 	s.shutdown.ctx = ctx
-	s.shutdown.mu.Unlock()
+	s.shutdown.budgetMu.Unlock()
 	t.Cleanup(func() {
-		s.shutdown.mu.Lock()
+		s.shutdown.budgetMu.Lock()
 		s.shutdown.ctx = nil
-		s.shutdown.mu.Unlock()
+		s.shutdown.budgetMu.Unlock()
 	})
 	return ctx
 }

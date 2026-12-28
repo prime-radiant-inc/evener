@@ -55,9 +55,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.childCommittedSendMu.Lock()
 		return s.childCommittedSendMu.Unlock
 	}},
-	{owner: "closeDeadline", field: "mu", hold: func(s *Session) func() {
-		s.shutdown.mu.Lock()
-		return s.shutdown.mu.Unlock
+	{owner: "closeDeadline", field: "budgetMu", hold: func(s *Session) func() {
+		s.shutdown.budgetMu.Lock()
+		return s.shutdown.budgetMu.Unlock
 	}},
 	{owner: "eventStream", field: "mu", hold: func(s *Session) func() {
 		s.stream.mu.RLock()

@@ -639,29 +639,29 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 // closeDeadline is published independently of the event stream lock: a
 // blocked publisher holds that lock and needs the deadline to release it.
 type closeDeadline struct {
-	mu     sync.RWMutex
-	ctx    context.Context
-	signal chan struct{}
+	budgetMu sync.RWMutex
+	ctx      context.Context
+	signal   chan struct{}
 }
 
 func (d *closeDeadline) current() context.Context {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
+	d.budgetMu.RLock()
+	defer d.budgetMu.RUnlock()
 	return d.ctx
 }
 
 // The signal is stable even for senders that arrive before close starts.
 func (d *closeDeadline) done() <-chan struct{} {
-	d.mu.RLock()
+	d.budgetMu.RLock()
 	signal := d.signal
-	d.mu.RUnlock()
+	d.budgetMu.RUnlock()
 	if signal == nil {
-		d.mu.Lock()
+		d.budgetMu.Lock()
 		if d.signal == nil {
 			d.signal = make(chan struct{})
 		}
 		signal = d.signal
-		d.mu.Unlock()
+		d.budgetMu.Unlock()
 	}
 	return signal
 }
@@ -672,13 +672,13 @@ func (d *closeDeadline) done() <-chan struct{} {
 // returned cancel.
 func (d *closeDeadline) publish(ctx context.Context) (context.Context, context.CancelFunc) {
 	budgetCtx, cancelBudget := ensureCloseBudget(ctx)
-	d.mu.Lock()
+	d.budgetMu.Lock()
 	d.ctx = budgetCtx
 	if d.signal == nil {
 		d.signal = make(chan struct{})
 	}
 	closeSignal := d.signal
-	d.mu.Unlock()
+	d.budgetMu.Unlock()
 	go func() {
 		<-budgetCtx.Done()
 		close(closeSignal)
