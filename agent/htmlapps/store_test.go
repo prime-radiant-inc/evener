@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/gittest"
 )
 
+// Not parallel: it sets environment variables with t.Setenv.
 func TestPublishImmutableAndScoped(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -67,6 +68,7 @@ func TestPublishImmutableAndScoped(t *testing.T) {
 }
 
 func TestPublishInputBoundaries(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	src := filepath.Join(t.TempDir(), "f")
 	open := func(string) (*os.File, error) { return os.Open(src) }
@@ -90,6 +92,7 @@ func TestPublishInputBoundaries(t *testing.T) {
 }
 
 func TestMissingBlobNeverRepublishesSource(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	src := filepath.Join(t.TempDir(), "app.html")
 	if err := os.WriteFile(src, []byte("blue"), 0600); err != nil {
@@ -144,6 +147,7 @@ func TestMissingBlobNeverRepublishesSource(t *testing.T) {
 }
 
 func TestInheritRejectsDifferentMissingSource(t *testing.T) {
+	t.Parallel()
 	ctx, root := t.Context(), t.TempDir()
 	d := publishForCollect(ctx, t, root, "parent", "blue")
 	repo, ref, _ := location(root, "parent", d.DisplayID)
@@ -224,8 +228,8 @@ func publishForCollect(ctx context.Context, t *testing.T, stateDir, session, bod
 	return d
 }
 
+// Not parallel: checkCollectPrunes changes the working directory with t.Chdir.
 func TestCollectPrunesAgedUnreferencedObjects(t *testing.T) {
-	// Not parallel: checkCollectPrunes changes the working directory.
 	t.Run("absolute", func(t *testing.T) {
 		base := t.TempDir()
 		checkCollectPrunes(t, filepath.Join(base, "[state]"), filepath.Join(base, "[[]state]", "projects", "*"))
@@ -364,6 +368,7 @@ func TestCollectReportsMalformedGlob(t *testing.T) {
 // absent metadata file. A tombstone with metadata still present is a resumable
 // session, and metadata absence without a tombstone is not a deletion.
 func TestCollectReleasesOnlyConfirmedDeletedSessions(t *testing.T) {
+	t.Parallel()
 	ctx, base := t.Context(), t.TempDir()
 	root := filepath.Join(base, "projects", "one-0000000000")
 	sessionsDir := schema.SessionsDir(root)
@@ -411,6 +416,7 @@ func TestCollectReleasesOnlyConfirmedDeletedSessions(t *testing.T) {
 // metadata that survives only as a dangling link are all not proof that the
 // local session was deleted, so its pin stays.
 func TestCollectRejectsDeletionEvidenceOutsideTheLocalBucket(t *testing.T) {
+	t.Parallel()
 	ctx, base := t.Context(), t.TempDir()
 	projects := filepath.Join(base, "projects")
 	foreignSessions := schema.SessionsDir(filepath.Join(projects, "other-0000000000"))
