@@ -116,6 +116,31 @@ func newTestNavigationService(t *testing.T, source *testNavigationSource, option
 	return newNavigationService(cfg)
 }
 
+// racingInvalidatedNavigationBuild starts a project build, invalidates the
+// source while the build waits and returns its settled read result.
+func racingInvalidatedNavigationBuild(t *testing.T) (*NavigationService, *testNavigationSource, navigationReadResult) {
+	t.Helper()
+	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
+	source.entered = make(chan struct{})
+	source.release = make(chan struct{})
+	service := newTestNavigationService(t, source)
+	done := make(chan navigationReadResult, 1)
+	errs := make(chan error, 1)
+	go func() {
+		result, err := service.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}, nil)
+		done <- result
+		errs <- err
+	}()
+	<-source.entered
+	source.changeTitle("fresh")
+	service.Invalidate(navigationChangeHint{Projects: []string{"p1"}})
+	close(source.release)
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	return service, source, <-done
+}
+
 func TestNavigationServiceUsesOneCoreSnapshotAndStableNoOpRevisions(t *testing.T) {
 	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
 	service := newTestNavigationService(t, source)
@@ -193,25 +218,7 @@ func TestNavigationServiceEmitsExactDependentTargetsAndWildcard(t *testing.T) {
 }
 
 func TestNavigationServicePublishesInvalidationRacingOrdinaryBuild(t *testing.T) {
-	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
-	source.entered = make(chan struct{})
-	source.release = make(chan struct{})
-	service := newTestNavigationService(t, source)
-	done := make(chan navigationReadResult, 1)
-	errs := make(chan error, 1)
-	go func() {
-		result, err := service.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}, nil)
-		done <- result
-		errs <- err
-	}()
-	<-source.entered
-	source.changeTitle("fresh")
-	service.Invalidate(navigationChangeHint{Projects: []string{"p1"}})
-	close(source.release)
-	if err := <-errs; err != nil {
-		t.Fatal(err)
-	}
-	result := <-done
+	service, _, result := racingInvalidatedNavigationBuild(t)
 	if !bytes.Contains(result.Response.Data, []byte("fresh")) {
 		t.Fatalf("read cached stale core bytes: %s", result.Response.Data)
 	}
@@ -247,25 +254,7 @@ func TestNavigationServicePublishesInvalidationRacingOrdinaryBuild(t *testing.T)
 }
 
 func TestNavigationServiceRejectsSnapshotInvalidatedDuringBuild(t *testing.T) {
-	source := newTestNavigationSource(time.Unix(1_700_000_000, 0).UTC())
-	source.entered = make(chan struct{})
-	source.release = make(chan struct{})
-	service := newTestNavigationService(t, source)
-	done := make(chan navigationReadResult, 1)
-	errs := make(chan error, 1)
-	go func() {
-		result, err := service.readV3(t.Context(), navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}, nil)
-		done <- result
-		errs <- err
-	}()
-	<-source.entered
-	source.changeTitle("fresh")
-	service.Invalidate(navigationChangeHint{Projects: []string{"p1"}})
-	close(source.release)
-	if err := <-errs; err != nil {
-		t.Fatal(err)
-	}
-	result := <-done
+	service, source, result := racingInvalidatedNavigationBuild(t)
 	if result.Response.Revision != service.CurrentRevision((navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "p1"}).Semantic()) {
 		t.Fatalf("published stale revision %d", result.Response.Revision)
 	}
