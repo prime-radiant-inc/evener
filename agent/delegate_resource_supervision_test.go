@@ -3186,11 +3186,8 @@ func TestDelegateResourceSupervision_QuietWatchdogArmsStaleDurableAttention(t *t
 	if !armed {
 		t.Fatalf("stale durable attention %q was not armed", claim.attentionID)
 	}
-	select {
-	case <-wake:
-	case <-time.After(quietHubTripwire): // TRIPWIRE: arming is synchronous notify, not a poll.
-		t.Fatal("no wake fired for the armed stale attention")
-	}
+	// TRIPWIRE: arming is synchronous notify, not a poll.
+	testwait.Receive(t, "the wake for the armed stale attention", wake)
 }
 
 func TestDelegateResourceSupervision_QuietWatchdogRearmsOnEqualTimestampSteer(t *testing.T) {
