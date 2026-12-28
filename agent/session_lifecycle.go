@@ -1311,8 +1311,8 @@ type inputTurnState struct {
 	askBefore  int
 	timings    events.RoundTimings
 
-	contentFilterRetried     bool
-	documentRejectRetried    bool
+	contentFilterRetried     bool // track whether we've already tried recovering from a content filter error
+	documentRejectRetried    bool // track whether we've already retried without a provider-rejected tool-result document
 	localAdmissionCompacted  bool
 	providerContextRecovered bool
 
@@ -1324,7 +1324,7 @@ type inputTurnState struct {
 	kept                 *refusedReply
 	resp                 llm.Response
 
-	lastText            string
+	lastText            string // accumulated assistant text for round-limit return
 	toolSigs            []string
 	toolSigFailed       []bool
 	tracker             retryTracker
