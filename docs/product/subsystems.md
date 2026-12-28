@@ -588,6 +588,14 @@ after a restart. Every wake for work already owed asks the same question,
 `notificationWakeOwed` in [session state](../../agent/session_state.go).
 See [job control](../internals/job-control.md).
 
+S09's [session loop](../../agent/session_lifecycle.go) admits inputs and
+checks that an execution is still current before accepting its results.
+One [native run](../../agent/turn_run.go) tracks [rounds](../../agent/turn_round.go),
+retries and [tool progress](../../agent/turn_tools.go) for one input. A
+[provider attempt](../../agent/turn_attempt.go) uses the model selected for
+that attempt, so a quota retry can switch models within the same turn.
+[External turns](../../agent/tools_only.go) share tools without a native run.
+
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on
 an unchanged running target and a sleep-only `shell` command return a
 park-prefixed refusal, and the refusal text, tool descriptions and system prompt all
