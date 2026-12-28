@@ -118,8 +118,8 @@ func TestCredentialTestEmptyAccountRosterIsNotSetupSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status == appwire.AuthTestStatusSuccess {
-		t.Fatalf("status = %q (%s), want no setup success without a usable model", resp.Status, resp.Message)
+	if resp.Status != appwire.AuthTestStatusNoUsableModels {
+		t.Fatalf("status = %q (%s), want no_usable_models", resp.Status, resp.Message)
 	}
 	if resp.Message == "" {
 		t.Fatal("the result must explain why setup is not ready")

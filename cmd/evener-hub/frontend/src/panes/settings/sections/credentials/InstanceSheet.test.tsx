@@ -586,6 +586,15 @@ describe("action callbacks fire", () => {
     expect(line.getAttribute("data-state")).toBe("endpoint_failure");
     expect(line.textContent).not.toContain("raw provider prose");
   });
+
+  test("a no-usable-models result keeps its status and hides provider prose", () => {
+    renderSheet(instance({ name: "a", providerId: "x" }), {
+      testCredentialsResult: { provider: "a", status: "no_usable_models", message: "raw provider prose" },
+    });
+    const line = screen.getByRole("status");
+    expect(line.getAttribute("data-state")).toBe("no_usable_models");
+    expect(line.textContent).not.toContain("raw provider prose");
+  });
 });
 
 // writesRefused is the wire's "providers.toml cannot be written" flag

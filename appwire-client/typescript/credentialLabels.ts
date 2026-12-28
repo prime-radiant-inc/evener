@@ -201,6 +201,8 @@ const CREDENTIAL_TEST_MESSAGES: Record<string, string> = {
   endpoint_failure: ENDPOINT_FAILURE_MESSAGE,
   configuration_failure: "Provider configuration could not be loaded. Check the instance settings.",
   unsupported: "This provider does not support harmless credential verification.",
+  no_usable_models:
+    "The credentials work, but the account offers no models Evener can use. Check the subscription or plan.",
 };
 
 export function safeCredentialTestResult(provider: string, response: AuthTestResponse): AuthTestResponse {

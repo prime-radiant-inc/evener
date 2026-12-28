@@ -235,7 +235,7 @@ func (c *hubAuthController) runCredentialTest(ctx context.Context, name, asserte
 		return credentialTestResponse(name, appwire.AuthTestStatusUnsupported, credentialTestUnsupportedMessage), nil
 	}
 	if !listing.Usable && client.Registry().LiveListingAuthoritative(name) {
-		return credentialTestResponse(name, appwire.AuthTestStatusUnsupported, credentialTestNoModelsMessage), nil
+		return credentialTestResponse(name, appwire.AuthTestStatusNoUsableModels, credentialTestNoModelsMessage), nil
 	}
 	return credentialTestResponse(name, appwire.AuthTestStatusSuccess, credentialTestSuccessMessage), nil
 }

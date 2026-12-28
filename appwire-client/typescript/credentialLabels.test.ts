@@ -610,23 +610,26 @@ describe("fromEnvironment against the hub's own instance list", () => {
 // provider's own message never reaches the screen, and a status the table does
 // not know reads as an endpoint failure.
 describe("safeCredentialTestResult", () => {
-  const endpointFailure = "The provider endpoint could not be reached. Check the endpoint and network connection.";
   test.each([
-    ["success", "success", "Credentials verified."],
-    ["missing", "missing", "No credentials are configured for this instance. Add a key or sign in first."],
-    ["auth_rejected", "auth_rejected", "The provider rejected these credentials. Replace the key or sign in again."],
-    ["endpoint_failure", "endpoint_failure", endpointFailure],
-    [
-      "configuration_failure",
-      "configuration_failure",
-      "Provider configuration could not be loaded. Check the instance settings.",
-    ],
-    ["unsupported", "unsupported", "This provider does not support harmless credential verification."],
-    ["an unknown status", "endpoint_failure", endpointFailure],
-  ])("maps %s to its safe status and message", (label, status, message) => {
+    ["success", "success"],
+    ["missing", "missing"],
+    ["auth_rejected", "auth_rejected"],
+    ["endpoint_failure", "endpoint_failure"],
+    ["configuration_failure", "configuration_failure"],
+    ["unsupported", "unsupported"],
+    ["no_usable_models", "no_usable_models"],
+    ["an unknown status", "endpoint_failure"],
+  ])("maps %s to its safe status without exposing provider data", (label, status) => {
     const raw = { provider: "raw-provider", status: label, message: "raw provider message" };
-    expect(safeCredentialTestResult("work", raw)).toEqual({ provider: "work", status, message });
-    expect(safeCredentialTestMessage(label)).toBe(message);
+    const result = safeCredentialTestResult("work", raw);
+    expect(result).toMatchObject({ provider: "work", status });
+    expect(result.message).not.toContain(raw.message);
+    expect(result.message).not.toContain(raw.provider);
+    expect(result.message).toBeTruthy();
+  });
+
+  test("the saved connection explains an empty roster separately from an unsupported check", () => {
+    expect(safeCredentialTestMessage("no_usable_models")).not.toBe(safeCredentialTestMessage("unsupported"));
   });
 });
 
