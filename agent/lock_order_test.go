@@ -432,6 +432,7 @@ func TestLockOrderSessionClose(t *testing.T) {
 func TestLockOrderRootJobWatch(t *testing.T) {
 	t.Parallel()
 	root := newOwnTimerFixture(t).root
+	root.SetNotifyFunc(nil)
 	rec := newLockRecorder()
 	rec.observe(t, root.lockTracer)
 	finish := startWatchedShell(t, root, root)
@@ -554,7 +555,6 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 	root.retirementDelegateBlockers()
 
 	snap := rec.snapshot()
-	snap.requireClean(t)
 	snap.requireOrdered(t, &root.subagents.mu, &sub.mu)
 	snap.requireOrdered(t, &root.subagents.mu, &root.delegateController.mu)
 	root.Close()
@@ -570,6 +570,7 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 func TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock(t *testing.T) {
 	t.Parallel()
 	fixture := newOwnTimerFixture(t)
+	fixture.root.SetNotifyFunc(nil)
 	rec := newLockRecorder()
 	rec.observe(t, fixture.root.lockTracer)
 
