@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // A relative source is copied from the marketplace clone, and its sha is the
@@ -93,7 +94,7 @@ func TestFetchMarketplaceContainer_AFailedCloneIsReported(t *testing.T) {
 // cannot look at the entry.
 func TestRemoveGitMetadata_FailsWhenTheEntryCannotBeInspected(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
-	writeTestFile(t, file, "x")
+	testfs.WriteFile(t, file, "x")
 	if err := removeGitMetadata(file); err == nil {
 		t.Fatal("removeGitMetadata succeeded below a regular file")
 	}

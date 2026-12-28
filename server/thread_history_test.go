@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appoverlay"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -586,11 +587,7 @@ func TestThreadHistoryCloseDuringRecoveryStopsRetrying(t *testing.T) {
 		}
 	})
 	hx.record(t, "fails to project")
-	select {
-	case <-parked:
-	case <-time.After(historyTestWait):
-		t.Fatal("no rebuild attempt")
-	}
+	testwait.Receive(t, "the rebuild attempt", parked)
 	closed := make(chan struct{})
 	go func() {
 		hx.history.close()
@@ -598,11 +595,7 @@ func TestThreadHistoryCloseDuringRecoveryStopsRetrying(t *testing.T) {
 	}()
 	<-hx.history.stop // close has signalled before the parked rebuild resumes
 	close(release)
-	select {
-	case <-closed:
-	case <-time.After(historyTestWait):
-		t.Fatal("close did not return")
-	}
+	testwait.Receive(t, "the history close to return", closed)
 	if rebuilds != 1 {
 		t.Fatalf("rebuild attempts = %d after close, want 1", rebuilds)
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	agentplugin "primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // makeInstallableMarketplace builds a git marketplace whose one plugin's source
@@ -559,7 +560,7 @@ func TestInstall_AFailedFirstInstallLeavesNothingRegisteredOrPublished(t *testin
 		{"a file where the marketplace's cache directory belongs", nil, func(t *testing.T, m *Manager) (string, string) {
 			mktRepo, name := makeInstallableMarketplace(t)
 			mustAddMarketplace(context.Background(), t, m, "", Source{Kind: SourceURL, URL: mktRepo})
-			writeTestFile(t, filepath.Join(m.cacheDir(), name), "in the way")
+			testfs.WriteFile(t, filepath.Join(m.cacheDir(), name), "in the way")
 			return "widget", name
 		}},
 	} {

@@ -1,8 +1,8 @@
 import type { ScheduleRun } from "@evener/appwire-client";
 import { formatElapsed, friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { SessionRefLink } from "../../shell/SessionRefLink";
 import { Button, Chip, type ChipTone, Disclosure, EmptyState, InlineNotice, Skeleton, Timestamp } from "../../widgets";
-import { SessionRefLink } from "./SessionRefLink";
 import styles from "./schedulesPane.module.css";
 
 export const RUNS_PAGE_SIZE = 20;

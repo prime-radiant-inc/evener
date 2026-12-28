@@ -20,6 +20,7 @@ import (
 // rendering callers still rely on (round two's disposition: shellquote.Literal
 // leaves non-ASCII bytes bare).
 func TestGrepPassesRipgrepArgsAsArgv(t *testing.T) {
+	t.Parallel()
 	const rgPath = "/fixture/rg"
 	cases := []struct {
 		name    string

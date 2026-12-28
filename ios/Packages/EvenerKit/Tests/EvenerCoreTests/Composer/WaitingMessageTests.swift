@@ -326,10 +326,13 @@ struct WaitingMessageTests {
 
     @Test func steerNowPromotesTheMessageWhereItSitsNow() throws {
         let (composer, runtime) = try makeComposer()
+        let sender = SessionActor(kind: "manager", managerRef: "studio:release")
+        source.thread?.queue?.actors = [SessionActor(kind: "human"), sender]
         let row = rows[1]
         // The entry ahead of it left the queue after the row was drawn, and
         // another message now sits where the row was.
         source.thread = working(queue: ["entry-2": "second", "entry-3": "third"])
+        source.thread?.queue?.actors = [sender, SessionActor(kind: "human")]
         let record = try composer.steerNow(row)
         guard case .promote(let params) = record.payload else {
             Issue.record("not a promote")
@@ -341,6 +344,17 @@ struct WaitingMessageTests {
         #expect(runtime.store.outbox(record.clientMutationId) != nil)
         // The words it steers with show while it is on its way.
         #expect(composer.pendingInputs.map(\.text) == ["second"])
+        // The queue can lose the entry before the session names the steer.
+        source.thread = working(queue: ["entry-3": "third"])
+        let pending = PendingRows(queue: source.thread?.queue, statusType: "active", pending: composer.pendingInputs)
+        #expect(pending.shown.map(\.managerRef) == [nil, sender.managerRef])
+        var promotion = PendingMutation(clientMutationId: record.clientMutationId,
+            method: "turn/promoteQueuedAsSteer", queueEntryIds: ["entry-2"])
+        let unnamed = PendingRows(queue: nil, statusType: "active", pending: composer.pendingInputs, projected: [promotion])
+        #expect(unnamed.shown.map(\.managerRef) == [sender.managerRef])
+        promotion.actor = SessionActor(kind: "human")
+        let settled = PendingRows(queue: nil, statusType: "active", pending: composer.pendingInputs, projected: [promotion])
+        #expect(settled.shown.map(\.managerRef) == [nil])
     }
 
     @Test func steerNowOnAMessageThatLeftTheQueueWritesNothing() throws {

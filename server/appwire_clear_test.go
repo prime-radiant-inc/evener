@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // setReplacingClearFunc installs the standard successful clear callback: swap
@@ -320,11 +321,7 @@ func TestServerAppWireThreadClearRejectsConcurrentDifferentMutation(t *testing.T
 		})
 		firstResult <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("first clear did not enter callback")
-	}
+	testwait.Receive(t, "the first clear to enter its callback", entered)
 	_, err := srv.handleAppThreadClear(context.Background(), appwire.ThreadClearParams{
 		Ref: "local:old", ClientMutationID: "clear-2", ExpectedInstanceID: "old",
 	})
@@ -379,11 +376,7 @@ func TestServerAppWireThreadClearFencesTurnMutationWhileReplacing(t *testing.T) 
 		})
 		clearResult <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("clear did not enter callback")
-	}
+	testwait.Receive(t, "the clear to enter its callback", entered)
 
 	_, err := srv.handleAppTurnInterrupt(context.Background(), appwire.TurnInterruptParams{
 		Ref: "local:old", ClientMutationID: "interrupt-1", ExpectedInstanceID: "old",

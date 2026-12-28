@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // writeTestTree writes files, keyed on paths relative to a fresh git
@@ -15,7 +16,7 @@ func writeTestTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for rel, content := range files {
-		writeScriptFixture(t, filepath.Join(root, filepath.FromSlash(rel)), content)
+		testfs.WriteFile(t, filepath.Join(root, filepath.FromSlash(rel)), content)
 	}
 	git := func(args ...string) { gittest.Run(t, root, args...) }
 	git("init", "-q")

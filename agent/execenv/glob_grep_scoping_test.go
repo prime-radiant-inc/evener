@@ -71,6 +71,7 @@ func grepArms() []grepArm {
 // securepath_browse.go — without it a divergence between the two
 // implementations would go undetected.
 func TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths(t *testing.T) {
+	t.Parallel()
 	for _, arm := range envArms() {
 		t.Run(arm.name, func(t *testing.T) {
 			env, dir := arm.build(t)
@@ -107,6 +108,7 @@ func TestGlob_ScopedDefaultsExcludeDotAndIgnoredPaths(t *testing.T) {
 // TestGlob_IncludeIgnoredRestoresScopedPaths pins both arms' include_ignored
 // behaviour: passing true restores every path the defaults excluded.
 func TestGlob_IncludeIgnoredRestoresScopedPaths(t *testing.T) {
+	t.Parallel()
 	for _, arm := range envArms() {
 		t.Run(arm.name, func(t *testing.T) {
 			env, dir := arm.build(t)
@@ -138,6 +140,7 @@ func TestGlob_IncludeIgnoredRestoresScopedPaths(t *testing.T) {
 // (env.Sandbox set), which is the code path a real sandboxed session always
 // uses for grep — see LocalExecutionEnvironment.Grep.
 func TestGrepNative_ScopedDefaultsExcludeDotAndIgnored(t *testing.T) {
+	t.Parallel()
 	for _, arm := range grepArms() {
 		t.Run(arm.name, func(t *testing.T) {
 			env, dir := arm.build(t)
@@ -186,6 +189,7 @@ func TestGrepNative_ScopedDefaultsExcludeDotAndIgnored(t *testing.T) {
 // walk but must be pinned separately: it is the code path a real sandboxed
 // session always uses.
 func TestGrepNative_GlobFilterSelectsHiddenAndIgnoredFiles(t *testing.T) {
+	t.Parallel()
 	for _, arm := range grepArms() {
 		t.Run(arm.name, func(t *testing.T) {
 			env, dir := arm.build(t)
@@ -241,6 +245,7 @@ func TestGrepNative_GlobFilterSelectsHiddenAndIgnoredFiles(t *testing.T) {
 // consulted, so a file in a denylisted directory stays excluded no matter what
 // the filter names, while an unmasked file the same filter names is searched.
 func TestSandboxedGrepNative_GlobFilterNeverSurfacesAMaskedPath(t *testing.T) {
+	t.Parallel()
 	env, home, _ := sandboxedEnvWithDenylist(t, sandbox.ModeReadOnly, filepath.Join("~", "vault"))
 	if err := os.MkdirAll(filepath.Join(home, "vault"), 0o755); err != nil {
 		t.Fatal(err)
@@ -271,6 +276,7 @@ func TestSandboxedGrepNative_GlobFilterNeverSurfacesAMaskedPath(t *testing.T) {
 // was filtered out". include_ignored=true must restore both the match and
 // report zero excluded (nothing was filtered).
 func TestGlobWithExclusions_FullyFilteredReportsExcludedCount(t *testing.T) {
+	t.Parallel()
 	for _, arm := range envArms() {
 		t.Run(arm.name, func(t *testing.T) {
 			env, dir := arm.build(t)
@@ -306,6 +312,7 @@ func TestGlobWithExclusions_FullyFilteredReportsExcludedCount(t *testing.T) {
 // returns an explanatory "0 matches; N ... excluded" string rather than a bare
 // "", which would be indistinguishable from a genuine no-match.
 func TestGrepNative_FullyFilteredReportsExclusion(t *testing.T) {
+	t.Parallel()
 	for _, arm := range grepArms() {
 		t.Run(arm.name, func(t *testing.T) {
 			env, dir := arm.build(t)

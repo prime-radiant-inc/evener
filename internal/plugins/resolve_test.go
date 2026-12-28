@@ -20,6 +20,7 @@ import (
 	agentplugin "primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/bundled"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func TestResolveForLaunch_Contract(t *testing.T) {
@@ -385,10 +386,10 @@ func writeCountedPlugin(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), string(body))
-	writeTestFile(t, filepath.Join(dir, "skills", "one", "SKILL.md"), "---\nname: one\ndescription: one\n---\none\n")
-	writeTestFile(t, filepath.Join(dir, "agents", "one.md"), "---\nname: one\ndescription: one\n---\none\n")
-	writeTestFile(t, filepath.Join(dir, "commands", "one.md"), "one\n")
+	testfs.WriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), string(body))
+	testfs.WriteFile(t, filepath.Join(dir, "skills", "one", "SKILL.md"), "---\nname: one\ndescription: one\n---\none\n")
+	testfs.WriteFile(t, filepath.Join(dir, "agents", "one.md"), "---\nname: one\ndescription: one\n---\none\n")
+	testfs.WriteFile(t, filepath.Join(dir, "commands", "one.md"), "one\n")
 }
 
 // previewOrLaunchResolvers are the two entry points a bundled plugin store

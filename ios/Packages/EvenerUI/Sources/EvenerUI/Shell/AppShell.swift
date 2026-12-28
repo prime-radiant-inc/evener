@@ -206,7 +206,11 @@ private struct MainSplit: View {
         let compactColumn = Binding<NavigationSplitViewColumn>(
             get: { app.router.selectedSession == nil ? .sidebar : .detail },
             set: { column in
-                if column == .sidebar, horizontalSizeClass == .compact { app.router.closeConversation() }
+                // SwiftUI can report the sidebar before it pops a pushed page.
+                // Only Back from the conversation root returns to the Board.
+                if column == .sidebar, horizontalSizeClass == .compact, app.router.conversationStack.isEmpty {
+                    app.router.closeConversation()
+                }
             })
         let collapsed = horizontalSizeClass == .compact
         return NavigationSplitView(columnVisibility: columns, preferredCompactColumn: compactColumn) {

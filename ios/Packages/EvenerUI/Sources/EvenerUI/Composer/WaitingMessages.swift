@@ -321,6 +321,9 @@ private struct WaitingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if case .row(let row) = entry.source, let ref = row.managerRef {
+                ManagerSenderLink(ref: ref)
+            }
             message
             buttons
         }

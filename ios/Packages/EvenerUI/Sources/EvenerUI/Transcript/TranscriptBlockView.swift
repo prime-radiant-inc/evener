@@ -145,6 +145,10 @@ struct TranscriptBlockView: View, Equatable {
     private func rowContent(_ row: TranscriptRow, isOpen: Bool) -> some View {
         switch row.content {
         case .user(let message):
+            if let ref = message.actor?.managerSessionRef {
+                ManagerSenderLink(ref: ref)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
             if !message.files.isEmpty {
                 VStack(alignment: .trailing, spacing: 0) {
                     ForEach(Array(message.files.enumerated()), id: \.offset) { _, attachment in

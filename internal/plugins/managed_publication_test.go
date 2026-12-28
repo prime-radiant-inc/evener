@@ -17,17 +17,11 @@ import (
 	"primeradiant.com/evener/internal/testfs"
 )
 
-// writeTestFile delegates to testfs.WriteFile for the package's other test files.
-func writeTestFile(t *testing.T, path, body string) {
-	t.Helper()
-	testfs.WriteFile(t, path, body)
-}
-
 func TestCopyTreeSkipsGitAndKeepsGitAliasAsLink(t *testing.T) {
 	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, ".git", "config"), "token")
-	writeTestFile(t, filepath.Join(src, "README.md"), "keep")
-	writeTestFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
+	testfs.WriteFile(t, filepath.Join(src, ".git", "config"), "token")
+	testfs.WriteFile(t, filepath.Join(src, "README.md"), "keep")
+	testfs.WriteFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
 	if err := os.Symlink("docs/guide.md", filepath.Join(src, "guide-link")); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +57,7 @@ func TestCopyTreeSkipsGitAndKeepsGitAliasAsLink(t *testing.T) {
 // is still refused before anything is created for it.
 func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
 	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, "skills", "gmail", "SKILL.md"), "gmail skill")
+	testfs.WriteFile(t, filepath.Join(src, "skills", "gmail", "SKILL.md"), "gmail skill")
 	if err := os.MkdirAll(filepath.Join(src, ".agents", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +77,7 @@ func TestCopyTreeKeepsDirectoryLinksAsLinks(t *testing.T) {
 	}
 
 	alias := t.TempDir()
-	writeTestFile(t, filepath.Join(alias, ".git", "config"), "token")
+	testfs.WriteFile(t, filepath.Join(alias, ".git", "config"), "token")
 	if err := os.Symlink(".git", filepath.Join(alias, "meta")); err != nil {
 		t.Fatal(err)
 	}
@@ -129,9 +123,9 @@ func TestCopyTreeStopsAtNameCollisionWithLink(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := t.TempDir()
-			writeTestFile(t, filepath.Join(src, tc.source), "copied")
+			testfs.WriteFile(t, filepath.Join(src, tc.source), "copied")
 			outside := t.TempDir()
-			writeTestFile(t, filepath.Join(outside, "SKILL.md"), "outside")
+			testfs.WriteFile(t, filepath.Join(outside, "SKILL.md"), "outside")
 			dst := t.TempDir()
 			if err := os.Symlink(filepath.Join(outside, tc.linkTo), filepath.Join(dst, "skills")); err != nil {
 				t.Fatal(err)
@@ -193,7 +187,7 @@ func TestManagedInstallKeepsFallbackManifestInStaging(t *testing.T) {
 	skipWithoutGit(t)
 	outside := t.TempDir()
 	marketRepo := filepath.Join(t.TempDir(), "market")
-	writeTestFile(t, filepath.Join(marketRepo, "plugins", "widget", "README.md"), "widget")
+	testfs.WriteFile(t, filepath.Join(marketRepo, "plugins", "widget", "README.md"), "widget")
 	if err := os.Symlink(outside, filepath.Join(marketRepo, "plugins", "widget", ".claude-plugin")); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +217,7 @@ func TestManagedInstallKeepsFallbackManifestInStaging(t *testing.T) {
 
 func TestCopiedSourceAllowsOrdinaryLinkUnderGitNamespace(t *testing.T) {
 	src := filepath.Join(t.TempDir(), ".git", "acme", "revision")
-	writeTestFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
+	testfs.WriteFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
 	if err := os.Symlink("docs/guide.md", filepath.Join(src, "guide-link")); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +243,7 @@ func TestCopiedSourceAllowsLinkUnderSymlinkedGitNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join(linkParent, "plugin")
-	writeTestFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
+	testfs.WriteFile(t, filepath.Join(src, "docs", "guide.md"), "guide")
 	if err := os.Symlink("docs/guide.md", filepath.Join(src, "guide-link")); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +259,7 @@ func TestCopiedSourceAllowsLinkUnderSymlinkedGitNamespace(t *testing.T) {
 func TestPublicationFallsBackAcrossFilesystems(t *testing.T) {
 	m := NewManager(t.TempDir())
 	staging := filepath.Join(t.TempDir(), "staging")
-	writeTestFile(t, filepath.Join(staging, "README.md"), "content")
+	testfs.WriteFile(t, filepath.Join(staging, "README.md"), "content")
 	oldRename := installRename
 	t.Cleanup(func() { installRename = oldRename })
 	calls := 0
@@ -326,7 +320,7 @@ func TestPublishReclaimsAbandonedCrossFilesystemScratch(t *testing.T) {
 
 func TestMetadataArchiveFallsBackAcrossFilesystems(t *testing.T) {
 	src := filepath.Join(t.TempDir(), ".git")
-	writeTestFile(t, filepath.Join(src, "config"), "token")
+	testfs.WriteFile(t, filepath.Join(src, "config"), "token")
 	if err := os.Symlink("config", filepath.Join(src, "alias")); err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +359,7 @@ func TestPublishingGitNamespaceInvalidatesCleanState(t *testing.T) {
 		t.Fatal(err)
 	}
 	staging := filepath.Join(t.TempDir(), "staging")
-	writeTestFile(t, filepath.Join(staging, "README.md"), "content")
+	testfs.WriteFile(t, filepath.Join(staging, "README.md"), "content")
 	if _, err := m.commitStaged("acme", ".git", staging, "sha"); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +389,7 @@ func TestManagedInstallPublishesWithoutGitMetadata(t *testing.T) {
 
 func TestAuditBundledPayloadRefusesGit(t *testing.T) {
 	payload := t.TempDir()
-	writeTestFile(t, filepath.Join(payload, "skill", ".git", "config"), "token")
+	testfs.WriteFile(t, filepath.Join(payload, "skill", ".git", "config"), "token")
 	if err := auditBundledPayload(payload); err == nil {
 		t.Fatal("bundled payload with .git passed its audit")
 	}
@@ -491,8 +485,8 @@ func assertMode(t *testing.T, path string, want fs.FileMode) {
 func TestCopyTreeExactRestoresReadOnlyDirectoryModes(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "source")
 	nested := filepath.Join(src, "nested")
-	writeTestFile(t, filepath.Join(src, "root.txt"), "root bytes")
-	writeTestFile(t, filepath.Join(nested, "nested.txt"), "nested bytes")
+	testfs.WriteFile(t, filepath.Join(src, "root.txt"), "root bytes")
+	testfs.WriteFile(t, filepath.Join(nested, "nested.txt"), "nested bytes")
 	if err := os.Chmod(filepath.Join(src, "root.txt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -530,12 +524,12 @@ func TestCopyTreeExactRestoresReadOnlyDirectoryModes(t *testing.T) {
 // replacing content. The source is left untouched on failure.
 func TestCopyTreeExactRefusesToOverwriteExistingEntry(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "source")
-	writeTestFile(t, filepath.Join(src, "root.txt"), "source bytes")
+	testfs.WriteFile(t, filepath.Join(src, "root.txt"), "source bytes")
 	dst := filepath.Join(t.TempDir(), "copy")
 	if err := os.Mkdir(dst, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(dst, "root.txt"), "destination bytes")
+	testfs.WriteFile(t, filepath.Join(dst, "root.txt"), "destination bytes")
 
 	err := copyTreeExact(src, dst)
 	if err == nil {
@@ -561,12 +555,12 @@ func TestCopyTreeExactRefusesCaseCollidingDestination(t *testing.T) {
 		t.Skip("destination filesystem is case-sensitive; case collision not representable")
 	}
 	src := filepath.Join(parent, "source")
-	writeTestFile(t, filepath.Join(src, "Feature"), "A")
+	testfs.WriteFile(t, filepath.Join(src, "Feature"), "A")
 	dst := filepath.Join(parent, "copy")
 	if err := os.Mkdir(dst, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Join(dst, "feature"), "B")
+	testfs.WriteFile(t, filepath.Join(dst, "feature"), "B")
 
 	err := copyTreeExact(src, dst)
 	if err == nil {
@@ -584,8 +578,8 @@ func TestPublishStagedCrossDeviceRestoresReadOnlyDirectoryModes(t *testing.T) {
 	parent := t.TempDir()
 	staging := filepath.Join(parent, "staging")
 	nested := filepath.Join(staging, "nested")
-	writeTestFile(t, filepath.Join(staging, "root.txt"), "root bytes")
-	writeTestFile(t, filepath.Join(nested, "nested.txt"), "nested bytes")
+	testfs.WriteFile(t, filepath.Join(staging, "root.txt"), "root bytes")
+	testfs.WriteFile(t, filepath.Join(nested, "nested.txt"), "nested bytes")
 	if err := os.Chmod(filepath.Join(staging, "root.txt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +648,7 @@ func TestCopyTreeOverwritesExistingFilesInFull(t *testing.T) {
 func TestAuditRefusesGitMetadata(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	writeTestFile(t, filepath.Join(dir, ".git", "config"), "token")
+	testfs.WriteFile(t, filepath.Join(dir, ".git", "config"), "token")
 	if _, err := auditPluginContent(dir); err == nil {
 		t.Fatal("prepared content carrying Git metadata passed the audit")
 	}
@@ -666,9 +660,9 @@ func TestAuditRefusesGitMetadata(t *testing.T) {
 func TestAuditDropsLinksThatLeaveTheTree(t *testing.T) {
 	t.Parallel()
 	outside := t.TempDir()
-	writeTestFile(t, filepath.Join(outside, "secret.txt"), "outside")
+	testfs.WriteFile(t, filepath.Join(outside, "secret.txt"), "outside")
 	dir := t.TempDir()
-	writeTestFile(t, filepath.Join(dir, "docs", "guide.md"), "guide")
+	testfs.WriteFile(t, filepath.Join(dir, "docs", "guide.md"), "guide")
 	links := map[string]string{
 		"kept-file":           "docs/guide.md",
 		"kept-dir":            "docs",
@@ -706,7 +700,7 @@ func TestAuditReportsUnreadableContent(t *testing.T) {
 		t.Skip("permission-based refusal is invisible to root")
 	}
 	dir := t.TempDir()
-	writeTestFile(t, filepath.Join(dir, "secret", "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(dir, "secret", "entry"), "token")
 	if err := os.Chmod(filepath.Join(dir, "secret"), 0o000); err != nil {
 		t.Fatal(err)
 	}
@@ -726,9 +720,9 @@ func TestRelForDiagnosticFallsBackToBaseOutsideRoot(t *testing.T) {
 // Not parallel: moves run through the package's moveRename seam.
 func TestMoveNoReplaceTakesNumberedSibling(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "src")
-	writeTestFile(t, filepath.Join(src, "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(src, "entry"), "token")
 	dst := filepath.Join(t.TempDir(), "entry")
-	writeTestFile(t, filepath.Join(dst, "occupied"), "foreign")
+	testfs.WriteFile(t, filepath.Join(dst, "occupied"), "foreign")
 
 	if err := moveNoReplace(src, dst, filepath.Join(t.TempDir(), "journal", "marker")); err != nil {
 		t.Fatal(err)
@@ -767,7 +761,7 @@ func TestMoveEntryCrossDeviceCopyFailureLeavesNothingBehind(t *testing.T) {
 		t.Skip("permission-based failure is invisible to root")
 	}
 	src := filepath.Join(t.TempDir(), "src")
-	writeTestFile(t, filepath.Join(src, "nested", "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(src, "nested", "entry"), "token")
 	if err := os.Chmod(filepath.Join(src, "nested"), 0o000); err != nil {
 		t.Fatal(err)
 	}
@@ -827,7 +821,7 @@ func TestMoveEntryCrossDeviceRemovalFailureKeepsJournalMarker(t *testing.T) {
 		t.Skip("permission-based removal failure is invisible to root")
 	}
 	src := filepath.Join(t.TempDir(), "src")
-	writeTestFile(t, filepath.Join(src, "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(src, "entry"), "token")
 	if err := os.Chmod(src, 0o555); err != nil {
 		t.Fatal(err)
 	}
@@ -871,7 +865,7 @@ func TestPublishStagedCannotStageBesideTheDestination(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(finalParent, 0o700) })
 	staging := t.TempDir()
-	writeTestFile(t, filepath.Join(staging, "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(staging, "entry"), "token")
 
 	err := publishStaged(staging, filepath.Join(finalParent, "published"), func(string, string) error {
 		return &os.LinkError{Op: "rename", Err: syscall.EXDEV}
@@ -887,8 +881,8 @@ func TestPublishStagedCrossDeviceCopyFailureReclaimsScratch(t *testing.T) {
 		t.Skip("permission-based copy failure is invisible to root")
 	}
 	staging := t.TempDir()
-	writeTestFile(t, filepath.Join(staging, "entry"), "token")
-	writeTestFile(t, filepath.Join(staging, "secret", "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(staging, "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(staging, "secret", "entry"), "token")
 	if err := os.Chmod(filepath.Join(staging, "secret"), 0o000); err != nil {
 		t.Fatal(err)
 	}
@@ -915,7 +909,7 @@ func TestPublishStagedCrossDeviceCopyFailureReclaimsScratch(t *testing.T) {
 // Not parallel: publishStaged is driven through a swapped rename.
 func TestPublishStagedCrossDeviceRetryFailureReclaimsScratch(t *testing.T) {
 	staging := t.TempDir()
-	writeTestFile(t, filepath.Join(staging, "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(staging, "entry"), "token")
 	finalParent := t.TempDir()
 	calls := 0
 
@@ -977,7 +971,7 @@ func TestReclaimPublishScratchRemovesOrphanMarkersAndKeepsUnmarkedScratch(t *tes
 func TestCopyTreeExactRefusesFileDestinationRoot(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(src, "entry"), "token")
 	dst := filepath.Join(t.TempDir(), "occupied")
 	if err := os.WriteFile(dst, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -993,7 +987,7 @@ func TestCopyTreeExactRefusesFileDestinationRoot(t *testing.T) {
 func TestCopyTreeExactRefusesNestedDestinationCollision(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, "nested", "entry"), "token")
+	testfs.WriteFile(t, filepath.Join(src, "nested", "entry"), "token")
 	dst := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dst, "nested"), nil, 0o644); err != nil {
 		t.Fatal(err)

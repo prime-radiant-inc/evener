@@ -48,13 +48,8 @@ func TestHubRPCTranscriptDisplayPatchBroadcastsExactlyOnce(t *testing.T) {
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{TranscriptDisplayStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.TranscriptDisplayShippedDefaults().Desktop.Config
 	config.Content.Level = appwire.TranscriptLevelActivity
@@ -110,13 +105,8 @@ func TestHubRPCTranscriptDisplayPatchPostApplyErrorStillBroadcasts(t *testing.T)
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{TranscriptDisplayStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.TranscriptDisplayShippedDefaults().Desktop.Config
 	config.Content.Level = appwire.TranscriptLevelActivity
@@ -184,13 +174,8 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 	}
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{TranscriptDisplayStore: store})
 	defer hub.Close()
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	defaults := appwire.TranscriptDisplayShippedDefaults()
 	var noOp appwire.TranscriptDisplayDefaultsPatchResponse
@@ -285,8 +270,7 @@ func TestHubRPCTranscriptDisplayPatchFailuresDoNotNotify(t *testing.T) {
 func TestHubRPCTranscriptDisplayPatchPersistsAcrossRestart(t *testing.T) {
 	root := t.TempDir()
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
-	client := dialHubRPC(t, hub)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	defaults := appwire.TranscriptDisplayShippedDefaults()
 	desktop := defaults.Desktop.Config
 	desktop.Content.Level = appwire.TranscriptLevelFull
@@ -309,9 +293,7 @@ func TestHubRPCTranscriptDisplayPatchPersistsAcrossRestart(t *testing.T) {
 
 	hub = newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
 	defer hub.Close()
-	client = dialHubRPC(t, hub)
-	defer client.Close()
-	mustInitializeHubClient(t, client)
+	client = dialHubRPCInitialized(t, hub)
 	var got appwire.TranscriptDisplayDefaults
 	if err := client.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET after restart: %v", err)
@@ -337,13 +319,8 @@ func TestHubRPCTranscriptDisplayMalformedStateUsesFallbackAndRemainsReadOnly(t *
 	if web.cfg.TranscriptDisplayStore == nil || web.transcriptDisplayStoreErr == nil {
 		t.Fatalf("malformed startup store=%p loadErr=%v, want non-nil fallback and diagnostic", web.cfg.TranscriptDisplayStore, web.transcriptDisplayStoreErr)
 	}
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 	var got appwire.TranscriptDisplayDefaults
 	if err := clientA.Request(context.Background(), appwire.MethodEvenerSettingsTranscriptDisplayGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET malformed state: %v", err)

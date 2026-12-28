@@ -39,6 +39,7 @@ func stubMaxGlobMatches(t *testing.T, n int) {
 // memory it could spend getting there. This proves the bound now counts every
 // listing, not only identity-less ones — using a real os-backed tree so the
 // test cannot silently drift onto the identity-less arm the old bound covered.
+// Not parallel: it lowers maxGlobDirListings and replaces globBaseFS.
 func TestGlobStopsAtTheDirectoryListingBudgetWithFileIdentity(t *testing.T) {
 	const dirCount = 40
 	root := globBudgetFixture(t, dirCount)
@@ -84,6 +85,7 @@ func TestGlobStopsAtTheDirectoryListingBudgetWithFileIdentity(t *testing.T) {
 // still pay the full listing cost, which is the resource the bug actually
 // wastes. That is why this compares against an uncapped control run over the
 // identical tree rather than a hand-picked listing count.
+// Not parallel: it replaces globBaseFS and lowers maxGlobMatches.
 func TestGlobTruncatesAtTheMatchCap(t *testing.T) {
 	const fileCount = 24
 	root := globBudgetFixture(t, fileCount)
@@ -129,6 +131,7 @@ func TestGlobTruncatesAtTheMatchCap(t *testing.T) {
 // (c): a caller with no budget of its own has no way to learn a result was
 // truncated, so GlobWithExclusions must refuse outright — a non-nil error —
 // rather than hand back a plausible-looking short list with a nil error.
+// Not parallel: it lowers maxGlobMatches.
 func TestGlobWithExclusionsRefusesRatherThanTruncatingSilently(t *testing.T) {
 	const fileCount = 24
 	root := globBudgetFixture(t, fileCount)
@@ -148,6 +151,7 @@ func TestGlobWithExclusionsRefusesRatherThanTruncatingSilently(t *testing.T) {
 // runs a fresh globWalkFS per pattern. A budget scoped to that walk would let
 // a 256-way brace expansion multiply the cap by 256 instead of bounding the
 // call it belongs to. Two extensions stand in for two expansions here.
+// Not parallel: it lowers maxGlobMatches.
 func TestGlobBudgetIsSharedAcrossBraceExpandedPatterns(t *testing.T) {
 	const fileCount = 24
 	root := globBudgetFixture(t, fileCount)
@@ -180,6 +184,7 @@ func TestGlobBudgetIsSharedAcrossBraceExpandedPatterns(t *testing.T) {
 // one that reads the whole directory and only then reports the refusal — a
 // result-only assertion cannot tell the two apart, but the OOM only the
 // former avoids.
+// Not parallel: it lowers maxGlobDirEntries and replaces globBaseFS.
 func TestGlobStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	const fileCount = 30
 	root := flatEntriesFixture(t, fileCount)
@@ -229,6 +234,7 @@ func TestGlobStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 // and only complained at the end would return the same error this test's
 // errors.As check accepts; comparing what was actually held live against the
 // tree's full entry count is what tells the two apart.
+// Not parallel: it lowers maxGlobDirEntries and maxGlobLiveEntries and replaces globBaseFS.
 func TestGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree(t *testing.T) {
 	root := t.TempDir()
 
@@ -315,6 +321,7 @@ func TestGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree(t *testing.T) {
 // that summed every listing ever made instead of releasing the ones the walk
 // has left would grow with every sibling visited and refuse partway through
 // this tree instead, which would break every large flat repository.
+// Not parallel: it lowers maxGlobDirEntries and maxGlobLiveEntries.
 func TestGlobSucceedsOnAWideShallowTreeUnderTheLiveEntryCeiling(t *testing.T) {
 	root := t.TempDir()
 
@@ -354,6 +361,7 @@ func TestGlobSucceedsOnAWideShallowTreeUnderTheLiveEntryCeiling(t *testing.T) {
 // that is already holding a root listing, as a finished earlier traversal
 // would leave it, and asks for a pattern whose own listing fits the ceiling
 // comfortably on its own.
+// Not parallel: it lowers maxGlobLiveEntries.
 func TestGlobMatchesStartsItsLiveEntryAccountingFresh(t *testing.T) {
 	const ceiling = 10
 	const staleRootEntries = 8
@@ -399,6 +407,7 @@ func TestGlobMatchesStartsItsLiveEntryAccountingFresh(t *testing.T) {
 // This drives the budget directly rather than through a glob call, so it
 // pins the rule itself instead of whatever order a particular call happens to
 // visit directories in.
+// Not parallel: it lowers maxGlobLiveEntries.
 func TestGlobLiveEntryTrackingIsScopedToOneTraversal(t *testing.T) {
 	const ceiling = 10
 	const rootEntries = 8
@@ -444,6 +453,7 @@ func TestGlobLiveEntryTrackingIsScopedToOneTraversal(t *testing.T) {
 // is exhausted — up to maxGlobDirEntries/globDirChunk chunks of pointless
 // work after the caller asked to stop — while still reporting the same
 // context.Canceled this test's error check alone cannot tell apart from that.
+// Not parallel: it lowers globDirChunk and replaces globBaseFS.
 func TestGlobStopsReadingAChunkedListingOnCancellation(t *testing.T) {
 	const fileCount = 40
 	const chunkSize = 5
@@ -489,6 +499,7 @@ func (c countingReadDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
 // ever ran. Unwrapping single-term braces in Expand puts the walk on the plain
 // ** shape, so the cap trips while walking: the brace walk must cost about
 // the same handful of listings as the equivalent ** walk, not the whole tree.
+// Not parallel: it overrides maxGlobMatches and replaces globBaseFS.
 func TestGlobCapsASingleTermBraceWalkWhileWalking(t *testing.T) {
 	root := t.TempDir()
 	for i := range 200 {
@@ -541,6 +552,7 @@ func TestGlobCapsASingleTermBraceWalkWhileWalking(t *testing.T) {
 // reads retained() rather than measuring memory, which would be flaky to
 // assert on directly.
 func TestGlobWalkRetainsIdentityOnlyForThePathBeingWalked(t *testing.T) {
+	t.Parallel()
 	const siblingCount = 30
 	root := globBudgetFixture(t, siblingCount)
 
@@ -586,6 +598,7 @@ func TestGlobWalkRetainsIdentityOnlyForThePathBeingWalked(t *testing.T) {
 // by an always-false lookup, since then nothing would catch the cycle before
 // the walk ever lists "." or "a".
 func TestGlobWalkRefusesACycleThroughAnUnlistedAncestor(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "a"), 0o755); err != nil {
 		t.Fatal(err)
@@ -611,6 +624,7 @@ func TestGlobWalkRefusesACycleThroughAnUnlistedAncestor(t *testing.T) {
 // parsing a sentence. cycleSafe carries that distinction — false for an
 // identity-less fstest.MapFS, which can never rule out a cycle, true for an
 // os.DirFS tree, which can — and budget records the bound that was crossed.
+// Not parallel: it lowers maxGlobDirListings.
 func TestGlobBudgetErrorRecordsWhetherTheWalkCouldDetectCycles(t *testing.T) {
 	stubMaxGlobDirListings(t, 1)
 
@@ -664,6 +678,7 @@ func TestGlobBudgetErrorRecordsWhetherTheWalkCouldDetectCycles(t *testing.T) {
 // breaking the fixture's guarantee that both runs and the lexically-first
 // "want" prefix agree with each other: that is the only way this test can
 // fail.
+// Not parallel: it lowers maxGlobMatches.
 func TestSandboxedGlobTruncatesToAStablePrefix(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 
@@ -715,6 +730,7 @@ func TestSandboxedGlobTruncatesToAStablePrefix(t *testing.T) {
 // call cancelled right after the cap tripped comes back reporting truncated
 // success instead of the cancellation the caller actually asked for.
 func TestGlobMatchesReportsCancellationAfterTheCapTripped(t *testing.T) {
+	t.Parallel()
 	budget := newGlobBudget("glob")
 	budget.truncated = true
 	ctx, cancel := context.WithCancel(context.Background())
@@ -733,6 +749,7 @@ func TestGlobMatchesReportsCancellationAfterTheCapTripped(t *testing.T) {
 // budgets it); what this pins is that its presence does not stop the pattern
 // walk's own listings from being charged, so the default path is bounded
 // rather than silently exempt.
+// Not parallel: it lowers maxGlobDirListings.
 func TestGlobChargesThePatternWalkOnTheDefaultIgnoreExclusionPath(t *testing.T) {
 	const dirCount = 40
 	const budget = 8
@@ -765,6 +782,7 @@ func TestGlobChargesThePatternWalkOnTheDefaultIgnoreExclusionPath(t *testing.T) 
 // collapsing any one of them to a single return value still passes every
 // other test in this package.
 func TestGlobBudgetErrorAdviceDependsOnTheOperationAndTheBound(t *testing.T) {
+	t.Parallel()
 	grepListings := &globBudgetError{op: "grep", kind: budgetListings}
 	globListings := &globBudgetError{op: "glob", kind: budgetListings}
 	if grepAdvice, globAdvice := grepListings.advice(), globListings.advice(); grepAdvice == globAdvice {
@@ -787,6 +805,7 @@ func TestGlobBudgetErrorAdviceDependsOnTheOperationAndTheBound(t *testing.T) {
 // the caller gets around to reading it. Reading the global would misreport any
 // time the two differ, and the value goes into a message a model acts on, so
 // it has to describe the bound that actually cut the listing short.
+// Not parallel: it overrides maxGlobMatches.
 func TestTruncatedAtReportsTheCapThatTripped(t *testing.T) {
 	const trippedAt = 3
 

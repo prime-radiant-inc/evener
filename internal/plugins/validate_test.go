@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // bundledStoreEntries is what the bundled cache holds apart from the lock file
@@ -63,11 +65,11 @@ func TestPluginManifestVersion_FallsThroughAnUnparseableManifest(t *testing.T) {
 	if got := pluginManifestVersion(dir); got != "" {
 		t.Fatalf("a plugin with no manifest reported version %q", got)
 	}
-	writeTestFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), "{")
+	testfs.WriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), "{")
 	if got := pluginManifestVersion(dir); got != "" {
 		t.Fatalf("an unparseable manifest alone reported version %q", got)
 	}
-	writeTestFile(t, filepath.Join(dir, ".codex-plugin", "plugin.json"), `{"version":"v2"}`)
+	testfs.WriteFile(t, filepath.Join(dir, ".codex-plugin", "plugin.json"), `{"version":"v2"}`)
 	if got := pluginManifestVersion(dir); got != "v2" {
 		t.Fatalf("manifest version = %q, want the second manifest's v2", got)
 	}

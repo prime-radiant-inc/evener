@@ -1735,7 +1735,7 @@ test("compact activity counts survive decoding and reject impossible armed total
 test("a running job intent is bounded like the activity read's own line", () => {
   const snapshot = liveSnapshot();
   const value = snapshot.entities[0]?.value as Record<string, unknown>;
-  // The hub cuts the intent to appwire.MaxIntentRunes (200 code points); a
+  // The hub cuts the intent to appwire.MaxIntentRunes; a
   // longer one is a hub this client never met.
   value.running_job_intent = "i".repeat(MAX_INTENT_CODE_POINTS + 1);
   expect(() => decodeNavigationResponse(key, undefined, snapshotResponse(key, snapshot))).toThrow();

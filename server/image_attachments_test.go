@@ -10,10 +10,10 @@ import (
 	"bytes"
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -85,11 +85,7 @@ func TestServerAppWireTurnDrainAsSteerThroughSessionProducesImageBearingSteer(t 
 		_, _ = sess.ProcessInput(ctx, "keep turn active", nil)
 		close(turnDone)
 	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("session did not enter active turn")
-	}
+	testwait.Receive(t, "the session to enter an active turn", started)
 
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", sess.ID())
@@ -144,11 +140,7 @@ func TestServerAppWireTurnDrainAsSteerThroughSessionProducesImageBearingSteer(t 
 	}
 	cancel()
 	close(release)
-	select {
-	case <-turnDone:
-	case <-time.After(time.Second):
-		t.Fatal("active turn did not stop after cancellation")
-	}
+	testwait.Receive(t, "the active turn to stop", turnDone)
 }
 
 type blockingServerAdapter struct {

@@ -6,12 +6,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -66,16 +66,12 @@ func TestQueuedInputRunsAfterItsWakeIsDropped(t *testing.T) {
 		t.Fatalf("first message Kind = %v, want EntryGoalContinuation (the occupant)", occupant.Kind)
 	}
 
-	select {
-	case msg := <-srv.InputCh():
-		if !msg.QueuedInput {
-			t.Fatalf("message = %#v, want QueuedInput", msg)
-		}
-		if msg.SessionID != sess.ID() {
-			t.Fatalf("SessionID = %q, want this session %q", msg.SessionID, sess.ID())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the queued message was durably accepted and its wake dropped; nothing ever came back for it, so %q runs never", queuedText)
+	msg := testwait.Receive(t, "the queued input wake", srv.InputCh())
+	if !msg.QueuedInput {
+		t.Fatalf("message = %#v, want QueuedInput", msg)
+	}
+	if msg.SessionID != sess.ID() {
+		t.Fatalf("SessionID = %q, want this session %q", msg.SessionID, sess.ID())
 	}
 
 	_, ran, err := sess.ProcessPendingUserInput(context.Background(), nil)
