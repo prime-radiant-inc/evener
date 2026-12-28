@@ -169,11 +169,7 @@ func TestRosterDisappearanceConfirmation(t *testing.T) {
 			// Each synchronous Publish is a completed tick, so the assertions
 			// cannot race the broker or depend on a guessed quiet interval.
 			b.Publish(nil, identity)
-			select {
-			case update := <-sub.Updates:
-				t.Fatalf("first missing tick delivered %+v", update)
-			default:
-			}
+			requireNoRosterUpdate(t, sub, "first missing tick delivered %+v")
 			if len(sub.baseline) != 1 || sub.baseline["before-clear"].Ref != "local:worker" {
 				t.Fatalf("first missing tick lost baseline: %+v", sub.baseline)
 			}
@@ -196,11 +192,7 @@ func TestRosterDisappearanceConfirmation(t *testing.T) {
 				t.Fatalf("confirmation baseline=%+v", sub.baseline)
 			}
 			b.Publish(next, identity)
-			select {
-			case update := <-sub.Updates:
-				t.Fatalf("settled confirmation repeated %+v", update)
-			default:
-			}
+			requireNoRosterUpdate(t, sub, "settled confirmation repeated %+v")
 		})
 	}
 }
@@ -254,11 +246,7 @@ func TestRosterQuietChurnAndDeltaCap(t *testing.T) {
 	defer sub.Cancel()
 	<-sub.Updates
 	b.Publish(map[string]appwire.AttentionEntry{"one": {ID: "one", Level: "idle"}}, identity)
-	select {
-	case update := <-sub.Updates:
-		t.Fatalf("working/idle churn emitted %+v", update)
-	default:
-	}
+	requireNoRosterUpdate(t, sub, "working/idle churn emitted %+v")
 	entries := map[string]appwire.AttentionEntry{"one": {ID: "one", Level: "idle"}}
 	for i := range 300 {
 		id := fmt.Sprintf("worker-%03d", i)
@@ -270,11 +258,7 @@ func TestRosterQuietChurnAndDeltaCap(t *testing.T) {
 		t.Fatalf("over-limit delta = %+v", update)
 	}
 	b.Publish(entries, identity)
-	select {
-	case extra := <-sub.Updates:
-		t.Fatalf("resync baseline repeated: %+v", extra)
-	default:
-	}
+	requireNoRosterUpdate(t, sub, "resync baseline repeated: %+v")
 }
 
 func TestRosterNewErrorAndDisappeared(t *testing.T) {
@@ -298,11 +282,7 @@ func TestRosterNewErrorAndDisappeared(t *testing.T) {
 		t.Fatalf("error delta = %+v", update)
 	}
 	b.Publish(nil, identity)
-	select {
-	case update := <-sub.Updates:
-		t.Fatalf("unconfirmed disappearance = %+v", update)
-	default:
-	}
+	requireNoRosterUpdate(t, sub, "unconfirmed disappearance = %+v")
 	b.Publish(nil, identity)
 	if update := <-sub.Updates; len(update.Events) != 1 || update.Events[0].Kind != "disappeared" || update.Events[0].Ref != "local:worker" {
 		t.Fatalf("disappeared delta = %+v", update)
@@ -378,5 +358,16 @@ func TestRosterConcurrentDrain(t *testing.T) {
 		stack := make([]byte, 65536)
 		n := runtime.Stack(stack, true)
 		t.Fatalf("Publish blocked while subscriber drained channel: %s", stack[:n])
+	}
+}
+
+// requireNoRosterUpdate fails when the next non-blocking read of sub finds a
+// roster update, reporting it with the call site's message.
+func requireNoRosterUpdate(t *testing.T, sub *rosterSubscription, format string, args ...any) {
+	t.Helper()
+	select {
+	case update := <-sub.Updates:
+		t.Fatalf(format, append(args, update)...)
+	default:
 	}
 }
