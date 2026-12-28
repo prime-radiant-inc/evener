@@ -226,7 +226,7 @@ var sessionFieldOwners = map[string]string{
 	"turns": "conversation", "turnBudgetWarningEmitted": "conversation", "modelResponses": "execution", "createdAt": "metadata",
 	"workMillis": "metadata", "turnStartedAt": "conversation", "lastTurnEndedAt": "metadata", "lastMessage": "metadata",
 	"turnBoundaries": "conversation", "turnBaselineCaptured": "conversation", "turnInputCarriesImages": "conversation", "history": "conversation",
-	"historyRevision": "conversation", "persistedPairLog": "transcript", "persistedPairLogBase": "transcript", "newestPublishedFoldRevision": "transcript",
+	"historyRevision": "conversation", "persistedPairLog": "transcript", "persistedPairLogBase": "transcript", "owedResults": "transcript", "newestPublishedFoldRevision": "transcript",
 	"responsesContinuationDisabled": "models", "hydration": "transcript", "requestMeasurement": "execution", "currentRoundRecorder": "execution",
 	"salvagedTurnRound": "execution", "fork": "identity", "reg": "tools", "closeDrainWarnings": "events",
 	"closeDrainHooksWG": "events", "steeringQueue": "steering", "steeringInFlight": "steering", "steeringParked": "steering",
@@ -287,7 +287,7 @@ var sessionFieldOwners = map[string]string{
 	"runningTurnReleaseRetry": "clientMutations", "outputReductionMu": "models", "outputReductionWarned": "models", "delegateAttentionWarnMu": "delegation",
 	"delegateAttentionWarned": "delegation", "delegateAttentionArmIDs": "delegation", "delegateAttentionArmRetry": "delegation", "stableAttentionRetry": "attention",
 	"delegateDeliveryWake": "delegation", "delegateDeliveryPumping": "delegation", "delegateDeliveryRetry": "delegation", "transcriptReady": "transcript",
-	"pendingTranscriptTurns": "transcript", "owedResults": "attention", "cachedToolDefs": "tools", "cachedDeferredFullDefs": "tools",
+	"pendingTranscriptTurns": "transcript", "cachedToolDefs": "tools", "cachedDeferredFullDefs": "tools",
 	"cachedToolDefsJSONBytes": "tools", "toolDefsGen": "tools", "systemPromptOverride": "prompts", "cachedSystemPrompt": "prompts",
 	"promptSourceLog": "prompts", "envContextPending": "environment", "envContextFoldRemoved": "environment", "envContextMCPConnected": "environment",
 	"systemPromptFrozen": "prompts", "persistFallbackPrompt": "prompts", "savedFallbackPrompt": "prompts",
@@ -322,10 +322,21 @@ var sessionLockOwnerTypes = map[string]reflect.Type{
 	"subagent":               reflect.TypeFor[subagent](),
 	"task.TaskStore":         reflect.TypeFor[task.TaskStore](),
 	"transcript.Writer":      reflect.TypeFor[transcript.Writer](),
+	"transcript.appendTail":  transcriptAppendTailType(),
 	"RetirementController":   reflect.TypeFor[RetirementController](),
 	"clientMutationStore":    reflect.TypeFor[clientMutationStore](),
 	"transcriptHydration":    reflect.TypeFor[transcriptHydration](),
 	"jobManager":             reflect.TypeFor[jobManager](),
+}
+
+// transcriptAppendTailType returns the type of transcript.Writer's shared
+// append-tail field so rules can name its append lock.
+func transcriptAppendTailType() reflect.Type {
+	fieldType, ok := structFieldType(reflect.TypeFor[transcript.Writer](), "tail")
+	if !ok || fieldType.Kind() != reflect.Pointer {
+		panic("transcript.Writer has no pointer tail field")
+	}
+	return fieldType.Elem()
 }
 
 var sessionLockRules = []sessionLockRule{
@@ -364,16 +375,16 @@ var sessionLockRules = []sessionLockRule{
 	{id: "delegate-attention-warning-guard", locks: []string{"Session.delegateAttentionWarnMu"}, kind: sessionRuleInstance, invariant: "delegateAttentionWarnMu guards only delegateAttentionWarned, the per-action failure warning latch.", tests: []string{"TestDelegateAttentionRestoreWarnsOncePerFailureEpisode", "TestDelegateAttentionWarningEpisodeEndsWhenTheAttentionIsNoLongerOwed"}},
 	{id: "events-send-close-guard", locks: []string{"Session.eventsMu"}, kind: sessionRuleInstance, invariant: "eventsMu guards send-versus-close on the event channel: channel sends take it in read mode at the shared sendEventContext boundary (which reads authoritativeConsumer under that read lock, including direct activity invalidations), and channel close takes it in write mode.", tests: []string{"TestSession_Close_NoRaceWithConcurrentEmit", "TestSessionCloseReleasesBlockedAuthoritativeEmitters"}},
 	{id: "session-mu-read-leaf", locks: []string{"Session.mu", "contextmgr.Manager.mu"}, kind: sessionRuleMode, invariant: "Session.mu readers take only the read lock, acquire no other lock except contextMgr's collaborator lock, never emit, and never recursively take Session.mu.", tests: []string{"TestSessionReadLockIsALeaf"}},
-	{id: "transcript-published-outside-session-and-append-locks", locks: []string{"Session.mu", "transcript.Writer.mu", "Session.attentionMu"}, kind: sessionRuleExclusion, invariant: "transcriptPublished runs after adoption with Session.mu and the transcript append lock released while attentionMu still excludes the next canonical mutation."},
+	{id: "transcript-published-outside-session-and-append-locks", locks: []string{"Session.mu", "transcript.appendTail.mu", "Session.attentionMu"}, kind: sessionRuleExclusion, invariant: "The recorded hook runs under the shared append lock (transcript.appendTail.mu), while transcriptPublished runs after adoption with Session.mu and the append lock released and attentionMu still held both to exclude the next canonical mutation and while owedResults transcript entries are queued or drained."},
 	{id: "session-mu-non-reentrant", locks: []string{"Session.mu"}, kind: sessionRuleMode, invariant: "s.mu is not reentrant under either lock mode; holders read guarded fields directly and release the lock before calling helpers that re-acquire it.", tests: []string{"TestSetModelReportsRenderFailureWithoutSelfDeadlock", "TestRegisterToolReportsRenderFailureWithoutSelfDeadlock", "TestSwapEnvAndRefreshReportsRenderFailureWithoutSelfDeadlock", "TestSetGoalReportsRenderFailureWithoutSelfDeadlock", "TestClearGoalReportsRenderFailureWithoutSelfDeadlock"}},
 	{id: "session-mu-io-and-history-scan-outside", locks: []string{"Session.mu"}, kind: sessionRuleExclusion, invariant: "Provider enumeration and network lookups run outside Session.mu, while the pure registry resolve and the history-compatibility check run under it."},
 	{id: "transcript-warning-emit-outside-locks", locks: []string{"Session.attentionMu", "Session.mu", "transcript.Writer.mu"}, kind: sessionRuleExclusion, invariant: "Transcript-warning events are emitted after attentionMu and mu are released because the notification hook needs the transcript writer lock."},
-	{id: "autosave-meta-lock-through-rollback", locks: []string{"Session.notesUpdateMu", "Session.metaSaveMu"}, kind: sessionRuleExclusion, invariant: "A notes write acquires notesUpdateMu then metaSaveMu, and the caller holds metaSaveMu from before staging through the save and any rollback so a concurrent save cannot capture a transient mutation.", tests: []string{"TestNotesMetadataFailureCannotEscapeAutosave"}},
+	{id: "autosave-meta-lock-through-rollback", locks: []string{"Session.notesUpdateMu", "Session.metaSaveMu"}, kind: sessionRuleExclusion, invariant: "Metadata-backed agent-note and URL changes acquire notesUpdateMu then metaSaveMu and hold metaSaveMu from before staging through the save and any rollback, while the journal-backed human-note path holds notesUpdateMu without taking metaSaveMu.", tests: []string{"TestNotesMetadataFailureCannotEscapeAutosave"}},
 	{id: "emit-reacquires-session-mu", locks: []string{"Session.mu"}, kind: sessionRuleExclusion, invariant: "Session.emit takes s.mu on the emitting goroutine through activeCausalProvenance, so emitting while holding s.mu self-deadlocks and is forbidden.", tests: []string{"TestEmitReacquiresSessionMu"}},
 	{id: "emit-reacquires-job-manager-mu", locks: []string{"jobManager.mu"}, kind: sessionRuleExclusion, invariant: "Session.emitWithProvenance calls jobManager.onSessionEvent and takes jobManager.mu on the emitting goroutine, so jobManager.mu is never held across an emit.", tests: []string{"TestEmitWithProvenanceReacquiresJobManagerMu"}},
 	{id: "diagnostic-warning-skips-job-manager-guard", locks: []string{"Session.mu", "jobManager.mu"}, kind: sessionRuleExclusion, invariant: "emitDiagnosticWarning carries the Session.mu guard through activeCausalProvenance but skips the jobManager.mu guard of onSessionEvent, so its call sites must stay outside any critical section."},
 	{id: "job-manager-emit-wiring", locks: []string{"jobManager.mu", "Session.mu"}, kind: sessionRuleExclusion, invariant: "jm.emit is wired only to emitWithProvenance or its emitWithJobTreeRevision wrapper so job emits pass through the jobManager.mu guard.", tests: []string{"TestJobManagerEmitIsWiredToTheGuardedPath"}},
-	{id: "envelope-sampling-lock-exclusion", locks: []string{"Session.mu", "Session.executionFrontierMu", "Session.delegateExclusionsMu", "Session.evidenceProbesMu", "subagent.mu", "clientMutationStore.stateMu"}, kind: sessionRuleExclusion, invariant: "An envelope sample may block only on mutex fields of Session and subagent (Session.mu and executionFrontierMu, with delegateExclusionsMu and evidenceProbesMu limited to brief MCP bookkeeping field reads and writes); its committed-state read under clientMutationStore.stateMu is a separate permitted read, and every other Session or subagent mutex is forbidden.", tests: []string{"TestEnvelopeSamplingNeverBlocksOnAnEmitHeldLock", "TestEverySamplingRelevantMutexIsClassified"}},
+	{id: "envelope-sampling-lock-exclusion", locks: []string{"Session.mu", "Session.executionFrontierMu", "Session.delegateExclusionsMu", "Session.evidenceProbesMu", "subagent.mu", "clientMutationStore.stateMu", "task.TaskStore.mu"}, kind: sessionRuleExclusion, invariant: "An envelope sample may block only on mutex fields of Session and subagent (Session.mu and executionFrontierMu, with delegateExclusionsMu and evidenceProbesMu limited to brief MCP bookkeeping field reads and writes); its committed-state read under clientMutationStore.stateMu and its task-facet read under task.TaskStore.mu are separate permitted collaborator reads, and every other Session or subagent mutex is forbidden.", tests: []string{"TestEnvelopeSamplingNeverBlocksOnAnEmitHeldLock", "TestEverySamplingRelevantMutexIsClassified"}},
 	{id: "sync-once-no-emit", locks: []string{"Session.taskStoreOnce", "Session.goalStoreOnce"}, kind: sessionRuleExclusion, invariant: "sync.Once bodies reachable from an envelope sample must not emit; the audit covers this rather than the mutex guard tests."},
 	{id: "retirement-controller-no-nesting", locks: []string{"RetirementController.mu", "Session.mu"}, kind: sessionRuleOrder, invariant: "The retirement controller mutex and Session locks are never nested; retirementController is published atomically so admission does not hold both."},
 	{id: "uploads-init-serialization", locks: []string{"Session.uploadsInitMu"}, kind: sessionRuleInstance, invariant: "uploadsInitMu serializes the one-time uploads directory creation and leftover sweep so staging cannot overlap a sweep.", tests: []string{"TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging", "TestRestoreAndSweepDoNotFollowSymlinkedUploadsDir"}},
