@@ -2,21 +2,33 @@ import type { Thread, ThreadCapabilities, ThreadReadResponse } from "@evener/app
 import { WireError } from "@evener/appwire-client";
 import { askUserArgs, askUserQuestion } from "@evener/appwire-client/testing/askUserFixtures";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, render, screen, within } from "@testing-library/react";
-import { expect } from "vitest";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../../shell/clientContext";
-import { connectionStore } from "../../../stores/connection";
+import { paletteStore } from "../../../shell/palette/paletteController";
+import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
+import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
+import { useCommandCatalog } from "../../../stores/commandCatalog";
+import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { threadsStore } from "../../../stores/threads";
+import { resetPrefsStoreForTests } from "../../../stores/prefs";
+import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
+import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
 import { installImageDecode } from "../testing/imageEncoding";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
+import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { Composer as ComposerView } from "./Composer";
+import { resetComposerFocusStoreForTests } from "./composerFocus";
+import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
+import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 import { recoveryComposerDraft } from "./recovery/recoveryDraft";
 import { defaultCompositionOwner } from "./sourceState";
 
@@ -28,6 +40,52 @@ export function Composer(props: React.ComponentProps<typeof ComposerView>) {
       <ComposerView {...props} />
     </ClientProvider>
   );
+}
+
+/** Registers the lifecycle hooks every Composer suite shares. */
+export function installComposerSuite(): void {
+  beforeAll(async () => {
+    installLocalStorage(new MemoryStorage());
+    await import("../index");
+  });
+
+  beforeEach(() => {
+    globalThis.indexedDB = new IDBFactory();
+    localStorage.clear();
+    resetPrefsStoreForTests();
+    resetConnectionStoreForTests();
+    resetThreadsStoreForTests();
+    resetWorkspaceStoreForTests();
+    resetPendingTurnsStoreForTests();
+    // askDockStore reconciles reactively off threadsStore (registered once at
+    // module load - askDockStore.ts's own header comment), so its byRef map
+    // outlives resetThreadsStoreForTests() the same way the toast store
+    // outlives RTL's cleanup below: without this, a pending-ask batch minted
+    // for "ref_a" in one test would still be sitting there for the next
+    // test's own "ref_a" mount.
+    resetAskDockStoreForTests();
+    resetQuoteInsertStoreForTests();
+    resetComposerFocusStoreForTests();
+    // useCommandCatalog is module state the same way, and is entirely unused
+    // by every other test in the suites - only the slash-completion tests ever
+    // populate it - so resetting it here is purely additive isolation, never a
+    // behavior change for the rest of the suite.
+    useCommandCatalog.setState(useCommandCatalog.getInitialState());
+    // The toast store is module state that outlives RTL's own cleanup, so a
+    // toast pushed by one test would otherwise still be in the next test's
+    // tree and make a getByText for the same message ambiguous.
+    resetToastStoreForTests();
+    paletteStore.setState({ open: false, query: "" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    resetActivitySidebarStoreForTests();
+    resetWorkspaceStoreForTests();
+  });
 }
 
 // What the HUB stamps for a thread with no daemon behind it

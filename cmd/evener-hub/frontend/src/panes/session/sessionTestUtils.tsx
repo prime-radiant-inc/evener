@@ -1,21 +1,30 @@
 import type { Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act } from "@testing-library/react";
-import { vi } from "vitest";
+import { act, cleanup } from "@testing-library/react";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, beforeAll, beforeEach, vi } from "vitest";
+import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import * as StatusBarModule from "../../shell/statusbar/StatusBar";
-import type { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { navigationStore } from "../../stores/navigation/store";
-import { threadsStore } from "../../stores/threads";
+import { resetMobileViewportForTests } from "../../shell/useIsMobile";
+import { resetWorkspaceStoreForTests } from "../../shell/workspace";
+import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { resetConnectionStoreForTests } from "../../stores/connection";
+import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
+import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { resetToastStoreForTests } from "../../widgets/toast/store";
 import virtualListStyles from "../../widgets/virtuallist/virtuallist.module.css";
 import * as SessionChromeModule from "./chrome/SessionChrome";
+import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import * as ComposerModule from "./composer/Composer";
-import { refreshPendingTurnsProjection } from "./composer/queue/pendingTurnsStore";
+import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import "./index";
 import "./testing/editorGeometry";
+import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 
 export function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
   return {
@@ -231,6 +240,75 @@ export function stubSessionSlots(): void {
     <div data-testid="session-chrome">{ref}</div>
   ));
   vi.spyOn(StatusBarModule, "StatusBar").mockImplementation(() => <></>);
+}
+
+// jsdom performs no real layout (every element's offsetHeight is 0, no
+// ResizeObserver) - VirtualList's own test suite stubs this for the exact
+// same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
+// comment): without it, @tanstack/react-virtual sees a 0px-tall viewport
+// and never renders a single row, which wouldn't exercise TurnBlock at all.
+const CONTAINER_HEIGHT = 500;
+
+// jsdom computes no layout, so the transcript's scroll port reads as
+// zero-tall (every scroll* property is 0). The offsetHeight stub below is what
+// gives it a rendered box, which is what scrollMetrics.shouldAutoLoadOlder
+// requires before it reads "nothing overflows" as the "too short to fill"
+// shape - so a pane rendered here pages on its own, the way a real browser's
+// short first page does. LoadOlderRow's own suite drives the geometry and the
+// resize re-check explicitly.
+
+/**
+ * Registers the lifecycle hooks every Session suite shares and returns the
+ * durable mutation storage installed for the current test. The suite restores
+ * its slot stubs by hand, so this installer never restores mocks.
+ */
+export function installSessionSuite(): () => MutationOutboxIndexedDB {
+  let mutationStorage: MutationOutboxIndexedDB | undefined;
+  let offsetHeightDescriptor: PropertyDescriptor | undefined;
+
+  beforeAll(() => {
+    installLocalStorage(new MemoryStorage());
+  });
+
+  beforeEach(() => {
+    stubSessionSlots();
+    globalThis.indexedDB = new IDBFactory();
+    globalThis.IDBKeyRange = IDBKeyRange;
+    resetConnectionStoreForTests();
+    resetThreadsStoreForTests();
+    resetTranscriptPagingForTests();
+    resetAskDockStoreForTests();
+    resetNavigationStoreForTests();
+    resetActivitySidebarStoreForTests();
+    resetMobileViewportForTests();
+    mutationStorage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(mutationStorage);
+    resetPendingTurnsStoreForTests();
+    localStorage.clear();
+    offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPendingTurnsStoreForTests();
+    resetAskDockStoreForTests();
+    resetActivitySidebarStoreForTests();
+    resetMobileViewportForTests();
+    resetWorkspaceStoreForTests();
+    resetToastStoreForTests();
+    window.history.pushState({}, "", "/");
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    if (offsetHeightDescriptor) {
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
+    }
+  });
+
+  return () => {
+    if (!mutationStorage) throw new Error("installSessionSuite: no mutation storage is installed for this test");
+    return mutationStorage;
+  };
 }
 
 /** Durably enqueues one pending "hello" turn/start for `ref` in
