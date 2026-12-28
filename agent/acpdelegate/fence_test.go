@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // runGate is a channel one test can close to let a driver call through.
@@ -576,11 +577,7 @@ func TestStopChildJoinsTheQueuedPlanForTheSameTarget(t *testing.T) {
 		joinedCh <- joined
 		errCh <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("repeat StopChild never entered its wait")
-	}
+	testwait.Receive(t, "the repeat StopChild to enter its wait", entered)
 	d.release(child.ChildID)
 	joined, err := <-joinedCh, <-errCh
 	if err != nil {
