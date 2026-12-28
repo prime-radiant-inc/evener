@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestCloseOutputPreservesWriteOrCloseFailure(t *testing.T) {
@@ -164,18 +166,7 @@ func TestLaunchBlockedRefusesUnreadableRecordedFile(t *testing.T) {
 	// POSIX read enforcement probe, the testperm convention: root and
 	// CAP_DAC_OVERRIDE holders read through mode 000, so the admission gate
 	// is only asserted where the read is actually refused.
-	probe := filepath.Join(t.TempDir(), "probe")
-	if err := os.WriteFile(probe, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(probe, 0000); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(probe)
-	if err == nil {
-		_ = f.Close()
-		t.Skip("POSIX read enforcement unavailable (root or CAP_DAC_OVERRIDE)")
-	}
+	testperm.RequireUnreadablePathEnforced(t)
 	// Keep the executable discoverable so only the recorded-file read fails.
 	if err := os.Chmod(executable, 0100); err != nil {
 		t.Fatal(err)
