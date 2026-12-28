@@ -10,12 +10,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -111,13 +111,9 @@ func TestHubRPCInstanceCreateBroadcastsAuthUpdated(t *testing.T) {
 		t.Fatalf("evener/instance/create: %v", err)
 	}
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for evener/auth/updated broadcast after instance create")
+	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance create", client.Notifications())
+	if got.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
 	}
 }
 
@@ -197,11 +193,7 @@ func TestHubRPCInstanceCreateAnswersWithItsOwnState(t *testing.T) {
 		}, &resp)
 		createDone <- outcome{resp: resp, err: err}
 	}()
-	select {
-	case <-loadEntered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Create never reached its reload, so the loader was not paused")
-	}
+	testwait.Receive(t, "the create's registry reload", loadEntered)
 
 	// Hold any post-mutation List() until the racing edit has finished, so the
 	// listing a regressed handler reads is the edit's state. The correct
@@ -381,13 +373,9 @@ func TestHubRPCInstanceEditBroadcastsAuthUpdated(t *testing.T) {
 		t.Fatalf("evener/instance/edit: %v", err)
 	}
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for evener/auth/updated broadcast after instance edit")
+	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance edit", client.Notifications())
+	if got.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
 	}
 }
 
@@ -521,13 +509,9 @@ func TestHubRPCInstanceEditRenameBroadcastsWhenTheFinalReloadFails(t *testing.T)
 		t.Fatalf("the credential move did not run: personal = %q", v)
 	}
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for evener/auth/updated after a rename whose final reload failed")
+	got := testwait.Receive(t, "the evener/auth/updated broadcast after a rename whose final reload failed", client.Notifications())
+	if got.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
 	}
 }
 
@@ -599,13 +583,9 @@ func TestHubRPCInstanceRemoveBroadcastsAuthUpdated(t *testing.T) {
 		t.Fatalf("evener/instance/remove: %v", err)
 	}
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for evener/auth/updated broadcast after instance remove")
+	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance remove", client.Notifications())
+	if got.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
 	}
 }
 
@@ -634,12 +614,8 @@ func TestHubRPCInstanceSetDefaultBroadcastsAuthUpdated(t *testing.T) {
 		t.Fatalf("evener/instance/setDefault: %v", err)
 	}
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for evener/auth/updated broadcast after instance setDefault")
+	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance setDefault", client.Notifications())
+	if got.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
 	}
 }
