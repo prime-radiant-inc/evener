@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // refreshGateway writes a providers.toml with a gw instance pointed at a
@@ -95,11 +95,7 @@ func TestInstances_RefreshModelsSurvivesConcurrentReload(t *testing.T) {
 	}()
 	// The handler signals arrival before it blocks, so the reload lands
 	// strictly mid-fetch: no sleep, no missed interleaving.
-	select {
-	case <-arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for the refresh fetch to arrive")
-	}
+	testwait.Receive(t, "the refresh fetch to arrive", arrived)
 	if err := ctl.reg.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
