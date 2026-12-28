@@ -14,14 +14,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConnectionState } from "../../client";
 import { friendlyErrorMessage, WireError } from "../../errors";
 import { createFrameworkFreeStore, type FrameworkFreeStore } from "../../frameworkFreeStore";
-import {
-  answerRequests,
-  callsTo,
-  deferRequest,
-  FakeClient,
-  failRequests,
-  gateSettlements,
-} from "../../testing/fakeClient";
+import { answerRequests, callsTo, FakeClient, failRequests, gateSettlements } from "../../testing/fakeClient";
 import { permissiveHubWriteGate } from "../../testing/hubWriteGate";
 import type { MarketplaceEntry, MethodName, PluginEntry } from "../../types.gen";
 import { REFETCH_DEBOUNCE_MS } from "../refetchDebounce";
@@ -60,27 +53,14 @@ interface LifecycleCase<S> {
   loading(state: S): boolean;
   /** The field that holds a failed list's error. */
   error(state: S): unknown;
-  /** The write that empties the list while a read is deferred: the wire method
-   * it calls, the answer the fake gives it, the stale answer the deferred read
-   * releases, the empty list expected afterwards, and the call that performs
-   * the write on the store. */
-  emptyListWrite?: {
-    method: MethodName;
-    response: unknown;
+  /** A read outrun by a write: the stale list the deferred read releases,
+   * the replacement answer the write lands in its place, and the state
+   * expected once the deferred read lands. The launch layer omits it, so
+   * neither list-write ordering case runs for it. */
+  listReplacement?: {
     staleReadResponse: unknown;
-    expected: unknown;
-    write(state: S): Promise<void>;
-  };
-  /** The write that replaces the list with another while a read is deferred:
-   * the wire method it calls, the answer the fake gives it, the stale answer
-   * the deferred read releases, the state expected afterwards, and the call
-   * that performs the write on the store. */
-  replaceListWrite?: {
-    method: MethodName;
-    response: unknown;
-    staleReadResponse: unknown;
+    replacementResponse: unknown;
     expected: Partial<S>;
-    write(state: S): Promise<void>;
   };
   /** The list fields reset() must restore. */
   initial: Partial<S>;
@@ -124,19 +104,10 @@ const MARKETPLACES: LifecycleCase<MarketplacesState> = {
   mutate: (state) => state.removeMarketplace("acme"),
   loading: (state) => state.marketplacesLoading,
   error: (state) => state.marketplacesError,
-  emptyListWrite: {
-    method: "evener/marketplace/remove",
-    response: { marketplaces: [] },
+  listReplacement: {
     staleReadResponse: { marketplaces: [ACME] },
-    expected: [],
-    write: (state) => state.removeMarketplace("acme"),
-  },
-  replaceListWrite: {
-    method: "evener/marketplace/remove",
-    response: { marketplaces: [LOCAL] },
-    staleReadResponse: { marketplaces: [ACME] },
+    replacementResponse: { marketplaces: [LOCAL] },
     expected: { marketplaces: [LOCAL], marketplacesLoading: false, marketplacesError: null },
-    write: (state) => state.removeMarketplace("acme"),
   },
   list: (state) => state.marketplaces,
   initial: { marketplaces: null, marketplacesLoading: false, marketplacesError: null },
@@ -160,19 +131,10 @@ const PLUGINS: LifecycleCase<PluginsState> = {
   mutate: (state) => state.removePlugin("linter", "acme"),
   loading: (state) => state.pluginsLoading,
   error: (state) => state.pluginsError,
-  emptyListWrite: {
-    method: "evener/plugin/remove",
-    response: { plugins: [] },
+  listReplacement: {
     staleReadResponse: { plugins: [LINTER] },
-    expected: [],
-    write: (state) => state.removePlugin("linter", "acme"),
-  },
-  replaceListWrite: {
-    method: "evener/plugin/remove",
-    response: { plugins: [FORMATTER] },
-    staleReadResponse: { plugins: [LINTER] },
+    replacementResponse: { plugins: [FORMATTER] },
     expected: { plugins: [FORMATTER], pluginsLoading: false, pluginsError: null },
-    write: (state) => state.removePlugin("linter", "acme"),
   },
   list: (state) => state.plugins,
   initial: { plugins: null, pluginsLoading: false, pluginsError: null, pluginRevision: 0 },
@@ -751,44 +713,39 @@ function runLifecycleSuite<S>(name: string, lifecycle: LifecycleCase<S>): void {
       expect(lifecycle.error(store.getState())).toBe(friendlyErrorMessage(err));
     });
 
-    const emptyListWrite = lifecycle.emptyListWrite;
-    if (emptyListWrite) {
+    const listReplacement = lifecycle.listReplacement;
+    if (listReplacement) {
       test("a list that resolves after a newer mutation committed does not roll the list back", async () => {
-        const { fake, store } = createLifecycleKit(lifecycle);
-        const release = deferRequest<unknown>(fake, lifecycle.listMethod);
-        const fetching = lifecycle.fetch(store.getState());
-        await Promise.resolve();
-        answerRequests(fake, emptyListWrite.method, emptyListWrite.response);
-        await emptyListWrite.write(store.getState());
-        expect(lifecycle.list(store.getState())).toEqual(emptyListWrite.expected);
+        const { store, gatedRead, gatedWrite } = createLifecycleKit(lifecycle);
+        const reading = await gatedRead();
+        const write = await gatedWrite();
+        write.land();
+        await write.promise;
+        expect(lifecycle.list(store.getState())).toEqual([]);
 
-        release(emptyListWrite.staleReadResponse);
-        await fetching;
-        expect(lifecycle.list(store.getState())).toEqual(emptyListWrite.expected);
+        reading.land(listReplacement.staleReadResponse);
+        await reading.promise;
+        expect(lifecycle.list(store.getState())).toEqual([]);
         // The outrun fetch writes none of its three fields, the flag it raised
         // included; the mutation that outran it answers all three.
         expect(lifecycle.loading(store.getState())).toBe(false);
       });
-    }
 
-    const replaceListWrite = lifecycle.replaceListWrite;
-    if (replaceListWrite) {
       // The read is fenced by the write, so it writes none of its three fields
       // when it lands - including the flag it raised on its way out. The write
       // answers the same question with a newer list, so it owns all three.
       test("the mutation's list clears the loading flag the outrun read raised", async () => {
-        const { fake, store } = createLifecycleKit(lifecycle);
-        const releaseRead = deferRequest<unknown>(fake, lifecycle.listMethod);
-        const reading = lifecycle.fetch(store.getState());
-        await Promise.resolve();
+        const { store, gatedRead, gatedWrite } = createLifecycleKit(lifecycle);
+        const reading = await gatedRead();
         expect(lifecycle.loading(store.getState())).toBe(true);
 
-        answerRequests(fake, replaceListWrite.method, replaceListWrite.response);
-        await replaceListWrite.write(store.getState());
+        const write = await gatedWrite();
+        write.land(listReplacement.replacementResponse);
+        await write.promise;
 
-        releaseRead(replaceListWrite.staleReadResponse);
-        await reading;
-        expect(store.getState()).toMatchObject(replaceListWrite.expected);
+        reading.land(listReplacement.staleReadResponse);
+        await reading.promise;
+        expect(store.getState()).toMatchObject(listReplacement.expected);
       });
     }
   });
