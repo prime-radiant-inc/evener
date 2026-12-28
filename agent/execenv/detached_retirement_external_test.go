@@ -12,13 +12,13 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/provider"
-	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -54,9 +54,13 @@ func detachedObservedFixture(t *testing.T) (*execenv.DetachedRetirementEnvironme
 
 func detachedObservedAwait(t *testing.T, done <-chan struct{}) {
 	t.Helper()
+	select {
+	case <-done:
 	// TRIPWIRE: hang guard only; the real signal is the fixture process's own
 	// completion receipt, which settles in milliseconds absent a deadlock.
-	testwait.Receive(t, "the original fixture process to settle", done)
+	case <-time.After(5 * time.Second):
+		t.Fatal("original fixture process did not settle")
+	}
 }
 
 func detachedObservedCapture(t *testing.T, observer *execenv.DetachedRetirementObserverForTest) execenv.DetachedRetirementSnapshotForTest {
