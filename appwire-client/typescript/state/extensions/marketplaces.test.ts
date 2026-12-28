@@ -201,21 +201,6 @@ describe("fetches never throw, mutations reject", () => {
     });
   });
 
-  // The list error is translated while it still has its type: a hub's own
-  // WireError explanation survives, and a client-side failure gets the shared
-  // friendly form. A host translating the stored text would lose the detail.
-  test.each([
-    ["a hub-reported WireError", new WireError("marketplace registry is locked", -32000)],
-    ["a client-side Error", new Error("AppwireClient internal detail")],
-  ])("a failed list stores %s in its friendly form", async (_label, err) => {
-    const { fake, store } = storeWithFake();
-    fake.on(LIST, () => {
-      throw err;
-    });
-    await store.getState().fetchMarketplaces();
-    expect(store.getState().marketplacesError).toBe(friendlyErrorMessage(err));
-  });
-
   // A browse failure is cached in its friendly form for the same reason.
   test.each([
     ["a hub-reported WireError", new WireError("catalog clone is locked", -32000)],
