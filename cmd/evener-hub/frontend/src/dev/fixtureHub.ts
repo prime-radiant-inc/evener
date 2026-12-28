@@ -36,6 +36,7 @@ export interface FixtureSummary {
   approval_pending?: boolean;
   question?: { text: string; options?: string[]; count: number };
   subagents?: { running: number; failed: number; done: number };
+  created_at?: string;
   updated_at?: string;
 }
 

@@ -160,7 +160,16 @@ interface DemoSession {
   tookMinutes?: number;
 }
 
-function sessions(): DemoSession[] {
+/** The creation and last-activity instants a demo session's summary and thread share. */
+function sessionTimes(session: DemoSession, now: number): { startedAt: number; updatedAt: number } {
+  const startedAt = now - session.startedMinutesAgo * MINUTE;
+  return {
+    startedAt,
+    updatedAt: session.summary.state === "active" ? now : startedAt + (session.tookMinutes ?? 1) * MINUTE,
+  };
+}
+
+function sessions(now: number): DemoSession[] {
   const row = (ref: string, title: string, state: string, more: Partial<FixtureSummary> = {}): FixtureSummary => ({
     ref,
     title,
@@ -172,7 +181,7 @@ function sessions(): DemoSession[] {
     project: "tidewatch",
     ...more,
   });
-  return [
+  const all: DemoSession[] = [
     {
       summary: row(WAITING, "Store ferry times in UTC", "awaiting", {
         ask_pending: true,
@@ -196,15 +205,22 @@ function sessions(): DemoSession[] {
       summary: row(REVIEW, "Review dependency updates", "idle"),
       items: reviewItems,
       startedMinutesAgo: 95,
-      tookMinutes: 4,
+      tookMinutes: 60,
     },
   ];
+  for (const session of all) {
+    const { startedAt, updatedAt } = sessionTimes(session, now);
+    session.summary.created_at = new Date(startedAt).toISOString();
+    session.summary.updated_at = new Date(updatedAt).toISOString();
+  }
+  return all;
 }
 
-function threadFor({ summary, items, startedMinutesAgo, tookMinutes }: DemoSession): ThreadReadResponse {
+function threadFor(session: DemoSession, now: number): ThreadReadResponse {
+  const { summary, items } = session;
   const { ref } = summary;
   const id = ref.slice(ref.indexOf(":") + 1);
-  const startedAt = Date.now() - startedMinutesAgo * MINUTE;
+  const { startedAt, updatedAt } = sessionTimes(session, now);
   const turnId = `${id}-turn`;
   return {
     thread: {
@@ -215,7 +231,7 @@ function threadFor({ summary, items, startedMinutesAgo, tookMinutes }: DemoSessi
       ephemeral: false,
       modelProvider: "demo/scripted",
       createdAt: startedAt / 1000,
-      updatedAt: startedAt / 1000,
+      updatedAt: updatedAt / 1000,
       status: { type: summary.state === "active" ? "active" : "idle" },
       cwd: PROJECT_DIR,
       cliVersion: "demo",
@@ -247,7 +263,7 @@ function threadFor({ summary, items, startedMinutesAgo, tookMinutes }: DemoSessi
           id: turnId,
           itemsView: "full",
           startedAt,
-          completedAt: summary.state === "active" ? undefined : startedAt + (tookMinutes ?? 1) * MINUTE,
+          completedAt: summary.state === "active" ? undefined : updatedAt,
           status: summary.state === "active" ? "inProgress" : "completed",
           items: items.map((item, index) => ({ ...item, turnId, startedAt: startedAt + index * 4_000 })),
         },
@@ -462,12 +478,13 @@ const activity = (ref: string): SessionActivity | undefined =>
     : undefined;
 
 export function createDemoClient(): FixtureClient {
-  const all = sessions();
+  const now = Date.now();
+  const all = sessions(now);
   const playing: Playing = new Map();
   const queues: DemoQueues = new Map();
   const appliedQueueMutations = new Map<string, MutationReceipt>();
   const appliedCancels = new Map<string, TurnCancelQueuedResponse>();
-  const threads = new Map(all.map((session) => [session.summary.ref, threadFor(session)]));
+  const threads = new Map(all.map((session) => [session.summary.ref, threadFor(session, now)]));
   let queueSerial = 0;
 
   const queueFor = (ref: string): DemoQueue => {
