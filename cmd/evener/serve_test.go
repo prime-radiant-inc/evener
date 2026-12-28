@@ -556,11 +556,7 @@ func TestServe_WritesAndRemovesRendezvousFile(t *testing.T) {
 	daemon.entry = entries[0]
 	daemon.shutdown(context.Background())
 
-	select {
-	case <-daemon.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	testwait.Receive(t, "runServe to exit after thread/shutdown", daemon.done)
 
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("rendezvous file should be removed, stat err=%v", err)
