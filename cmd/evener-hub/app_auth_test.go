@@ -913,7 +913,12 @@ func TestHubAuthControllerManualPastebackSavesOpenAIAuth(t *testing.T) {
 func TestAuth_LoginComplete_WritesUnderTheConfiguredStateRoot(t *testing.T) {
 	envStateDir := oaitest.IsolateOpenAIAuth(t)
 	configuredRoot := t.TempDir()
-	c := newTestAuthController(t, configuredRoot, configuredRoot, "")
+	store, err := credentials.LoadStore(filepath.Join(configuredRoot, "credentials.toml"))
+	if err != nil {
+		t.Fatalf("LoadStore: %v", err)
+	}
+	c := newHubAuthControllerWithStore(configuredRoot, store)
+	attachTestRegistry(t, c)
 	c.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	c.client = &http.Client{}
 	c.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
