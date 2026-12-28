@@ -55,8 +55,8 @@ func TestClientMutationSteerCarriesThroughTheJournalRecordNotTheQueueEntry(t *te
 	}
 
 	// Only the journal record carries preconditions.
-	if _, ok := reflect.TypeFor[clientMutationRecord]().FieldByName("Preconditions"); !ok {
-		t.Fatal("clientMutationRecord lost its Preconditions field — the pair's landing zone moved")
+	if _, ok := reflect.TypeFor[mutationstore.Record]().FieldByName("Preconditions"); !ok {
+		t.Fatal("mutationstore.Record lost its Preconditions field — the pair's landing zone moved")
 	}
 	if _, ok := reflect.TypeFor[mutationstore.QueueEntry]().FieldByName("Preconditions"); ok {
 		t.Fatal("mutationstore.QueueEntry gained a Preconditions field — re-evaluate the carry: the steer record must carry the pair too")
