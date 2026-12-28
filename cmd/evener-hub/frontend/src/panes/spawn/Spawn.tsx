@@ -2371,9 +2371,7 @@ function SpawnForm({
   if (resolvedDefaults && knownEffortLevels?.length !== 0) {
     const entry = !effortDisabled && modelTriggerState !== "required" ? modelDecision.entry : undefined;
     const configured = resolvedDefaults.reasoningEffort?.trim();
-    effortDefault = configured
-      ? configuredEffortPreview(configured, knownEffortLevels)
-      : (entry?.defaultReasoningEffort ?? (entry?.supportsReasoning ? "" : undefined));
+    effortDefault = configured ? configuredEffortPreview(configured, knownEffortLevels) : entry?.defaultReasoningEffort;
   }
   // The preview includes explicit access overrides. Only name it as the
   // inherited default when no sandbox override contributed to that preview.

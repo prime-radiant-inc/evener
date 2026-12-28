@@ -49,9 +49,9 @@ evener models list
 
 For a reasoning model, the control beside the model name shows the effort
 level, such as `high`. Open it to see which choice is selected. `high (default)`
-follows the default if it changes. Choose `high` to pin that level. **Provider
-decides** means the provider chooses the effort without disclosing a level.
-Higher effort usually costs more.
+follows the default if it changes. Choose `high` to pin that level. If Evener
+can't tell which level will run, the control shows **Effort**. Higher effort
+usually costs more.
 
 You can also send `/reasoning-effort high` if the model offers `high`.
 Send `/reasoning-effort` alone to follow the default.

@@ -78,7 +78,7 @@ function SessionEffortControl({ sessionRef, model }: { sessionRef: string; model
     <ReasoningEffortControl
       levels={levels}
       current={model.reasoningEffort ?? ""}
-      defaultLevel={model.defaultReasoningEffort ?? (model.supportsReasoning ? "" : undefined)}
+      defaultLevel={model.defaultReasoningEffort}
       onChange={(level) => void handleChange(level)}
       testId="status-row-effort"
       id="status-row-reasoning-effort"

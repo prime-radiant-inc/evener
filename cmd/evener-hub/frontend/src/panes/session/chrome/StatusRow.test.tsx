@@ -372,18 +372,16 @@ test("falls back to the default effort ladder when the model reasons but names n
   expect(Array.from(select.options).map((o) => o.value)).toEqual(["", "minimal", "low", "medium", "high"]);
 });
 
-test("provider choice keeps effort unset and has its own readout distinct from the menu options", () => {
-  render(
-    <StatusRow
-      sessionRef="ref_a"
-      model={testModel({ supportsReasoning: true, reasoningEffortLevels: ["low", "medium", "high"] })}
-      now={1000}
-    />,
-  );
+test("reasoning support alone keeps an unreported effort neutral and unset", () => {
+  const model = testModel({ reasoningEffortLevels: ["low", "medium", "high"] });
+  const { rerender } = render(<StatusRow sessionRef="ref_a" model={model} now={1000} />);
+  const neutral = screen.getByTestId("status-row-effort-value").textContent;
+  rerender(<StatusRow sessionRef="ref_a" model={{ ...model, supportsReasoning: true }} now={1000} />);
   const select = screen.getByRole("combobox", { name: /reasoning effort/i }) as HTMLSelectElement;
   expect(select.value).toBe("");
   expect(Array.from(select.options).map((o) => o.value)).not.toContain("none");
   const face = screen.getByTestId("status-row-effort-value").textContent;
+  expect(face).toBe(neutral);
   expect(face).toBeTruthy();
   expect(Array.from(select.options, (option) => option.textContent)).not.toContain(face);
 });

@@ -1700,7 +1700,7 @@ test("an open model picker updates in place when the hub announces a refreshed l
   expect(screen.getByRole("combobox", { name: "Model" })).toBeTruthy();
 });
 
-test("switching hosts clears the local tier until the new host confirms who chooses effort", async () => {
+test("switching hosts clears the local tier and stays neutral when the new host omits its default", async () => {
   const user = setupUser();
   seedSources([
     { id: "local", label: "Local", kind: "local", online: true },
@@ -1728,7 +1728,7 @@ test("switching hosts clears the local tier until the new host confirms who choo
   await act(async () => remote.resolve(preview));
   await waitFor(() => expectResolvedDefaultModel(preview.effective.model));
   expect(effortSelect().value).toBe("");
-  expect(effortReadout().textContent).not.toBe(pending);
+  expect(effortReadout().textContent).toBe(pending);
   expect(effortOptionLabels()).not.toContain(effortReadout().textContent);
 });
 

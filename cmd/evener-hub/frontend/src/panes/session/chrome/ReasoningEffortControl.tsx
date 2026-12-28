@@ -35,7 +35,7 @@ export interface ReasoningEffortControlProps {
   levels: string[];
   /** The current effort; "" means the caller's default applies. */
   current: string;
-  /** A named tier, "" for a provider-selected tier, or undefined while unknown. */
+  /** The tier an unset effort resolves to, when the host reports one. */
   defaultLevel: string | undefined;
   onChange: (level: string) => void;
   /** Testid prefix: the wrapper keeps it and the readout gets `${testId}-value`. */
@@ -67,8 +67,7 @@ export function ReasoningEffortControl({
     value: level,
     label: level === "" ? effortDefaultLabel(defaultLevel, levels) : effortLabel(level, levels),
   }));
-  const fallback = defaultLevel === "" ? "Provider decides" : "Effort";
-  const readout = current || defaultLevel ? effortReadout(current, levels, defaultLevel) : fallback;
+  const readout = current || defaultLevel ? effortReadout(current, levels, defaultLevel) : "Effort";
 
   return (
     <span
