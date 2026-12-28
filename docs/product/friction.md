@@ -484,7 +484,7 @@ normal admission does not. Restart or an interrupt-style clear can recover it.
 
 **Evidence.** [release and scheduled retry](../../agent/session_active_turn.go#L242),
 the [retry budget](../../agent/session.go#L1056), and load-time
-[forgetRunningTurnNoOneOwns](../../agent/session_client_mutation_persist.go#L100).
+[forgetRunningTurnNoOneOwns](../../agent/internal/mutationstore/persist.go).
 Existing `TestReleaseRunningTurnIDRecoversFromARefusedWrite`,
 `TestReleaseRunningTurnIDGivesUpLoudlyWhenTheStoreNeverRecovers` and
 `TestReleaseRunningTurnIDResetsRetryBudgetOnExhaustion` specify those recovery
