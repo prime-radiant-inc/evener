@@ -7,14 +7,6 @@ import (
 	"primeradiant.com/evener/internal/testfs"
 )
 
-// writeScriptFixture writes content to path, creating any missing parent
-// directories through testfs.WriteFile, for checks that read real files at
-// chosen paths; other test files in this package call this name.
-func writeScriptFixture(t *testing.T, path, content string) {
-	t.Helper()
-	testfs.WriteFile(t, path, content)
-}
-
 // TestRecursiveDeleteAllowlistDoesNotInheritByBasename is the regression
 // test for #183's second defect: a poison file at a DIFFERENT path than an
 // allowlisted one, sharing only its basename, must not inherit the
@@ -24,7 +16,7 @@ func writeScriptFixture(t *testing.T, path, content string) {
 func TestRecursiveDeleteAllowlistDoesNotInheritByBasename(t *testing.T) {
 	dir := t.TempDir()
 	poisonPath := filepath.Join(dir, "unrelated", "install.sh")
-	writeScriptFixture(t, poisonPath, "#!/bin/sh\nrm -rf \"$stage\"\n")
+	testfs.WriteFile(t, poisonPath, "#!/bin/sh\nrm -rf \"$stage\"\n")
 
 	// allowedPath is a DIFFERENT file, never written here, that legitimately
 	// earned this allowance under review; poisonPath must not ride on it just
