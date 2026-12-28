@@ -598,7 +598,11 @@ func TestRemoteHubSourceHostFanOutDoesNotBlockOnFullConsumer(t *testing.T) {
 			source.publishHostNotification(client, appwire.Notification{Method: appwire.NotifyEvenerAuthUpdated})
 		}
 	}()
-	testwait.Receive(t, "publishHostNotification to return", done)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("publishHostNotification blocked on a consumer that stopped reading")
+	}
 	if source.hostNotifyDropped.Load() == 0 {
 		t.Fatal("no notification was dropped against a full consumer buffer")
 	}

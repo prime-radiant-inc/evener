@@ -988,7 +988,11 @@ func TestRemoteHubDiscardSubscriberUnblocksRouter(t *testing.T) {
 		source.routeNotification(nil, notification)
 		close(done)
 	}()
-	testwait.Receive(t, "routeNotification to return", done)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("routeNotification blocked on a subscription whose buffer was full")
+	}
 	if canceled != 1 {
 		t.Fatalf("stalled subscription cancelled %d times, want 1 (it must be retired, not waited for)", canceled)
 	}
