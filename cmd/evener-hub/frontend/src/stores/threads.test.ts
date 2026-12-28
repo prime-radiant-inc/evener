@@ -18,29 +18,21 @@ import { AppwireClient, RequestTimeoutError, WireError } from "@evener/appwire-c
 import { FakeClient, gateSettlements, type RequestHandler } from "@evener/appwire-client/testing/fakeClient";
 import { JobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
-import { cleanup, waitFor } from "@testing-library/react";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
-import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
-import { resetWorkspaceStoreForTests } from "../shell/workspace";
+import { waitFor } from "@testing-library/react";
+import { describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import "./humanNoteDrafts";
-import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { holdNextWriteTransaction } from "./testing/stalledIndexedDB";
 import {
   establishedMemberships,
   establishMembership,
+  installThreadsStoreLifecycle,
   readResponse,
   runScheduledHydrationRetry,
-  type ScheduledHydrationRetry,
   scheduledHydrationRetries,
 } from "./threadHydrationTestUtils";
 import {
-  installHydrationRetrySchedulerForTests,
   preserveRecoveryMutation,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
@@ -98,56 +90,27 @@ function connectMutationClient(): FakeClient {
   return fake;
 }
 
-// This suite exercises the ordinary entry route (the route production takes
-// when no fixture or adapter override is installed). Its storage boundary is a
-// fresh real IndexedDBTranscriptCachePort over a private fake-IDB database, so no fixture
-// can write into a shared database.
-let entryCache: IndexedDBTranscriptCachePort;
-
 function mutationReceipt(clientMutationId: string, disposition = "applied") {
   return appliedReceipt(clientMutationId, "thr_ref_a", { disposition });
 }
 
+// This suite exercises the ordinary entry route (the route production takes
+// when no fixture or adapter override is installed). Its storage boundary is a
+// fresh real IndexedDBTranscriptCachePort over a private fake-IDB database, so no fixture
+// can write into a shared database.
+//
 // The hydration retry scheduler is injected so every retry in this suite is
 // driven by an explicit call, never by elapsed time: the assertions below count
 // requests and compare map identity, and no test advances a timer or waits out
 // a delay. Installing it for EVERY test also keeps the production backoff's
 // real setTimeout out of the suite entirely, so a failing read in an unrelated
 // test cannot leave a live timer behind.
-let restoreHydrationRetryScheduler: (() => void) | null = null;
-
-beforeEach(async () => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  // The store-wide resume-only predicate reads the pending-turns projection
-  // (threads.ts's installResumeOnlyProjection), so clear any blockedUnknown
-  // rows a prior test left before this one hydrates.
-  resetPendingTurnsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetSubagentModuleStoreForTests();
-  scheduledHydrationRetries.length = 0;
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
-    const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
-    scheduledHydrationRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  await deleteMutationDatabase();
-  entryCache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    databaseName: `ordinary-threads-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(entryCache);
-});
-
-afterEach(() => {
+//
+// The store-wide resume-only predicate reads the pending-turns projection
+// (threads.ts's installResumeOnlyProjection), so clear any blockedUnknown
+// rows a prior test left before this one hydrates.
+installThreadsStoreLifecycle(() => {
   for (const lease of establishedMemberships.splice(0)) lease.release();
-  cleanup();
-  restoreHydrationRetryScheduler?.();
-  restoreHydrationRetryScheduler = null;
-  entryCache.close();
-  vi.restoreAllMocks();
 });
 
 describe("useThreadsStore.ensureThread", () => {

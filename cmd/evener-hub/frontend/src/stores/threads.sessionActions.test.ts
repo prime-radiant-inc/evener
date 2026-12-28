@@ -19,36 +19,29 @@ import {
 import { projectPendingMessages } from "@evener/appwire-client/state/mutation";
 import { answerRequests, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { IDBFactory } from "fake-indexeddb";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { clearDraft, readComposerDraft, writeDraft } from "../panes/session/composer/draft";
-import { resetPendingTurnsStoreForTests, usePendingMessages } from "../panes/session/composer/queue/pendingTurnsStore";
+import { usePendingMessages } from "../panes/session/composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
-import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../shell/workspace";
+import { workspaceStore } from "../shell/workspace";
 import { AttachmentPreviewUrlCache, attachmentPreviewUrls } from "./attachmentHydration";
-import { resetConnectionStoreForTests } from "./connection";
 import { editHumanNote, syncHumanNote, useHumanNoteDraft } from "./humanNoteDrafts";
-import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import type { MutationRecoveryRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   emitAtResponseCut,
+  installThreadsStoreLifecycle,
   markResponseCut,
   runScheduledHydrationRetry,
-  type ScheduledHydrationRetry,
   scheduledHydrationRetries,
 } from "./threadHydrationTestUtils";
 import {
   acquireBackgroundThread,
   consumedQueueEntriesFor,
-  installHydrationRetrySchedulerForTests,
   type PromoteDisplayInput,
   readMutationPersistence,
-  resetThreadsStoreForTests,
   retryBlockedMutation,
   setMutationStorageForTests,
   threadsStore,
@@ -66,43 +59,7 @@ import {
   settleCallerContinuations,
 } from "./threadsSessionActionsTestUtils";
 
-let restoreHydrationRetryScheduler: (() => void) | null = null;
-
-let cache: IndexedDBTranscriptCachePort;
-
-beforeEach(async () => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetSubagentModuleStoreForTests();
-  scheduledHydrationRetries.length = 0;
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
-    const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
-    scheduledHydrationRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  // The original mutation-database reset runs only on this imported fake IDB.
-  expect(indexedDB).toBeInstanceOf(IDBFactory);
-  await deleteMutationDatabase();
-  cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `session-actions-entry-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(cache);
-});
-
-afterEach(() => {
-  cleanup();
-  restoreHydrationRetryScheduler?.();
-  restoreHydrationRetryScheduler = null;
-  resetThreadsStoreForTests();
-  cache.close();
-  vi.restoreAllMocks();
-});
+installThreadsStoreLifecycle();
 
 describe("Manager start-time projection", () => {
   const ref = "local:historical";

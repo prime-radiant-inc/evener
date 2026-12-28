@@ -4,9 +4,19 @@ import {
   type ThreadSubscriptionLease,
 } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { expect } from "vitest";
+import { cleanup } from "@testing-library/react";
+import "fake-indexeddb/auto";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
+import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
+import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { type TestThreadOverrides, testThread } from "../threadTestUtils";
-import { threadsStore } from "./threads";
+import { resetConnectionStoreForTests } from "./connection";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
+import { installHydrationRetrySchedulerForTests, resetThreadsStoreForTests, threadsStore } from "./threads";
 
 // The arrays below are module state. Vitest's vmThreads pool gives every test
 // file its own module registry, so each importing file has its own copy, as it
@@ -59,6 +69,62 @@ export interface ScheduledHydrationRetry {
 /** The retries the importing file's injected hydration retry scheduler
  * captured; the file empties it before each test. */
 export const scheduledHydrationRetries: ScheduledHydrationRetry[] = [];
+
+export interface ThreadsStoreLifecycle {
+  /** The transcript cache port the lifecycle installed for the current test. */
+  readonly cache: IndexedDBTranscriptCachePort;
+}
+
+/** Registers the store reset, retry scheduler, transcript cache and teardown
+ * hooks shared by the threads store suites. `beforeCleanup` runs at the start
+ * of each after-each, before the cleanup. */
+export function installThreadsStoreLifecycle(beforeCleanup?: () => void): ThreadsStoreLifecycle {
+  let cache: IndexedDBTranscriptCachePort | undefined;
+  let restoreHydrationRetryScheduler: (() => void) | null = null;
+
+  beforeEach(async () => {
+    resetConnectionStoreForTests();
+    resetThreadsStoreForTests();
+    resetPendingTurnsStoreForTests();
+    resetWorkspaceStoreForTests();
+    resetSubagentModuleStoreForTests();
+    scheduledHydrationRetries.length = 0;
+    restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
+      const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
+      scheduledHydrationRetries.push(scheduled);
+      return () => {
+        scheduled.cancelled = true;
+      };
+    });
+    // The original mutation-database reset runs only on this imported fake IDB.
+    expect(indexedDB).toBeInstanceOf(IDBFactory);
+    await deleteMutationDatabase();
+    cache = new IndexedDBTranscriptCachePort({
+      indexedDB: new IDBFactory(),
+      keyRange: IDBKeyRange,
+      databaseName: `session-actions-entry-${crypto.randomUUID()}`,
+    });
+    setTranscriptCachePortForTests(cache);
+  });
+
+  afterEach(() => {
+    beforeCleanup?.();
+    cleanup();
+    restoreHydrationRetryScheduler?.();
+    restoreHydrationRetryScheduler = null;
+    resetThreadsStoreForTests();
+    cache?.close();
+    cache = undefined;
+    vi.restoreAllMocks();
+  });
+
+  return {
+    get cache(): IndexedDBTranscriptCachePort {
+      if (!cache) throw new Error("threads store lifecycle cache is only available while a test runs");
+      return cache;
+    },
+  };
+}
 
 // runScheduledHydrationRetry invokes exactly one scheduled retry, proving first
 // that it exists and was not cancelled - a cancelled entry that still fires
