@@ -135,151 +135,119 @@ describe("formatSequence", () => {
 });
 
 describe("chordsOverlap", () => {
-  test("identical single-press chords overlap", () => {
-    expect(chordsOverlap(parseChord(parseKeybinding, "Control+K"), parseChord(parseKeybinding, "Control+K"))).toBe(
-      true,
-    );
-  });
-
-  test("keys match case-insensitively", () => {
-    expect(chordsOverlap(parseChord(parseKeybinding, "Control+K"), parseChord(parseKeybinding, "Control+k"))).toBe(
-      true,
-    );
-  });
-
-  test("an exact-required chord overlaps a chord that lists the rest as OPTIONAL", () => {
-    // The dispatch-time shadowing the whole-branch review flagged: Control+K
-    // matches palette.open's Control+[Meta]+K default.
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+K"), parseChord(parseKeybinding, "Control+[Meta]+K")),
-    ).toBe(true);
+  test.each([
+    ["identical single-press chords overlap", "Control+K", "Control+K", true],
+    ["keys match case-insensitively", "Control+K", "Control+k", true],
+    // The dispatch-time shadowing: Control+K matches palette.open's
+    // Control+[Meta]+K default.
+    ["an exact-required chord overlaps a chord that lists the rest as OPTIONAL", "Control+K", "Control+[Meta]+K", true],
     // Symmetrically, the fully-loaded press also overlaps the plain one.
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+[Meta]+K"), parseChord(parseKeybinding, "Control+K")),
-    ).toBe(true);
-  });
-
-  test("an extra REQUIRED modifier escapes the overlap when the other side does not allow it", () => {
-    expect(chordsOverlap(parseChord(parseKeybinding, "Control+Alt+B"), parseChord(parseKeybinding, "Control+B"))).toBe(
+    ["an exact-required chord overlaps a chord that lists the rest as OPTIONAL", "Control+[Meta]+K", "Control+K", true],
+    [
+      "an extra REQUIRED modifier escapes the overlap when the other side does not allow it",
+      "Control+Alt+B",
+      "Control+B",
       false,
-    );
-    expect(chordsOverlap(parseChord(parseKeybinding, "Control+B"), parseChord(parseKeybinding, "Control+Alt+B"))).toBe(
+    ],
+    [
+      "an extra REQUIRED modifier escapes the overlap when the other side does not allow it",
+      "Control+B",
+      "Control+Alt+B",
       false,
-    );
-  });
-
-  test("an extra required modifier still overlaps when the other side lists it as optional", () => {
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+Alt+K"), parseChord(parseKeybinding, "Control+[Alt]+K")),
-    ).toBe(true);
-  });
-
-  test("different keys never overlap", () => {
-    expect(chordsOverlap(parseChord(parseKeybinding, "Control+K"), parseChord(parseKeybinding, "Control+J"))).toBe(
-      false,
-    );
-  });
-
-  test("multi-press sequences conflict when one is a press-overlapping prefix of the other", () => {
+    ],
+    [
+      "an extra required modifier still overlaps when the other side lists it as optional",
+      "Control+Alt+K",
+      "Control+[Alt]+K",
+      true,
+    ],
+    ["different keys never overlap", "Control+K", "Control+J", false],
     // tinykeys defers a completing binding while another holds a pending
     // partial: "Control+K" pressed with "Control+K Control+W" registered
-    // leaves the sequence pending, so the single-press binding never fires
-    // (roborev PR #884 round 12).
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+K"), parseChord(parseKeybinding, "Control+K Control+W")),
-    ).toBe(true);
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+K Control+W"), parseChord(parseKeybinding, "Control+K")),
-    ).toBe(true);
-    expect(
-      chordsOverlap(
-        parseChord(parseKeybinding, "Control+K Control+W"),
-        parseChord(parseKeybinding, "Control+K Control+W"),
-      ),
-    ).toBe(true);
-  });
-
-  test("multi-press sequences that diverge at a shared position never shadow", () => {
-    expect(
-      chordsOverlap(
-        parseChord(parseKeybinding, "Control+K Control+W"),
-        parseChord(parseKeybinding, "Control+K Control+V"),
-      ),
-    ).toBe(false);
-    expect(chordsOverlap(parseChord(parseKeybinding, "a b"), parseChord(parseKeybinding, "x b"))).toBe(false);
+    // leaves the sequence pending, so the single-press binding never fires.
+    [
+      "multi-press sequences conflict when one is a press-overlapping prefix of the other",
+      "Control+K",
+      "Control+K Control+W",
+      true,
+    ],
+    [
+      "multi-press sequences conflict when one is a press-overlapping prefix of the other",
+      "Control+K Control+W",
+      "Control+K",
+      true,
+    ],
+    [
+      "multi-press sequences conflict when one is a press-overlapping prefix of the other",
+      "Control+K Control+W",
+      "Control+K Control+W",
+      true,
+    ],
+    [
+      "multi-press sequences that diverge at a shared position never shadow",
+      "Control+K Control+W",
+      "Control+K Control+V",
+      false,
+    ],
+    ["multi-press sequences that diverge at a shared position never shadow", "a b", "x b", false],
     // Prefix positions must overlap with modifiers too, not just keys.
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+K"), parseChord(parseKeybinding, "Shift+K Control+W")),
-    ).toBe(false);
-  });
-
-  test("a regex key overlaps a literal it matches, on key OR code spellings", () => {
-    // tinykeys tests a regex against event.key AND event.code (roborev PR
-    // #884 round 12).
-    expect(chordsOverlap(parseChord(parseKeybinding, "(K|X)"), parseChord(parseKeybinding, "K"))).toBe(true);
-    expect(chordsOverlap(parseChord(parseKeybinding, "K"), parseChord(parseKeybinding, "(K|X)"))).toBe(true);
+    ["multi-press sequences that diverge at a shared position never shadow", "Control+K", "Shift+K Control+W", false],
+    // tinykeys tests a regex against event.key AND event.code.
+    ["a regex key overlaps a literal it matches, on key OR code spellings", "(K|X)", "K", true],
+    ["a regex key overlaps a literal it matches, on key OR code spellings", "K", "(K|X)", true],
     // The literal's code-name form matches too: "(KeyK)" shares the event
     // with the "K" spelling via event.code.
-    expect(chordsOverlap(parseChord(parseKeybinding, "(KeyK)"), parseChord(parseKeybinding, "K"))).toBe(true);
-    expect(chordsOverlap(parseChord(parseKeybinding, "(K|X)"), parseChord(parseKeybinding, "J"))).toBe(false);
-  });
-
-  test("regex-vs-literal honors the literal's spelling class (round 14)", () => {
+    ["a regex key overlaps a literal it matches, on key OR code spellings", "(KeyK)", "K", true],
+    ["a regex key overlaps a literal it matches, on key OR code spellings", "(K|X)", "J", false],
     // A code-spelled literal matches only its own code's events: "(7)" and
     // "Numpad7" share the numpad event, but "(Numpad7)" and "Digit7" never
     // share one (the Digit7 event's code is not Numpad7).
-    expect(chordsOverlap(parseChord(parseKeybinding, "(7)"), parseChord(parseKeybinding, "Numpad7"))).toBe(true);
-    expect(chordsOverlap(parseChord(parseKeybinding, "(Numpad7)"), parseChord(parseKeybinding, "Digit7"))).toBe(false);
-    expect(chordsOverlap(parseChord(parseKeybinding, "(Numpad7)"), parseChord(parseKeybinding, "Numpad7"))).toBe(true);
+    ["regex-vs-literal honors the literal's spelling class", "(7)", "Numpad7", true],
+    ["regex-vs-literal honors the literal's spelling class", "(Numpad7)", "Digit7", false],
+    ["regex-vs-literal honors the literal's spelling class", "(Numpad7)", "Numpad7", true],
     // A key-spelled literal matches every event carrying the key, so "(7)"
     // overlaps "7" (whose events include the numpad one).
-    expect(chordsOverlap(parseChord(parseKeybinding, "(7)"), parseChord(parseKeybinding, "7"))).toBe(true);
-  });
-
-  test("two regex chords ALWAYS overlap - fail closed (regex intersection is undecidable here)", () => {
-    // A false non-overlap lets dispatch order silently shadow one binding
-    // (roborev PR #884 round 14); only hand-authored hub payloads can carry
-    // regex chords, so the conservative block has no shipped cost.
-    expect(chordsOverlap(parseChord(parseKeybinding, "(K|X)"), parseChord(parseKeybinding, "(K|X)"))).toBe(true);
-    expect(chordsOverlap(parseChord(parseKeybinding, "(K|X)"), parseChord(parseKeybinding, "(K|Y)"))).toBe(true);
-    expect(chordsOverlap(parseChord(parseKeybinding, "([A-Z])"), parseChord(parseKeybinding, "([0-9])"))).toBe(true);
-  });
-
-  // tinykeys matches a string key against event.key OR event.code, so a
-  // code-named chord and a key-named chord claim the same physical press.
-  // Overlap must fold the aliases or validation passes a shadowing override
-  // (roborev PR #884 round 8).
-  test("code-name spellings overlap their key spellings", () => {
-    expect(chordsOverlap(parseChord(parseKeybinding, "Control+Slash"), parseChord(parseKeybinding, "Control+/"))).toBe(
+    ["regex-vs-literal honors the literal's spelling class", "(7)", "7", true],
+    // A false non-overlap lets dispatch order silently shadow one binding;
+    // only hand-authored hub payloads can carry regex chords, so the
+    // conservative block has no shipped cost.
+    ["two regex chords ALWAYS overlap - fail closed (regex intersection is undecidable here)", "(K|X)", "(K|X)", true],
+    ["two regex chords ALWAYS overlap - fail closed (regex intersection is undecidable here)", "(K|X)", "(K|Y)", true],
+    [
+      "two regex chords ALWAYS overlap - fail closed (regex intersection is undecidable here)",
+      "([A-Z])",
+      "([0-9])",
       true,
-    );
-    expect(chordsOverlap(parseChord(parseKeybinding, "Meta+KeyW"), parseChord(parseKeybinding, "Meta+W"))).toBe(true);
-    expect(chordsOverlap(parseChord(parseKeybinding, "Control+Digit7"), parseChord(parseKeybinding, "Control+7"))).toBe(
-      true,
-    );
-    expect(chordsOverlap(parseChord(parseKeybinding, "Meta+Comma"), parseChord(parseKeybinding, "Meta+,"))).toBe(true);
-  });
-
-  test("physically distinct numpad codes do NOT fold onto the top-row key", () => {
+    ],
+    // tinykeys matches a string key against event.key OR event.code, so a
+    // code-named chord and a key-named chord claim the same physical press.
+    // Overlap must fold the aliases or validation passes a shadowing override.
+    ["code-name spellings overlap their key spellings", "Control+Slash", "Control+/", true],
+    ["code-name spellings overlap their key spellings", "Meta+KeyW", "Meta+W", true],
+    ["code-name spellings overlap their key spellings", "Control+Digit7", "Control+7", true],
+    ["code-name spellings overlap their key spellings", "Meta+Comma", "Meta+,", true],
     // A numpad-7 event matches a "7" binding via event.key, but a top-row 7
     // never matches a Numpad7 binding - folding them would invent a conflict.
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+Numpad7"), parseChord(parseKeybinding, "Control+Digit7")),
-    ).toBe(false);
-  });
-
-  // The containment the fold cannot express (roborev PR #884 round 9): a
-  // NumLock-on numpad event is {key: "7", code: "Numpad7"}, so the plain "7"
-  // spelling matches it via key AND the code-named spelling matches it via
-  // code. Both bindings matching one event means registration order silently
-  // shadows one - validation must call it a conflict.
-  test("a plain key spelling overlaps the numpad code name for the same physical value", () => {
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+7"), parseChord(parseKeybinding, "Control+Numpad7")),
-    ).toBe(true);
-    expect(
-      chordsOverlap(parseChord(parseKeybinding, "Control+Numpad7"), parseChord(parseKeybinding, "Control+7")),
-    ).toBe(true);
-    expect(chordsOverlap(parseChord(parseKeybinding, "Enter"), parseChord(parseKeybinding, "NumpadEnter"))).toBe(true);
+    ["physically distinct numpad codes do NOT fold onto the top-row key", "Control+Numpad7", "Control+Digit7", false],
+    // The containment the fold cannot express: a NumLock-on numpad event is
+    // {key: "7", code: "Numpad7"}, so the plain "7" spelling matches it via
+    // key AND the code-named spelling matches it via code. Both bindings
+    // matching one event means registration order silently shadows one -
+    // validation must call it a conflict.
+    [
+      "a plain key spelling overlaps the numpad code name for the same physical value",
+      "Control+7",
+      "Control+Numpad7",
+      true,
+    ],
+    [
+      "a plain key spelling overlaps the numpad code name for the same physical value",
+      "Control+Numpad7",
+      "Control+7",
+      true,
+    ],
+    ["a plain key spelling overlaps the numpad code name for the same physical value", "Enter", "NumpadEnter", true],
+  ] as const)("%s: %s vs %s", (_name, a, b, overlaps) => {
+    expect(chordsOverlap(parseChord(parseKeybinding, a), parseChord(parseKeybinding, b))).toBe(overlaps);
   });
 });
