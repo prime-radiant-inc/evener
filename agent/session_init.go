@@ -1122,19 +1122,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, err
 	}
 	defer releaseConstructorApps(env, &restoreComplete)
-	owner := cfg.LifetimeContext
-	if owner == nil {
-		owner = context.Background()
-	}
-	sessCtx, sessCancel := context.WithCancel(owner)
-	delegationAllowance, tc, dc := cfg.bindSpawnCounters()
-	// A restore without the parent's live tree carrier is a new root runtime.
-	// Persisted ancestor identity remains useful to durable history traversal,
-	// but must not route new lifecycle notifications to that old tree.
-	jobClock := cfg.bindJobActivityClock(meta.ID)
-	if jobClock != nil {
-		jobClock.ensureAtLeast(meta.JobTreeRevision)
-	}
+	sessCtx, sessCancel, delegationAllowance, tc, dc, jobClock := startRestoredSessionRuntime(cfg, meta)
 	s := &Session{
 		id:                       meta.ID,
 		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
@@ -1198,10 +1186,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			s.releaseTranscriptFrontier()
 		}
 	}()
-	s.restoreConversation(transcriptEntries.All())
-	s.reconcileCodeWorkspaceFromTranscript(transcriptEntries.All())
-	s.bufferArtifactStoreWarning(artifactStoreErr)
-	s.retirementController.Store(cfg.spawn.retirementController)
+	s.applyRestoredTranscriptState(transcriptEntries, artifactStoreErr, cfg)
 	s.initEnvContext(meta.EnvContext)
 	// The environment turn is durable before meta.EnvContext is checkpointed.
 	// Replay only the effective resumed history, not folded transcript prefix
@@ -2071,6 +2056,30 @@ func bindRestoredSessionApps(env execenv.ExecutionEnvironment, cfg SessionConfig
 		return nil, err
 	}
 	return env, nil
+}
+
+func startRestoredSessionRuntime(cfg SessionConfig, meta schema.SessionMeta) (context.Context, context.CancelFunc, int, *treeCounter, *treeCounter, *jobActivityClock) {
+	owner := cfg.LifetimeContext
+	if owner == nil {
+		owner = context.Background()
+	}
+	sessCtx, sessCancel := context.WithCancel(owner)
+	delegationAllowance, tc, dc := cfg.bindSpawnCounters()
+	// A restore without the parent's live tree carrier is a new root runtime.
+	// Persisted ancestor identity remains useful to durable history traversal,
+	// but must not route new lifecycle notifications to that old tree.
+	jobClock := cfg.bindJobActivityClock(meta.ID)
+	if jobClock != nil {
+		jobClock.ensureAtLeast(meta.JobTreeRevision)
+	}
+	return sessCtx, sessCancel, delegationAllowance, tc, dc, jobClock
+}
+
+func (s *Session) applyRestoredTranscriptState(transcriptEntries *transcript.Entries, artifactStoreErr error, cfg SessionConfig) {
+	s.restoreConversation(transcriptEntries.All())
+	s.reconcileCodeWorkspaceFromTranscript(transcriptEntries.All())
+	s.bufferArtifactStoreWarning(artifactStoreErr)
+	s.retirementController.Store(cfg.spawn.retirementController)
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
