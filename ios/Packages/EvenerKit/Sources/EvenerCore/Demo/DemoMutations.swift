@@ -84,10 +84,12 @@ extension DemoWorld {
 
     /// Starts a turn for the person's words: the answer to a pending
     /// question, a retry after a failure, or a new request.
-    private func startTurn(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String) {
-        var script = replyScript(for: session, to: text, input: .user(text, images: images))
+    private func startTurn(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String,
+                           actor: SessionActor? = nil) {
+        let input = DemoInput.user(text, images: images, actor: actor)
+        var script = replyScript(for: session, to: text, input: input)
         if session.status == .failed, var retry = session.afterRetry {
-            retry.input = .user(text, images: images)
+            retry.input = input
             script = retry
             session.afterRetry = nil
         }
@@ -99,7 +101,7 @@ extension DemoWorld {
             session.postedQuestions = []
             session.askRevision += 1
             if var answer = session.afterAnswer {
-                answer.input = .user(text, images: images)
+                answer.input = input
                 script = answer
                 session.afterAnswer = nil
             }
@@ -163,11 +165,12 @@ extension DemoWorld {
         }
     }
 
-    private func steer(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String) {
+    private func steer(_ session: DemoSession, text: String, images: [InputItem], clientMutationId: String,
+                       actor: SessionActor? = nil) {
         if session.status == .working {
-            recordSteer(session, text: text, clientMutationId: clientMutationId, at: nowMs)
+            recordSteer(session, text: text, actor: actor, clientMutationId: clientMutationId, at: nowMs)
         } else {
-            startTurn(session, text: text, images: images, clientMutationId: clientMutationId)
+            startTurn(session, text: text, images: images, clientMutationId: clientMutationId, actor: actor)
         }
     }
 
@@ -238,7 +241,7 @@ extension DemoWorld {
             session.queue.remove(at: params.index)
             session.queueRevision += 1
             sendQueue(session, consumed: [entry.clientMutationId])
-            steer(session, text: entry.text, images: [], clientMutationId: params.clientMutationId)
+            steer(session, text: entry.text, images: [], clientMutationId: params.clientMutationId, actor: entry.actor)
             return TurnPromoteQueuedAsSteerResponse(receipt: receipt(
                 session, params.clientMutationId, turnID: session.activeTurnID ?? "", state: .pending,
                 consumed: [entry.clientMutationId]))

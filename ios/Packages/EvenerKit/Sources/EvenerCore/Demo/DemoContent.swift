@@ -95,8 +95,8 @@ extension DemoScenario {
             world.addHistory(release, [world.exchange("Prepare a release.", [], answer: "I assigned the [release notes](task:2).")])
             let worker = world.addSession("Write release notes", in: DemoProjects.harbor, minutesAgo: 15, id: "worker")
             let sender = SessionActor(kind: "manager", managerRef: release.ref)
-            world.addHistory(worker, [world.exchange("Summarize the fixes.", [], answer: "The summary is ready.")])
-            worker.turns[0].items[0].actor = sender
+            let summary = world.exchange("Summarize the fixes.", [], answer: "The summary is ready.", actor: sender)
+            world.addHistory(worker, [summary])
             worker.pendingSteers = [PendingMutation(
                 actor: SessionActor(kind: "manager", managerRef: review.ref), clientMutationId: "review-notes",
                 method: WireMethod.turnSteer.name, input: [InputItem(type: "text", text: "Check the examples.")])]
@@ -293,9 +293,9 @@ extension DemoWorld {
         session.seenThrough = session.turnEndedAt
     }
 
-    /// A short exchange: the person asks, the agent works, and answers.
-    func exchange(_ ask: String, _ rounds: [DemoRound], answer: String) -> DemoTurnScript {
-        DemoTurnScript(input: .user(ask), rounds: rounds + [DemoRound(prose: answer)])
+    /// A short exchange: the agent receives a request, works, and answers.
+    func exchange(_ ask: String, _ rounds: [DemoRound], answer: String, actor: SessionActor? = nil) -> DemoTurnScript {
+        DemoTurnScript(input: .user(ask, actor: actor), rounds: rounds + [DemoRound(prose: answer)])
     }
 
     /// A delegate of `parent`, with the child session it runs in.
