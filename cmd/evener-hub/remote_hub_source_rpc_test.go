@@ -254,6 +254,19 @@ func newScriptedRemoteClient(t *testing.T) *appwire.Client {
 	return client
 }
 
+// remoteHubRPC serves a scripted remote hub named h1 behind a hub web source
+// and returns an initialized hub RPC client on that source together with the
+// calls the remote hub recorded.
+func remoteHubRPC(t *testing.T, handle func(method string, params json.RawMessage) any) (*appwire.Client, func() []remoteHubCall) {
+	t.Helper()
+	remote, calls := newScriptedRemoteHub(t, handle)
+	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remote, nil
+	})
+	srv := newWebSourceTestServer(t, source)
+	return dialHubRPCInitialized(t, srv), calls
+}
+
 // A plain thread/read against a remote hub source must succeed and start a relay
 // (the source reports the hub's default relay policy and 05b implements
 // SubscribeThread, so the attach is a real subscription). An item-mode page
@@ -304,14 +317,7 @@ func TestHubRPCThreadReadServesRemoteHubSource(t *testing.T) {
 func TestHubRPCThreadShutdownForwardsToRemoteHost(t *testing.T) {
 	// The remote daemon's own claim carries Shutdown, which the mask must
 	// preserve for the shutdown gate to pass.
-	remote, calls := newScriptedRemoteHub(t, scriptedRemoteThreadT1With(appwire.ThreadCapabilities{Shutdown: true}))
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remote, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
+	rpc, calls := remoteHubRPC(t, scriptedRemoteThreadT1With(appwire.ThreadCapabilities{Shutdown: true}))
 
 	if err := rpc.ThreadShutdown(context.Background(), appwire.ThreadShutdownParams{Ref: "h1:t1"}); err != nil {
 		t.Fatalf("ThreadShutdown on remote ref: %v", err)
@@ -348,7 +354,7 @@ func TestHubRPCThreadShutdownForwardsToRemoteHost(t *testing.T) {
 // subscription while their local routing entries stayed live.
 func TestHubRPCThreadReadSubscribeServesRemoteSnapshot(t *testing.T) {
 	remoteOlder := remoteHubPageCursor(t, 10)
-	remote, calls := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	client, calls := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -366,13 +372,6 @@ func TestHubRPCThreadReadSubscribeServesRemoteSnapshot(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remote, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	client := dialHubRPCInitialized(t, srv)
 
 	resp, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{
 		Ref:          "h1:t1",
@@ -590,7 +589,7 @@ func TestHubRPCThreadReadPagesSizeTruncatedCompleteRemotePage(t *testing.T) {
 			{Type: "text", ID: "item-1", TranscriptKey: "key-1", Position: &appwire.ThreadItemPosition{Entry: 1}, Text: largeText},
 		},
 	}}}
-	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -609,13 +608,6 @@ func TestHubRPCThreadReadPagesSizeTruncatedCompleteRemotePage(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
 
 	read, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "h1:t1", IncludeTurns: true, ItemsView: "fragment"})
 	if err != nil {
@@ -671,7 +663,7 @@ func TestHubRPCThreadReadDoesNotEnrichRemoteFilesAsLocal(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -681,13 +673,6 @@ func TestHubRPCThreadReadDoesNotEnrichRemoteFilesAsLocal(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "h1:t1", IncludeTurns: true, ItemsView: "fragment"})
 	if err != nil {
@@ -731,7 +716,7 @@ func TestHubRPCThreadReadDoesNotStampRemoteImageURLs(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -741,13 +726,6 @@ func TestHubRPCThreadReadDoesNotStampRemoteImageURLs(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "h1:t1", IncludeTurns: true, ItemsView: "fragment"})
 	if err != nil {
@@ -817,7 +795,7 @@ func TestHubRPCThreadReadRewritesRemoteImageRoutes(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -827,13 +805,6 @@ func TestHubRPCThreadReadRewritesRemoteImageRoutes(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "h1:t1", IncludeTurns: true, ItemsView: "fragment"})
 	if err != nil {
@@ -906,7 +877,7 @@ func TestHubRPCSubagentPreviewRewritesRemoteImageRoutes(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -916,13 +887,6 @@ func TestHubRPCSubagentPreviewRewritesRemoteImageRoutes(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
 
 	var preview appwire.EvenerSubagentPreviewResponse
 	if err := rpc.Request(context.Background(), appwire.MethodEvenerSubagentPreview, appwire.EvenerSubagentPreviewParams{Ref: "h1:t1"}, &preview); err != nil {
@@ -967,7 +931,7 @@ func TestHubRPCThreadListKeepsRemoteProjectIdentity(t *testing.T) {
 			}},
 		}},
 	}
-	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -977,13 +941,6 @@ func TestHubRPCThreadListKeepsRemoteProjectIdentity(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
 
 	resp, err := rpc.ThreadList(context.Background(), appwire.ThreadListParams{})
 	if err != nil {
@@ -1022,7 +979,7 @@ func TestHubRPCThreadReadBoundsRemoteItemPage(t *testing.T) {
 			},
 		}},
 	}
-	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -1032,13 +989,6 @@ func TestHubRPCThreadReadBoundsRemoteItemPage(t *testing.T) {
 			return appwire.EmptyResponse{}
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-
-	srv := newWebSourceTestServer(t, source)
-
-	rpc := dialHubRPCInitialized(t, srv)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{
 		Ref:          "h1:t1",
