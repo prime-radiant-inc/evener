@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -25,11 +25,8 @@ func TestRetainedDelegateReservesSessionUntilOwnerReleases(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	select {
-	case <-adapter.entered:
-	case <-time.After(10 * time.Second): // TRIPWIRE: the scripted provider must receive the child request.
-		t.Fatal("child never reached provider")
-	}
+	// TRIPWIRE: the scripted provider must receive the child request.
+	testwait.Receive(t, "the child to reach the provider", adapter.entered)
 	child := root.subagents.get(result.ChildSessionID)
 	child.mu.Lock()
 	done := child.done
@@ -54,11 +51,8 @@ func TestRetainedDelegateReservesSessionUntilOwnerReleases(t *testing.T) {
 			}
 		}
 	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second): // TRIPWIRE: await the actual child completion.
-		t.Fatal("child never completed")
-	}
+	// TRIPWIRE: await the actual child completion.
+	testwait.Receive(t, "the child to complete", done)
 	if err := contender.ReserveSession(result.ChildSessionID); !errors.Is(err, llm.ErrAPILogTargetLocked) {
 		t.Fatalf("retained child ownership = %v", err)
 	}
