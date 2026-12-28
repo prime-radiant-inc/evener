@@ -635,15 +635,8 @@ func TestPastEntryThreadUsesOwnerInstanceForManagedDelegate(t *testing.T) {
 }
 
 func TestPastThreadReadDoesNotReconcileDelegateFromActivationJob(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-repo-0000000000")
-	parentID := "02wMz5Txv1C3Hut0M8GCeB"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions", parentID), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID:             parentID,
+	meta := schema.SessionMeta{
 		ProfileID:      "openai",
 		Model:          "gpt-5",
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
@@ -651,39 +644,23 @@ func TestPastThreadReadDoesNotReconcileDelegateFromActivationJob(t *testing.T) {
 		UpdatedAt:      now,
 		TurnCount:      1,
 		OriginalPrompt: "inspect billing",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", parentID+".transcript.jsonl"), transcript.Header{
-		SessionID: parentID,
-		CreatedAt: now,
-		ProfileID: "openai",
-		Model:     "gpt-5",
-	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
 	}
 	runningRaw := json.RawMessage(`{"job_id":"job_A","delegate_id":"dlg_A","status":"running","task":"inspect billing","transcript_ref":"local:child"}`)
-	if _, err := w.Record(schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Role: llm.RoleTool, ToolCallID: "call_delegate", Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID: "call_delegate",
-				Name:       "delegate",
-				Content:    string(runningRaw),
-				ToolState:  runningRaw,
-			},
-		}}},
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	writeHistoricalJobLog(t, filepath.Join(stateDir, "sessions", parentID, "jobs.jsonl"), now, "job_A")
-
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	idx, parentID, _ := seedPastProjectState(t, "project-repo", "02wMz5Txv1C3Hut0M8GCeB", meta, func(stateDir, sessionID string) {
+		seedPastJournal(t, stateDir, sessionID, "", meta, schema.Turn{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{Role: llm.RoleTool, ToolCallID: "call_delegate", Content: []llm.ContentPart{{
+				Kind: llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{
+					ToolCallID: "call_delegate",
+					Name:       "delegate",
+					Content:    string(runningRaw),
+					ToolState:  runningRaw,
+				},
+			}}},
+		})
+		writeHistoricalJobLog(t, filepath.Join(stateDir, "sessions", sessionID, "jobs.jsonl"), now, "job_A")
+	})
 	thread, ok := requirePastThreadForRead(t, hubcore.WebConfig{Past: idx}, appwire.ThreadReadParams{Ref: "local:" + parentID, IncludeTurns: true})
 	if !ok {
 		t.Fatal("past thread not found")
@@ -701,47 +678,24 @@ func TestPastThreadReadDoesNotReconcileDelegateFromActivationJob(t *testing.T) {
 }
 
 func TestPastThreadReadProjectsThinkingFromTranscript(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-repo-0000000000")
-	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions", sessionID), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID:        sessionID,
+	meta := schema.SessionMeta{
 		ProfileID: "kimi",
 		Model:     "kimi-for-coding",
 		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
 		CreatedAt: now,
 		UpdatedAt: now,
 		TurnCount: 1,
-	}); err != nil {
-		t.Fatal(err)
 	}
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID,
-		CreatedAt: now,
-		ProfileID: "kimi",
-		Model:     "kimi-for-coding",
+	idx, sessionID, _ := seedPastProjectState(t, "project-repo", "02wMz5Txv5aIxgf9yVdd0N", meta, func(stateDir, sessionID string) {
+		seedPastJournal(t, stateDir, sessionID, "", meta, schema.Turn{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+				{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "Let me reason about this."}},
+				{Kind: llm.ContentText, Text: "Here is the answer."},
+			}},
+		})
 	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if _, err := w.Record(schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "Let me reason about this."}},
-			{Kind: llm.ContentText, Text: "Here is the answer."},
-		}},
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	thread, ok := requirePastThreadForRead(t, hubcore.WebConfig{Past: idx}, appwire.ThreadReadParams{Ref: "local:" + sessionID, IncludeTurns: true})
 	if !ok {
 		t.Fatal("past thread not found")
@@ -762,53 +716,30 @@ func TestPastThreadReadProjectsThinkingFromTranscript(t *testing.T) {
 }
 
 func TestPastThreadReadProjectsToolResultOutputImages(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-repo-0000000000")
-	sessionID := "02wMz5Txv733WHFsVy66SR"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID:        sessionID,
+	meta := schema.SessionMeta{
 		ProfileID: "openai",
 		Model:     "gpt-5",
 		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
 		CreatedAt: now,
 		UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID,
-		CreatedAt: now,
-		ProfileID: "openai",
-		Model:     "gpt-5",
-	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
 	}
 	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 'p', 'a', 'y'}
-	if _, err := w.Record(schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Role: llm.RoleTool, ToolCallID: "call_img", Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID:     "call_img",
-				Name:           "screenshot",
-				Content:        "captured",
-				ImageData:      png,
-				ImageMediaType: "image/png",
-			},
-		}}},
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	idx, sessionID, _ := seedPastProjectState(t, "project-repo", "02wMz5Txv733WHFsVy66SR", meta, func(stateDir, sessionID string) {
+		seedPastJournal(t, stateDir, sessionID, "", meta, schema.Turn{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{Role: llm.RoleTool, ToolCallID: "call_img", Content: []llm.ContentPart{{
+				Kind: llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{
+					ToolCallID:     "call_img",
+					Name:           "screenshot",
+					Content:        "captured",
+					ImageData:      png,
+					ImageMediaType: "image/png",
+				},
+			}}},
+		})
+	})
 	thread, ok := requirePastThreadForRead(t, hubcore.WebConfig{Past: idx}, appwire.ThreadReadParams{Ref: "local:" + sessionID, IncludeTurns: true})
 	if !ok {
 		t.Fatal("past thread not found")
@@ -832,34 +763,22 @@ func TestPastThreadReadProjectsToolResultOutputImages(t *testing.T) {
 // instance and model resolve to — usage alone (from the transcript) isn't
 // enough to price a turn, since the cost lives on the registry row.
 func TestPastEntryTurns_StampsCostFromSessionModel(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-repo-0000000000")
-	sessionID := "01COST"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Unix(1700000000, 0).UTC()
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID,
-		CreatedAt: now,
+	sessionID := hubtest.SessionID(t)
+	meta := schema.SessionMeta{
 		ProfileID: "anthropic",
 		Model:     "claude-opus-4-5",
+	}
+	idx, _, _ := seedPastProjectState(t, "project-repo", sessionID, meta, func(stateDir, sessionID string) {
+		seedPastJournal(t, stateDir, sessionID, "", meta, schema.Turn{
+			Kind:    schema.TurnAssistant,
+			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Here is the answer."}}},
+			Usage:   llm.Usage{InputTokens: 100, OutputTokens: 50},
+		})
 	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
+	entry, ok := idx.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
 	}
-	if _, err := w.Record(schema.Turn{
-		Kind:    schema.TurnAssistant,
-		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Here is the answer."}}},
-		Usage:   llm.Usage{InputTokens: 100, OutputTokens: 50},
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	entry := pastEntryWithDetail(t, stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"})
 	cfg := hubcore.WebConfig{Registry: pricingRegistry(t)}
 	turns := requirePastEntryTurns(t, cfg, entry)
 	var found bool
@@ -1060,25 +979,15 @@ func TestPastThreadReadProjectsIdleSubagentIdle(t *testing.T) {
 // that is already running, a cold session has none, and resuming one would
 // give the control nothing to act on.
 func TestPastEntryThreadAdvertisesResumableCapabilities(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-repo-0000000000")
-	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID:        sessionID,
+	idx, sessionID, _ := seedPastProjectState(t, "project-repo", "02wMz5Txv5aIxgf9yVdd0N", schema.SessionMeta{
 		ProfileID: "openai",
 		Model:     "gpt-5",
 		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
 		CreatedAt: now,
 		UpdatedAt: now,
 		TurnCount: 1,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	}, func(string, string) {})
 	entry, ok := idx.Find(sessionID)
 	if !ok {
 		t.Fatal("past entry not found")
@@ -1864,49 +1773,35 @@ func TestThreadReadPastSessionSkipsFullTurnProjection(t *testing.T) {
 // dropped on the full past-entry read (while the paged read flushed
 // internally). This test proves the full read now agrees with the paged read.
 func TestPastEntryTurns_FlushesUnpairedCommunicate(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-repo-0000000000")
-	sessionID := "01UNPAIRED"
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Unix(1700000000, 0).UTC()
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID,
-		CreatedAt: now,
+	sessionID := hubtest.SessionID(t)
+	meta := schema.SessionMeta{
 		ProfileID: "anthropic",
 		Model:     "claude-opus-4-5",
-	})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if _, err := w.Record(schema.Turn{
-		Kind:    schema.TurnUserInput,
-		Message: llm.User("do it"),
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record user: %v", err)
 	}
 	// Assistant turn with a valid-JSON communicate call and no paired result
 	// turn — the unpaired shape the flush must handle.
-	if _, err := w.Record(schema.Turn{
-		Kind: schema.TurnAssistant,
-		Message: llm.Message{Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "thinking"},
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-				ID:        "call_unpaired_past",
-				Name:      "communicate",
-				Arguments: json.RawMessage(`{"content":"hello there"}`),
-			}},
-		}},
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record assistant: %v", err)
+	idx, _, _ := seedPastProjectState(t, "project-repo", sessionID, meta, func(stateDir, sessionID string) {
+		seedPastJournal(t, stateDir, sessionID, "", meta,
+			schema.Turn{
+				Kind:    schema.TurnUserInput,
+				Message: llm.User("do it"),
+			},
+			schema.Turn{
+				Kind: schema.TurnAssistant,
+				Message: llm.Message{Content: []llm.ContentPart{
+					{Kind: llm.ContentText, Text: "thinking"},
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+						ID:        "call_unpaired_past",
+						Name:      "communicate",
+						Arguments: json.RawMessage(`{"content":"hello there"}`),
+					}},
+				}},
+			})
+	})
+	entry, ok := idx.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
 	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	indexPastTranscriptForTest(t, stateDir, sessionID)
-
-	entry := pastEntryWithDetail(t, stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5"})
 	cfg := hubcore.WebConfig{}
 
 	// Full past-entry read must include the flushed agentMessage.
@@ -2275,20 +2170,13 @@ func TestPastEntryTurnsKeepsARecordedCommunicateOutOfALaterSteeringTurn(t *testi
 // second title source, and a row without readable metadata still serves one.
 func TestPastThreadDetailServesTheFullPromptTitle(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
 	id := hubtest.SessionID(t)
 	tail := "tail-beyond-the-title-prefix"
 	prompt := strings.Repeat("header ", 40) + tail
-	stateDir := filepath.Join(root, "projects", "project-detail-title-0000000000")
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	idx, _, _ := seedPastProjectState(t, "project-detail-title", id, schema.SessionMeta{
+		OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	}, func(string, string) {})
+	cfg := hubcore.WebConfig{Past: idx}
 	entry, ok := cfg.Past.Find(id)
 	if !ok {
 		t.Fatal("saved session is not indexed")
