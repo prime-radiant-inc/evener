@@ -2,22 +2,18 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { expect, test, vi } from "vitest";
 import * as composerFocus from "../panes/session/composer/composerFocus";
 import type { SessionZoomParams } from "../panes/zoom/intent";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
-import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
-import { prefsStore, resetPrefsStoreForTests } from "../stores/prefs";
-import { resetSettingsHostForTests } from "../stores/settingsHost";
+import { navigationStore } from "../stores/navigation/store";
+import { prefsStore } from "../stores/prefs";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { FocusScope } from "../widgets/focusscope";
 import { AppShell } from "./AppShell";
 import {
   findShellLandmark,
+  installAppShellSuite,
   installLocationForRoute,
   installMobileViewport,
   installNeedsYouRows,
@@ -26,73 +22,15 @@ import {
   navClient,
   navClientWithLive,
   rail,
-  warmRoute,
 } from "./appShellTestUtils";
 import { closeCheatsheet } from "./cheatsheet/cheatsheetController";
 import { focusedSessionPaneId, focusedSessionRef } from "./focusedSession";
 import { resolveFocusedComposer } from "./holdhints/HoldHints";
 import { closePalette, paletteStore } from "./palette/paletteController";
 import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, TABLET_QUERY } from "./useIsMobile";
-import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
+import { workspaceStore } from "./workspace";
 
-// Await the welcome/session panes' lazy-loaded modules ONCE up front so
-// React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-// beforeAll pattern for the same reason: the slow part of lazy-loading is
-// the transform/import work, an awaitable completion, not something to race
-// with a widened findBy deadline.
-beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
-  await import("./DockHost");
-
-  // Then render each pane once, for the React.lazy half of the cost - see
-  // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-  // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-  await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-  await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
-});
-
-beforeEach(() => {
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
-  resetNavigationStoreForTests();
-  // notifications/index.ts keeps module state (its init guard, the
-  // "reconnect" detector's sawReady, the attention baseline) for every test
-  // in this file, and a test that connects a client straight to "ready" arms
-  // that detector. Reset and re-init before each test's own fresh connect so
-  // every test starts from the state a fresh module evaluation leaves:
-  // engine started, seeded from the idle connection and reset navigation
-  // store above, with nothing carried over from the previous test.
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  // afterEach restores Vitest globals; recreate deterministic storage before
-  // clearing it so DockHost cannot restore the prior test's layout.
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  // The settings pane's last-visited-section memory (prefs.ts's
-  // lastSettingsSection) is a module-singleton field backed by this same
-  // storage: rehydrate against the cleared storage, or one test's settings
-  // visit picks the next test's bare-/settings landing section.
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  // The credential statuses store is a module singleton too: once a test's
-  // Providers & credentials section has read it, it re-reads on every later
-  // connect, so the next test's client would see an evener/auth/list it never
-  // caused.
-  resetAuthStatusesStoreForTests();
-});
-
-afterEach(() => {
+installAppShellSuite(() => {
   cleanup();
   window.history.pushState({}, "", "/");
   // The command palette store is a module singleton; reset it so one test's
