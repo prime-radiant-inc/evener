@@ -220,6 +220,28 @@ func waitProbe(t *testing.T, done <-chan probeOutcome) probeOutcome {
 	}
 }
 
+// requireRefused fails unless the probe was answered with the generic conflict
+// and did not publish forbidden as its verdict.
+func requireRefused(t *testing.T, got probeOutcome, forbidden string, why string) {
+	t.Helper()
+	assertGenericConflict(t, got.err)
+	if got.resp.Status == forbidden {
+		t.Fatal(why)
+	}
+}
+
+// requireCurrent fails unless the probe settled without error and reported want
+// as its verdict.
+func requireCurrent(t *testing.T, got probeOutcome, want string, why string) {
+	t.Helper()
+	if got.err != nil {
+		t.Fatalf("%s: %v", why, got.err)
+	}
+	if got.resp.Status != want {
+		t.Fatalf("status = %q (%q), want %q", got.resp.Status, got.resp.Message, want)
+	}
+}
+
 func (f *accessProbeFixture) status(t *testing.T, name string) appwire.AuthStatusResponse {
 	t.Helper()
 	status, err := f.auth.Status(appwire.AuthStatusParams{Provider: name})
