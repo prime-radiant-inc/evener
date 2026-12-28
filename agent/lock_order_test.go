@@ -396,19 +396,27 @@ func (b *joinBarrier) releaseAndWait() {
 	testwait.Receive(b.t, "the lock-order workers to exit", b.allExited)
 }
 
-func (s lockRecorderSnapshot) requireScenario(t *testing.T, names ...string) {
+// A job finalizer can lock its manager after signaling completion. Check the
+// same snapshot that shows every lock released, since another lock can follow.
+func (r *lockRecorder) requireScenario(t *testing.T, names ...string) lockRecorderSnapshot {
 	t.Helper()
-	s.requireClean(t)
+	var snap lockRecorderSnapshot
+	testwait.UntilSeen(t, "all scenario locks to be released", func() (bool, string) {
+		snap = r.snapshot()
+		return len(snap.held) == 0, fmt.Sprint(snap.held)
+	})
+	snap.requireClean(t)
 	for _, name := range names {
-		if s.acquired[name] == 0 {
+		if snap.acquired[name] == 0 {
 			t.Errorf("no acquisition of %s", name)
 		}
 	}
-	for edge := range s.observed {
+	for edge := range snap.observed {
 		if !matchesLockOrderRule(edge.outer, edge.inner) {
 			t.Errorf("no rule names %s -> %s: %v", edge.outer, edge.inner, edge.frames)
 		}
 	}
+	return snap
 }
 
 func (s lockRecorderSnapshot) requireOrdered(t *testing.T, outer, inner *tracedMutex) {
@@ -424,8 +432,7 @@ func TestLockOrderSessionClose(t *testing.T) {
 	rec := newLockRecorder()
 	rec.observe(t, root.lockTracer)
 	root.Close()
-	snap := rec.snapshot()
-	snap.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu")
+	snap := rec.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu")
 	snap.requireOrdered(t, &root.jobManager.watchNotifyMu, &root.jobManager.mu)
 }
 
@@ -438,7 +445,7 @@ func TestLockOrderRootJobWatch(t *testing.T) {
 	finish := startWatchedShell(t, root, root)
 	finish()
 	requireWatchDelivered(t, root)
-	rec.snapshot().requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu")
+	rec.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu")
 }
 
 func TestLockOrderChildJobWatch(t *testing.T) {
@@ -466,8 +473,7 @@ func TestLockOrderChildJobWatch(t *testing.T) {
 	finish()
 	fixture.awaitRest(t, d)
 	requireWatchDelivered(t, root)
-	snap := rec.snapshot()
-	snap.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu", "delegateTreeController.mu")
+	snap := rec.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu", "delegateTreeController.mu")
 	snap.requireOrdered(t, &root.delegateController.mu, &child.jobManager.mu)
 	snap.requireOrdered(t, &child.jobManager.watchNotifyMu, &root.pendingJobNotifsMu)
 }
@@ -571,7 +577,7 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 	snap.requireOrdered(t, &root.subagents.mu, &sub.mu)
 	snap.requireOrdered(t, &root.subagents.mu, &root.delegateController.mu)
 	root.Close()
-	rec.snapshot().requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu", "jobManager.watchNotifyMu")
+	rec.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu", "jobManager.watchNotifyMu")
 }
 
 // TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock drives
@@ -597,8 +603,7 @@ func TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock(t *testin
 	}
 	fixture.root.retirementDelegateBlockers()
 
-	snap := rec.snapshot()
-	snap.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
+	snap := rec.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
 	snap.requireOrdered(t, &fixture.root.subagents.mu, &sub.mu)
 }
 
