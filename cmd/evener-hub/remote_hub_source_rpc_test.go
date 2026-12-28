@@ -181,75 +181,38 @@ func remoteHubItemPage(entry uint64, next string) appwire.ThreadTurnsListRespons
 // server answering the remote hub read path. No SSH, no network, no host.
 func newScriptedRemoteClient(t *testing.T) *appwire.Client {
 	t.Helper()
-	clientConn, serverConn := net.Pipe()
-	server := appwire.NewStreamTransport(serverConn)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			msg, err := server.Recv(ctx)
-			if err != nil {
-				return
+	client, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadRead:
+			page := remoteHubItemPage(10, "")
+			return appwire.ThreadReadResponse{
+				Thread: appwire.Thread{
+					ID:     "t1",
+					Source: "local",
+					Evener: appwire.EvenerThread{Ref: "local:t1"},
+					Turns:  page.Data,
+				},
+				OlderCursor: remoteHubPageCursor(t, 10),
 			}
-			if msg.Request == nil {
-				continue
+		case appwire.MethodThreadTurnsList:
+			// A hub mints NextCursor at the packed page's oldest item, so the
+			// continuation the controller forwards asks for items strictly older
+			// than that boundary and is answered with the next older page. A remote
+			// re-serving the boundary's own page would be a stale answer and is
+			// refused before it is cached.
+			var params appwire.ThreadTurnsListParams
+			if err := json.Unmarshal(raw, &params); err != nil {
+				return appwire.EmptyResponse{}
 			}
-			var reply any
-			switch msg.Request.Method {
-			case appwire.MethodInitialize:
-				reply = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-			case appwire.MethodThreadRead:
-				page := remoteHubItemPage(10, "")
-				reply = appwire.ThreadReadResponse{
-					Thread: appwire.Thread{
-						ID:     "t1",
-						Source: "local",
-						Evener: appwire.EvenerThread{Ref: "local:t1"},
-						Turns:  page.Data,
-					},
-					OlderCursor: remoteHubPageCursor(t, 10),
-				}
-			case appwire.MethodThreadTurnsList:
-				// A hub mints NextCursor at the packed page's oldest item, so the
-				// continuation the controller forwards asks for items strictly older
-				// than that boundary and is answered with the next older page. A remote
-				// re-serving the boundary's own page would be a stale answer and is
-				// refused before it is cached.
-				var params appwire.ThreadTurnsListParams
-				if err := json.Unmarshal(msg.Request.Params, &params); err != nil {
-					reply = appwire.EmptyResponse{}
-					break
-				}
-				if params.Cursor == "" {
-					reply = remoteHubItemPage(10, remoteHubPageCursor(t, 10))
-					break
-				}
-				reply = remoteHubItemPage(9, remoteHubPageCursor(t, 9))
-			default:
-				reply = appwire.EmptyResponse{}
+			if params.Cursor == "" {
+				return remoteHubItemPage(10, remoteHubPageCursor(t, 10))
 			}
-			data, err := json.Marshal(reply)
-			if err != nil {
-				return
-			}
-			if err := server.Send(ctx, appwire.ResponseMessage(msg.Request.ID, json.RawMessage(data))); err != nil {
-				return
-			}
+			return remoteHubItemPage(9, remoteHubPageCursor(t, 9))
+		default:
+			return appwire.EmptyResponse{}
 		}
-	}()
-
-	client := appwire.NewClient(appwire.NewStreamTransport(clientConn))
-	client.Start(ctx)
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		cancel()
-		t.Fatalf("initialize scripted remote: %v", err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = client.Close()
-		<-done
 	})
 	return client
 }
