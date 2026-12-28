@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -15,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -99,11 +99,8 @@ func (f *signalPreserveFixture) startTurn(turnCtx context.Context, t *testing.T)
 		}
 		f.processErr <- err
 	}()
-	select {
-	case <-f.adapter.entered:
-	case <-time.After(5 * time.Second): // TRIPWIRE: model request reaches provider well under 1s; hang guard
-		t.Fatal("model request did not reach the provider")
-	}
+	// TRIPWIRE: model request reaches provider well under 1s; hang guard
+	testwait.Receive(t, "the model request to reach the provider", f.adapter.entered)
 }
 
 // TestSignalShutdownPreservesInterruptedClientTurnForRestore pins the
@@ -116,13 +113,10 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	f := newSignalPreserveFixture(t)
 	f.startTurn(f.runCtx, t)
 	f.cancelSig()
-	select {
-	case err := <-f.processErr:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled turn error = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second): // TRIPWIRE: cancellation round-trip well under 1s; hang guard
-		t.Fatal("cancelled turn did not return")
+	// TRIPWIRE: cancellation round-trip well under 1s; hang guard
+	err := testwait.Receive(t, "the cancelled turn to return", f.processErr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled turn error = %v, want context.Canceled", err)
 	}
 
 	snapshot := f.session.clientMutations.snapshot()
@@ -240,13 +234,10 @@ func TestExplicitStopStillFinalizesUnderSignalMarkedContext(t *testing.T) {
 	if stopErr != nil {
 		t.Fatalf("InterruptClientMutation: %v", stopErr)
 	}
-	select {
-	case err := <-f.processErr:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("stopped turn returned %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second): // TRIPWIRE: explicit Stop round-trip well under 1s; hang guard
-		t.Fatal("stopped turn did not return")
+	// TRIPWIRE: explicit Stop round-trip well under 1s; hang guard
+	err := testwait.Receive(t, "the stopped turn to return", f.processErr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped turn returned %v, want context.Canceled", err)
 	}
 	snapshot := f.session.clientMutations.snapshot()
 	if len(snapshot.PendingExecutions) != 0 || snapshot.ActiveTurnID != "" || snapshot.InterruptFence != nil {

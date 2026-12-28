@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -126,12 +127,8 @@ func drainMidHeldLeg(ctx context.Context, t *testing.T, s *Session, adapter *hel
 		_, err := s.ProcessInput(ctx, "open a long turn for the queue", nil)
 		result <- err
 	}()
-	select {
-	case <-adapter.entered:
 	// TRIPWIRE: scripted in-process adapter, no real I/O; only a genuine hang gets here.
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first model call never arrived")
-	}
+	testwait.Receive(t, "the first model call to arrive", adapter.entered)
 	queueOneMutation(t, s, "cm-queued-second-pass", "second pass")
 	revision := s.clientMutations.snapshot().QueueRevision
 	drain, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
