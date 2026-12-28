@@ -265,7 +265,7 @@ func TestAppRPCAtomicItemPagingEndToEnd(t *testing.T) {
 				all = append(all, items...)
 				allTurns = append(allTurns, page.Data...)
 				if pageCount == 1 {
-					if got := itemIDs(items); !slicesEqual(got, fixture.expectedIDs[:5]) {
+					if got := itemIDs(items); !slices.Equal(got, fixture.expectedIDs[:5]) {
 						t.Fatalf("older page IDs = %v, want independently defined older page IDs", got)
 					}
 					if page.NextCursor != "" {
@@ -281,7 +281,7 @@ func TestAppRPCAtomicItemPagingEndToEnd(t *testing.T) {
 
 			expected := fixture.expectedIDs
 			assertConcreteSourcePaths(t, sourceKind, fixture.sourcePathCalls())
-			if !slicesEqual(initialIDs, expected[5:]) {
+			if !slices.Equal(initialIDs, expected[5:]) {
 				t.Fatalf("initial page owns IDs %v, want independently defined newest IDs %v", initialIDs, expected[5:])
 			}
 			sort.SliceStable(all, func(i, j int) bool {
@@ -291,7 +291,7 @@ func TestAppRPCAtomicItemPagingEndToEnd(t *testing.T) {
 				return all[i].Position.Entry < all[j].Position.Entry ||
 					(all[i].Position.Entry == all[j].Position.Entry && all[i].Position.Item < all[j].Position.Item)
 			})
-			if got := itemIDs(all); !slicesEqual(got, expected) {
+			if got := itemIDs(all); !slices.Equal(got, expected) {
 				t.Fatalf("flattened IDs = %v, independently projected IDs = %v", got, expected)
 			}
 			if len(uniquePagingStrings(itemIDs(all))) != len(expected) {
@@ -382,7 +382,7 @@ func TestHubRPCRealLocalItemReadUsesOneReadAndPreservesHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("item thread/read: %v", err)
 	}
-	if got := itemIDs(flattenTestItems(response.Thread.Turns)); !slicesEqual(got, []string{"item_snapshot"}) {
+	if got := itemIDs(flattenTestItems(response.Thread.Turns)); !slices.Equal(got, []string{"item_snapshot"}) {
 		t.Fatalf("snapshot item IDs = %v, want [item_snapshot]", got)
 	}
 	if got := readCalls.Load(); got != 1 {
@@ -464,7 +464,7 @@ func TestHubRPCRealLocalBoundedItemReadContinuesNativeCursor(t *testing.T) {
 	for _, item := range items {
 		texts = append(texts, item.Text)
 	}
-	if !slicesEqual(texts, []string{"item-00", "item-01", "item-02", "item-03", "item-04"}) {
+	if !slices.Equal(texts, []string{"item-00", "item-01", "item-02", "item-03", "item-04"}) {
 		t.Fatalf("first continuation item text = %v, want exact older items 00..04", texts)
 	}
 	if older.NextCursor != "" {
@@ -739,7 +739,7 @@ func TestPackTranscriptItemPageByteFitOwnsContinuation(t *testing.T) {
 	}
 	all := append(append([]appwire.ThreadItem(nil), olderItems...), initial...)
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Position.Item < all[j].Position.Item })
-	if !slicesEqual(itemIDs(all), wantIDs) {
+	if !slices.Equal(itemIDs(all), wantIDs) {
 		t.Fatalf("byte-fit IDs = %v, want independent fixture IDs %v", itemIDs(all), wantIDs)
 	}
 }
@@ -1608,7 +1608,7 @@ func TestHubRPCTurnsListBeforeWithinAWholeSessionSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cursorless turns list before item-04: %v", err)
 	}
-	if texts := itemTexts(page.Data); !slicesEqual(texts, []string{"item-00", "item-01", "item-02", "item-03"}) {
+	if texts := itemTexts(page.Data); !slices.Equal(texts, []string{"item-00", "item-01", "item-02", "item-03"}) {
 		t.Fatalf("cursorless turns list before item-04 = %v, want item-00..03", texts)
 	}
 	_, err = client.ThreadTurnsList(t.Context(), appwire.ThreadTurnsListParams{
@@ -1647,7 +1647,7 @@ func TestHubRPCTurnsListBeforeRebasesTheCursorBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("turns list before item-30: %v", err)
 	}
-	if got := itemTexts(rebased.Data); !slicesEqual(got, []string{"item-25", "item-26", "item-27", "item-28", "item-29"}) {
+	if got := itemTexts(rebased.Data); !slices.Equal(got, []string{"item-25", "item-26", "item-27", "item-28", "item-29"}) {
 		t.Fatalf("turns list before item-30 = %v, want item-25..29", got)
 	}
 	if rebased.NextCursor == "" {
@@ -1661,7 +1661,7 @@ func TestHubRPCTurnsListBeforeRebasesTheCursorBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("turns list without before: %v", err)
 	}
-	if got := itemTexts(plain.Data); !slicesEqual(got, []string{"item-35", "item-36", "item-37", "item-38", "item-39"}) {
+	if got := itemTexts(plain.Data); !slices.Equal(got, []string{"item-35", "item-36", "item-37", "item-38", "item-39"}) {
 		t.Fatalf("turns list without before = %v, want item-35..39", got)
 	}
 
@@ -1677,7 +1677,7 @@ func TestHubRPCTurnsListBeforeRebasesTheCursorBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("turns list before item-40 from an older cursor: %v", err)
 	}
-	if got := itemTexts(forward.Data); !slicesEqual(got, []string{"item-35", "item-36", "item-37", "item-38", "item-39"}) {
+	if got := itemTexts(forward.Data); !slices.Equal(got, []string{"item-35", "item-36", "item-37", "item-38", "item-39"}) {
 		t.Fatalf("turns list before item-40 from an older cursor = %v, want item-35..39", got)
 	}
 
@@ -1689,7 +1689,7 @@ func TestHubRPCTurnsListBeforeRebasesTheCursorBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cursorless turns list before item-30: %v", err)
 	}
-	if got := itemTexts(cursorless.Data); !slicesEqual(got, []string{"item-25", "item-26", "item-27", "item-28", "item-29"}) {
+	if got := itemTexts(cursorless.Data); !slices.Equal(got, []string{"item-25", "item-26", "item-27", "item-28", "item-29"}) {
 		t.Fatalf("cursorless turns list before item-30 = %v, want item-25..29", got)
 	}
 
