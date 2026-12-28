@@ -558,6 +558,15 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 	if sub.sess.lockTracer != root.lockTracer {
 		t.Error("the cold-restored child does not share the root's lock tracer")
 	}
+	for name, lock := range map[string]*tracedMutex{
+		"jobManager.mu":              &sub.sess.jobManager.mu,
+		"jobManager.watchNotifyMu":   &sub.sess.jobManager.watchNotifyMu,
+		"Session.pendingJobNotifsMu": &sub.sess.pendingJobNotifsMu,
+	} {
+		if lock.tracer != root.lockTracer || lock.rule != name {
+			t.Errorf("cold-restored %s: got %q on tracer %p, want root tracer %p", name, lock.rule, lock.tracer, root.lockTracer)
+		}
+	}
 
 	root.retirementDelegateBlockers()
 
