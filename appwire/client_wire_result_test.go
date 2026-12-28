@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // A response frame read off the wire keeps its result as the bytes the peer
@@ -60,25 +61,16 @@ func TestClientRequestDecodesWireResultWithoutRounding(t *testing.T) {
 		done <- out
 	}()
 
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatal("request was not written")
-	}
+	written := testwait.Receive(t, "the written request", transport.writes)
 	var wire Message
 	if err := json.Unmarshal([]byte(`{"id":`+written.Request.ID.String()+`,"result":{"n":9007199254740993}}`), &wire); err != nil {
 		t.Fatalf("decode wire frame: %v", err)
 	}
 	transport.reads <- wire
 
-	select {
-	case err := <-errs:
-		if err != nil {
-			t.Fatalf("request: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("request did not complete")
+	err := testwait.Receive(t, "the request to complete", errs)
+	if err != nil {
+		t.Fatalf("request: %v", err)
 	}
 	if got := <-done; got.N != 9007199254740993 {
 		t.Fatalf("N = %d, want 9007199254740993", got.N)

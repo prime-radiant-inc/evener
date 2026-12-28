@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type memoryTransport struct {
@@ -52,32 +54,19 @@ func TestClientRoutesNotifications(t *testing.T) {
 		done <- err
 	}()
 
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatal("request was not written")
-	}
+	written := testwait.Receive(t, "the written request", transport.writes)
 
 	transport.reads <- NotificationMessage(NotifyThreadStatusChanged, map[string]string{"threadId": "th_1"})
 	transport.reads <- ResponseMessage(written.Request.ID, ThreadListResponse{Data: []Thread{{ID: "th_1", Source: "evener"}}})
 
-	select {
-	case notif := <-client.Notifications():
-		if notif.Method != NotifyThreadStatusChanged {
-			t.Fatalf("notification method=%q", notif.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("notification was not routed")
+	notif := testwait.Receive(t, "the routed notification", client.Notifications())
+	if notif.Method != NotifyThreadStatusChanged {
+		t.Fatalf("notification method=%q", notif.Method)
 	}
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("ThreadList: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("response was not routed")
+	err := testwait.Receive(t, "the routed response", done)
+	if err != nil {
+		t.Fatalf("ThreadList: %v", err)
 	}
 }
 
@@ -259,33 +248,20 @@ func TestClientBuffersBurstLargerThanLegacyCapWithoutOverflow(t *testing.T) {
 		}{resp: resp, err: err}
 	}()
 
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatal("request was not written")
-	}
+	written := testwait.Receive(t, "the written request", transport.writes)
 	// The whole burst arrives before anyone consumes Notifications().
 	for i := range burst {
 		transport.reads <- NotificationMessage(NotifyOverlayDelta, map[string]int{"seq": i})
 	}
 	transport.reads <- ResponseMessage(written.Request.ID, ThreadListResponse{Data: []Thread{{ID: "th_burst", Source: "evener"}}})
 
-	select {
-	case result := <-done:
-		if result.err != nil {
-			t.Fatalf("ThreadList must survive a %d-notification burst: %v", burst, result.err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("response was not routed during the burst")
+	result := testwait.Receive(t, "the response to be routed during the burst", done)
+	if result.err != nil {
+		t.Fatalf("ThreadList must survive a %d-notification burst: %v", burst, result.err)
 	}
 	// Every burst notification is still deliverable to a late consumer.
 	for i := range burst {
-		select {
-		case <-client.Notifications():
-		case <-time.After(time.Second):
-			t.Fatalf("notification %d/%d never delivered to the late consumer", i+1, burst)
-		}
+		testwait.Receive(t, fmt.Sprintf("notification %d/%d to reach the late consumer", i+1, burst), client.Notifications())
 	}
 }
 
@@ -369,20 +345,16 @@ func TestClientFailPendingPreservesRequestID(t *testing.T) {
 
 	client.failPending(context.Canceled)
 
-	select {
-	case res := <-ch:
-		msg := res.msg
-		if msg.Error == nil {
-			t.Fatalf("message=%+v, want error response", msg)
-		}
-		if msg.Error.ID.String() != id.String() {
-			t.Fatalf("error id=%s, want %s", msg.Error.ID.String(), id.String())
-		}
-		if !res.local {
-			t.Fatal("failPending delivery not marked as client-synthesized")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("pending request was not failed")
+	res := testwait.Receive(t, "the failed pending request", ch)
+	msg := res.msg
+	if msg.Error == nil {
+		t.Fatalf("message=%+v, want error response", msg)
+	}
+	if msg.Error.ID.String() != id.String() {
+		t.Fatalf("error id=%s, want %s", msg.Error.ID.String(), id.String())
+	}
+	if !res.local {
+		t.Fatal("failPending delivery not marked as client-synthesized")
 	}
 }
 
@@ -552,16 +524,12 @@ func TestClientRequestFailsAfterReadLoopExit(t *testing.T) {
 	go func() {
 		done <- client.Request(context.Background(), "turn/start", EmptyParams{}, nil)
 	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("request returned nil error on a dead connection")
-		}
-		if !errors.Is(transportCause(err), recvErr) {
-			t.Fatalf("request error = %v, want the transport failure preserved", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("request hung after the read loop exited (missed-failure race)")
+	err := testwait.Receive(t, "the request to fail after the read loop exits", done)
+	if err == nil {
+		t.Fatal("request returned nil error on a dead connection")
+	}
+	if !errors.Is(transportCause(err), recvErr) {
+		t.Fatalf("request error = %v, want the transport failure preserved", err)
 	}
 }
 
@@ -813,10 +781,6 @@ func TestClient_WithResponseTimeoutStartsAfterSend(t *testing.T) {
 		if !expired {
 			t.Fatal("a reply timeout on a live channel did not report expired")
 		}
-		select {
-		case <-received:
-		case <-time.After(2 * time.Second):
-			t.Fatal("the request frame never reached the peer")
-		}
+		testwait.Receive(t, "the request frame to reach the peer", received)
 	})
 }

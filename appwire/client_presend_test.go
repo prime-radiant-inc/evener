@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // gatedWriteTransport lets a test hold a client's single frame-write slot open:
@@ -124,19 +126,10 @@ func TestClientRequestKeepsAPostSendCancellationUnmarked(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- client.Request(ctx, MethodEvenerPluginInstall, EmptyParams{}, nil) }()
-	select {
-	case <-sent:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the request never reached the transport")
-	}
+	testwait.Receive(t, "the request to reach the transport", sent)
 	cancel()
 
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Request did not return after its context was canceled")
-	}
+	err := testwait.Receive(t, "the Request to return after its context is canceled", done)
 	if err == nil {
 		t.Fatal("Request succeeded after its context was canceled")
 	}
@@ -188,11 +181,7 @@ func TestClientRequestQueuedBehindAStuckWriteReturnsNotSentOnCancel(t *testing.T
 	holderCtx := t.Context()
 	holder := make(chan error, 1)
 	go func() { holder <- client.Notify(holderCtx, NotifyEvenerAuthUpdated, map[string]string{}) }()
-	select {
-	case <-transport.firstSendStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the write-slot holder never reached the transport")
-	}
+	testwait.Receive(t, "the write-slot holder to reach the transport", transport.firstSendStarted)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -202,12 +191,7 @@ func TestClientRequestQueuedBehindAStuckWriteReturnsNotSentOnCancel(t *testing.T
 	waitForPendingRequests(t, client, 1)
 	cancel()
 
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Request stayed queued behind a write that was still in progress after its context was canceled")
-	}
+	err := testwait.Receive(t, "the queued Request to return after its context is canceled", done)
 
 	if _, notSent := errors.AsType[RequestNotSentError](err); !notSent {
 		t.Fatalf("error = %T %v, want RequestNotSentError: the queued request was never transmitted", err, err)
@@ -222,13 +206,9 @@ func TestClientRequestQueuedBehindAStuckWriteReturnsNotSentOnCancel(t *testing.T
 	// Release the parked holder; the not-sent return must have left the slot
 	// free for the next writer rather than consuming its token.
 	close(transport.release)
-	select {
-	case herr := <-holder:
-		if herr != nil {
-			t.Fatalf("holder Notify: %v", herr)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the write-slot holder did not return after release")
+	herr := testwait.Receive(t, "the write-slot holder to return after release", holder)
+	if herr != nil {
+		t.Fatalf("holder Notify: %v", herr)
 	}
 	if err := client.Notify(t.Context(), NotifyEvenerAuthUpdated, map[string]string{}); err != nil {
 		t.Fatalf("Notify after the not-sent return: %v", err)

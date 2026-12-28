@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type errorSessionOwner struct{ err error }
@@ -552,11 +554,7 @@ func TestSessionToolsReplyWaitingForSlotStopsOnClientClose(t *testing.T) {
 		atSlot <- struct{}{}
 		done <- client.sendSessionFrameWithBudgets(t.Context(), ResponseMessage(NewIntID(-1), EmptyResponse{}), time.Second, time.Second)
 	}()
-	select {
-	case <-atSlot:
-	case <-time.After(2 * time.Second):
-		t.Fatal("reply did not start while the send slot was occupied")
-	}
+	testwait.Receive(t, "the reply to start while the send slot is occupied", atSlot)
 	// The writer started the send while the slot was held and the client was
 	// still open. Its result must stay blocked until the client closes.
 	select {
@@ -567,13 +565,9 @@ func TestSessionToolsReplyWaitingForSlotStopsOnClientClose(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-done:
-		if _, ok := errors.AsType[RequestNotSentError](err); !ok {
-			t.Fatalf("reply after close = %T %v, want not-sent", err, err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("closed connection left reply waiting for send slot")
+	err := testwait.Receive(t, "the reply to leave the send slot after the client closes", done)
+	if _, ok := errors.AsType[RequestNotSentError](err); !ok {
+		t.Fatalf("reply after close = %T %v, want not-sent", err, err)
 	}
 	transport.mu.Lock()
 	sends := transport.sends

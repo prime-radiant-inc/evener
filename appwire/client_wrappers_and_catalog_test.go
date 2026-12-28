@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // roundTrip drives one client wrapper method against the in-memory transport:
@@ -31,12 +32,7 @@ func roundTrip(t *testing.T, wantMethod string, response any, invoke func(ctx co
 	errCh := make(chan error, 1)
 	go func() { errCh <- invoke(ctx, client) }()
 
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatalf("%s: request was not written", wantMethod)
-	}
+	written := testwait.Receive(t, wantMethod+" request to be written", transport.writes)
 	if written.Request == nil {
 		t.Fatalf("%s: expected a request frame, got %+v", wantMethod, written)
 	}
@@ -46,13 +42,9 @@ func roundTrip(t *testing.T, wantMethod string, response any, invoke func(ctx co
 
 	transport.reads <- ResponseMessage(written.Request.ID, response)
 
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("%s: %v", wantMethod, err)
-		}
-	case <-time.After(time.Second):
-		t.Fatalf("%s: response was not routed", wantMethod)
+	err := testwait.Receive(t, wantMethod+" response to be routed", errCh)
+	if err != nil {
+		t.Fatalf("%s: %v", wantMethod, err)
 	}
 	return written
 }
@@ -434,16 +426,12 @@ func TestClientNotify(t *testing.T) {
 	if err := client.Notify(ctx, NotifyThreadStatusChanged, map[string]string{"threadId": "th"}); err != nil {
 		t.Fatalf("Notify: %v", err)
 	}
-	select {
-	case written := <-transport.writes:
-		if written.Notification == nil {
-			t.Fatalf("expected a notification frame, got %+v", written)
-		}
-		if written.Notification.Method != NotifyThreadStatusChanged {
-			t.Fatalf("method=%q", written.Notification.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("notification was not written")
+	written := testwait.Receive(t, "the written notification", transport.writes)
+	if written.Notification == nil {
+		t.Fatalf("expected a notification frame, got %+v", written)
+	}
+	if written.Notification.Method != NotifyThreadStatusChanged {
+		t.Fatalf("method=%q", written.Notification.Method)
 	}
 }
 
@@ -500,18 +488,14 @@ func TestClientRequestFailuresClearPending(t *testing.T) {
 				written := <-mem.writes
 				mem.reads <- tc.reply(written.Request.ID)
 
-				select {
-				case err := <-errCh:
-					if err == nil {
-						t.Fatal("expected an error")
+				err := testwait.Receive(t, "the request to fail", errCh)
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				for _, want := range tc.wantContains {
+					if !contains(err.Error(), want) {
+						t.Fatalf("error=%q, want %q", err, want)
 					}
-					for _, want := range tc.wantContains {
-						if !contains(err.Error(), want) {
-							t.Fatalf("error=%q, want %q", err, want)
-						}
-					}
-				case <-time.After(time.Second):
-					t.Fatal("request did not fail")
 				}
 			}
 
