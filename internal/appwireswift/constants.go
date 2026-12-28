@@ -49,6 +49,32 @@ var constantGroups = []constantGroup{
 		doc: "Tool names the agent keys behavior on, as `ThreadItem.toolName` carries them\n(package agent `*ToolName`)."},
 }
 
+// sharedConstant is one untyped Go integer constant emitted as a public Swift
+// constant of its own rather than as a member of a grouping enum. doc states
+// the value's unit and what it bounds.
+type sharedConstant struct {
+	pkgPath string
+	goName  string
+	doc     string
+}
+
+// sharedConstants are the standalone Go constants in WireConstants.swift, in
+// emission order.
+var sharedConstants = []sharedConstant{
+	{
+		pkgPath: appwirePackage,
+		goName:  "MaxIntentRunes",
+		doc:     "The wire's bound on a session's latest tool intent, counted in Unicode code points.",
+	},
+}
+
+// sharedConstantModel is one emitted standalone Swift constant.
+type sharedConstantModel struct {
+	name  string
+	value string
+	doc   string
+}
+
 type constantMember struct {
 	member string
 	// value is a string's contents, or an integer's decimal text.
@@ -111,5 +137,33 @@ func emitConstantGroup(model *constantModel) string {
 		}
 	}
 	b.WriteString("}\n")
+	return b.String()
+}
+
+// buildSharedConstant reads constant's value from Go source. It panics when Go
+// no longer declares it as an untyped integer constant, since the Swift
+// constant would otherwise carry a stale or invented value.
+func buildSharedConstant(constant sharedConstant) *sharedConstantModel {
+	for _, candidate := range appwiregen.UntypedConstants(constant.pkgPath) {
+		if candidate.Name != constant.goName {
+			continue
+		}
+		if candidate.IsString {
+			panic(fmt.Sprintf("appwireswift: shared constant %s is a string, not an integer", constant.goName))
+		}
+		return &sharedConstantModel{
+			name:  identifierFromWire(constant.goName, "constant"),
+			value: candidate.Value,
+			doc:   constant.doc,
+		}
+	}
+	panic(fmt.Sprintf("appwireswift: shared constant %s not found in %s", constant.goName, constant.pkgPath))
+}
+
+// emitSharedConstant renders one standalone Swift constant.
+func emitSharedConstant(model *sharedConstantModel) string {
+	var b strings.Builder
+	writeDoc(&b, "", model.doc)
+	fmt.Fprintf(&b, "public let %s: Int = %s\n", escaped(model.name), model.value)
 	return b.String()
 }

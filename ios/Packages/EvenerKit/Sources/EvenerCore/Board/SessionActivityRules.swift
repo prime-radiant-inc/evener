@@ -10,7 +10,7 @@ public enum SessionActivityRules {
     public static let stuckAfter: Duration = .seconds(10 * 60)
     /// The wire's bound on a session's latest tool intent, in Unicode code
     /// points (`appwire.MaxIntentRunes`).
-    public static let maxIntentCodePoints = 200
+    public static let maxIntentCodePoints = AppWireTypes.maxIntentRunes
 
     /// Ten minutes of silence, and never while a subagent runs: a subagent
     /// inside one long model call sends nothing for minutes.

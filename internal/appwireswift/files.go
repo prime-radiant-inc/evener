@@ -154,6 +154,10 @@ func sourceFiles(model *catalogModel) map[string]string {
 		constants.WriteString("\n")
 		constants.WriteString(emitConstantGroup(group))
 	}
+	for _, shared := range model.shared {
+		constants.WriteString("\n")
+		constants.WriteString(emitSharedConstant(shared))
+	}
 	files["WireConstants.swift"] = constants.String()
 
 	files["WireCatalog.swift"] = emitCatalogFile(model)
