@@ -71,11 +71,7 @@ func TestHubAtomicRejoinUsesRelaySessionRead(t *testing.T) {
 	// The hub commits the handoff after the response enters the connection's
 	// send queue, so this goroutine can get here before Commit runs (the same
 	// scheduling race the relay retry tests in app_rpc_relay_recovery_test.go hit on a starved runner).
-	select {
-	case <-handoff.committed:
-	case <-time.After(time.Second):
-		t.Fatal("relay handoff was not committed after the thread/read response entered the downstream queue")
-	}
+	testwait.Receive(t, "the relay handoff commit", handoff.committed)
 	select {
 	case <-handoff.aborted:
 		t.Fatal("committed relay handoff was also aborted")
@@ -360,21 +356,17 @@ func TestHubRelayDaemonGoneResyncReachesEveryRouteWithItsOwnRef(t *testing.T) {
 		client *appwire.Client
 		ref    string
 	}{{"root", root, rootRef}, {"child", child, childRef}} {
-		select {
-		case got := <-subscriber.client.Notifications():
-			if got.Method != appwire.NotifyEvenerThreadResync {
-				t.Fatalf("%s received %q, want %q", subscriber.name, got.Method, appwire.NotifyEvenerThreadResync)
-			}
-			var params appwire.ThreadResyncParams
-			if err := json.Unmarshal(got.Params, &params); err != nil {
-				t.Fatalf("%s resync params: %v", subscriber.name, err)
-			}
-			want, _ := appwire.ParseRef(subscriber.ref)
-			if params.Ref != subscriber.ref || params.ThreadID != want.ThreadID {
-				t.Fatalf("%s resync names ref=%q threadId=%q, want its own %q/%q", subscriber.name, params.Ref, params.ThreadID, subscriber.ref, want.ThreadID)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s never received the daemon-gone resync", subscriber.name)
+		got := testwait.Receive(t, "the daemon-gone resync", subscriber.client.Notifications())
+		if got.Method != appwire.NotifyEvenerThreadResync {
+			t.Fatalf("%s received %q, want %q", subscriber.name, got.Method, appwire.NotifyEvenerThreadResync)
+		}
+		var params appwire.ThreadResyncParams
+		if err := json.Unmarshal(got.Params, &params); err != nil {
+			t.Fatalf("%s resync params: %v", subscriber.name, err)
+		}
+		want, _ := appwire.ParseRef(subscriber.ref)
+		if params.Ref != subscriber.ref || params.ThreadID != want.ThreadID {
+			t.Fatalf("%s resync names ref=%q threadId=%q, want its own %q/%q", subscriber.name, params.Ref, params.ThreadID, subscriber.ref, want.ThreadID)
 		}
 	}
 }
@@ -507,13 +499,9 @@ func TestHubRelayDoesNotPromoteAMalformedDaemonResync(t *testing.T) {
 		name   string
 		client *appwire.Client
 	}{{"root", root}, {"child", child}} {
-		select {
-		case got := <-subscriber.client.Notifications():
-			if got.Method != appwire.NotifyEvenerThreadResync || string(got.Params) != malformed {
-				t.Fatalf("%s received the malformed daemon resync rewritten as %s %s, want it untouched", subscriber.name, got.Method, got.Params)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s never received the malformed daemon resync", subscriber.name)
+		got := testwait.Receive(t, "the malformed daemon resync", subscriber.client.Notifications())
+		if got.Method != appwire.NotifyEvenerThreadResync || string(got.Params) != malformed {
+			t.Fatalf("%s received the malformed daemon resync rewritten as %s %s, want it untouched", subscriber.name, got.Method, got.Params)
 		}
 	}
 }
@@ -647,11 +635,7 @@ func TestHubRelayDaemonGoneReachesARouteBoundDuringTheFanOut(t *testing.T) {
 	expectRelayResync(t, root.Notifications(), "midflight-root", rootRef)
 	// The relay session's acknowledgement does not wait for the route being
 	// bound: that route's read is what the acknowledgement would gate.
-	select {
-	case <-acknowledged:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the announcement was not acknowledged once every subscribed route had heard it")
-	}
+	testwait.Receive(t, "the announcement acknowledgement", acknowledged)
 
 	close(releaseChildRead)
 	if err := <-childRead; err != nil {
@@ -925,11 +909,7 @@ func TestHubRelayDaemonGoneAnnouncedBetweenPublishAndSubscribeStillArrives(t *te
 		Proceed:      func() {},
 	}
 	expectRelayResync(t, root.Notifications(), "gap-root", rootRef)
-	select {
-	case <-acknowledged:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the announcement was not acknowledged once every subscribed route had heard it")
-	}
+	testwait.Receive(t, "the announcement acknowledgement", acknowledged)
 	close(gateRelease)
 	if err := <-childRead; err != nil {
 		t.Fatalf("child ThreadRead: %v", err)
@@ -2195,17 +2175,13 @@ func TestHubRelayRemapFencesOldFanoutBeforeBroadcast(t *testing.T) {
 		},
 		Acknowledge: func() { close(liveAcknowledged) },
 	}
-	select {
-	case notification := <-client.Notifications():
-		var params appwire.OverlayDeltaParams
-		if err := json.Unmarshal(notification.Params, &params); err != nil {
-			t.Fatal(err)
-		}
-		if params.Delta != "live replacement publication" {
-			t.Fatalf("first post-remap publication = %q, want replacement frame; displaced listener broadcast stale ownership", params.Delta)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("replacement publication did not reach the downstream subscriber")
+	notification := testwait.Receive(t, "the replacement publication notification", client.Notifications())
+	var params appwire.OverlayDeltaParams
+	if err := json.Unmarshal(notification.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Delta != "live replacement publication" {
+		t.Fatalf("first post-remap publication = %q, want replacement frame; displaced listener broadcast stale ownership", params.Delta)
 	}
 	<-liveAcknowledged
 }
@@ -2386,11 +2362,7 @@ func TestHubRelayRouteCallbackPanicRestoresDisplacedOwnershipAndReleasesCommand(
 		Notification: appwire.Notification{Method: "review/restored", Params: []byte(`{"ref":"local:hub-route-panic"}`)},
 		Acknowledge:  func() { close(restoredAcknowledged) },
 	}
-	select {
-	case <-restoredRouteEntered:
-	case <-time.After(time.Second):
-		t.Fatal("displaced target route was not restored after route callback panic")
-	}
+	testwait.Receive(t, "the displaced target route restoration", restoredRouteEntered)
 	<-restoredAcknowledged
 }
 
@@ -2861,11 +2833,7 @@ func TestHubRelayRemapRetainsAuthoritativeRouteDuringReplacementRead(t *testing.
 	if err := <-replacementResult; err != nil {
 		t.Fatalf("replacement ThreadRead: %v", err)
 	}
-	select {
-	case <-acknowledged:
-	case <-time.After(time.Second):
-		t.Fatal("changed-target notification was not acknowledged after replacement routes published")
-	}
+	testwait.Receive(t, "the changed-target acknowledgement", acknowledged)
 	// The barrier rides the subscription the delta was published to, so it is
 	// sequenced behind that delta even while the read's hydration still buffers
 	// it; a hub-wide broadcast bypasses that sequencing.
@@ -3135,11 +3103,7 @@ func TestHubAtomicRelayReadLetsDeletionWinAndAbortsHandoff(t *testing.T) {
 	}
 	// Abort also fires after the error response is enqueued - same bounded
 	// wait as the commit checks, for the same scheduling-race reason.
-	select {
-	case <-handoff.aborted:
-	case <-time.After(time.Second):
-		t.Fatal("deletion-winning atomic read did not abort its live handoff")
-	}
+	testwait.Receive(t, "the relay handoff abort", handoff.aborted)
 	select {
 	case <-handoff.committed:
 		t.Fatal("deletion-winning atomic read committed its handoff")
@@ -3433,13 +3397,9 @@ func TestHubRelayPendingFrameWakesOnARoutePublishItRaced(t *testing.T) {
 		t.Fatalf("replacement ThreadRead: %v", err)
 	}
 	close(resumeListener)
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("notification after raced publish method = %q, want %q", got.Method, appwire.NotifyOverlayDelta)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("parked notification slept through the route publication it raced")
+	got := testwait.Receive(t, "the notification after the raced route publication", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("notification after raced publish method = %q, want %q", got.Method, appwire.NotifyOverlayDelta)
 	}
 	<-acknowledged
 }

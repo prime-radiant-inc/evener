@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/tokenauth"
 	"primeradiant.com/evener/llm/registry"
@@ -367,11 +368,7 @@ func TestAuth_CopilotDevicePollPreparesOutsideTheCredentialLock(t *testing.T) {
 		}
 		polled <- resp
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the Copilot account request never started")
-	}
+	testwait.Receive(t, "the Copilot account request start", entered)
 
 	// The login is parked in its account request. An unrelated credential
 	// write must not wait behind that network I/O.
@@ -394,11 +391,7 @@ func TestAuth_CopilotDevicePollPreparesOutsideTheCredentialLock(t *testing.T) {
 	// waited behind it finish before the fixture is torn down.
 	release()
 	if blocked {
-		select {
-		case <-writeDone:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the credential write never finished after preparation was released")
-		}
+		testwait.Receive(t, "the credential write to finish", writeDone)
 	}
 	var resp appwire.AuthDevicePollResponse
 	select {
@@ -450,11 +443,7 @@ func TestAuth_CopilotDevicePollConcurrentCompletion(t *testing.T) {
 			return result
 		}
 		first := poll()
-		select {
-		case <-entered:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the Copilot account request never started")
-		}
+		testwait.Receive(t, "the Copilot account request start", entered)
 
 		second := poll()
 		secondAnswered := false
@@ -1628,13 +1617,9 @@ base = "openai"
 `)
 	ctrl.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, errAPIKeyForOAuthInstance) {
-			t.Fatalf("ApiKeySet = %v, want the Codex refusal for the name the rename left behind", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never returned after the rename released the lock")
+	err := testwait.Receive(t, "the ApiKeySet return", done)
+	if !errors.Is(err, errAPIKeyForOAuthInstance) {
+		t.Fatalf("ApiKeySet = %v, want the Codex refusal for the name the rename left behind", err)
 	}
 	if v, ok := ctrl.creds.Get("openai-codex"); ok {
 		t.Fatalf("the key landed under openai-codex (%q), which reads OAuth records alone", v)
@@ -1761,13 +1746,9 @@ base = "openai"
 `)
 	ctrl.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Logout: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Logout never returned after the rename released the lock")
+	err := testwait.Receive(t, "the Logout return", done)
+	if err != nil {
+		t.Fatalf("Logout: %v", err)
 	}
 	if _, err := authopenai.LoadAuth(stateDir, "openai-codex"); !errors.Is(err, authopenai.ErrAuthNotFound) {
 		t.Fatalf("LoadAuth(openai-codex) err = %v, want ErrAuthNotFound: the OAuth record is the layer the name's scheme clears", err)
@@ -1863,11 +1844,7 @@ func TestAuth_CredentialWriteHoldsListingsUntilItsReloadLands(t *testing.T) {
 		_, err := f.ctl.auth.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "openai", Value: "sk-written"})
 		writeDone <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never reached the credential write's reload seam, so its section was not held")
-	}
+	testwait.Receive(t, "the credential write reload seam", entered)
 
 	// Both listings are asked while the section is held. Neither may return: one
 	// that does reads an instance set the credential write has already changed,
@@ -1905,28 +1882,16 @@ func TestAuth_CredentialWriteHoldsListingsUntilItsReloadLands(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			t.Fatalf("ApiKeySet: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never finished after its section was released")
+	err := testwait.Receive(t, "the ApiKeySet completion", writeDone)
+	if err != nil {
+		t.Fatalf("ApiKeySet: %v", err)
 	}
 	// Both listings were waiting on the section; join them so neither is still
 	// running when the test's temp dirs are removed.
-	select {
-	case <-instancesDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("instances List never finished after the section was released")
-	}
-	select {
-	case got := <-authDone:
-		if got.err != nil {
-			t.Fatalf("auth List: %v", got.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("auth List never finished after the section was released")
+	testwait.Receive(t, "the instances List completion", instancesDone)
+	got := testwait.Receive(t, "the auth List completion", authDone)
+	if got.err != nil {
+		t.Fatalf("auth List: %v", got.err)
 	}
 	if v, ok := f.store.Get("openai"); !ok || v != "sk-written" {
 		t.Fatalf("stored key = %q/%v, want sk-written/true", v, ok)
@@ -2004,11 +1969,7 @@ func TestAuth_StatusWaitsForACredentialWritesReload(t *testing.T) {
 		})
 		writeDone <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never reached the credential write's reload seam, so its section was not held")
-	}
+	testwait.Receive(t, "the credential write reload seam", entered)
 
 	// The status is asked while the section is held. It must not return: one
 	// that does reads an instance set the credential write has already changed,
@@ -2028,24 +1989,16 @@ func TestAuth_StatusWaitsForACredentialWritesReload(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-writeDone:
-		if err != nil {
-			t.Fatalf("ApiKeySet: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never finished after its section was released")
+	err = testwait.Receive(t, "the ApiKeySet completion", writeDone)
+	if err != nil {
+		t.Fatalf("ApiKeySet: %v", err)
 	}
-	select {
-	case got := <-statusDone:
-		if got.err != nil {
-			t.Fatalf("Status: %v", got.err)
-		}
-		if !got.resp.SignedIn || got.resp.ActiveSource != "store" || !got.resp.HasStoredFile {
-			t.Fatalf("Status after the reload = signedIn %v activeSource %q hasStoredFile %v, want the written generation", got.resp.SignedIn, got.resp.ActiveSource, got.resp.HasStoredFile)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Status never finished after the section was released")
+	got := testwait.Receive(t, "the Status completion", statusDone)
+	if got.err != nil {
+		t.Fatalf("Status: %v", got.err)
+	}
+	if !got.resp.SignedIn || got.resp.ActiveSource != "store" || !got.resp.HasStoredFile {
+		t.Fatalf("Status after the reload = signedIn %v activeSource %q hasStoredFile %v, want the written generation", got.resp.SignedIn, got.resp.ActiveSource, got.resp.HasStoredFile)
 	}
 }
 
