@@ -26,7 +26,7 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 		// written an agent message, so an older meta and a silent session read the
 		// same.
 		{
-			name:            "last_message",
+			name:            "last_message round-trips and is omitted at zero",
 			wireKey:         "last_message",
 			set:             func(m *SessionMeta) { m.LastMessage = "Three layouts are ready for review." },
 			wantJSON:        `"last_message":"Three layouts are ready for review."`,
@@ -36,7 +36,7 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 		// is absent until a turn has ended, so an older meta and a session that never
 		// ran read the same.
 		{
-			name:            "last_turn_ended_at",
+			name:            "last_turn_ended_at round-trips and is omitted at zero",
 			wireKey:         "last_turn_ended_at",
 			set:             func(m *SessionMeta) { m.LastTurnEndedAt = time.Date(2026, 9, 26, 12, 0, 0, 123_000_000, time.UTC) },
 			wantJSON:        `"last_turn_ended_at":"2026-09-26T12:00:00.123Z"`,
@@ -47,7 +47,7 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 		// marker is loaded and re-saved; the persisted bytes must still carry it with
 		// the same values, so a resume keeps the session's curated child surfaces.
 		{
-			name:            "mcp_children_enabled",
+			name:            "mcp_children_enabled round-trips and is omitted at zero",
 			wireKey:         "mcp_children_enabled",
 			set:             func(m *SessionMeta) { m.MCPChildrenEnabled = []string{"opencode", "claude"} },
 			wantJSON:        `"mcp_children_enabled":["opencode","claude"]`,
@@ -57,28 +57,28 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 		// MCP-tools opt-in marker survives a load/save cycle. A meta.json carrying the
 		// marker is loaded and re-saved; the persisted bytes must still carry it.
 		{
-			name:            "mcp_tools_enabled",
+			name:            "mcp_tools_enabled round-trips and is omitted at zero",
 			wireKey:         "mcp_tools_enabled",
 			set:             func(m *SessionMeta) { m.MCPToolsEnabled = true },
 			wantJSON:        `"mcp_tools_enabled":true`,
 			omittedWhenZero: true,
 		},
 		{
-			name:            "human_note",
+			name:            "human_note round-trips and is omitted at zero",
 			wireKey:         "human_note",
 			set:             func(m *SessionMeta) { m.HumanNote = "human hello" },
 			wantJSON:        `"human_note":"human hello"`,
 			omittedWhenZero: true,
 		},
 		{
-			name:            "agent_note",
+			name:            "agent_note round-trips and is omitted at zero",
 			wireKey:         "agent_note",
 			set:             func(m *SessionMeta) { m.AgentNote = "agent hello" },
 			wantJSON:        `"agent_note":"agent hello"`,
 			omittedWhenZero: true,
 		},
 		{
-			name:    "session_urls",
+			name:    "session_urls round-trips and is omitted at zero",
 			wireKey: "session_urls",
 			set: func(m *SessionMeta) {
 				m.SessionURLs = []SessionURL{{ID: "u1", URL: "https://x.test/y", Label: "x", AddedBy: "agent"}}
@@ -91,7 +91,7 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 		// zero-valued legacy SessionMeta, so old metas without these fields round-trip
 		// unchanged (WS2 working-state-metrics).
 		{
-			name:    "cumulative_usage",
+			name:    "cumulative_usage round-trips and is omitted at zero",
 			wireKey: "cumulative_usage",
 			set: func(m *SessionMeta) {
 				m.CumulativeUsage = CumulativeUsage{
@@ -105,7 +105,7 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 			omittedWhenZero: true,
 		},
 		{
-			name:            "work_millis",
+			name:            "work_millis round-trips and is omitted at zero",
 			wireKey:         "work_millis",
 			set:             func(m *SessionMeta) { m.WorkMillis = 45000 },
 			wantJSON:        `"work_millis":45000`,
@@ -118,22 +118,25 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 		// off the decoded struct.
 		// TestSessionMeta_WorktreeFieldsFileRoundTrip covers the same fields through
 		// the actual SaveSessionMeta/LoadSessionMeta disk path (afero-backed).
+		// The non-managed / not-in-a-worktree zero value must omit all three
+		// fields from the wire form (omitempty) — a resumed session with no
+		// worktree history should not grow persisted cruft.
 		{
-			name:            "worktree_path",
+			name:            "worktree_path round-trips and is omitted at zero",
 			wireKey:         "worktree_path",
 			set:             func(m *SessionMeta) { m.WorktreePath = "/repo/.worktrees/proj/lane-a" },
 			wantJSON:        `"worktree_path":"/repo/.worktrees/proj/lane-a"`,
 			omittedWhenZero: true,
 		},
 		{
-			name:            "worktree_managed",
+			name:            "worktree_managed round-trips and is omitted at zero",
 			wireKey:         "worktree_managed",
 			set:             func(m *SessionMeta) { m.WorktreeManaged = true },
 			wantJSON:        `"worktree_managed":true`,
 			omittedWhenZero: true,
 		},
 		{
-			name:            "worktree_restore_root",
+			name:            "worktree_restore_root round-trips and is omitted at zero",
 			wireKey:         "worktree_restore_root",
 			set:             func(m *SessionMeta) { m.WorktreeRestoreRoot = "/repo" },
 			wantJSON:        `"worktree_restore_root":"/repo"`,
