@@ -8,14 +8,15 @@ Evener is a coding agent that works in your project: it reads files, runs comman
 
 ## Open the browser workspace
 
-On an Apple silicon Mac or x64 Linux, run these commands in a terminal. The first installs the `evener` command. The second starts the hub, which serves the workspace in your browser.
+On an Apple silicon Mac or x64 Linux, install the `evener` command, add its directory to this terminal's search path, then start the hub:
 
 ```sh
 curl -fsSL https://evener.org/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 evener hub
 ```
 
-Leave the terminal open. Find **Private sign-in link** in the output and open that link in your browser. Keep it private: it signs in one browser and expires after ten minutes. If you miss it, run `evener hub login-url` in a second terminal on the same computer.
+Leave the terminal open. Find **Private sign-in link** in the output and open that link in your browser. Keep it private: it signs in one browser and expires after ten minutes. If you miss it, run `~/.local/bin/evener hub login-url` in a second terminal on the same computer.
 
 Next, [connect a model provider](docs/connecting-a-provider.md) or [use an external harness](docs/external-harnesses.md) such as Claude Code. The [first task](docs/getting-started.md) walks you through repairing a small program and checking the result.
 

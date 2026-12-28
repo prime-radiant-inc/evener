@@ -187,6 +187,10 @@ done
 
 echo "Installed Evener binaries to $share_bindir"
 echo "Symlinked commands into $bindir"
+case ":$PATH:" in
+	*":$bindir:"*) ;;
+	*) printf 'Add %s to your PATH so your terminal can find evener.\n' "$bindir" ;;
+esac
 
 if [ -n "${HOME:-}" ] && { [ -e "$HOME/.serf" ] || [ -e "$HOME/.evener" ]; }; then
 	echo ""

@@ -106,11 +106,12 @@ Provider connection and model choice never start a session. A person explicitly
 chooses the session model and selects **Start**, or presses Cmd+Enter on macOS or
 Ctrl+Enter. Start may also create a blank session, whose task is written later.
 In an open session, **Send** posts a follow-up with the same default chord, and
-**Steer** sends a mid-turn correction. The Effective access summary, a tile under
-the task card beside the working-directory tile, comes from launch resolution; an explicit Advanced sandbox override wins over
-the Access mode choice. Its Change action opens this form's Advanced controls and
-focuses the setting that owns the displayed value. Task prose does not grant or
-restrict tool permissions.
+**Steer** sends a mid-turn correction.
+
+Choose a working directory so Evener can resolve the session's permissions.
+Open **Access** to change **Access mode**. On a phone, tap **Access mode**
+directly. An explicit sandbox override under **Advanced** takes precedence.
+Task prose does not grant or restrict tool permissions.
 
 The [first-task guide](../getting-started.md) walks through this path. The
 [provider guide](../connecting-a-provider.md) covers authentication alternatives,

@@ -23,7 +23,7 @@ The installer verifies the download's SHA-256, puts `evener` in `~/.local/share/
 evener --version
 ```
 
-If you see `command not found`, add `~/.local/bin` to your `PATH` and open a new terminal.
+If you see `command not found`, run `export PATH="$HOME/.local/bin:$PATH"` in this terminal and try again. Add the same line to your shell's startup file to keep it for new terminals.
 
 <details>
 <summary>Read the script first, or install a different build</summary>

@@ -4,7 +4,7 @@ A new user should know where Evener runs and what happened to each choice. Keep 
 
 ## Provider setup
 
-- A successful credential check with no usable models returns `no_usable_models`. The client explains that the credentials work and the plan needs checking. It does not display provider output, finish guided Copilot setup, or offer a bypass. A provider without a check still returns `unsupported`.
+- A successful credential check returns `no_usable_models` when the account's authoritative roster offers no usable models. The client explains that the credentials work and the plan needs checking. It does not display provider output, finish guided Copilot setup, or offer a bypass. Providers that allow manually configured models keep their existing fallback behavior. A provider without a check still returns `unsupported`.
 - A model switch saves immediately. The switch shows success; failure restores the saved state and shows an inline error. Do not add success notices or an autosave line. Keep model refresh results clear of the connection editor controls. Save still applies to separate edits.
 - Verify two reports independently: removing the default model loses other live models, and quick saves can undo each other. Fix only reproduced causes. A visibility change must preserve unrelated live models for the same listing request, while a change of credentials or endpoint must not reuse another account’s data. Completed switches on different rows must agree with persisted settings.
 

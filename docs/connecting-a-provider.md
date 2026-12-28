@@ -25,7 +25,7 @@ You need a running [hub](getting-started.md) and a key from your provider.
 3. Paste the key itself into **API key** (the key, not an environment variable's name). **Get an API key** takes you to the provider's key page.
 4. Select **Save and test**.
 
-Evener saves the key on the host and asks the provider for its model list. When that works, the dialog closes and your draft is still there. Check the model and **Effective access**, then select **Start**. The access setting limits what tools can do; instructions in your task don't.
+Evener saves the key on the host and asks the provider for its model list. When that works, the dialog closes and your draft is still there. Choose your working directory, check the model and **Access** (**Access mode** on a phone), then select **Start**. The access setting limits what tools can do; instructions in your task don't.
 
 <a id="subscriptions"></a>
 
