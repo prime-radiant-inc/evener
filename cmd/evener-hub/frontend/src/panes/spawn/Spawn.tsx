@@ -727,6 +727,7 @@ function SpawnForm({
   const displayHostLabel =
     displaySources.find((candidate) => candidate.id === displayHostChoice)?.label ?? displayHostChoice;
   const cwd = draft.cwd;
+  const hasDirectory = cwd.trim() !== "";
   // Entering onboarding records the draft's own scope; the fallback below is
   // suppressed for exactly that source+harness+directory. A later scope in the
   // same pane mount still gets its own default, and a connection-driven
@@ -2308,7 +2309,7 @@ function SpawnForm({
   // adoption effect. Fail open when no cwd or the resolve request fails.
   // biome-ignore lint/correctness/useExhaustiveDependencies: credentialsGeneration and providerSetup.instances are trigger-only dependencies that refresh resolved defaults after host configuration changes
   useEffect(() => {
-    if (!nativeSettings || cwd.trim() === "") {
+    if (!nativeSettings || !hasDirectory) {
       setDefaultPreview(null);
       setResolveStatus("pending");
       return undefined;
@@ -2441,6 +2442,7 @@ function SpawnForm({
   // the dialog agree.
   function accessRowValue(): string {
     if (acpConfinement) return accessModeForSandbox(sandboxOverride ?? "")?.label ?? sandboxOverride ?? "";
+    if (!hasDirectory) return "Choose a folder";
     if (resolveStatus === "ready") return effectiveAccess?.label ?? (effectiveSandbox || "inherited");
     if (resolveStatus === "error") return "Unresolved";
     return "Resolving…";
@@ -2448,6 +2450,9 @@ function SpawnForm({
   function accessRowNote(): string {
     if (acpConfinement) {
       return "An installed harness runs outside Evener's sandbox, so this choice cannot be applied to it. Clear it to start.";
+    }
+    if (!hasDirectory) {
+      return "Choose a folder to see the access this session will start with.";
     }
     if (resolveStatus === "ready") {
       return `${advancedSandboxOverride ? "Set by the Advanced sandbox override." : "Set by Access mode."}${
@@ -2458,6 +2463,7 @@ function SpawnForm({
       return "Effective access is unresolved because launch settings could not be resolved.";
     return "Effective access is being resolved.";
   }
+  const accessState = hasDirectory ? resolveStatus : "no-directory";
   const accessValue = accessRowValue();
   const accessNote = accessRowNote();
 
@@ -3869,9 +3875,9 @@ function SpawnForm({
             className={`${CLASS.desktopOnly} ${CLASS.quietRow}`}
             data-testid="spawn-effective-access"
             hidden={!(nativeSettings || acpConfinement)}
-            data-state={resolveStatus}
-            data-sandbox={resolveStatus === "ready" ? effectiveSandbox : undefined}
-            data-access={resolveStatus === "ready" ? (effectiveAccess?.value ?? effectiveSandbox) : undefined}
+            data-state={accessState}
+            data-sandbox={accessState === "ready" ? effectiveSandbox : undefined}
+            data-access={accessState === "ready" ? (effectiveAccess?.value ?? effectiveSandbox) : undefined}
             data-source={advancedSandboxOverride ? "advanced" : "access"}
             ref={accessRowRef}
           >

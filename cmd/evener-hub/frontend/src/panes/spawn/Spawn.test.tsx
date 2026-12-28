@@ -1,5 +1,6 @@
 import "../session/testing/editorGeometry";
-import type { LaunchOption } from "@evener/appwire-client";
+import type { LaunchConfigResolved, LaunchOption } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
@@ -7,7 +8,7 @@ import { chromeStore } from "../../shell/chromeStore";
 import { connectionStore } from "../../stores/connection";
 import { sessionSpawningOption } from "../../testing/launchOptionFixtures";
 import Welcome from "../welcome/Welcome";
-import { applySpawnURL, spawnDraftsStore } from "./spawnDrafts";
+import { applySpawnURL, reseedSpawnDirectory, spawnDraftsStore } from "./spawnDrafts";
 import {
   accessRowTrigger,
   cwdRowTrigger,
@@ -148,6 +149,67 @@ test("the desktop settings list carries the working directory and access as quie
     expect(screen.getByTestId("spawn-effective-access").getAttribute("data-sandbox")).toBe("read-only"),
   );
   expect(screen.getByTestId("spawn-access-value").textContent).not.toBe("");
+});
+
+test("Access prompts for a folder before a lookup and returns there when the directory is cleared", async () => {
+  const user = setupUser();
+  const resolve = deferred<LaunchConfigResolved>();
+  const fake = readyClient((client) => {
+    client.on("evener/launch/resolve", () => resolve.promise);
+  });
+  renderSpawn(fake);
+  await settled();
+
+  const access = () => screen.getByTestId("spawn-effective-access");
+  const accessValue = () => screen.getByTestId("spawn-access-value").textContent ?? "";
+  const mobileAccess = () => {
+    const row = screen.getByTestId("spawn-mobile-config").querySelector('[data-label="Access mode"]');
+    if (!(row instanceof HTMLElement)) throw new Error("missing access row");
+    return row;
+  };
+  const resolveCalls = () => fake.calls.filter((call) => call.method === "evener/launch/resolve").length;
+
+  // Before a folder is chosen no lookup runs, and Access asks for one.
+  expect(access().dataset.state).toBe("no-directory");
+  expect(access().hasAttribute("data-sandbox")).toBe(false);
+  expect(access().hasAttribute("data-access")).toBe(false);
+  expect(resolveCalls()).toBe(0);
+  const promptValue = accessValue();
+  expect(promptValue).not.toBe("");
+  expect(within(mobileAccess()).getByTitle(promptValue).textContent).toBe(promptValue);
+
+  // Choosing a folder holds the lookup state until it answers.
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(resolveCalls()).toBe(1));
+  expect(access().dataset.state).toBe("pending");
+  expect(access().hasAttribute("data-sandbox")).toBe(false);
+  const pendingValue = accessValue();
+  expect(pendingValue).not.toBe(promptValue);
+
+  await act(async () => resolve.resolve({ effective: { sandbox: "read-only" }, layers: {}, provenance: {} }));
+  await waitFor(() => expect(access().dataset.state).toBe("ready"));
+  expect(access().getAttribute("data-sandbox")).toBe("read-only");
+  expect(access().getAttribute("data-access")).toBe("read-only");
+  const resolvedValue = accessValue();
+  expect(resolvedValue).not.toBe(promptValue);
+  expect(resolvedValue).not.toBe(pendingValue);
+  expect(within(mobileAccess()).getByTitle(resolvedValue).textContent).toBe(resolvedValue);
+
+  // Clearing the directory drops the resolved result and asks for a folder again.
+  const draft = spawnDraftsStore.getState().current;
+  if (!draft) throw new Error("missing spawn draft");
+  await act(async () => {
+    reseedSpawnDirectory(draft, "");
+  });
+  expect(access().dataset.state).toBe("no-directory");
+  expect(access().hasAttribute("data-sandbox")).toBe(false);
+  expect(access().hasAttribute("data-access")).toBe(false);
+  expect(accessValue()).toBe(promptValue);
+  expect(within(mobileAccess()).getByTitle(promptValue).textContent).toBe(promptValue);
+  await act(async () => {
+    vi.advanceTimersByTime(250);
+  });
+  expect(resolveCalls()).toBe(1);
 });
 
 // The card's trigger says what the Model field says: "(default)" while the
