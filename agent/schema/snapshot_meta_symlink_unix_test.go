@@ -3,9 +3,9 @@
 package schema
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -47,8 +47,8 @@ func TestLoadSessionMetaFS_SymlinkedIntermediateDirRefused(t *testing.T) {
 	if err == nil {
 		t.Fatal("loadSessionMetaFS followed a symlinked sessions/ intermediate dir; should refuse")
 	}
-	if !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("expected error about symlinked intermediate, got: %v", err)
+	if !errors.Is(err, ErrMetaSymlink) {
+		t.Fatalf("expected symlink refusal, got: %v", err)
 	}
 }
 
@@ -60,7 +60,7 @@ func TestLoadSessionMetaFS_SymlinkedIntermediateDirRefused(t *testing.T) {
 // open, but the mechanisms produce distinct error messages: the pre-fix Lstat
 // path returns "is a symlink", while the post-fix O_NOFOLLOW path returns
 // "refusing to follow it" (ELOOP from the kernel). This test asserts the
-// O_NOFOLLOW message, so it fails on the pre-fix Lstat-then-ReadFile path.
+// symlink refusal sentinel, so it fails on the pre-fix Lstat-then-ReadFile path.
 func TestLoadSessionMetaFS_SymlinkedLeafRefusedByNoFollow(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -105,8 +105,8 @@ func TestLoadSessionMetaFS_SymlinkedLeafRefusedByNoFollow(t *testing.T) {
 			if err == nil {
 				t.Fatalf("%s: loadSessionMetaFS followed a symlinked meta leaf; should refuse via O_NOFOLLOW", tc.name)
 			}
-			if !strings.Contains(err.Error(), "refusing to follow") {
-				t.Fatalf("%s: expected O_NOFOLLOW refusal ('refusing to follow it'), got: %v", tc.name, err)
+			if !errors.Is(err, ErrMetaSymlink) {
+				t.Fatalf("%s: expected symlink refusal, got: %v", tc.name, err)
 			}
 		})
 	}
