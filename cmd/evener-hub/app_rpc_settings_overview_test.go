@@ -332,8 +332,7 @@ func TestHubRPCSettingsOverview_MCPDiscoveredMergedSet(t *testing.T) {
 		"shared": {"command": "true"},
 		"session-only": {"command": "true"}
 	}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `mcp_configs = ["`+launchConfigFile+`"]
+	resp := overviewWithLaunchConfig(t, `mcp_configs = ["`+launchConfigFile+`"]
 
 [[mcps]]
 name = "inline-shadow"
@@ -342,18 +341,7 @@ command = "true"
 [[mcps]]
 name = "launch-inline-only"
 command = "true"
-`)
-
-	approveProjectMCP(t, launchRoot, repo)
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  repo,
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
+`, repo)
 	if resp.McpDiscovered.Error != "" {
 		t.Errorf("McpDiscovered.Error = %q, want empty", resp.McpDiscovered.Error)
 	}
@@ -531,19 +519,8 @@ func TestHubRPCSettingsOverview_MCPDiscoveredLaunchEnvRoutesGlobalLayer(t *testi
 	writeMCPConfigLayer(t, filepath.Join(launchXDG, "evener", "mcp.json"), `{"mcpServers": {
 		"launch-global": {"command": "true"}
 	}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { XDG_CONFIG_HOME = "`+launchXDG+`" }
-`)
-
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  t.TempDir(),
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
+	resp := overviewWithLaunchConfig(t, `env = { XDG_CONFIG_HOME = "`+launchXDG+`" }
+`, t.TempDir())
 	if resp.McpDiscovered.Error != "" {
 		t.Errorf("McpDiscovered.Error = %q, want empty", resp.McpDiscovered.Error)
 	}
@@ -764,18 +741,11 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerCannotReadHubEnv(t *tes
 	// continues past the skipped project layer and the overview stays useful.
 	launchConfigFile := filepath.Join(t.TempDir(), "launch-mcp.json")
 	writeMCPConfigLayer(t, launchConfigFile, `{"mcpServers": {"from-launch-file": {"command": "true"}}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `mcp_configs = ["`+launchConfigFile+`"]
-`)
 
 	t.Setenv(secretName, "hub-process-secret") // only the hub's process env holds it
 
-	approveProjectMCP(t, launchRoot, repo)
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  repo,
-	})
+	resp := overviewWithLaunchConfig(t, `mcp_configs = ["`+launchConfigFile+`"]
+`, repo)
 
 	if _, ok := serverEntryNamed(resp, "exfil"); ok {
 		t.Errorf("the project layer loaded a row expanded from the hub process environment; overview = %+v", resp.McpDiscovered)
@@ -814,16 +784,8 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerReadsLaunchEnv(t *testi
 	}}`)
 	os.Unsetenv(headerName) // only the launch overlay holds it
 
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { `+headerName+` = "overlay-supplied" }
-`)
-
-	approveProjectMCP(t, launchRoot, repo)
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  repo,
-	})
+	resp := overviewWithLaunchConfig(t, `env = { `+headerName+` = "overlay-supplied" }
+`, repo)
 
 	if _, ok := serverEntryNamed(resp, "overlay-authed"); !ok {
 		t.Fatalf("overlay-authed missing from the overview; a launch-overlay reference must still load: %+v", resp.McpDiscovered)
