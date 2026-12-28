@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
@@ -1330,39 +1332,6 @@ func TestAuthenticator_WarmRequestTokenStorageErrors(t *testing.T) {
 	}
 }
 
-func requireStoreUnreadablePathEnforced(t *testing.T) {
-	t.Helper()
-	probe := filepath.Join(t.TempDir(), "unreadable")
-	if err := os.WriteFile(probe, []byte("probe"), 0o600); err != nil {
-		t.Fatalf("WriteFile probe: %v", err)
-	}
-	if err := os.Chmod(probe, 0o000); err != nil {
-		t.Fatalf("Chmod probe: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(probe, 0o600) })
-	if f, err := os.Open(probe); err == nil {
-		_ = f.Close()
-		t.Skipf("POSIX mode-0000 read denial is not enforced on this host (euid=%d)", os.Geteuid())
-	}
-}
-
-func requireStoreUnwritableDirEnforced(t *testing.T) {
-	t.Helper()
-	probeDir := filepath.Join(t.TempDir(), "unwritable")
-	if err := os.MkdirAll(probeDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll probeDir: %v", err)
-	}
-	if err := os.Chmod(probeDir, 0o500); err != nil {
-		t.Fatalf("Chmod probeDir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(probeDir, 0o700) })
-	probeFile := filepath.Join(probeDir, "probe")
-	if err := os.WriteFile(probeFile, []byte("probe"), 0o600); err == nil {
-		_ = os.Remove(probeFile)
-		t.Skipf("POSIX mode-0500 dir write denial is not enforced on this host (euid=%d)", os.Geteuid())
-	}
-}
-
 func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 	t.Parallel()
 
@@ -1490,7 +1459,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 
 	t.Run("unwritable locks directory open error surfaces configuration error", func(t *testing.T) {
 		t.Parallel()
-		requireStoreUnwritableDirEnforced(t)
+		testperm.RequireUnwritableDirEnforced(t)
 		store, root := newStoreTestRoot(t)
 		cfg := transportTestConfig()
 		oauthServer, script := newTransportOAuthServer(t)
@@ -1516,7 +1485,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 
 	t.Run("ChallengeLock clearGeneration read and safety errors surface instead of silently dropping challenge", func(t *testing.T) {
 		t.Parallel()
-		requireStoreUnreadablePathEnforced(t)
+		testperm.RequireUnreadablePathEnforced(t)
 		store, _ := newStoreTestRoot(t)
 		cfg := transportTestConfig()
 		oauthServer, script := newTransportOAuthServer(t)
