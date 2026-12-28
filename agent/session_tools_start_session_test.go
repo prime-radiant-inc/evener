@@ -186,8 +186,9 @@ func TestStartSessionStaysUncertainWhenRetryRefuses(t *testing.T) {
 
 func TestStartSessionSurfacesPartialSpawnWithoutRetrying(t *testing.T) {
 	t.Parallel()
+	const createdRef = "local:partial-child"
 	partial := appwire.InvalidRequest("session started but initial turn failed").
-		WithThreadStartPartial("local:partial-child", "partial-instance")
+		WithThreadStartPartial(createdRef, "partial-instance")
 	hub := &startSessionHubClient{errs: []error{partial}}
 	root := newStartSessionTestSession(t, nil)
 	root.SetHubClient(hub)
@@ -198,10 +199,12 @@ func TestStartSessionSurfacesPartialSpawnWithoutRetrying(t *testing.T) {
 	if len(hub.spawns) != 1 {
 		t.Fatalf("partial start retried: spawns = %d", len(hub.spawns))
 	}
-	if !strings.Contains(err.Error(), "(session:local:partial-child)") {
-		t.Fatalf("partial start error = %q, want created canonical link", err)
+	_, target, opened := strings.Cut(err.Error(), "(session:")
+	ref, _, closed := strings.Cut(target, ")")
+	if !opened || !closed || ref != createdRef {
+		t.Fatalf("partial start error = %q, want link to %s", err, createdRef)
 	}
-	if _, ok := errors.AsType[appwire.WireError](err); !ok {
+	if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != partial.Code {
 		t.Fatalf("partial start error lost its wire classification: %v", err)
 	}
 }
