@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/testwait"
@@ -169,11 +170,7 @@ func TestRosterDisappearanceConfirmation(t *testing.T) {
 			// Each synchronous Publish is a completed tick, so the assertions
 			// cannot race the broker or depend on a guessed quiet interval.
 			b.Publish(nil, identity)
-			select {
-			case update := <-sub.Updates:
-				t.Fatalf("first missing tick delivered %+v", update)
-			default:
-			}
+			requireNoRosterUpdate(t, sub, "first missing tick delivered %+v")
 			if len(sub.baseline) != 1 || sub.baseline["before-clear"].Ref != "local:worker" {
 				t.Fatalf("first missing tick lost baseline: %+v", sub.baseline)
 			}
@@ -196,11 +193,7 @@ func TestRosterDisappearanceConfirmation(t *testing.T) {
 				t.Fatalf("confirmation baseline=%+v", sub.baseline)
 			}
 			b.Publish(next, identity)
-			select {
-			case update := <-sub.Updates:
-				t.Fatalf("settled confirmation repeated %+v", update)
-			default:
-			}
+			requireNoRosterUpdate(t, sub, "settled confirmation repeated %+v")
 		})
 	}
 }
@@ -254,11 +247,7 @@ func TestRosterQuietChurnAndDeltaCap(t *testing.T) {
 	defer sub.Cancel()
 	<-sub.Updates
 	b.Publish(map[string]appwire.AttentionEntry{"one": {ID: "one", Level: "idle"}}, identity)
-	select {
-	case update := <-sub.Updates:
-		t.Fatalf("working/idle churn emitted %+v", update)
-	default:
-	}
+	requireNoRosterUpdate(t, sub, "working/idle churn emitted %+v")
 	entries := map[string]appwire.AttentionEntry{"one": {ID: "one", Level: "idle"}}
 	for i := range 300 {
 		id := fmt.Sprintf("worker-%03d", i)
@@ -270,11 +259,7 @@ func TestRosterQuietChurnAndDeltaCap(t *testing.T) {
 		t.Fatalf("over-limit delta = %+v", update)
 	}
 	b.Publish(entries, identity)
-	select {
-	case extra := <-sub.Updates:
-		t.Fatalf("resync baseline repeated: %+v", extra)
-	default:
-	}
+	requireNoRosterUpdate(t, sub, "resync baseline repeated: %+v")
 }
 
 func TestRosterNewErrorAndDisappeared(t *testing.T) {
@@ -298,11 +283,7 @@ func TestRosterNewErrorAndDisappeared(t *testing.T) {
 		t.Fatalf("error delta = %+v", update)
 	}
 	b.Publish(nil, identity)
-	select {
-	case update := <-sub.Updates:
-		t.Fatalf("unconfirmed disappearance = %+v", update)
-	default:
-	}
+	requireNoRosterUpdate(t, sub, "unconfirmed disappearance = %+v")
 	b.Publish(nil, identity)
 	if update := <-sub.Updates; len(update.Events) != 1 || update.Events[0].Kind != "disappeared" || update.Events[0].Ref != "local:worker" {
 		t.Fatalf("disappeared delta = %+v", update)
@@ -378,5 +359,133 @@ func TestRosterConcurrentDrain(t *testing.T) {
 		stack := make([]byte, 65536)
 		n := runtime.Stack(stack, true)
 		t.Fatalf("Publish blocked while subscriber drained channel: %s", stack[:n])
+	}
+}
+
+func TestRosterPendingSetPairChangesDeliverOnce(t *testing.T) {
+	t.Parallel()
+	b := &attentionBroker{}
+	ident := func(string) (rosterIdentity, bool) {
+		return rosterIdentity{Ref: "local:worker", InstanceID: "instance-token"}, true
+	}
+	entry := appwire.AttentionEntry{ID: "worker", Level: "needs_you", AskPending: true, AskBootGeneration: "boot-one", AskRevision: 1, PendingQuestion: &appwire.PendingQuestion{Question: "q-token", Count: 1}}
+	b.Publish(map[string]appwire.AttentionEntry{"worker": entry}, ident)
+	sub, err := b.Subscribe(appwire.ManagerView{Ref: "local:manager"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Cancel()
+	<-sub.Updates
+	for _, change := range []struct {
+		boot     string
+		revision uint64
+		count    int
+	}{{"boot-one", 2, 2}, {"boot-two", 2, 2}} {
+		entry.AskBootGeneration, entry.AskRevision = change.boot, change.revision
+		entry.PendingQuestion = &appwire.PendingQuestion{Question: "q-token", Count: change.count}
+		b.Publish(map[string]appwire.AttentionEntry{"worker": entry}, ident)
+		select {
+		case got := <-sub.Updates:
+			if len(got.Events) != 1 || got.Events[0].Kind != "needs_you" || got.Events[0].AskRevision != change.revision || got.Events[0].AskBootGeneration != change.boot || got.Events[0].PendingQuestion.Count != change.count {
+				t.Fatalf("pair transition=%+v", got)
+			}
+		default:
+			t.Fatalf("pair change (%s,%d) did not deliver", change.boot, change.revision)
+		}
+		entry.PublishedAt++
+		b.Publish(map[string]appwire.AttentionEntry{"worker": entry}, ident)
+		requireNoRosterUpdate(t, sub, "stable set repeated: %+v")
+	}
+}
+
+// TestRosterWaitingKeepsFixedEventVocabulary: the roster watch's event
+// vocabulary is fixed — new, needs_you, error, disappeared, and the initial
+// snapshot's idle state — so a row that rests at level waiting rides the
+// snapshot's idle kind with its level carrying waiting, and neither gaining
+// nor spending the wake source raises a delta event.
+func TestRosterWaitingKeepsFixedEventVocabulary(t *testing.T) {
+	t.Parallel()
+	b := &attentionBroker{}
+	identity := func(id string) (rosterIdentity, bool) {
+		return rosterIdentity{Ref: "local:" + id, InstanceID: id}, true
+	}
+	publish := func(level string) {
+		b.Publish(map[string]appwire.AttentionEntry{"01WAIT": {ID: "01WAIT", Level: level}}, identity)
+	}
+	publish("waiting")
+	sub, err := b.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Cancel()
+	initial := <-sub.Updates
+	if !initial.Initial || len(initial.Events) != 1 {
+		t.Fatalf("initial snapshot = %+v, want one row", initial)
+	}
+	if event := initial.Events[0]; event.Level != "waiting" || event.Kind != "idle" {
+		t.Fatalf("initial event = %+v, want level waiting under the idle kind", event)
+	}
+	for _, level := range []string{"idle", "waiting"} {
+		publish(level)
+		requireNoRosterUpdate(t, sub, "publishing %q raised a roster delta: %+v", level)
+	}
+}
+
+func TestRosterRemoteClearSameRef(t *testing.T) {
+	t.Parallel()
+	b := &attentionBroker{}
+	publish := func(instance string) {
+		thread := appwire.Thread{
+			ID: "worker", SessionID: instance, Source: "remote", Name: "worker",
+			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener: appwire.EvenerThread{Ref: "remote:worker", InstanceID: instance},
+		}
+		meta, live, ok := appThreadTreeEntries(thread)
+		if !ok {
+			t.Fatal("remote thread was not captured")
+		}
+		snapshot := navigationSnapshot{metas: []schema.SessionMeta{meta}, live: []hubcore.LiveEntry{live}}
+		entries, _ := hubcore.DeriveAttention(snapshot.metas, snapshot.live, nil)
+		b.Publish(entries, rosterIdentities(snapshot))
+	}
+	publish("before-clear")
+	sub, err := b.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Cancel()
+	initial := <-sub.Updates
+	if !initial.Initial || len(initial.Events) != 1 || initial.Events[0].Ref != "remote:worker" || initial.Events[0].ID != "remote:worker" || initial.Events[0].Level != "idle" {
+		t.Fatalf("remote initial snapshot=%+v", initial)
+	}
+	if initial.Events[0].RosterInstanceID != "before-clear" {
+		t.Fatalf("remote initial instance=%q", initial.Events[0].RosterInstanceID)
+	}
+	// The initial is consumed before the next synchronous publication, with
+	// no missing tick between the old instance and its replacement.
+	publish("after-clear")
+	select {
+	case update := <-sub.Updates:
+		if update.Initial || update.Resync || len(update.Events) != 1 || update.Events[0].Ref != "remote:worker" || update.Events[0].ID != initial.Events[0].ID || update.Events[0].Level != "idle" || update.Events[0].Kind != "new" {
+			t.Fatalf("remote Clear delta=%+v, want only a new idle replacement under the stable ref", update)
+		}
+		if update.Events[0].RosterInstanceID != "after-clear" {
+			t.Fatalf("remote replacement instance=%q", update.Events[0].RosterInstanceID)
+		}
+	default:
+		t.Fatal("remote Clear replacement was not published")
+	}
+	publish("after-clear")
+	requireNoRosterUpdate(t, sub, "unchanged replacement repeated an event: %+v")
+}
+
+// requireNoRosterUpdate fails when the next non-blocking read of sub finds a
+// roster update, reporting it with the call site's message.
+func requireNoRosterUpdate(t *testing.T, sub *rosterSubscription, format string, args ...any) {
+	t.Helper()
+	select {
+	case update := <-sub.Updates:
+		t.Fatalf(format, append(args, update)...)
+	default:
 	}
 }
