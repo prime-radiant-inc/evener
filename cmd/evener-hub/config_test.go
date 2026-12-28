@@ -279,40 +279,73 @@ func TestLoadConfig_DefaultsWhenMissing(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_PluginAutoUpgradeExplicitFalseSticks(t *testing.T) {
-	cfg, err := loadHubConfig(t, `plugin_auto_upgrade = false`, 0o644)
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
+func TestLoadConfig_ExplicitSettingsOverrideDefaults(t *testing.T) {
+	tests := []struct {
+		name  string
+		toml  string
+		check func(*testing.T, Config)
+	}{
+		{
+			name: "plugin_auto_upgrade explicit false",
+			toml: `plugin_auto_upgrade = false`,
+			check: func(t *testing.T, cfg Config) {
+				if cfg.PluginAutoUpgrade {
+					t.Error("explicit plugin_auto_upgrade = false was overridden back to true")
+				}
+				// interval default still applies even though auto-upgrade is off.
+				if cfg.PluginAutoUpgradeInterval != 12*time.Hour {
+					t.Errorf("PluginAutoUpgradeInterval: got %v, want 12h", cfg.PluginAutoUpgradeInterval)
+				}
+			},
+		},
+		{
+			name: "resume_killed_sessions_on_boot explicit true",
+			toml: `resume_killed_sessions_on_boot = true`,
+			check: func(t *testing.T, cfg Config) {
+				if !cfg.ResumeKilledSessionsOnBoot {
+					t.Error("explicit resume_killed_sessions_on_boot = true was dropped")
+				}
+			},
+		},
+		{
+			name: "plugin_auto_upgrade_interval explicit 1h",
+			toml: `plugin_auto_upgrade_interval = "1h"`,
+			check: func(t *testing.T, cfg Config) {
+				if cfg.PluginAutoUpgradeInterval != time.Hour {
+					t.Errorf("PluginAutoUpgradeInterval: got %v, want 1h", cfg.PluginAutoUpgradeInterval)
+				}
+				if !cfg.PluginAutoUpgrade {
+					t.Error("PluginAutoUpgrade should still default true when only the interval is overridden")
+				}
+			},
+		},
+		{
+			name: "api_log explicit true",
+			toml: "api_log = true\n",
+			check: func(t *testing.T, cfg Config) {
+				if !cfg.APILog {
+					t.Error("explicit api_log = true did not decode")
+				}
+			},
+		},
+		{
+			name: "api_log explicit false",
+			toml: "api_log = false\n",
+			check: func(t *testing.T, cfg Config) {
+				if cfg.APILog {
+					t.Error("explicit api_log = false was overridden back to true")
+				}
+			},
+		},
 	}
-	if cfg.PluginAutoUpgrade {
-		t.Error("explicit plugin_auto_upgrade = false was overridden back to true")
-	}
-	// interval default still applies even though auto-upgrade is off.
-	if cfg.PluginAutoUpgradeInterval != 12*time.Hour {
-		t.Errorf("PluginAutoUpgradeInterval: got %v, want 12h", cfg.PluginAutoUpgradeInterval)
-	}
-}
-
-func TestLoadConfig_ResumeKilledSessionsOnBootExplicitTrueSticks(t *testing.T) {
-	cfg, err := loadHubConfig(t, `resume_killed_sessions_on_boot = true`, 0o644)
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	if !cfg.ResumeKilledSessionsOnBoot {
-		t.Error("explicit resume_killed_sessions_on_boot = true was dropped")
-	}
-}
-
-func TestLoadConfig_PluginAutoUpgradeIntervalOverride(t *testing.T) {
-	cfg, err := loadHubConfig(t, `plugin_auto_upgrade_interval = "1h"`, 0o644)
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	if cfg.PluginAutoUpgradeInterval != time.Hour {
-		t.Errorf("PluginAutoUpgradeInterval: got %v, want 1h", cfg.PluginAutoUpgradeInterval)
-	}
-	if !cfg.PluginAutoUpgrade {
-		t.Error("PluginAutoUpgrade should still default true when only the interval is overridden")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadHubConfig(t, tt.toml, 0o644)
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			tt.check(t, cfg)
+		})
 	}
 }
 
