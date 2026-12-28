@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -115,8 +116,8 @@ func TestOpenTranscriptAppendFile_NonRegular(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error opening non-regular file as transcript")
 	}
-	if !errors.Is(err, ErrNotRegularFile) {
-		t.Fatalf("error = %v, want ErrNotRegularFile", err)
+	if !errors.Is(err, identifier.ErrNotRegularFile) {
+		t.Fatalf("error = %v, want identifier.ErrNotRegularFile", err)
 	}
 }
 

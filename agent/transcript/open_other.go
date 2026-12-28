@@ -5,6 +5,8 @@ package transcript
 import (
 	"fmt"
 	"os"
+
+	"primeradiant.com/evener/identifier"
 )
 
 func openTranscriptAppendFile(path string) (*os.File, error) {
@@ -19,7 +21,7 @@ func openTranscriptAppendFile(path string) (*os.File, error) {
 	}
 	if !info.Mode().IsRegular() {
 		_ = file.Close()
-		return nil, fmt.Errorf("transcript target %q is %w", path, ErrNotRegularFile)
+		return nil, fmt.Errorf("transcript target %q is %w", path, identifier.ErrNotRegularFile)
 	}
 	return file, nil
 }
