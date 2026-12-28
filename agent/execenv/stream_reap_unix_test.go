@@ -80,11 +80,7 @@ func TestStreamCommandStopReapsRedirectingBackgroundChild(t *testing.T) {
 		_, _ = handle.Wait()
 		close(waitDone)
 	}()
-	select {
-	case <-waitDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Wait did not return after Signal")
-	}
+	testwait.Receive(t, "Wait to return after Signal", waitDone)
 
 	waitForBackgroundChildGone(t, heartbeat+".pid")
 }
@@ -117,11 +113,7 @@ func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *test
 		_, _ = handle.Wait()
 		close(waitDone)
 	}()
-	select {
-	case <-waitDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Wait did not return after the leader exited")
-	}
+	testwait.Receive(t, "Wait to return after the leader exited", waitDone)
 
 	waitForBackgroundChildGone(t, heartbeat+".pid")
 }
