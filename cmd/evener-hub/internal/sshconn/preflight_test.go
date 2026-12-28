@@ -13,7 +13,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // TestPreflightRecordsNumericEffectiveUID proves preflight records the host's

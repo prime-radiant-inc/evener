@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestMCPOAuthStoreMaskMatchesStoreRootWhitespace(t *testing.T) {
@@ -209,7 +210,7 @@ func TestUnusedMCPOAuthStoreDoesNotAbortSandboxStartup(t *testing.T) {
 
 	t.Run("absent fallback under read-only state home", func(t *testing.T) {
 		t.Parallel()
-		requireUnwritableDir(t)
+		testperm.RequireUnwritableDirEnforced(t)
 		base := canonicalTempDir(t)
 		stateHome := filepath.Join(base, "read-only-state-home")
 		if err := os.MkdirAll(stateHome, 0o500); err != nil {
@@ -282,7 +283,7 @@ func TestUnusedMCPOAuthStoreDoesNotAbortSandboxStartup(t *testing.T) {
 // starts, with the path masked should one appear there later.
 func TestUncreatableMCPOAuthStoreIsMaskedWithoutAbortingStartup(t *testing.T) {
 	t.Parallel()
-	requireUnwritableDir(t)
+	testperm.RequireUnwritableDirEnforced(t)
 	stateHome := filepath.Join(canonicalTempDir(t), "read-only-state-home")
 	if err := os.MkdirAll(stateHome, 0o500); err != nil {
 		t.Fatal(err)
@@ -292,22 +293,4 @@ func TestUncreatableMCPOAuthStoreIsMaskedWithoutAbortingStartup(t *testing.T) {
 	host.EvenerSecretPaths = userdirs.StateCredentialPaths(filepath.Join(stateHome, "evener"))
 	host.AddSessionCredentialDirs(filepath.Join(stateHome, "mcp-oauth"), "")
 	assertSecret(t, host, mainRepo(t), filepath.Join(stateHome, "evener", "mcp-oauth", "tokens"), filepath.Join(stateHome, "mcp-oauth", "tokens"))
-}
-
-func requireUnwritableDir(t *testing.T) {
-	t.Helper()
-	probeDir := filepath.Join(t.TempDir(), "probe")
-	if err := os.MkdirAll(probeDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll probe: %v", err)
-	}
-	if err := os.Chmod(probeDir, 0o500); err != nil {
-		t.Fatalf("Chmod probe: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(probeDir, 0o700) })
-	f, err := os.OpenFile(filepath.Join(probeDir, "check"), os.O_CREATE|os.O_WRONLY, 0o600)
-	if err == nil {
-		_ = f.Close()
-		_ = os.Remove(filepath.Join(probeDir, "check"))
-		t.Skipf("host allows writes into mode-0500 dir (euid=%d)", os.Geteuid())
-	}
 }

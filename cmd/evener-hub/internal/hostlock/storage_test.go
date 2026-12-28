@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"testing"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestStoragePathResolution(t *testing.T) {

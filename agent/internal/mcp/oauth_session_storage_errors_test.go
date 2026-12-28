@@ -16,26 +16,8 @@ import (
 
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/internal/testperm"
 )
-
-func requireUnwritableDirEnforced(t *testing.T) {
-	t.Helper()
-	probeDir := filepath.Join(t.TempDir(), "probe")
-	if err := os.MkdirAll(probeDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll probe: %v", err)
-	}
-	if err := os.Chmod(probeDir, 0o500); err != nil {
-		t.Fatalf("Chmod probe: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(probeDir, 0o700) })
-	probeFile := filepath.Join(probeDir, "check")
-	f, err := os.OpenFile(probeFile, os.O_CREATE|os.O_WRONLY, 0o600)
-	if err == nil {
-		_ = f.Close()
-		_ = os.Remove(probeFile)
-		t.Skipf("host allows writes into mode-0500 dir (euid=%d)", os.Geteuid())
-	}
-}
 
 func collectAllAuthErrors(err error) []*mcpauth.AuthError {
 	var out []*mcpauth.AuthError
@@ -223,7 +205,7 @@ func TestManager_ExtractAuthErrorsPreservesNestedStorageFailures(t *testing.T) {
 
 	t.Run("extracts nested storage AuthError wrapped inside reauthRefreshError without SDK framing", func(t *testing.T) {
 		t.Parallel()
-		requireUnwritableDirEnforced(t)
+		testperm.RequireUnwritableDirEnforced(t)
 		ctx := context.Background()
 
 		storeRoot := filepath.Join(t.TempDir(), "mcp-oauth")

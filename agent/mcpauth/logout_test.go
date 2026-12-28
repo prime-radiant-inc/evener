@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -360,6 +361,7 @@ func TestTokenManager_Logout(t *testing.T) {
 
 	t.Run("local unlink failure returns error", func(t *testing.T) {
 		t.Parallel()
+		testperm.RequireUnwritableDirEnforced(t)
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		saveStoreTestToken(t, store, record)
@@ -651,6 +653,7 @@ func TestTokenManager_Logout(t *testing.T) {
 
 	t.Run("LogoutAll continues cleaning healthy records when one token directory cannot unlink", func(t *testing.T) {
 		t.Parallel()
+		testperm.RequireUnwritableDirEnforced(t)
 		store, root := newStoreTestRoot(t)
 		blockedEndpoint := "https://blocked.example.test/mcp"
 		healthyEndpoint := "https://healthy.example.test/mcp"
@@ -693,25 +696,6 @@ func TestTokenManager_Logout(t *testing.T) {
 	})
 }
 
-func requireMCPAuthUnwritableDirEnforced(t *testing.T) {
-	t.Helper()
-	probeDir := filepath.Join(t.TempDir(), "probe")
-	if err := os.MkdirAll(probeDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll probe: %v", err)
-	}
-	if err := os.Chmod(probeDir, 0o500); err != nil {
-		t.Fatalf("Chmod probe: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(probeDir, 0o700) })
-	probeFile := filepath.Join(probeDir, "check")
-	f, err := os.OpenFile(probeFile, os.O_CREATE|os.O_WRONLY, 0o600)
-	if err == nil {
-		_ = f.Close()
-		_ = os.Remove(probeFile)
-		t.Skipf("host allows writes into mode-0500 dir (euid=%d)", os.Geteuid())
-	}
-}
-
 func TestTokenManager_LogoutPropagatesChallengeGenerationErrors(t *testing.T) {
 	t.Parallel()
 
@@ -728,7 +712,7 @@ func TestTokenManager_LogoutPropagatesChallengeGenerationErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if !tc.symlink {
-				requireMCPAuthUnwritableDirEnforced(t)
+				testperm.RequireUnwritableDirEnforced(t)
 			}
 			store, root := newStoreTestRoot(t)
 			if tc.logoutAll {

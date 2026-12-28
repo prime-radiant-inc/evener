@@ -20,8 +20,8 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/selfupdate"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/internal/testswap"
 )
 

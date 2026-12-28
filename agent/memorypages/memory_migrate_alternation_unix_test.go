@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // oldBuildRound plays an older Evener build's session in scope: it writes
@@ -248,9 +250,7 @@ func TestMigrateMemoryScopeRecoversAStagedIndex(t *testing.T) {
 // MEMORY.md, so a later run can still migrate it. Nothing is backed up.
 func TestMigrateMemoryScopeKeepsTheIndexWhenTheLinkFails(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory modes")
-	}
+	testperm.RequireUnwritableDirEnforced(t)
 	env, scope := newMemoryMigrateScope(t)
 	index := "- [Fact](fact.md) — the fact\n"
 	writeScope(t, scope, map[string]string{indexFile: index, "fact.md": "---\ndescription: already described\n---\n"})

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // A page that exists but can't be written keeps its description only in the
@@ -18,9 +19,7 @@ import (
 // failed one still get their descriptions.
 func TestMigrateMemoryScopeKeepsIndexWhenAPageWriteFails(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores file modes")
-	}
+	testperm.RequireUnwritableDirEnforced(t)
 	env, scope := newMemoryMigrateScope(t)
 	index := filepath.Join(scope, "MEMORY.md")
 	dir := filepath.Join(scope, "locked")
