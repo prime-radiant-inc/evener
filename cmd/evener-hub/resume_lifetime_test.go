@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -603,11 +604,7 @@ func TestForceStopKillsDetachedRestoringChild(t *testing.T) {
 		var response appwire.EmptyResponse
 		stopped <- recovery.Request(t.Context(), appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: "local:" + sessionID}, &response)
 	}()
-	select {
-	case <-child.killed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("force stop did not kill the detached restoring child")
-	}
+	testwait.Receive(t, "the detached restoring child's kill", child.killed)
 	release()
 	if err := <-stopped; err == nil {
 		t.Fatal("pre-ready cleanup alone fabricated durable stopped authority")
@@ -848,12 +845,7 @@ func TestResumeStopRetriesFailedChildKillUntilReaped(t *testing.T) {
 		if stop == nil {
 			t.Fatal("force stop found no active Resume to drain")
 		}
-		var launchErr error
-		select {
-		case launchErr = <-launched:
-		case <-time.After(time.Second):
-			t.Fatal("canceled launch did not return")
-		}
+		launchErr := testwait.Receive(t, "the canceled launch's return", launched)
 		if _, unconfirmed := errors.AsType[*resumeCleanupError](launchErr); !unconfirmed {
 			t.Fatalf("canceled launch error = %v, want the unconfirmed cleanup failure", launchErr)
 		}
