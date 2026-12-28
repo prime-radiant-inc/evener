@@ -60,7 +60,7 @@ It prints a private sign-in link:
 http://127.0.0.1:9180/auth/code/<code>
 ```
 
-Open it and press **Sign in**. The link works once, signs in one browser, and lasts ten minutes, so keep it private until you use it. After that, `http://127.0.0.1:9180` works in that browser. For another browser, or if the link has expired, run `evener hub login-url` in another terminal while the hub is running to print a fresh private link.
+Open it and press **Sign in**. The link works once, signs in one browser, and lasts ten minutes, so keep it private until you use it. After that, `http://127.0.0.1:9180` works in that browser. For another browser, or if the link has expired, run `~/.local/bin/evener hub login-url` in another terminal while the hub is running to print a fresh private link.
 
 Only this computer can reach the hub at its default address. Closing the browser tab doesn't stop an agent. If the page won't open, see [troubleshooting](troubleshooting.md).
 
@@ -174,7 +174,14 @@ You can delete `evener-first-task` and `evener-docs` once the session has finish
 <details>
 <summary>Do the same thing from the command line</summary>
 
-The command line doesn't need the hub. Run it from inside `evener-first-task` (a CLI run uses your current folder), with `provider/model` replaced by a model you have connected. `evener providers list` shows your instances, and `evener models list --provider <instance>` shows that instance's models:
+The command line doesn't need the hub. From inside `evener-first-task`, put Evener on this terminal's path and list your connections:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+evener providers list
+```
+
+Run `evener models list --provider <instance>` with a name from that list. Replace `provider/model` below with a model from that connection:
 
 ```sh
 prompt="Fix total_cents in receipt.py so each item's price is multiplied by its

@@ -36,9 +36,13 @@ Evener offers two native subscription sign-ins. Direct Anthropic, OpenAI and Gem
 - **ChatGPT/Codex:** choose **OpenAI Codex**. It's a separate connection from **OpenAI**, which takes an API key.
 - **GitHub Copilot:** choose **GitHub Copilot**. It takes no API key.
 
-Select **Sign in** and follow the prompts. Copilot setup completes only when the account offers at least one model Evener can use.
+Select **Sign in** and follow the prompts. Copilot setup requires at least one supported model enabled in Evener and available to your account.
 
-To use a **Claude Code** subscription or a **Google Antigravity** account, connect that agent as an [external harness](external-harnesses.md) instead. Install it under **Settings → Agent setup → External harnesses**, then sign in on the session host with the vendor CLI: `claude auth login` for Claude Code, or `agy acp --login` for Antigravity. Antigravity requires an eligible Google account; Evener does not provide that eligibility, and a Gemini API key or subscription does not substitute for the Antigravity harness.
+To use **Claude Code** or **Google Antigravity**, connect the agent as an [external harness](external-harnesses.md):
+
+1. Install the vendor's CLI on the session host. Make sure it's on the hub service's `PATH`.
+2. Open **Settings → Agent setup → External harnesses**, choose the host and agent, and install the connector if offered. Claude Code needs a connector. Antigravity connects directly. Select **Enable** if needed.
+3. On that host, sign in as the user who runs the hub: `claude auth login` for Claude Code or `agy acp --login` for Antigravity. Antigravity requires an eligible Google account. A Gemini API key or subscription alone doesn't grant access.
 
 <a id="other-access-routes"></a>
 <a id="cloud"></a>
@@ -107,7 +111,7 @@ Use your gateway's URL, and set `WORK_API_KEY` through your secret manager. A co
 
 **Save and test**, **Test again**, and **Test credentials** (in a connection's settings) ask the provider for its model list. Nothing is generated. A pass shows the endpoint accepted the request. It doesn't show that your account can generate, that your quota or billing is in order, or that a model can use tools.
 
-If Copilot accepts your credentials but returns no usable models, check which models your account can access. Guided setup stays open. **Continue without verification** is for providers that can't run a check. Copilot has no such option.
+If Copilot accepts your credentials but no models are available, check **Models** in the connection's settings and your account's model access. Enable a supported model you can use, then test again. Guided setup stays open. **Continue without verification** is for providers that can't run a check. Copilot has no such option.
 
 To find out whether a model can generate, run a small read-only task in a project with a README. This calls the model, so it may cost money:
 

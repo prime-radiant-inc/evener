@@ -853,7 +853,7 @@ function SelectedConnection({
     if (phase === "checking") return { label: "Testing", tone: "neutral", row: "Asking for the model list…" };
     if (phase === "review") return { label: "Review", tone: "attention", row: "Waiting for your review" };
     if (result?.status === "no_usable_models")
-      return { label: "No usable models", tone: "attention", row: "Credentials work, check the plan" };
+      return { label: "No usable models", tone: "attention", row: "Credentials work, check model access" };
     if (result?.status === "unsupported") return { label: "Unverified", tone: "attention", row: "Not testable here" };
     if (error?.reason === "check-failed") return { label: "Failed", tone: "danger", row: "Failed just now" };
     if (confirmationOwed) return { label: "Review", tone: "attention", row: "Reload to confirm" };

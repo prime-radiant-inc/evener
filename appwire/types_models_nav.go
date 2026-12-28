@@ -262,10 +262,9 @@ const (
 	AuthTestStatusEndpointFailure      = "endpoint_failure"
 	AuthTestStatusConfigurationFailure = "configuration_failure"
 	AuthTestStatusUnsupported          = "unsupported"
-	// AuthTestStatusNoUsableModels means the check reached the provider, its
-	// credentials worked, and its authoritative account roster offered no
-	// usable models. It is distinct from AuthTestStatusUnsupported, which
-	// means the provider has no live check at all.
+	// AuthTestStatusNoUsableModels means the credentials worked but no model
+	// from the authoritative account roster was usable after local filtering.
+	// AuthTestStatusUnsupported means the provider has no live check at all.
 	AuthTestStatusNoUsableModels = "no_usable_models"
 )
 

@@ -21,7 +21,7 @@ const (
 	credentialTestEndpointMessage      = "The provider endpoint could not be reached. Check the endpoint and network connection."
 	credentialTestConfigurationMessage = "Provider configuration could not be loaded. Check the instance settings."
 	credentialTestUnsupportedMessage   = "This provider does not support harmless credential verification."
-	credentialTestNoModelsMessage      = "The credentials work, but the account offers no models Evener can use. Check the subscription or plan."
+	credentialTestNoModelsMessage      = "The credentials work, but no models are available. Check which models are enabled in Evener and which ones your account can access."
 	credentialTestSupersededMessage    = "Credentials changed while this check was running. Refresh and check again."
 )
 

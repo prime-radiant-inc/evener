@@ -114,10 +114,11 @@ Codex and OpenCode use Traditional mode. In Full mode, Pi needs version 1.10.0 o
   (`tools = true`). The harness can read your note, write its own,
   add or remove links, and change the task list.
 - **Full (Evener tools)** replaces the harness's usual prompt and
-  built-in tools with Evener's system prompt and full tool set over
-  the private Evener MCP server. Use it when you want Evener's file,
-  shell, web, memory and MCP tools, plugins, skills and hooks inside
-  the harness. Check the host's plugins first: their skills and
+  built-in tools with Evener's system prompt and tools served over
+  a private MCP server. Use it for Evener's file, shell, web and memory
+  tools, plugins, skills and hooks. The [Full mode tool list](product/acp-harnesses.md#give-the-harness-eveners-mcp-tools)
+  excludes `manage_worktree` and native delegation. You can allow ACP
+  child agents separately. Check the host's plugins first: their skills and
   hooks can load in Full mode, including hooks that run at startup. The
   **Plugins** selector on **New session** applies only to the Evener
   harness.
