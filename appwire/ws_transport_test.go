@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestWSTransportRoundTrip(t *testing.T) {
@@ -141,13 +143,9 @@ func TestDialWebSocketWithHeadersOffersPerMessageDeflate(t *testing.T) {
 	}
 	defer transport.Close()
 
-	select {
-	case exts := <-offered:
-		if !strings.Contains(exts, "permessage-deflate") {
-			t.Fatalf("upgrade Sec-WebSocket-Extensions = %q, want it to offer permessage-deflate", exts)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the server never observed the upgrade request")
+	exts := testwait.Receive(t, "the server's observation of the upgrade request", offered)
+	if !strings.Contains(exts, "permessage-deflate") {
+		t.Fatalf("upgrade Sec-WebSocket-Extensions = %q, want it to offer permessage-deflate", exts)
 	}
 
 	if err := transport.Send(ctx, RequestMessage(NewIntID(1), MethodThreadList, ThreadListParams{})); err != nil {
@@ -435,12 +433,7 @@ func TestWSTransportSendCancellationPolicy(t *testing.T) {
 					defer senders.Done()
 					done <- transport.Send(callerCtx, RequestMessage(NewIntID(1), MethodThreadList, ThreadListParams{}))
 				}()
-				var writeCtx context.Context
-				select {
-				case writeCtx = <-entered:
-				case <-time.After(5 * time.Second):
-					t.Fatal("the write never reached the transport")
-				}
+				writeCtx := testwait.Receive(t, "the write to reach the transport", entered)
 				if writeCtx == callerCtx {
 					t.Fatal("the write ran on the caller's own context: its cancellation would close the shared connection")
 				}
@@ -681,12 +674,7 @@ func TestWSTransportSendFragmentsLargePayloadAndAllowsPing(t *testing.T) {
 		}()
 
 		// The first frame's payload is inside the connection's write lock here.
-		var firstFrame int
-		select {
-		case firstFrame = <-gate.entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the transport never started writing the message")
-		}
+		firstFrame := testwait.Receive(t, "the transport to start writing the message", gate.entered)
 		if firstFrame >= wsSendChunkBytes {
 			t.Fatalf("one frame carried %d payload bytes, want at most one %d-byte chunk: the message was not fragmented", firstFrame, wsSendChunkBytes)
 		}
@@ -710,13 +698,9 @@ func TestWSTransportSendFragmentsLargePayloadAndAllowsPing(t *testing.T) {
 		// the next frame, so the ping completes while the message is still being
 		// written.
 		gate.admit()
-		select {
-		case err := <-pingDone:
-			if err != nil {
-				t.Fatalf("peer ping during a fragmented write: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the peer ping did not complete between frame writes: the write lock was held for the whole message")
+		err = testwait.Receive(t, "the peer ping to complete between frame writes", pingDone)
+		if err != nil {
+			t.Fatalf("peer ping during a fragmented write: %v", err)
 		}
 		select {
 		case err := <-sendResult:
@@ -725,13 +709,9 @@ func TestWSTransportSendFragmentsLargePayloadAndAllowsPing(t *testing.T) {
 		}
 
 		gate.admitAll()
-		select {
-		case err := <-sendResult:
-			if err != nil {
-				t.Fatalf("send: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("send did not complete")
+		err = testwait.Receive(t, "the send to complete", sendResult)
+		if err != nil {
+			t.Fatalf("send: %v", err)
 		}
 		select {
 		case data := <-readDone:
@@ -805,41 +785,25 @@ func TestWSTransportSendClosesConnectionAfterAFailedChunkedWrite(t *testing.T) {
 	transport := <-transportReady
 
 	// Admit the first fragment so the send reaches the second one.
-	select {
-	case <-gate.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the transport never started writing the message")
-	}
+	testwait.Receive(t, "the transport to start writing the message", gate.entered)
 	gate.admit()
 
-	select {
-	case <-gate.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the transport never wrote the second fragment")
-	}
+	testwait.Receive(t, "the transport to write the second fragment", gate.entered)
 	injected := errors.New("injected fragment write failure")
 	gate.failWith(injected)
 	gate.admit()
 
-	select {
-	case err := <-sendResult:
-		if !errors.Is(err, injected) {
-			t.Fatalf("chunked send err = %v, want the injected write failure", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the chunked send did not return after a fragment write failed")
+	err = testwait.Receive(t, "the chunked send to return after a fragment write failed", sendResult)
+	if !errors.Is(err, injected) {
+		t.Fatalf("chunked send err = %v, want the injected write failure", err)
 	}
 
 	later := make(chan error, 1)
 	go func() {
 		later <- transport.Send(context.Background(), ResponseMessage(NewIntID(10), json.RawMessage(`{"ok":true}`)))
 	}()
-	select {
-	case err := <-later:
-		if err == nil {
-			t.Fatal("a send after a failed chunked write succeeded on the dead connection")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a send after a failed chunked write blocked instead of failing")
+	err = testwait.Receive(t, "the send after a failed chunked write to return", later)
+	if err == nil {
+		t.Fatal("a send after a failed chunked write succeeded on the dead connection")
 	}
 }
