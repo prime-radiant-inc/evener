@@ -1224,54 +1224,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 	s.attachRestoredJobManager(jm)
-	if !restoreCfg.deferRestoreSideEffects {
-		if err := s.restoreSideEffect("reconcile_lost_jobs", jm.reconcileLostJobs); err != nil {
-			return nil, fmt.Errorf("job reconcile: %w", err)
-		}
-		if err := s.restoreSideEffect("recover_terminal", jm.recoverForwardedTerminalEvents); err != nil {
-			return nil, fmt.Errorf("nested job recovery: %w", err)
-		}
-		// After the reconcile, so a target lost with the runtime is already
-		// terminal when its watch's end notice names the outcome.
-		if err := s.restoreSideEffect("watch_end_notices", jm.noticeUnrestoredWatchEnds); err != nil {
-			return nil, fmt.Errorf("watch end notices: %w", err)
-		}
+	if err := s.reconcileRestoredJobsBeforeInit(jm, restoreCfg); err != nil {
+		return nil, err
 	}
-
-	// Restore persisted goal state before initSessionState so the goal store is
-	// populated before any turn runs. No kick is wired yet ("loaded but idle"):
-	// the goal resumes on the user's next turn via the normal gate path.
-	//
-	// Only an ACTIVE goal is reloaded. A goal that already finished is dropped:
-	// terminal transitions are now persisted (/par A4), and re-restoring a
-	// complete/blocked goal would re-emit its terminal report on the first gate call
-	// (the once-gate resets on load) and leave a stale terminal status chip (/par #2).
-	if meta.Goal != nil && meta.Goal.Status == string(goal.StatusActive) {
-		g := meta.Goal
-		var intervention *goal.StallIntervention
-		if g.StallIntervention != nil {
-			intervention = &goal.StallIntervention{
-				Evidence:      g.StallIntervention.Evidence,
-				NextStep:      g.StallIntervention.NextStep,
-				ImpedimentKey: g.StallIntervention.ImpedimentKey,
-				IterationAt:   g.StallIntervention.IterationAt,
-				Count:         g.StallIntervention.Count,
-			}
-		}
-		s.getOrCreateGoalStore().RestoreState(goal.PersistedState{
-			Objective:         g.Objective,
-			Status:            g.Status,
-			StopReason:        g.StopReason,
-			Iterations:        g.Iterations,
-			NoProgressStreak:  g.NoProgressStreak,
-			TurnsSinceEval:    g.TurnsSinceEval,
-			EvalDue:           g.EvalDue,
-			EvalLoopDetected:  g.EvalLoopDetected,
-			StallIntervention: intervention,
-			CreatedAt:         g.CreatedAt,
-			UpdatedAt:         g.UpdatedAt,
-		})
-	}
+	s.restoreGoalState(meta)
 	s.pinnedNoteText = meta.PinnedNote
 	// Legacy values predate the write-path control strip: a note or URL label
 	// persisted then can still drive a terminal through the details drawer, the
@@ -2104,6 +2060,60 @@ func (s *Session) attachRestoredJobManager(jm *jobManager) {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
 	} else {
 		s.steeringQueue = daemonSourcedSteering(steering)
+	}
+}
+
+func (s *Session) reconcileRestoredJobsBeforeInit(jm *jobManager, restoreCfg RestoreSessionConfig) error {
+	if !restoreCfg.deferRestoreSideEffects {
+		if err := s.restoreSideEffect("reconcile_lost_jobs", jm.reconcileLostJobs); err != nil {
+			return fmt.Errorf("job reconcile: %w", err)
+		}
+		if err := s.restoreSideEffect("recover_terminal", jm.recoverForwardedTerminalEvents); err != nil {
+			return fmt.Errorf("nested job recovery: %w", err)
+		}
+		// After the reconcile, so a target lost with the runtime is already
+		// terminal when its watch's end notice names the outcome.
+		if err := s.restoreSideEffect("watch_end_notices", jm.noticeUnrestoredWatchEnds); err != nil {
+			return fmt.Errorf("watch end notices: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Session) restoreGoalState(meta schema.SessionMeta) {
+	// Restore persisted goal state before initSessionState so the goal store is
+	// populated before any turn runs. No kick is wired yet ("loaded but idle"):
+	// the goal resumes on the user's next turn via the normal gate path.
+	//
+	// Only an ACTIVE goal is reloaded. A goal that already finished is dropped:
+	// terminal transitions are now persisted (/par A4), and re-restoring a
+	// complete/blocked goal would re-emit its terminal report on the first gate call
+	// (the once-gate resets on load) and leave a stale terminal status chip (/par #2).
+	if meta.Goal != nil && meta.Goal.Status == string(goal.StatusActive) {
+		g := meta.Goal
+		var intervention *goal.StallIntervention
+		if g.StallIntervention != nil {
+			intervention = &goal.StallIntervention{
+				Evidence:      g.StallIntervention.Evidence,
+				NextStep:      g.StallIntervention.NextStep,
+				ImpedimentKey: g.StallIntervention.ImpedimentKey,
+				IterationAt:   g.StallIntervention.IterationAt,
+				Count:         g.StallIntervention.Count,
+			}
+		}
+		s.getOrCreateGoalStore().RestoreState(goal.PersistedState{
+			Objective:         g.Objective,
+			Status:            g.Status,
+			StopReason:        g.StopReason,
+			Iterations:        g.Iterations,
+			NoProgressStreak:  g.NoProgressStreak,
+			TurnsSinceEval:    g.TurnsSinceEval,
+			EvalDue:           g.EvalDue,
+			EvalLoopDetected:  g.EvalLoopDetected,
+			StallIntervention: intervention,
+			CreatedAt:         g.CreatedAt,
+			UpdatedAt:         g.UpdatedAt,
+		})
 	}
 }
 
