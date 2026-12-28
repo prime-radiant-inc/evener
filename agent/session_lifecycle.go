@@ -1323,6 +1323,14 @@ type inputTurnState struct {
 	attempt              ModelAttemptMetadata
 	kept                 *refusedReply
 	resp                 llm.Response
+
+	lastText            string
+	toolSigs            []string
+	toolSigFailed       []bool
+	tracker             retryTracker
+	serverContinuations int
+	calls               []llm.ToolCallData
+	roundCtx            context.Context
 }
 
 func (s *Session) processOneInput(ctx context.Context, input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) (out string, progressed bool, err error) {
@@ -1443,11 +1451,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		return "", false, nil
 	}
 
-	var toolSigs []string
-	var toolSigFailed []bool
-	var lastText string // accumulated assistant text for round-limit return
-	var tracker retryTracker
-	serverContinuations := 0
 	var tPhaseStart time.Time
 
 	// Continuation (goal) turns clamp the per-input round cap to GoalTurnMaxRounds
@@ -1473,247 +1476,24 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if retryRound {
 			continue
 		}
-		// The round settled, so its staged attention is now covered. A round
-		// that failed — or was retried after compaction folded the steering
-		// turn away — never reaches here, so coverage always means
-		// "presented in a settled call of this turn".
-		s.promoteStagedAttentionCoverage(st.req)
-
-		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
-			return "", progressed, abortErr
+		stageOut, retErr, returnNow, continueRound, retrySameRound := s.processRoundResponse(ctx, kind, st)
+		if returnNow {
+			return stageOut, progressed, retErr
 		}
-
-		if st.kept == nil {
-			// Accumulate usage and record exact input token count for pressure calculation.
-			s.recordResponseUsage(st.resp, st.req, st.usedProfile)
-
-			// Best-effort nudge: when pressure crosses WarnThreshold, steer the agent to
-			// self-compact at its next clean seam. recordResponseUsage above just refreshed
-			// lastInputTokens, so pressure reflects the round that completed. The latch keeps
-			// this one-shot until the next compaction; the nudge is queued as steering and
-			// reaches the model before the next round's model call.
-			s.maybeNudgeSelfCompact(len(st.sys))
-		}
-
-		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
-			return "", progressed, abortErr
-		}
-
-		if strip, stripped := stripLiveRollover(&st.resp); stripped {
-			// A stored response ID is the continuation anchor a later request
-			// chains to (Google's interaction, the Responses API's
-			// previous_response_id), and the provider's copy of it still holds
-			// the forged suffix this strip removed. Drop the anchor so the next
-			// request replays full history instead of continuing from that copy.
-			anchor := ""
-			if st.resp.ID != "" {
-				anchor = fmt.Sprintf(", and cleared continuation anchor %q", st.resp.ID)
-				st.resp.ID = ""
+		if continueRound {
+			if retrySameRound {
+				round--
 			}
-			s.emitDiagnosticWarning(events.WarningData{
-				Code:   "live_rollover_stripped",
-				Source: string(diagnostic.SourceEvener),
-				Message: fmt.Sprintf(
-					"Intercepted a forged turn boundary (%s) in a live model response: stripped %d bytes from %d content parts and dropped %d tool calls%s",
-					strip.Marker, strip.Bytes, strip.Parts, strip.ToolCalls, anchor),
-			})
-		}
-		txt := st.resp.Text()
-		lastText = txt
-		calls := st.resp.ToolCalls()
-		googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(st.usedProfile.Protocol(), st.resp.Finish)
-		if isGoogleNonAuthorizingStatus(st.usedProfile.Protocol(), st.resp.Finish) {
-			st.resp.Message = stripToolCallsFromMessage(st.resp.Message)
-			calls = nil
-			s.resetCommunicatePreviews(st.communicatePreviewCalls)
-		}
-
-		// Two concepts of "empty":
-		// 1. noContent: no text and no tool calls — triggers retry logic
-		// 2. skipHistory: no text, no tool calls, AND no phase metadata —
-		//    truly nothing to append. Responses with phase annotations
-		//    (e.g., "final_answer") must be preserved in history so the
-		//    model sees its own phase metadata and can course-correct.
-		rc := classifyRoundContent(txt, len(calls), st.resp.Message.Content)
-		noContent := rc.NoContent
-		skipHistory := rc.SkipHistory
-		// A pause_turn response is the provider's partial state. Even when it
-		// carries only server-side tool blocks (a web search still running) and
-		// no text or client tool calls, the continuation must see it again, so
-		// keep it in history instead of dropping it as a no-content round.
-		if st.resp.Finish.Reason == llm.FinishReasonPauseTurn && len(st.resp.Message.Content) > 0 {
-			skipHistory = false
-		}
-		if googleTerminalSettlement && len(st.resp.Message.Content) > 0 {
-			skipHistory = false
-		}
-
-		roundCtx := context.WithValue(ctx, communicateEntryKindKey{}, kind)
-		bareTextStop := len(calls) == 0 && st.resp.Finish.Reason == llm.FinishReasonStop &&
-			!noContent && strings.TrimSpace(lastText) != "" && !s.communicated()
-		var bareReply, bareQuiet bool
-		if bareTextStop {
-			if s.reportsToParent() {
-				drainable, workErr := s.subagentHasDrainableWork()
-				bareReply = s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput &&
-					workErr == nil && !drainable
-				bareQuiet = !bareReply && ((workErr == nil && drainable) ||
-					(kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
-			} else if kind == EntryUserInput && s.usesDefaultCommunicateOutputEnvelope() {
-				noteAckWhileAwaiting := st.queuedIdentity.SteeringCarrier && !st.carrierAnswersAsk && s.AwaitingAnswer()
-				bareReply = !noteAckWhileAwaiting
-				bareQuiet = noteAckWhileAwaiting
-			} else {
-				bareQuiet = kind == EntryNotification && s.hasAcceptedTerminalCommunicate()
-			}
-		}
-		var bareStop hooks.StopResult
-		quietCompanion := !bareQuiet && strings.TrimSpace(txt) != "" && s.hasQuietCommunicateCall(calls)
-		if quietCompanion {
-			roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(st.resp.Message.Content)})
-		}
-		if bareReply && st.kept != nil {
-			bareStop = st.kept.hook
-		} else if bareReply {
-			bareStop = s.runReplyStopHook(ctx, lastText)
-			if bareStop.Stopped {
-				// The provider's stored response holds only the vetoed draft; clear
-				// its continuation anchor so the next request replays full history.
-				st.resp.ID = ""
-			}
-		}
-		acceptedBareReply := bareReply && !bareStop.Blocked && !bareStop.Stopped
-		var stopErr error
-		if acceptedBareReply {
-			// Finish fallible hook delivery before publishing terminal evidence.
-			// Model context is queued here and joins history on the next request,
-			// after the assistant response. Blocked drafts are recorded first.
-			stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
-			bareStop.ModelContext = nil
-		}
-		if abortErr := errors.Join(s.emitAssistantResponse(ctx, st.resp, st.modelResp, txt, skipHistory, st.attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
-			if refused, ok := errors.AsType[refusedEntryError](abortErr); ok && refused.entry.Kind == schema.TurnAssistant {
-				// Its text left every screen with the turn, so it is sent again.
-				st.modelResp.StreamedAssistant, st.modelResp.CommunicatePreviewCallIDs = false, nil
-				abortErr = refusedEntryError{error: abortErr, reply: &refusedReply{
-					entry: refused.entry, response: st.modelResp, request: st.req, attempt: st.attempt,
-					profile: st.profile, usedProfile: st.usedProfile, systemPrompt: st.sys, hook: bareStop,
-				}}
-			}
-			return "", progressed, abortErr
-		}
-		if googleTerminalSettlement {
-			settlementErr := &googleInteractionSettlementError{
-				InteractionID: st.resp.ID,
-				Status:        st.resp.Finish.Raw,
-			}
-			errData := errorDataFromError(settlementErr)
-			errData.Cause = &events.ErrorCause{
-				Kind:     "provider",
-				Provider: st.usedProfile.ID(),
-				Model:    st.usedProfile.Model(),
-			}
-			s.emitTurnFailure(errData)
-			s.finishProcessingAtFailureBoundary(ctx)
-			return "", progressed, settlementErr
-		}
-		// pause_turn: model needs another turn (e.g. server-side web search still running).
-		if st.resp.Finish.Reason == llm.FinishReasonPauseTurn {
-			round-- // Don't count pause_turn as a tool round.
-			serverContinuations++
-			st.timings.TotalRound = s.since(st.roundStart)
-			st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
-			s.emit(st.timings)
-			if serverContinuations >= maxServerContinuations {
-				// Stop the chain on its own budget; the pause responses
-				// already emitted stay in history, so the turn is resumable.
-				exhausted := &budgetExhaustionError{
-					Budget:    exhaustedBudgetServerContinuations,
-					Limit:     maxServerContinuations,
-					Resumable: true,
-				}
-				s.emitBudgetExhaustionFailure(exhausted)
-				return lastText, progressed, exhausted
-			}
-			continue
-		}
-		serverContinuations = 0
-
-		// Reverse-map provider-specific tool names to canonical names for registry lookup.
-		for i := range calls {
-			calls[i].Name = s.canonicalToolName(calls[i].Name)
-		}
-
-		if len(calls) == 0 && !skipHistory {
-			s.maybeSteerCompact(len(st.sys), compactSteerOptions{allowEarly: true})
-		}
-
-		if bareReply {
-			done, reply, err := s.deliverBareReply(ctx, lastText, bareStop)
-			if done || err != nil {
-				if err == nil {
-					// The worker chose to stop and say something.
-					s.noteGoalBoundary(wouldStop)
-				}
-				return reply, progressed, err
-			}
-			yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &toolSigs, &toolSigFailed)
-			if steerErr != nil {
-				return "", progressed, steerErr
-			}
-			st.timings.TotalRound = s.since(st.roundStart)
-			st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
-			s.emit(st.timings)
-			if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
-				// A scheduling cut: the worker was still doing tools.
-				s.noteGoalBoundary(moreWork)
-				s.finishProcessingAtFailureBoundary(ctx)
-				return "", progressed, nil
-			}
-			if kind != EntryNotification && s.peekNotifications() > 0 {
-				s.noteGoalBoundary(moreWork)
-				s.finishProcessingAtFailureBoundary(ctx)
-				return "", progressed, nil
-			}
-			continue
-		}
-		if bareQuiet {
-			s.beginCommunicateRound()
-			s.recordQuietYield()
-			done, reply, err := s.deliverIfCommunicated(roundCtx, false)
-			if err != nil {
-				return "", progressed, err
-			}
-			if done {
-				s.noteGoalBoundary(wouldStop)
-				return reply, progressed, nil
-			}
-		}
-		if len(calls) == 0 {
-			route := routeNoToolCalls(kind, s.hasAcceptedTerminalCommunicate())
-			if route == finishIdle {
-				s.noteGoalBoundary(wouldStop)
-				s.finishProcessingAtBoundary(ctx, SessionIdle)
-				return "", progressed, nil
-			}
-			retry, ferr := s.handleNoToolCalls(noContent, &tracker)
-			if !retry {
-				return "", progressed, ferr
-			}
-			round-- // Don't count empty/bare-text retries as tool rounds.
-			st.timings.TotalRound = s.since(st.roundStart)
-			st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
-			s.emit(st.timings)
 			continue
 		}
 
 		// Model produced tool calls — reset retry counters.
-		tracker.consecutiveEmpty = 0
-		tracker.consecutiveBareText = 0
+		st.tracker.consecutiveEmpty = 0
+		st.tracker.consecutiveBareText = 0
 
 		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			if ctx.Err() != nil && !s.isClosingOrClosed() {
-				s.appendCanceledToolResults(calls, nil, abortErr)
+				s.appendCanceledToolResults(st.calls, nil, abortErr)
 			}
 			return "", progressed, abortErr
 		}
@@ -1737,7 +1517,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
 			admitted = snapshotAdmittedDirectTools(st.req.Tools, dispatchNameMap)
 		}
-		results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, st.resp.Finish.Reason, admitted)
+		results, execErr := s.execToolBatchWithAdmitted(st.roundCtx, st.calls, dispatchProfile, st.resp.Finish.Reason, admitted)
 		execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 		if execErr != nil {
 			return "", progressed, execErr
@@ -1760,7 +1540,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// --- Phase: Persistence ---
 		tPhaseStart = s.sclock().Now()
 
-		if persistErr := s.persistToolResults(ctx, calls, results); persistErr != nil {
+		if persistErr := s.persistToolResults(ctx, st.calls, results); persistErr != nil {
 			return "", progressed, persistErr
 		}
 
@@ -1790,9 +1570,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// A session whose plugins register no PostToolBatch hook skips building
 		// and parsing every call this round; the gate is the same one the
 		// dispatch would apply, in front of the work it needs.
-		if s.hookRunner != nil && s.hookRunner.Has(plugin.HookPostToolBatch) && len(calls) > 0 {
+		if s.hookRunner != nil && s.hookRunner.Has(plugin.HookPostToolBatch) && len(st.calls) > 0 {
 			hi := s.hookInput(plugin.HookPostToolBatch)
-			hi.ToolCalls = s.batchToolCalls(calls, results)
+			hi.ToolCalls = s.batchToolCalls(st.calls, results)
 			batchRes := s.hookRunner.RunPostToolBatch(s.apiLogContext(ctx), hi)
 			for _, m := range batchRes.ModelContext {
 				if err := s.deliverHookContext(m); err != nil {
@@ -1830,7 +1610,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			taskSeam:   taskResultsCompletedWithRemaining(results),
 		})
 
-		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed)
+		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, st.calls, results, &st.toolSigs, &st.toolSigFailed)
 		if steerErr != nil {
 			return "", progressed, steerErr
 		}
@@ -1863,7 +1643,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				s.clearQuietBoundaryForBatchStop()
 			}
 		}
-		done, text, deliverErr := s.deliverIfCommunicated(roundCtx, askedThisRound)
+		done, text, deliverErr := s.deliverIfCommunicated(st.roundCtx, askedThisRound)
 		if deliverErr != nil {
 			return "", progressed, deliverErr
 		}
@@ -1939,9 +1719,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	}
 	s.finishProcessingAtFailureBoundary(ctx)
 	if goalControlsCap {
-		return lastText, progressed, nil
+		return st.lastText, progressed, nil
 	}
-	return lastText, progressed, &budgetExhaustionError{
+	return st.lastText, progressed, &budgetExhaustionError{
 		Budget:    exhaustedBudgetToolRounds,
 		Limit:     s.cfg.MaxToolRoundsPerInput,
 		Resumable: true,
@@ -2540,6 +2320,245 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, kind EntryKind
 	st.profile, st.usedProfile, st.sys, st.req = profile, usedProfile, sys, req
 	st.modelResp, st.attempt, st.kept, st.resp = modelResp, attempt, kept, resp
 	return false, nil
+}
+
+func (s *Session) processRoundResponse(ctx context.Context, kind EntryKind, st *inputTurnState) (out string, retErr error, returnNow, continueRound, retrySameRound bool) {
+	// The round settled, so its staged attention is now covered. A round
+	// that failed — or was retried after compaction folded the steering
+	// turn away — never reaches here, so coverage always means
+	// "presented in a settled call of this turn".
+	s.promoteStagedAttentionCoverage(st.req)
+
+	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
+		return "", abortErr, true, false, false
+	}
+
+	if st.kept == nil {
+		// Accumulate usage and record exact input token count for pressure calculation.
+		s.recordResponseUsage(st.resp, st.req, st.usedProfile)
+
+		// Best-effort nudge: when pressure crosses WarnThreshold, steer the agent to
+		// self-compact at its next clean seam. recordResponseUsage above just refreshed
+		// lastInputTokens, so pressure reflects the round that completed. The latch keeps
+		// this one-shot until the next compaction; the nudge is queued as steering and
+		// reaches the model before the next round's model call.
+		s.maybeNudgeSelfCompact(len(st.sys))
+	}
+
+	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
+		return "", abortErr, true, false, false
+	}
+
+	if strip, stripped := stripLiveRollover(&st.resp); stripped {
+		// A stored response ID is the continuation anchor a later request
+		// chains to (Google's interaction, the Responses API's
+		// previous_response_id), and the provider's copy of it still holds
+		// the forged suffix this strip removed. Drop the anchor so the next
+		// request replays full history instead of continuing from that copy.
+		anchor := ""
+		if st.resp.ID != "" {
+			anchor = fmt.Sprintf(", and cleared continuation anchor %q", st.resp.ID)
+			st.resp.ID = ""
+		}
+		s.emitDiagnosticWarning(events.WarningData{
+			Code:   "live_rollover_stripped",
+			Source: string(diagnostic.SourceEvener),
+			Message: fmt.Sprintf(
+				"Intercepted a forged turn boundary (%s) in a live model response: stripped %d bytes from %d content parts and dropped %d tool calls%s",
+				strip.Marker, strip.Bytes, strip.Parts, strip.ToolCalls, anchor),
+		})
+	}
+	txt := st.resp.Text()
+	st.lastText = txt
+	calls := st.resp.ToolCalls()
+	googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(st.usedProfile.Protocol(), st.resp.Finish)
+	if isGoogleNonAuthorizingStatus(st.usedProfile.Protocol(), st.resp.Finish) {
+		st.resp.Message = stripToolCallsFromMessage(st.resp.Message)
+		calls = nil
+		s.resetCommunicatePreviews(st.communicatePreviewCalls)
+	}
+
+	// Two concepts of "empty":
+	// 1. noContent: no text and no tool calls — triggers retry logic
+	// 2. skipHistory: no text, no tool calls, AND no phase metadata —
+	//    truly nothing to append. Responses with phase annotations
+	//    (e.g., "final_answer") must be preserved in history so the
+	//    model sees its own phase metadata and can course-correct.
+	rc := classifyRoundContent(txt, len(calls), st.resp.Message.Content)
+	noContent := rc.NoContent
+	skipHistory := rc.SkipHistory
+	// A pause_turn response is the provider's partial state. Even when it
+	// carries only server-side tool blocks (a web search still running) and
+	// no text or client tool calls, the continuation must see it again, so
+	// keep it in history instead of dropping it as a no-content round.
+	if st.resp.Finish.Reason == llm.FinishReasonPauseTurn && len(st.resp.Message.Content) > 0 {
+		skipHistory = false
+	}
+	if googleTerminalSettlement && len(st.resp.Message.Content) > 0 {
+		skipHistory = false
+	}
+
+	roundCtx := context.WithValue(ctx, communicateEntryKindKey{}, kind)
+	bareTextStop := len(calls) == 0 && st.resp.Finish.Reason == llm.FinishReasonStop &&
+		!noContent && strings.TrimSpace(st.lastText) != "" && !s.communicated()
+	var bareReply, bareQuiet bool
+	if bareTextStop {
+		if s.reportsToParent() {
+			drainable, workErr := s.subagentHasDrainableWork()
+			bareReply = s.usesDefaultCommunicateOutputEnvelope() && kind == EntryUserInput &&
+				workErr == nil && !drainable
+			bareQuiet = !bareReply && ((workErr == nil && drainable) ||
+				(kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
+		} else if kind == EntryUserInput && s.usesDefaultCommunicateOutputEnvelope() {
+			noteAckWhileAwaiting := st.queuedIdentity.SteeringCarrier && !st.carrierAnswersAsk && s.AwaitingAnswer()
+			bareReply = !noteAckWhileAwaiting
+			bareQuiet = noteAckWhileAwaiting
+		} else {
+			bareQuiet = kind == EntryNotification && s.hasAcceptedTerminalCommunicate()
+		}
+	}
+	var bareStop hooks.StopResult
+	quietCompanion := !bareQuiet && strings.TrimSpace(txt) != "" && s.hasQuietCommunicateCall(calls)
+	if quietCompanion {
+		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(st.resp.Message.Content)})
+	}
+	st.roundCtx = roundCtx
+	if bareReply && st.kept != nil {
+		bareStop = st.kept.hook
+	} else if bareReply {
+		bareStop = s.runReplyStopHook(ctx, st.lastText)
+		if bareStop.Stopped {
+			// The provider's stored response holds only the vetoed draft; clear
+			// its continuation anchor so the next request replays full history.
+			st.resp.ID = ""
+		}
+	}
+	acceptedBareReply := bareReply && !bareStop.Blocked && !bareStop.Stopped
+	var stopErr error
+	if acceptedBareReply {
+		// Finish fallible hook delivery before publishing terminal evidence.
+		// Model context is queued here and joins history on the next request,
+		// after the assistant response. Blocked drafts are recorded first.
+		stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
+		bareStop.ModelContext = nil
+	}
+	if abortErr := errors.Join(s.emitAssistantResponse(ctx, st.resp, st.modelResp, txt, skipHistory, st.attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
+		if refused, ok := errors.AsType[refusedEntryError](abortErr); ok && refused.entry.Kind == schema.TurnAssistant {
+			// Its text left every screen with the turn, so it is sent again.
+			st.modelResp.StreamedAssistant, st.modelResp.CommunicatePreviewCallIDs = false, nil
+			abortErr = refusedEntryError{error: abortErr, reply: &refusedReply{
+				entry: refused.entry, response: st.modelResp, request: st.req, attempt: st.attempt,
+				profile: st.profile, usedProfile: st.usedProfile, systemPrompt: st.sys, hook: bareStop,
+			}}
+		}
+		return "", abortErr, true, false, false
+	}
+	if googleTerminalSettlement {
+		settlementErr := &googleInteractionSettlementError{
+			InteractionID: st.resp.ID,
+			Status:        st.resp.Finish.Raw,
+		}
+		errData := errorDataFromError(settlementErr)
+		errData.Cause = &events.ErrorCause{
+			Kind:     "provider",
+			Provider: st.usedProfile.ID(),
+			Model:    st.usedProfile.Model(),
+		}
+		s.emitTurnFailure(errData)
+		s.finishProcessingAtFailureBoundary(ctx)
+		return "", settlementErr, true, false, false
+	}
+	// pause_turn: model needs another turn (e.g. server-side web search still running).
+	if st.resp.Finish.Reason == llm.FinishReasonPauseTurn {
+		// Don't count pause_turn as a tool round.
+		st.serverContinuations++
+		st.timings.TotalRound = s.since(st.roundStart)
+		st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
+		s.emit(st.timings)
+		if st.serverContinuations >= maxServerContinuations {
+			// Stop the chain on its own budget; the pause responses
+			// already emitted stay in history, so the turn is resumable.
+			exhausted := &budgetExhaustionError{
+				Budget:    exhaustedBudgetServerContinuations,
+				Limit:     maxServerContinuations,
+				Resumable: true,
+			}
+			s.emitBudgetExhaustionFailure(exhausted)
+			return st.lastText, exhausted, true, false, false
+		}
+		return "", nil, false, true, true
+	}
+	st.serverContinuations = 0
+
+	// Reverse-map provider-specific tool names to canonical names for registry lookup.
+	for i := range calls {
+		calls[i].Name = s.canonicalToolName(calls[i].Name)
+	}
+
+	if len(calls) == 0 && !skipHistory {
+		s.maybeSteerCompact(len(st.sys), compactSteerOptions{allowEarly: true})
+	}
+
+	if bareReply {
+		done, reply, err := s.deliverBareReply(ctx, st.lastText, bareStop)
+		if done || err != nil {
+			if err == nil {
+				// The worker chose to stop and say something.
+				s.noteGoalBoundary(wouldStop)
+			}
+			return reply, err, true, false, false
+		}
+		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &st.toolSigs, &st.toolSigFailed)
+		if steerErr != nil {
+			return "", steerErr, true, false, false
+		}
+		st.timings.TotalRound = s.since(st.roundStart)
+		st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
+		s.emit(st.timings)
+		if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
+			// A scheduling cut: the worker was still doing tools.
+			s.noteGoalBoundary(moreWork)
+			s.finishProcessingAtFailureBoundary(ctx)
+			return "", nil, true, false, false
+		}
+		if kind != EntryNotification && s.peekNotifications() > 0 {
+			s.noteGoalBoundary(moreWork)
+			s.finishProcessingAtFailureBoundary(ctx)
+			return "", nil, true, false, false
+		}
+		return "", nil, false, true, false
+	}
+	if bareQuiet {
+		s.beginCommunicateRound()
+		s.recordQuietYield()
+		done, reply, err := s.deliverIfCommunicated(roundCtx, false)
+		if err != nil {
+			return "", err, true, false, false
+		}
+		if done {
+			s.noteGoalBoundary(wouldStop)
+			return reply, nil, true, false, false
+		}
+	}
+	if len(calls) == 0 {
+		route := routeNoToolCalls(kind, s.hasAcceptedTerminalCommunicate())
+		if route == finishIdle {
+			s.noteGoalBoundary(wouldStop)
+			s.finishProcessingAtBoundary(ctx, SessionIdle)
+			return "", nil, true, false, false
+		}
+		retry, ferr := s.handleNoToolCalls(noContent, &st.tracker)
+		if !retry {
+			return "", ferr, true, false, false
+		}
+		// Don't count empty/bare-text retries as tool rounds.
+		st.timings.TotalRound = s.since(st.roundStart)
+		st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
+		s.emit(st.timings)
+		return "", nil, false, true, true
+	}
+	st.calls = calls
+	return "", nil, false, false, false
 }
 
 // acceptUserInput records a new user input at the start of an input turn: it
