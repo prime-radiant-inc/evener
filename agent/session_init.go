@@ -1309,54 +1309,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 
 	s.restoreDerivedSessionState(meta, divergenceTurn, transcriptEntries, restoreCfg)
-	s.emitSessionStartEnvelope(events.SessionStartData{
-		Profile:           profile.ID(),
-		Model:             profile.Model(),
-		Restored:          true,
-		Turns:             s.modelResponses,
-		LastInputTokens:   s.contextMgr.LastInputTokens(),
-		ContextWindowSize: profile.ContextWindowSize(),
-		State:             s.WireState(),
-		// TranscriptEntries is the exact count OpenWriterForRestore validated
-		// above, from the same transcript file and the same entry-by-entry scan
-		// internal/apptranscript's reload path counts by (kata eptj) — not
-		// s.modelResponses, which undercounts whenever a non-model-response
-		// entry (e.g. a durable steering reminder) was ever appended.
-		TranscriptEntries: transcriptEntries.Len(),
-	}, promptSources)
-	if !restoreCfg.deferRestoreSideEffects {
-		// Re-lock this session's own undisposed isolation lanes (spec §P3 resume
-		// re-lock). A clean close unlocked its KEPT lanes; leaving them unlocked
-		// would expose them to another session's P3 residue sweep. This is a
-		// post-init step because it enumerates owned lanes from the jobstore (which
-		// exists only now); resumeWorktreeReentry runs pre-init and cannot host it.
-		// Any re-lock failure is queued for one retry — via the P3 open timer armed
-		// just below (top-level) or a dedicated one-shot (subagent coordinator).
-		s.resumeReLockOwnLanes()
-		// Arm the P3 residue-collection open pass for a restored top-level session
-		// (spec §P3). Deferred reconstructions (nested delegate restore) are never
-		// top-level, so they never run P3; arming only on the real-side-effects
-		// path keeps that guarantee explicit.
-		s.armLaneResidueSweepTimer()
-		if modelChanged {
-			// The fold acknowledges the pick when this restore reports ready,
-			// so the picked model must already be on disk: a daemon that dies
-			// before the next periodic save would otherwise silently revert an
-			// acknowledged choice on the next resume. The live setter's switch
-			// already flushes meta on commit; the restore earns the same
-			// durability.
-			s.maybeAutoSave()
-		}
-		// The transcript header of a role- or plugin-changing fork records no
-		// prompt, so the session meta is the only place a reader can find the one this
-		// session launched with. Persist a freshly rendered one now, before the
-		// restored session is exposed: a history index opened on the first read
-		// computes its prelude once, at open, so a periodic or first-turn save
-		// would arrive too late for that handle.
-		if s.persistFallbackPrompt && s.systemPromptFrozen && s.cachedSystemPrompt != meta.LaunchSystemPrompt {
-			s.maybeAutoSave()
-		}
-	}
+	s.emitRestoredSessionStart(profile, promptSources, transcriptEntries)
+	s.finishRestoredSessionStart(restoreCfg, modelChanged, meta)
 	restoreComplete = true
 	return s, nil
 }
@@ -2172,6 +2126,60 @@ func (s *Session) restoreDerivedSessionState(meta schema.SessionMeta, divergence
 	// out again behind the next input, also when the turn of that input fails.
 	s.notifyWakeRefused = s.hookStoppedInput
 	s.mu.Unlock()
+}
+
+func (s *Session) emitRestoredSessionStart(profile *provider.Profile, promptSources []promptSource, transcriptEntries *transcript.Entries) {
+	s.emitSessionStartEnvelope(events.SessionStartData{
+		Profile:           profile.ID(),
+		Model:             profile.Model(),
+		Restored:          true,
+		Turns:             s.modelResponses,
+		LastInputTokens:   s.contextMgr.LastInputTokens(),
+		ContextWindowSize: profile.ContextWindowSize(),
+		State:             s.WireState(),
+		// TranscriptEntries is the exact count OpenWriterForRestore validated
+		// above, from the same transcript file and the same entry-by-entry scan
+		// internal/apptranscript's reload path counts by (kata eptj) — not
+		// s.modelResponses, which undercounts whenever a non-model-response
+		// entry (e.g. a durable steering reminder) was ever appended.
+		TranscriptEntries: transcriptEntries.Len(),
+	}, promptSources)
+}
+
+func (s *Session) finishRestoredSessionStart(restoreCfg RestoreSessionConfig, modelChanged bool, meta schema.SessionMeta) {
+	if !restoreCfg.deferRestoreSideEffects {
+		// Re-lock this session's own undisposed isolation lanes (spec §P3 resume
+		// re-lock). A clean close unlocked its KEPT lanes; leaving them unlocked
+		// would expose them to another session's P3 residue sweep. This is a
+		// post-init step because it enumerates owned lanes from the jobstore (which
+		// exists only now); resumeWorktreeReentry runs pre-init and cannot host it.
+		// Any re-lock failure is queued for one retry — via the P3 open timer armed
+		// just below (top-level) or a dedicated one-shot (subagent coordinator).
+		s.resumeReLockOwnLanes()
+		// Arm the P3 residue-collection open pass for a restored top-level session
+		// (spec §P3). Deferred reconstructions (nested delegate restore) are never
+		// top-level, so they never run P3; arming only on the real-side-effects
+		// path keeps that guarantee explicit.
+		s.armLaneResidueSweepTimer()
+		if modelChanged {
+			// The fold acknowledges the pick when this restore reports ready,
+			// so the picked model must already be on disk: a daemon that dies
+			// before the next periodic save would otherwise silently revert an
+			// acknowledged choice on the next resume. The live setter's switch
+			// already flushes meta on commit; the restore earns the same
+			// durability.
+			s.maybeAutoSave()
+		}
+		// The transcript header of a role- or plugin-changing fork records no
+		// prompt, so the session meta is the only place a reader can find the one this
+		// session launched with. Persist a freshly rendered one now, before the
+		// restored session is exposed: a history index opened on the first read
+		// computes its prelude once, at open, so a periodic or first-turn save
+		// would arrive too late for that handle.
+		if s.persistFallbackPrompt && s.systemPromptFrozen && s.cachedSystemPrompt != meta.LaunchSystemPrompt {
+			s.maybeAutoSave()
+		}
+	}
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
