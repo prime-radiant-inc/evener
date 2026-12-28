@@ -35,6 +35,7 @@ import {
   readyClient,
   readyRemoteHost,
   renderSpawn,
+  resolvesTo,
   routedDiscoveryDefault,
   scriptModelList,
   seedSources,
@@ -288,13 +289,23 @@ test("changing the top-level Model clears a standing Advanced-options model over
 test("changing the top-level Effort clears a standing Advanced-options effort override (roborev)", async () => {
   const user = setupUser();
   const fake = effortOverrideClient();
+  fake.on("evener/launch/resolve", ({ launchOverrides }) => ({
+    effective: { model: "openai/gpt-5", reasoningEffort: launchOverrides?.reasoningEffort ?? "low" },
+    layers: {},
+    provenance: {},
+  }));
   renderSpawn(fake);
   await settled();
   await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expectEffortDefaultNames("low"));
+  const inherited = effortOptionLabels()[0];
 
   // A standing Advanced-options override: high.
   await user.click(screen.getByText("Advanced"));
   await user.selectOptions(screen.getByLabelText("Reasoning effort"), "high");
+  await waitFor(() => expectResolvedDefaultModel("openai/gpt-5"));
+  expect(effortSelect().value).toBe("high");
+  expect(effortOptionLabels()[0]).toBe(inherited);
 
   // Then the user changes the visible top-level Effort control.
   fireEvent.change(effortControl(), { target: { value: "low" } });
@@ -372,6 +383,13 @@ test("the launch configuration takes priority over the model's own effort", asyn
   const user = setupUser();
   scriptModelList([
     { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, defaultReasoningEffort: "low" },
+    {
+      provider: "openai",
+      model: "gpt-5",
+      displayName: "openai/gpt-5",
+      supportsReasoning: true,
+      reasoningEffortLevels: ["medium", "low"],
+    },
   ]);
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => ({
@@ -400,6 +418,8 @@ test("the launch configuration takes priority over the model's own effort", asyn
   // The card's Model trigger names the inherited model.
   expect(modelTrigger().textContent).toContain("anthropic/claude-sonnet-4-5");
   expectResolvedDefaultModel("anthropic/claude-sonnet-4-5");
+  await pickModel(user, "gpt-5", "openai/gpt-5");
+  expectEffortDefaultNames("medium");
 });
 
 // Access mode is the chip-level face of the launch-config sandbox field
@@ -1458,16 +1478,20 @@ test("a model the catalog says cannot reason disables the Effort select and clea
       reasoningEffortLevels: [],
     },
   ]);
-  renderSpawn(readyClient());
+  renderSpawn(readyClient((f) => f.on("evener/launch/resolve", resolvesTo({ reasoningEffort: "low" }))));
   await settled();
+  const neutral = effortReadout().textContent;
+  await setWorkingDir(user, "/tmp/project");
 
   await pickModel(user, "sonnet", "anthropic/claude-sonnet-4-5");
   await waitFor(() => expect(effortOptionValues()).toEqual(["", "low", "medium", "high", "none"]));
+  await waitFor(() => expectEffortDefaultNames("low"));
   await user.selectOptions(effortSelect(), "high");
 
   await pickModel(user, "gpt-5", "openai/gpt-5");
   await waitFor(() => expect(effortSelect().disabled).toBe(true));
   expect(effortSelect().value).toBe("");
+  expect(effortReadout().textContent).toBe(neutral);
 });
 
 // A disabled effort control must LOOK disabled: the visible wrapper carries

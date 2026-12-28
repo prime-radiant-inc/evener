@@ -1,4 +1,4 @@
-import { FALLBACK_EFFORT_LEVELS, findBuiltinArgument } from "@evener/appwire-client";
+import { EFFORT_TIERS, FALLBACK_EFFORT_LEVELS, findBuiltinArgument } from "@evener/appwire-client";
 import { splitModelId } from "../../shell/palette/commands";
 import type { ModelCatalog, ModelCatalogEntry } from "../../widgets";
 import { resolveSpawnEffortItems, resolveSpawnModelItems } from "./spawnSlashMenu";
@@ -26,6 +26,16 @@ export function catalogEffortLevels(entry: ModelCatalogEntry | undefined): strin
   }
   if (entry.supportsReasoning === false) return NO_EFFORT_LEVELS;
   return null;
+}
+
+// Match llm.ClampReasoningEffort for a configured tier: round up, capped at
+// the model's highest level. The picker's fallback options are not evidence
+// of a limit, and neither off nor an unknown tier has a rank.
+export function configuredEffortPreview(requested: string, levels: string[] | null): string {
+  const rank = EFFORT_TIERS.indexOf(requested);
+  if (rank < 0 || levels === null) return requested;
+  const supported = EFFORT_TIERS.filter((tier) => levels.includes(tier));
+  return supported.find((tier) => EFFORT_TIERS.indexOf(tier) >= rank) ?? supported.at(-1) ?? requested;
 }
 
 export interface SpawnLaunchScalars {

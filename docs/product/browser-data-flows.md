@@ -422,9 +422,11 @@ for the background queue.
   provider, model and plugin discovery and directory checks follow the selected
   host. Access asks for a directory until the form has one. Choosing a
   directory starts the launch settings lookup; clearing it discards the
-  preview. The effort preview uses the configured launch effort first, then
-  the selected model's `defaultReasoningEffort` from `model/list` for the
-  current host, harness and directory. A refresh can change or withdraw that
+  preview. The inherited effort preview leaves out any Advanced effort override.
+  It shows the configured launch effort adjusted to the model's supported
+  levels, or the model's `defaultReasoningEffort` from `model/list` when no
+  effort is configured. The list belongs to the current host, harness and
+  directory. A refresh can change or withdraw that
   default. The form ignores results from a previous selection and never copies
   preview values into the draft or sends them as overrides on Start.
   A directory picked in the form targets the host it was browsed on. A

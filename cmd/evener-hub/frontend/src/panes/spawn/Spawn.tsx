@@ -171,6 +171,7 @@ import {
 } from "./spawnDrafts";
 import {
   catalogEffortLevels,
+  configuredEffortPreview,
   resolveSpawnBuiltinLaunch,
   type SpawnLaunchScalars,
   slashEffortValidationModel,
@@ -2305,7 +2306,10 @@ function SpawnForm({
     setDefaultPreview(null);
     setResolveStatus("pending");
     const settle = setTimeout(() => {
-      resolveConfig(mergeAccessModeSandbox(advancedOverrides, accessMode) ?? {}).then(
+      // Choosing inherited effort clears the Advanced pin. Preview the same
+      // configuration that will remain after that choice.
+      const { reasoningEffort: _pin, ...previewOverrides } = advancedOverrides;
+      resolveConfig(mergeAccessModeSandbox(previewOverrides, accessMode) ?? {}).then(
         (result) => {
           if (!active) return;
           setDefaultPreview({
@@ -2353,21 +2357,23 @@ function SpawnForm({
   const winningReasoningEffort =
     (slashPreview?.kind === "scalars" ? slashPreview.scalars.reasoningEffort : undefined) ??
     (advancedEffort || reasoningEffort);
-  const droppedEffort =
+  const activeReasoningEffort =
     automaticFallback &&
     winningReasoningEffort !== "" &&
     winningReasoningEffort !== "none" &&
     knownEffortLevels !== null &&
-    !knownEffortLevels.includes(winningReasoningEffort);
-  const activeReasoningEffort = droppedEffort ? "" : winningReasoningEffort;
+    !knownEffortLevels.includes(winningReasoningEffort)
+      ? ""
+      : winningReasoningEffort;
   // Only a current preview can rule out a configured effort. The catalog
   // describes the selected model, not a choice to send with thread/start.
   let effortDefault: string | undefined;
-  if (resolvedDefaults && !droppedEffort) {
+  if (resolvedDefaults && knownEffortLevels?.length !== 0) {
     const entry = !effortDisabled && modelTriggerState !== "required" ? modelDecision.entry : undefined;
-    effortDefault =
-      resolvedDefaults.reasoningEffort?.trim() ||
-      (entry?.defaultReasoningEffort ?? (entry?.supportsReasoning ? "" : undefined));
+    const configured = resolvedDefaults.reasoningEffort?.trim();
+    effortDefault = configured
+      ? configuredEffortPreview(configured, knownEffortLevels)
+      : (entry?.defaultReasoningEffort ?? (entry?.supportsReasoning ? "" : undefined));
   }
   // The preview includes explicit access overrides. Only name it as the
   // inherited default when no sandbox override contributed to that preview.
