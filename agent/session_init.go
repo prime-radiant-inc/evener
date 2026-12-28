@@ -1083,117 +1083,11 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 
-	cfg := configFromSnapshot(meta.Config)
-	cfg.MemoryStateRoot = restoreCfg.MemoryStateRoot
-	cfg.DisableMemory = cfg.DisableMemory || restoreCfg.DisableMemory
-	if restoreCfg.spawn.parentSessionID != "" {
-		cfg.MemoryProjectID = restoreCfg.parentMemoryProjectID
-	} else if cfg.MemoryProjectID == "" && cfg.MemoryStateRoot != "" && !cfg.DisableMemory && !meta.IsSubagent {
-		// A delegate's binding comes from its parent, so only a root session
-		// binds from its home; an unbound delegate resumed on its own stays so.
-		//
-		// This binds before provisionRestoredSandbox below, the order fresh
-		// launch uses too (it binds before provisioning). Resolving the id is
-		// host code reading .git metadata, and memory files keep their own
-		// confined roots, so the workspace policy provisioned later does not
-		// govern it.
-		cfg.MemoryProjectID = homeMemoryProjectID(env, meta)
-	}
-	// A pre-normalization meta.json may carry a mixed-case level or disable
-	// alias; canonicalize so the loop detector's and request builder's
-	// comparisons hold on restored sessions too. A value outside the
-	// vocabulary (a hand-edited file, a level a future release retired)
-	// falls back to unset — resuming with the default beats bricking the
-	// session or letting garbage reach a provider.
-	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if llm.ValidateReasoningEffort(cfg.ReasoningEffort) != nil {
-		cfg.ReasoningEffort = ""
-	}
-	cfg.LifetimeContext = restoreCfg.LifetimeContext
-	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
-	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
-	cfg.RendezvousDir = restoreCfg.RendezvousDir
-	cfg.PeerMessaging = restoreCfg.PeerMessaging
-	cfg.Project = restoreCfg.Project
-	cfg.ResolveProfile = restoreCfg.ResolveProfile
-	cfg.AcquireSessionOwnership = restoreCfg.AcquireSessionOwnership
-	cfg.artifactStore = restoreCfg.artifactStore
-	cfg.artifactStoreInherited = restoreCfg.artifactStoreInherited
-	cfg.codeWorkerPool = restoreCfg.codeWorkerPool
-	cfg.codeWorkerPoolInherited = restoreCfg.codeWorkerPoolInherited
-	if restoreCfg.spawn.parentSessionID != "" {
-		cfg.spawn = restoreCfg.spawn
-	}
-	if meta.IsSubagent && meta.DivergenceTurn > 0 && cfg.spawn.subagentTask == "" {
-		// A direct resume has no live parent carrier. The assignment in meta
-		// belongs to this delegate; the first inherited input belongs to its parent.
-		cfg.spawn.subagentTask = meta.OriginalPrompt
-	}
-	savedModelFallbacks := restoreCfg.ModelFallbacks == nil && len(cfg.ModelFallbacks) > 0
-	if restoreCfg.ModelFallbacks != nil {
-		cfg.ModelFallbacks = append([]string(nil), restoreCfg.ModelFallbacks...)
-	}
-	if len(restoreCfg.PreloadTools) > 0 {
-		cfg.PreloadTools = mergePreloadTools(cfg.PreloadTools, restoreCfg.PreloadTools)
-	}
-	if strings.TrimSpace(restoreCfg.ProviderIdleTimeout) != "" {
-		cfg.ProviderIdleTimeout = restoreCfg.ProviderIdleTimeout
-	}
-	if _, err := ParseProviderIdleTimeout(cfg.ProviderIdleTimeout); err != nil {
+	cfg, savedModelFallbacks, err := buildRestoredSessionConfig(meta, restoreCfg, env)
+	if err != nil {
 		return nil, err
 	}
-	if restoreCfg.CompactAtPercent != 0 {
-		cfg.CompactAtPercent = restoreCfg.CompactAtPercent
-	}
-	if err := ValidateCompactAtPercent(cfg.CompactAtPercent); err != nil {
-		return nil, err
-	}
-	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
-	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
-	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
-	cfg.ProjectMCPConfigFiles = restoredProjectMCPConfigFiles(cfg, env.WorkingDirectory(), restoreCfg.UserMCPConfigFiles, restoreCfg.ProjectMCPConfigFiles)
-	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
-		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
-	}
-	if strings.TrimSpace(restoreCfg.CommitProvenance) != "" {
-		cfg.CommitProvenance = strings.TrimSpace(restoreCfg.CommitProvenance)
-	}
-	if restoreCfg.WorktreeDir != "" {
-		cfg.WorktreeDir = restoreCfg.WorktreeDir
-	}
-	cfg.LLMRetryPolicy = restoreCfg.LLMRetryPolicy
-	cfg.LLMSleep = restoreCfg.LLMSleep
-	if restoreCfg.clock != nil {
-		cfg.clock = restoreCfg.clock
-	}
-	cfg.testOnly = restoreCfg.testOnly
-	cfg.TurnEndsProcess = restoreCfg.TurnEndsProcess
-	cfg.ExportATIFPath = restoreCfg.ExportATIFPath
-	cfg.ExportATIFProviderHandles = restoreCfg.ExportATIFProviderHandles
-	if restoreCfg.CodeMode != nil {
-		cfg.CodeMode = *restoreCfg.CodeMode
-	}
-	if strings.TrimSpace(restoreCfg.ToolMode) != "" {
-		normalized, err := NormalizeToolMode(restoreCfg.ToolMode)
-		if err != nil {
-			return nil, err
-		}
-		cfg.ToolMode = normalized
-		if normalized == ToolModeCodeModeOnly && (restoreCfg.CodeMode == nil || *restoreCfg.CodeMode) {
-			cfg.CodeMode = true
-		}
-	}
-	if strings.TrimSpace(restoreCfg.CodeLLMModel) != "" {
-		cfg.CodeLLMModel = strings.TrimSpace(restoreCfg.CodeLLMModel)
-	}
-	if len(restoreCfg.CodeWorkerCommand) > 0 {
-		cfg.CodeWorkerCommand = append([]string(nil), restoreCfg.CodeWorkerCommand...)
-	}
-	cfg.ForceRealIO = restoreCfg.ForceRealIO
-	cfg.SessionStartKind = plugin.SessionStartKindResume
-	cfg.applyDefaults()
-	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
-	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
+	store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool := resolveRestoredResources(cfg, env)
 	defer func() {
 		if !restoreComplete {
 			if ownsArtifactStore {
@@ -2031,6 +1925,125 @@ func acquireRestoredSessionOwnership(client *llm.Client, env execenv.ExecutionEn
 		nameRootScratch(env, meta.RestoredScratchTreeRoot(), meta.RestoredScratchDirSession(), meta.ScratchTempDir)
 	}
 	return meta, ownershipAcquired, nil
+}
+
+func buildRestoredSessionConfig(meta schema.SessionMeta, restoreCfg RestoreSessionConfig, env execenv.ExecutionEnvironment) (SessionConfig, bool, error) {
+	cfg := configFromSnapshot(meta.Config)
+	cfg.MemoryStateRoot = restoreCfg.MemoryStateRoot
+	cfg.DisableMemory = cfg.DisableMemory || restoreCfg.DisableMemory
+	if restoreCfg.spawn.parentSessionID != "" {
+		cfg.MemoryProjectID = restoreCfg.parentMemoryProjectID
+	} else if cfg.MemoryProjectID == "" && cfg.MemoryStateRoot != "" && !cfg.DisableMemory && !meta.IsSubagent {
+		// A delegate's binding comes from its parent, so only a root session
+		// binds from its home; an unbound delegate resumed on its own stays so.
+		//
+		// This binds before provisionRestoredSandbox below, the order fresh
+		// launch uses too (it binds before provisioning). Resolving the id is
+		// host code reading .git metadata, and memory files keep their own
+		// confined roots, so the workspace policy provisioned later does not
+		// govern it.
+		cfg.MemoryProjectID = homeMemoryProjectID(env, meta)
+	}
+	// A pre-normalization meta.json may carry a mixed-case level or disable
+	// alias; canonicalize so the loop detector's and request builder's
+	// comparisons hold on restored sessions too. A value outside the
+	// vocabulary (a hand-edited file, a level a future release retired)
+	// falls back to unset — resuming with the default beats bricking the
+	// session or letting garbage reach a provider.
+	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
+	if llm.ValidateReasoningEffort(cfg.ReasoningEffort) != nil {
+		cfg.ReasoningEffort = ""
+	}
+	cfg.LifetimeContext = restoreCfg.LifetimeContext
+	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
+	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
+	cfg.RendezvousDir = restoreCfg.RendezvousDir
+	cfg.PeerMessaging = restoreCfg.PeerMessaging
+	cfg.Project = restoreCfg.Project
+	cfg.ResolveProfile = restoreCfg.ResolveProfile
+	cfg.AcquireSessionOwnership = restoreCfg.AcquireSessionOwnership
+	cfg.artifactStore = restoreCfg.artifactStore
+	cfg.artifactStoreInherited = restoreCfg.artifactStoreInherited
+	cfg.codeWorkerPool = restoreCfg.codeWorkerPool
+	cfg.codeWorkerPoolInherited = restoreCfg.codeWorkerPoolInherited
+	if restoreCfg.spawn.parentSessionID != "" {
+		cfg.spawn = restoreCfg.spawn
+	}
+	if meta.IsSubagent && meta.DivergenceTurn > 0 && cfg.spawn.subagentTask == "" {
+		// A direct resume has no live parent carrier. The assignment in meta
+		// belongs to this delegate; the first inherited input belongs to its parent.
+		cfg.spawn.subagentTask = meta.OriginalPrompt
+	}
+	savedModelFallbacks := restoreCfg.ModelFallbacks == nil && len(cfg.ModelFallbacks) > 0
+	if restoreCfg.ModelFallbacks != nil {
+		cfg.ModelFallbacks = append([]string(nil), restoreCfg.ModelFallbacks...)
+	}
+	if len(restoreCfg.PreloadTools) > 0 {
+		cfg.PreloadTools = mergePreloadTools(cfg.PreloadTools, restoreCfg.PreloadTools)
+	}
+	if strings.TrimSpace(restoreCfg.ProviderIdleTimeout) != "" {
+		cfg.ProviderIdleTimeout = restoreCfg.ProviderIdleTimeout
+	}
+	if _, err := ParseProviderIdleTimeout(cfg.ProviderIdleTimeout); err != nil {
+		return SessionConfig{}, false, err
+	}
+	if restoreCfg.CompactAtPercent != 0 {
+		cfg.CompactAtPercent = restoreCfg.CompactAtPercent
+	}
+	if err := ValidateCompactAtPercent(cfg.CompactAtPercent); err != nil {
+		return SessionConfig{}, false, err
+	}
+	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
+	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
+	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
+	cfg.ProjectMCPConfigFiles = restoredProjectMCPConfigFiles(cfg, env.WorkingDirectory(), restoreCfg.UserMCPConfigFiles, restoreCfg.ProjectMCPConfigFiles)
+	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
+		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
+	}
+	if strings.TrimSpace(restoreCfg.CommitProvenance) != "" {
+		cfg.CommitProvenance = strings.TrimSpace(restoreCfg.CommitProvenance)
+	}
+	if restoreCfg.WorktreeDir != "" {
+		cfg.WorktreeDir = restoreCfg.WorktreeDir
+	}
+	cfg.LLMRetryPolicy = restoreCfg.LLMRetryPolicy
+	cfg.LLMSleep = restoreCfg.LLMSleep
+	if restoreCfg.clock != nil {
+		cfg.clock = restoreCfg.clock
+	}
+	cfg.testOnly = restoreCfg.testOnly
+	cfg.TurnEndsProcess = restoreCfg.TurnEndsProcess
+	cfg.ExportATIFPath = restoreCfg.ExportATIFPath
+	cfg.ExportATIFProviderHandles = restoreCfg.ExportATIFProviderHandles
+	if restoreCfg.CodeMode != nil {
+		cfg.CodeMode = *restoreCfg.CodeMode
+	}
+	if strings.TrimSpace(restoreCfg.ToolMode) != "" {
+		normalized, err := NormalizeToolMode(restoreCfg.ToolMode)
+		if err != nil {
+			return SessionConfig{}, false, err
+		}
+		cfg.ToolMode = normalized
+		if normalized == ToolModeCodeModeOnly && (restoreCfg.CodeMode == nil || *restoreCfg.CodeMode) {
+			cfg.CodeMode = true
+		}
+	}
+	if strings.TrimSpace(restoreCfg.CodeLLMModel) != "" {
+		cfg.CodeLLMModel = strings.TrimSpace(restoreCfg.CodeLLMModel)
+	}
+	if len(restoreCfg.CodeWorkerCommand) > 0 {
+		cfg.CodeWorkerCommand = append([]string(nil), restoreCfg.CodeWorkerCommand...)
+	}
+	cfg.ForceRealIO = restoreCfg.ForceRealIO
+	cfg.SessionStartKind = plugin.SessionStartKindResume
+	cfg.applyDefaults()
+	return cfg, savedModelFallbacks, nil
+}
+
+func resolveRestoredResources(cfg SessionConfig, env execenv.ExecutionEnvironment) (artifactStore, bool, error, *codemode.WorkerPool, bool) {
+	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
+	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
+	return store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
