@@ -95,6 +95,8 @@ const CLASS = {
   modelNameSlot: requireClass(styles.modelNameSlot, "InstanceSheet.module.css", "modelNameSlot"),
   modelMeta: requireClass(styles.modelMeta, "InstanceSheet.module.css", "modelMeta"),
   modelSummary: requireClass(styles.modelSummary, "InstanceSheet.module.css", "modelSummary"),
+  modelRowGroup: requireClass(styles.modelRowGroup, "InstanceSheet.module.css", "modelRowGroup"),
+  modelRefreshNotice: requireClass(styles.modelRefreshNotice, "InstanceSheet.module.css", "modelRefreshNotice"),
 };
 
 const EMPTY_NAME_ERROR = "Name cannot be empty.";
@@ -233,6 +235,12 @@ export interface InstanceSheetProps {
   /** Pending toggle keys (`instance/model`, see the section owner):
    * the matching switch is disabled until its write settles. */
   pendingToggles?: ReadonlySet<string>;
+  /** Model toggle failures keyed `instance/model`: the matching switch shows
+   * its error inline until a retry of that switch succeeds. */
+  modelToggleErrors?: ReadonlyMap<string, string>;
+  /** Live-model refresh failure for this instance, shown inside the Models
+   * section clear of the connection editor controls and the global stack. */
+  modelsRefreshError?: string;
   testCredentialsPending?: boolean;
   testCredentialsResult?: AuthTestResponse;
   /** The hub's error for this instance's credential (AuthStatusResponse.error,
@@ -261,6 +269,8 @@ export function InstanceSheet({
   onRefreshModels,
   modelsRefreshing = false,
   pendingToggles,
+  modelToggleErrors,
+  modelsRefreshError,
   testCredentialsPending = false,
   testCredentialsResult,
   authError,
@@ -271,6 +281,7 @@ export function InstanceSheet({
   const isMobile = useIsMobile();
   const toast = useToasts();
   const ids = useId();
+  const refreshErrorId = `${ids}-refresh-error`;
 
   const [initial, setInitial] = useState<InstanceDraft | null>(null);
   const [draft, setDraft] = useState<InstanceDraft | null>(null);
@@ -1129,6 +1140,7 @@ export function InstanceSheet({
                       variant="quiet"
                       onClick={renameGap ? refuseDuringRename : onRefreshModels}
                       aria-disabled={modelsRefreshing}
+                      aria-describedby={modelsRefreshError !== undefined ? refreshErrorId : undefined}
                       disabled={busy}
                     >
                       {modelsRefreshing ? "Refreshing live models…" : "Refresh live models"}
@@ -1142,6 +1154,13 @@ export function InstanceSheet({
                       + Add custom model
                     </Button>
                   </div>
+                  {modelsRefreshError !== undefined && (
+                    <div className={CLASS.modelRefreshNotice}>
+                      <InlineNotice tone="danger" id={refreshErrorId} data-reason="refresh-models-failed">
+                        {modelsRefreshError}
+                      </InlineNotice>
+                    </div>
+                  )}
                   <div className={CLASS.actionRows}>
                     {(models.length > MODEL_LIST_CAP || modelSearch !== "") && (
                       <FormRow label="Search models" htmlFor={`${ids}-model-search`}>
@@ -1155,33 +1174,41 @@ export function InstanceSheet({
                     )}
                     {shownModels.map((row) => {
                       const summaryText = formatModelRowSummary(row);
+                      const toggleError = modelToggleErrors?.get(`${name}/${row.id}`);
                       return (
-                        <div key={row.id} className={CLASS.modelRow}>
-                          <div className={CLASS.modelNameSlot}>
-                            <Switch
-                              label={row.id}
-                              checked={!row.disabled}
-                              pending={pendingToggles?.has(`${name}/${row.id}`) ?? false}
-                              disabled={busy || writesRefused}
-                              onChange={(checked) =>
-                                renameGap ? refuseDuringRename() : onToggleModel(row.id, !checked)
-                              }
-                            />
+                        <div key={row.id} className={CLASS.modelRowGroup} data-model={row.id}>
+                          <div className={CLASS.modelRow}>
+                            <div className={CLASS.modelNameSlot}>
+                              <Switch
+                                label={row.id}
+                                checked={!row.disabled}
+                                pending={pendingToggles?.has(`${name}/${row.id}`) ?? false}
+                                disabled={busy || writesRefused}
+                                onChange={(checked) =>
+                                  renameGap ? refuseDuringRename() : onToggleModel(row.id, !checked)
+                                }
+                              />
+                            </div>
+                            <div className={CLASS.modelMeta}>
+                              {row.customized && <Chip kind="customized">customized</Chip>}
+                              {summaryText !== "" && <span className={CLASS.modelSummary}>{summaryText}</span>}
+                              <Button
+                                variant="quiet"
+                                size="sm"
+                                aria-label={`Configure ${row.id}`}
+                                data-configure-model={row.id}
+                                disabled={busy}
+                                onClick={() => openConfigureModel(row.id)}
+                              >
+                                Configure ›
+                              </Button>
+                            </div>
                           </div>
-                          <div className={CLASS.modelMeta}>
-                            {row.customized && <Chip kind="customized">customized</Chip>}
-                            {summaryText !== "" && <span className={CLASS.modelSummary}>{summaryText}</span>}
-                            <Button
-                              variant="quiet"
-                              size="sm"
-                              aria-label={`Configure ${row.id}`}
-                              data-configure-model={row.id}
-                              disabled={busy}
-                              onClick={() => openConfigureModel(row.id)}
-                            >
-                              Configure ›
-                            </Button>
-                          </div>
+                          {toggleError !== undefined && (
+                            <InlineNotice tone="danger" data-reason="model-toggle-failed">
+                              {toggleError}
+                            </InlineNotice>
+                          )}
                         </div>
                       );
                     })}
@@ -1302,6 +1329,7 @@ export function InstanceSheet({
                 writesRefused={writesRefused}
                 renameGap={renameGap}
                 pendingToggles={pendingToggles}
+                toggleErrors={modelToggleErrors}
                 saveRef={modelSaveRef}
                 onStateChange={handleModelEditorStateChange}
                 onBack={backToOverview}

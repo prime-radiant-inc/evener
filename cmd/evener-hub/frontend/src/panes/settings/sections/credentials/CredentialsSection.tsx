@@ -113,6 +113,13 @@ function withoutKey(current: ReadonlySet<string>, key: string): ReadonlySet<stri
   return next;
 }
 
+function withoutError(current: ReadonlyMap<string, string>, key: string): ReadonlyMap<string, string> {
+  if (!current.has(key)) return current;
+  const next = new Map(current);
+  next.delete(key);
+  return next;
+}
+
 export function CredentialsSection(_props: CredentialsSectionProps) {
   const {
     instances,
@@ -146,7 +153,7 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
   // Live-model refresh for the sheet is manual: the hub prefetches every
   // instance's listing once at startup and never polls after, so the
   // Models toggles read cached inventory. The Refresh button below
-  // re-fetches on demand; failures toast and keep the cached rows. The store
+  // re-fetches on demand; failures keep the cached rows. The store
   // publishes which instances have a refresh out, so concurrent refreshes
   // for A and B each disable only their own sheet without this section
   // tracking them again.
@@ -155,6 +162,9 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
   // cannot submit duplicate or reordered writes against a stale
   // `checked` prop (a quick disable-then-enable settles in order).
   const [pendingToggles, setPendingToggles] = useState<ReadonlySet<string>>(new Set());
+  // Each retry clears only its own control's inline failure.
+  const [modelToggleErrors, setModelToggleErrors] = useState<ReadonlyMap<string, string>>(new Map());
+  const [modelRefreshErrors, setModelRefreshErrors] = useState<ReadonlyMap<string, string>>(new Map());
   // pendingToggleKeys is the synchronous half of the same guard: React may
   // defer the state updater below past the next click, so the check has to
   // read a ref that this handler has already written. The state copy is what
@@ -165,8 +175,11 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
   async function handleRefreshModels(name: string): Promise<void> {
     try {
       await credentialsStore.getState().refreshModels(name);
+      setModelRefreshErrors((current) => withoutError(current, name));
     } catch (err) {
-      toast.push("error", `Live refresh failed: ${friendlyErrorMessage(err)}`);
+      setModelRefreshErrors((current) =>
+        new Map(current).set(name, `Live refresh failed: ${friendlyErrorMessage(err)}`),
+      );
     }
   }
   const previousInstances = useRef(instances);
@@ -257,9 +270,6 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
     return instances.find((candidate) => candidate.name === name)?.endpointFingerprint;
   }
 
-  // Model toggles are self-contained like "make default": no confirm, and
-  // a toast only on failure — plus a success toast naming the change, since
-  // unlike a default flag the switch needs visible confirmation it landed.
   // The ref guards synchronous repeats; the rendered set keeps each switch's
   // own pending state. Instance and model writes share this ordering path.
   async function runPendingToggle(key: string, mutation: () => Promise<void>): Promise<boolean> {
@@ -276,18 +286,20 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
   }
 
   async function handleToggleModel(name: string, model: string, disabled: boolean): Promise<void> {
+    const key = `${name}/${model}`;
     try {
       if (
-        !(await runPendingToggle(`${name}/${model}`, () =>
-          credentialsStore.getState().setModelDisabled({ name, model, disabled }),
-        ))
+        !(await runPendingToggle(key, () => credentialsStore.getState().setModelDisabled({ name, model, disabled })))
       ) {
         return;
       }
-      toast.push("success", `${disabled ? "Disabled" : "Enabled"} ${model}`);
+      setModelToggleErrors((current) => withoutError(current, key));
     } catch (err) {
-      if (recoverStaleListing(err)) return;
-      toast.push("error", `Model toggle failed: ${friendlyErrorMessage(err)}`);
+      if (recoverStaleListing(err)) {
+        setModelToggleErrors((current) => withoutError(current, key));
+        return;
+      }
+      setModelToggleErrors((current) => new Map(current).set(key, `Model toggle failed: ${friendlyErrorMessage(err)}`));
     }
   }
 
@@ -636,6 +648,8 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
         }}
         modelsRefreshing={selectedInstance !== null && refreshingInstances.has(selectedInstance)}
         pendingToggles={selectedInstance !== null ? pendingToggles : NO_PENDING_KEYS}
+        modelToggleErrors={selectedInstance !== null ? modelToggleErrors : undefined}
+        modelsRefreshError={selectedInstance !== null ? modelRefreshErrors.get(selectedInstance) : undefined}
         onTestCredentials={() => {
           if (selectedInstance !== null) void handleTestCredentials(selectedInstance);
         }}

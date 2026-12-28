@@ -64,6 +64,7 @@ const CLASS = {
   modalityGroup: requireClass(styles.modalityGroup, "InstanceSheet.module.css", "modalityGroup"),
   routingFields: requireClass(styles.routingFields, "InstanceSheet.module.css", "routingFields"),
   divider: requireClass(styles.divider, "InstanceSheet.module.css", "divider"),
+  modelControlStack: requireClass(styles.modelControlStack, "InstanceSheet.module.css", "modelControlStack"),
 };
 
 const CHANGED_INSTANCE_MODEL_ERROR =
@@ -90,6 +91,7 @@ export interface InstanceModelEditorProps {
   writesRefused: boolean;
   renameGap: boolean;
   pendingToggles?: ReadonlySet<string>;
+  toggleErrors?: ReadonlyMap<string, string>;
   saveRef: MutableRefObject<(() => Promise<void>) | null>;
   onStateChange: (state: { busy: boolean; canSave: boolean }) => void;
   onBack: () => void;
@@ -154,6 +156,7 @@ export function InstanceModelEditor({
   writesRefused,
   renameGap,
   pendingToggles,
+  toggleErrors,
   saveRef,
   onStateChange,
   onBack,
@@ -438,6 +441,7 @@ export function InstanceModelEditor({
   const isDisabled = listedModel !== undefined ? Boolean(listedModel.disabled) : (detail?.disabled ?? false);
   const activeEffortValues = draft.effortValues ?? detail?.effective.effortValues ?? [];
   const activeModalities = draft.inputModalities ?? detail?.effective.inputModalities ?? ["text"];
+  const toggleError = detail === null ? undefined : toggleErrors?.get(`${instance.name}/${detail.model}`);
   const showModelError = mode === "create" && (draft.model !== "" || submitAttempted) ? errors.model : undefined;
   const compactionThresholdId = `${ids}-compaction-threshold`;
   const contextWindowId = `${ids}-context-window`;
@@ -498,18 +502,25 @@ export function InstanceModelEditor({
           )}
 
           {mode === "edit" && detail !== null && (
-            <Switch
-              label="Enabled"
-              checked={!isDisabled}
-              pending={pendingToggles?.has(`${instance.name}/${detail.model}`) ?? false}
-              disabled={busy || writesRefused}
-              description={
-                detail.disabledLockstepTarget
-                  ? `Toggles with ${detail.disabledLockstepTarget} (alias target).`
-                  : undefined
-              }
-              onChange={(checked) => (renameGap ? onRefuseDuringRename() : onToggleModel(detail.model, !checked))}
-            />
+            <div className={CLASS.modelControlStack} data-model={detail.model}>
+              <Switch
+                label="Enabled"
+                checked={!isDisabled}
+                pending={pendingToggles?.has(`${instance.name}/${detail.model}`) ?? false}
+                disabled={busy || writesRefused}
+                description={
+                  detail.disabledLockstepTarget
+                    ? `Toggles with ${detail.disabledLockstepTarget} (alias target).`
+                    : undefined
+                }
+                onChange={(checked) => (renameGap ? onRefuseDuringRename() : onToggleModel(detail.model, !checked))}
+              />
+              {toggleError !== undefined && (
+                <InlineNotice tone="danger" data-reason="model-toggle-failed">
+                  {toggleError}
+                </InlineNotice>
+              )}
+            </div>
           )}
 
           <ResettableInputRow

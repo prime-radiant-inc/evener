@@ -122,6 +122,28 @@ describe("model toggles", () => {
     // keeps the keyboard on this button (see widgets/switch and Button).
     expect(button.getAttribute("aria-disabled")).toBe("true");
   });
+
+  test("shows a model toggle failure inline with its model row", () => {
+    credentialsStore.setState({ instances: [entry()], availableProviders: [] });
+    const modelToggleErrors = new Map([["work/gpt-5.5", "MODEL_TOGGLE_FAILURE"]]);
+    render(<InstanceSheet name="work" {...handlers()} modelToggleErrors={modelToggleErrors} />);
+    const failedRow = screen.getByRole("switch", { name: "gpt-5.5" }).closest("[data-model]");
+    const otherRow = screen.getByRole("switch", { name: "gpt-4o" }).closest("[data-model]");
+    expect(failedRow).not.toBeNull();
+    expect(otherRow).not.toBeNull();
+    expect(failedRow?.querySelector('[role="alert"][data-reason="model-toggle-failed"]')).toBeTruthy();
+    expect(otherRow?.querySelector('[role="alert"]') ?? null).toBeNull();
+  });
+
+  test("shows a model refresh failure inside the models section, tied to its refresh control", () => {
+    credentialsStore.setState({ instances: [entry()], availableProviders: [] });
+    render(<InstanceSheet name="work" {...handlers()} modelsRefreshError="MODEL_REFRESH_FAILURE" />);
+    const button = screen.getByRole("button", { name: "Refresh live models" });
+    const notice = document.querySelector<HTMLElement>('[role="alert"][data-reason="refresh-models-failed"]');
+    expect(notice).not.toBeNull();
+    expect(button.getAttribute("aria-describedby")).toBe(notice?.id);
+    expect(screen.getByRole("form", { name: "Edit work" }).contains(notice)).toBe(false);
+  });
 });
 
 // A provider such as OpenRouter lists hundreds of models; the sheet mounts at
@@ -560,6 +582,23 @@ describe("per-model summary rows and drill-in editor", () => {
     await screen.findByLabelText("Auto-compact threshold");
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test("shows a model toggle failure beside the editor's Enabled switch", async () => {
+    const user = userEvent.setup();
+    const fake = new FakeClient("ready");
+    fake.on("evener/instance/modelGet", () => modelDetailFixture());
+    connectionStore.getState().connect(fake);
+    credentialsStore.setState({ instances: [entry()], availableProviders: [], listingFromPreviousConnection: false });
+    const modelToggleErrors = new Map([["work/gpt-5.5", "MODEL_TOGGLE_FAILURE"]]);
+
+    render(<InstanceSheet name="work" {...handlers()} modelToggleErrors={modelToggleErrors} />);
+    await user.click(screen.getByRole("button", { name: "Configure gpt-5.5" }));
+    await screen.findByLabelText("Auto-compact threshold");
+
+    const row = screen.getByRole("switch", { name: "Enabled" }).closest("[data-model]");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector('[role="alert"][data-reason="model-toggle-failed"]')).toBeTruthy();
   });
 
   test("preserves an unsaved connection draft across a default-model protocol edit that moves endpointFingerprint", async () => {
