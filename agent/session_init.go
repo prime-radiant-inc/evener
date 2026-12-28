@@ -1300,50 +1300,15 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, err
 	}
 
-	if !restoreCfg.deferRestoreSideEffects {
-		if err := s.restoreSideEffect("retry_watch_sends", func() error { return s.retryRestoredPendingWatchSends(context.Background()) }); err != nil {
-			return nil, fmt.Errorf("watch send retry: %w", err)
-		}
-		if err := s.restoreSideEffect("arm_notifications", jm.armPendingTerminalNotifications); err != nil {
-			return nil, fmt.Errorf("job notifications: %w", err)
-		}
-		if err := s.restoreSideEffect("recover_notifications", jm.recoverForwardedPendingNotifications); err != nil {
-			return nil, fmt.Errorf("nested job notifications: %w", err)
-		}
+	if err := s.runPostInitRestoreSideEffects(jm, restoreCfg); err != nil {
+		return nil, err
 	}
 
 	if err := s.installContextStrategy(); err != nil {
 		return nil, err
 	}
 
-	// Only an unanswered ask can restore awaiting. The divergence scopes
-	// steering provenance to this session's own turns, never its inherited prefix.
-	steeringProvenance := s.clientMutations.steeringOrigins()
-	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
-	// Only a turn that accepted send_and_await_answer (and no later reply)
-	// restores the answer pause; it shares SessionAwaiting with an ask round.
-	// Read from the full durable transcript so compaction can reclaim later
-	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(transcriptEntries, s.resultToolName(), meta.DivergenceTurn, steeringProvenance)
-	if awaitingAnswer {
-		restoredState = SessionAwaiting
-	}
-	if isAskRound && len(restoredAskPending) == 0 {
-		s.emit(events.WarningData{Message: "restore: found a pending ask_user round but could not parse any of its questions; the pending-ask holds will not apply this session"})
-	}
-	s.mu.Lock()
-	s.state = restoredState
-	// setAskPendingLocked also clears askPendingCallArgs: a freshly
-	// constructed session already has none, but this keeps every
-	// replacement of askPending routed through the one helper that
-	// maintains the invariant, restore included.
-	s.setAskPendingLocked(restoredAskPending)
-	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
-	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
-	// The wake for news that the stopped prompt holds back was turned away. It goes
-	// out again behind the next input, also when the turn of that input fails.
-	s.notifyWakeRefused = s.hookStoppedInput
-	s.mu.Unlock()
+	s.restoreDerivedSessionState(meta, divergenceTurn, transcriptEntries, restoreCfg)
 	s.emitSessionStartEnvelope(events.SessionStartData{
 		Profile:           profile.ID(),
 		Model:             profile.Model(),
@@ -2161,6 +2126,52 @@ func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntr
 		return nil, fmt.Errorf("rearm root delegate attention: %w", err)
 	}
 	return transcriptEntries, nil
+}
+
+func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg RestoreSessionConfig) error {
+	if !restoreCfg.deferRestoreSideEffects {
+		if err := s.restoreSideEffect("retry_watch_sends", func() error { return s.retryRestoredPendingWatchSends(context.Background()) }); err != nil {
+			return fmt.Errorf("watch send retry: %w", err)
+		}
+		if err := s.restoreSideEffect("arm_notifications", jm.armPendingTerminalNotifications); err != nil {
+			return fmt.Errorf("job notifications: %w", err)
+		}
+		if err := s.restoreSideEffect("recover_notifications", jm.recoverForwardedPendingNotifications); err != nil {
+			return fmt.Errorf("nested job notifications: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Session) restoreDerivedSessionState(meta schema.SessionMeta, divergenceTurn int, transcriptEntries *transcript.Entries, restoreCfg RestoreSessionConfig) {
+	// Only an unanswered ask can restore awaiting. The divergence scopes
+	// steering provenance to this session's own turns, never its inherited prefix.
+	steeringProvenance := s.clientMutations.steeringOrigins()
+	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
+	// Only a turn that accepted send_and_await_answer (and no later reply)
+	// restores the answer pause; it shares SessionAwaiting with an ask round.
+	// Read from the full durable transcript so compaction can reclaim later
+	// quiet wakes without losing the paused turn identity.
+	awaitingAnswer, awaitingAnswerTurnID := deriveRestoredAwaitingAnswer(transcriptEntries, s.resultToolName(), meta.DivergenceTurn, steeringProvenance)
+	if awaitingAnswer {
+		restoredState = SessionAwaiting
+	}
+	if isAskRound && len(restoredAskPending) == 0 {
+		s.emit(events.WarningData{Message: "restore: found a pending ask_user round but could not parse any of its questions; the pending-ask holds will not apply this session"})
+	}
+	s.mu.Lock()
+	s.state = restoredState
+	// setAskPendingLocked also clears askPendingCallArgs: a freshly
+	// constructed session already has none, but this keeps every
+	// replacement of askPending routed through the one helper that
+	// maintains the invariant, restore included.
+	s.setAskPendingLocked(restoredAskPending)
+	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
+	// The wake for news that the stopped prompt holds back was turned away. It goes
+	// out again behind the next input, also when the turn of that input fails.
+	s.notifyWakeRefused = s.hookStoppedInput
+	s.mu.Unlock()
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
