@@ -318,6 +318,11 @@ func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFiel
 	// Only package agent declares the wrapper; its name means nothing elsewhere.
 	wrapperDeclared := pkgPath == agentPackagePath
 	syncNames, dotSync := syncImportNames(file)
+	// Outside the wrapper's package a file with no sync import declares no
+	// lock field and no alias, so its tree needs no walk.
+	if !wrapperDeclared && len(syncNames) == 0 && !dotSync {
+		return
+	}
 	owners, aliases := structOwnersAndAliases(file, fset, path, syncNames, dotSync, wrapperDeclared)
 	for _, alias := range aliases {
 		t.Errorf("%s declares lock type alias %s; lock types may not be aliased", path, alias)
