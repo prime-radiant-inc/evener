@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // bearerGuard is the hub's own guard for a fixture that only bearer clients
@@ -131,13 +132,9 @@ func TestAttachBridgeRoundTripsInitializeAndThreadList(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatalf("close controller: %v", err)
 	}
-	select {
-	case err := <-bridgeErr:
-		if err != nil {
-			t.Fatalf("bridge exited on clean close: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("bridge did not exit after the controller closed")
+	err := testwait.Receive(t, "the bridge to exit after the controller closed", bridgeErr)
+	if err != nil {
+		t.Fatalf("bridge exited on clean close: %v", err)
 	}
 
 	recorder.mu.Lock()
