@@ -1826,6 +1826,15 @@ func (s *Session) admitInputTurn(ctx context.Context, input string, images []Ima
 }
 
 func (s *Session) beginInputRound(ctx context.Context, round int, st *inputTurnState) error {
+	st.profile, st.usedProfile = nil, nil
+	st.sys = ""
+	st.req = llm.Request{}
+	st.modelResp = sessionModelResponse{}
+	st.attempt = ModelAttemptMetadata{}
+	st.kept = nil
+	st.resp = llm.Response{}
+	st.calls = nil
+	st.roundCtx = nil
 	// The same admission rule the drain loop applies before a turn, applied
 	// before every round after the first: an input does not stop being
 	// admitted once it has started. A record this input already made can
