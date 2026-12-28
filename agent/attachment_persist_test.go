@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // sha256Hex is the exact digest the attachment pipeline records.
@@ -584,13 +585,9 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 		_, _, err := sess.ensureUploadsDir()
 		initDone <- err
 	}()
-	select {
-	case <-sweepStarted:
 	// TRIPWIRE: ensureUploadsDir reaches the one-time sweep immediately on an
-	// empty test directory; 5s bounds only a wedged goroutine.
-	case <-time.After(5 * time.Second):
-		t.Fatal("the first ensureUploadsDir never reached the one-time sweep")
-	}
+	// empty test directory; the wait bounds only a wedged goroutine.
+	testwait.Receive(t, "the first ensureUploadsDir to reach the one-time sweep", sweepStarted)
 
 	stagedPath := make(chan string, 1)
 	stageErr := make(chan error, 1)
