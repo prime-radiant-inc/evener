@@ -4,9 +4,9 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type requestAdmissionTestKey struct{}
@@ -49,11 +49,7 @@ func TestRequestAdmissionContextSurvivesSerialQueue(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(time.Second):
-		t.Fatal("admitted context lost connection cancellation")
-	}
+	testwait.Receive(t, "the admitted context to lose connection cancellation", ctx.Done())
 }
 
 func TestRequestAdmissionFailureKeepsConnectionUsable(t *testing.T) {

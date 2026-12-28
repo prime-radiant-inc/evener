@@ -4,9 +4,9 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestSessionToolsBindDoesNotBlockFrameReception pins that a slow binding
@@ -40,11 +40,7 @@ func TestSessionToolsBindDoesNotBlockFrameReception(t *testing.T) {
 		})
 		_ = conn.bindSessionTools(context.Background(), *request.Request)
 	}()
-	select {
-	case <-installing:
-	case <-time.After(5 * time.Second):
-		t.Fatal("bind never reached the install callback")
-	}
+	testwait.Receive(t, "the bind to reach the install callback", installing)
 
 	// An unrelated frame arrives while installation is still blocked. It must be
 	// handled, not queued behind the lock.
@@ -52,11 +48,7 @@ func TestSessionToolsBindDoesNotBlockFrameReception(t *testing.T) {
 	go func() {
 		handled <- conn.receiveSessionFrame(appwire.ResponseMessage(appwire.NewIntID(99), appwire.EmptyResponse{}))
 	}()
-	select {
-	case <-handled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("frame reception blocked behind an unfinished binding installation")
-	}
+	testwait.Receive(t, "frame reception while a binding installation is unfinished", handled)
 
 	// The binding is not usable until its installation succeeds. A frame that
 	// needed it must not be routed into an uninstalled binding. This connection
@@ -66,11 +58,7 @@ func TestSessionToolsBindDoesNotBlockFrameReception(t *testing.T) {
 	}
 
 	releaseInstall()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("bind never completed after its installation finished")
-	}
+	testwait.Receive(t, "the bind to complete after its installation finished", done)
 	if !installReturned {
 		t.Fatal("install callback did not run")
 	}
@@ -129,24 +117,15 @@ func TestSessionToolsCloseCancelsInFlightBind(t *testing.T) {
 		})
 		done <- conn.bindSessionTools(t.Context(), *request.Request)
 	}()
-	var installCtx context.Context
-	select {
-	case installCtx = <-installing:
-	case <-time.After(5 * time.Second):
-		t.Fatal("bind never reached the install callback")
-	}
+	installCtx := testwait.Receive(t, "the bind to reach the install callback", installing)
 	conn.closeSessionTools()
 	if installCtx.Err() == nil {
 		t.Fatal("connection close did not cancel the installation")
 	}
 	releaseInstall()
-	select {
-	case result := <-done:
-		if result.Error == nil || result.Error.Error.Code != appwire.CodeConflict {
-			t.Fatalf("abandoned installation = %+v, want conflict", result)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("bind never returned after the connection closed")
+	result := testwait.Receive(t, "the bind to return after the connection closed", done)
+	if result.Error == nil || result.Error.Error.Code != appwire.CodeConflict {
+		t.Fatalf("abandoned installation = %+v, want conflict", result)
 	}
 	if conn.sessionTools != nil || conn.sessionToolsInstalling != nil {
 		t.Fatal("abandoned installation restored the closed connection's binding")

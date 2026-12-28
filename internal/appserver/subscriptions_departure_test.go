@@ -2,7 +2,8 @@ package appserver
 
 import (
 	"testing"
-	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestSubscriptionsDepartureWakesTheLastSubscriberDrop pins the signal a relay
@@ -21,11 +22,7 @@ func TestSubscriptionsDepartureWakesTheLastSubscriberDrop(t *testing.T) {
 	}
 
 	subs.Unsubscribe("conn-1", "th_1")
-	select {
-	case <-departed:
-	case <-time.After(time.Second):
-		t.Fatal("the last subscriber's departure did not wake the departure signal")
-	}
+	testwait.Receive(t, "the departure signal after the last subscriber left", departed)
 }
 
 // A connection going away is a departure too, and so is a withdrawn entry left
@@ -65,11 +62,7 @@ func TestSubscriptionsDepartureCoversEveryCountDrop(t *testing.T) {
 			if got := subs.ConnectionCount("th_1"); got != 0 {
 				t.Fatalf("after the drop: live interest = %d, want 0", got)
 			}
-			select {
-			case <-departed:
-			case <-time.After(time.Second):
-				t.Fatal("the drop to zero live interest did not wake the departure signal")
-			}
+			testwait.Receive(t, "the departure signal from the drop to zero live interest", departed)
 		})
 	}
 }
@@ -84,11 +77,7 @@ func TestSubscriptionsDepartureSignalsEachDrop(t *testing.T) {
 
 	first := subs.Departed()
 	subs.Unsubscribe("conn-1", "th_1")
-	select {
-	case <-first:
-	case <-time.After(time.Second):
-		t.Fatal("the first departure did not wake its waiter")
-	}
+	testwait.Receive(t, "the signal for the first departure", first)
 
 	// A waiter reading after the first drop must still see the second.
 	second := subs.Departed()
@@ -98,9 +87,5 @@ func TestSubscriptionsDepartureSignalsEachDrop(t *testing.T) {
 	default:
 	}
 	subs.Unsubscribe("conn-2", "th_2")
-	select {
-	case <-second:
-	case <-time.After(time.Second):
-		t.Fatal("the second departure did not wake a waiter that arrived in between")
-	}
+	testwait.Receive(t, "the signal for the second departure", second)
 }

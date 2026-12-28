@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // parkThreadList registers a thread/list handler — a serial method that
@@ -111,13 +112,9 @@ func TestServeWebSocketSlowSerialMutation(t *testing.T) {
 					var out appwire.EmptyResponse
 					pingDone <- f.client.Request(ctx, appwire.MethodPing, appwire.EmptyParams{}, &out)
 				}()
-				select {
-				case err := <-pingDone:
-					if err != nil {
-						t.Fatalf("ping failed while a serial handler was parked: %v", err)
-					}
-				case <-time.After(time.Second):
-					t.Fatal("ping was starved by a parked serial handler")
+				err := testwait.Receive(t, "the ping response while a serial handler is parked", pingDone)
+				if err != nil {
+					t.Fatalf("ping failed while a serial handler was parked: %v", err)
 				}
 
 				select {
