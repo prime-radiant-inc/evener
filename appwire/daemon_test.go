@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
-	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // daemonRoundTrip drives one typed client call against the in-memory
@@ -25,27 +26,16 @@ func daemonRoundTrip[Resp any](t *testing.T, wantMethod string, result any, call
 		resp, err := call(ctx, client)
 		done <- outcome{resp, err}
 	}()
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatal("request was not written")
-	}
+	written := testwait.Receive(t, "the written request", transport.writes)
 	if written.Request.Method != wantMethod {
 		t.Fatalf("method=%q, want %q", written.Request.Method, wantMethod)
 	}
 	transport.reads <- ResponseMessage(written.Request.ID, result)
-	select {
-	case out := <-done:
-		if out.err != nil {
-			t.Fatalf("%s: %v", wantMethod, out.err)
-		}
-		return out.resp, written
-	case <-time.After(time.Second):
-		t.Fatal("response was not routed")
+	out := testwait.Receive(t, "the routed response", done)
+	if out.err != nil {
+		t.Fatalf("%s: %v", wantMethod, out.err)
 	}
-	var zero Resp
-	return zero, written
+	return out.resp, written
 }
 
 func TestClientDaemonStatusRoundTrip(t *testing.T) {
