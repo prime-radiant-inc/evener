@@ -156,123 +156,114 @@ func (s *WebServer) injectMetasForTest(metas []schema.SessionMeta) {
 	s.cfg.Past = idx
 }
 
-// TestWeb_SessionImage_ServesShaReferencedInputImage verifies that USER_INPUT
-// image bytes can be fetched lazily via /s/<id>/images/<sha>.
-func TestWeb_SessionImage_ServesShaReferencedInputImage(t *testing.T) {
+// seedSessionImageWebServer seeds one saved session whose transcript records
+// turns and returns a test web server configured over the rebuilt past index.
+func seedSessionImageWebServer(t *testing.T, projectSlug, sessionID, originalPrompt string, turns ...schema.Turn) *WebServer {
+	t.Helper()
 	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-x-0123456789")
+	proj := filepath.Join(root, "projects", projectSlug)
 	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
-		ID: "02wMz5TxvHIJQPOuIBJQct", UpdatedAt: time.Now(), OriginalPrompt: "image demo",
+		ID: sessionID, UpdatedAt: time.Now(), OriginalPrompt: originalPrompt,
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	imgBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 'p', 'a', 'y', 'l', 'o', 'a', 'd'}
-	wantSha := imageSha(imgBytes)
-
-	tpath := filepath.Join(proj, "sessions", "02wMz5TxvHIJQPOuIBJQct.transcript.jsonl")
+	tpath := filepath.Join(proj, "sessions", sessionID+".transcript.jsonl")
 	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: "02wMz5TxvHIJQPOuIBJQct", ProfileID: "openai", Model: "gpt-5",
+		SessionID: sessionID, ProfileID: "openai", Model: "gpt-5",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	userMsg := llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentText, Text: "what color?"},
-		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: imgBytes, MediaType: "image/png"}},
-	}}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, userMsg), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
+	for _, turn := range turns {
+		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-
 	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	web := newTestWebServerWithConfig(t, hubcore.WebConfig{
+	return newTestWebServerWithConfig(t, hubcore.WebConfig{
 		HubAddr: "127.0.0.1:9180",
 		Roster:  hubcore.NewRoster(t.TempDir(), nil),
 		Past:    idx,
 	})
-
-	imgReq := httptest.NewRequest(http.MethodGet, "/s/02wMz5TxvHIJQPOuIBJQct/images/"+wantSha, nil)
-	imgReq.Host = "127.0.0.1:9180"
-	imgRec := httptest.NewRecorder()
-	web.Handler().ServeHTTP(imgRec, imgReq)
-	if imgRec.Code != http.StatusOK {
-		t.Fatalf("image status=%d, body=%q", imgRec.Code, imgRec.Body.String())
-	}
-	if !bytes.Equal(imgRec.Body.Bytes(), imgBytes) {
-		t.Errorf("image bytes mismatch: got %d bytes, want %d", imgRec.Body.Len(), len(imgBytes))
-	}
-	if ct := imgRec.Header().Get("Content-Type"); ct != "image/png" {
-		t.Errorf("Content-Type=%q, want image/png", ct)
-	}
 }
 
-func TestWeb_SessionImage_ServesShaReferencedToolResultImage(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-toolimg-0000000000")
-	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
-		ID: "02wMz5TxvIl3yzzcpdlu4x", UpdatedAt: time.Now(), OriginalPrompt: "tool image demo",
-	}); err != nil {
-		t.Fatal(err)
-	}
+// getSessionImage sends a GET for /s/<sessionID>/images/<imagePath> through
+// web and returns the recorded response.
+func getSessionImage(t *testing.T, web *WebServer, sessionID, imagePath string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/s/"+sessionID+"/images/"+imagePath, nil)
+	req.Host = "127.0.0.1:9180"
+	rec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(rec, req)
+	return rec
+}
 
-	imgBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 't', 'o', 'o', 'l'}
-	wantSha := imageSha(imgBytes)
-
-	tpath := filepath.Join(proj, "sessions", "02wMz5TxvIl3yzzcpdlu4x.transcript.jsonl")
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: "02wMz5TxvIl3yzzcpdlu4x", ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Record(schema.Turn{
-		Kind: schema.TurnToolResults,
-		Message: llm.Message{Role: llm.RoleTool, ToolCallID: "call_img", Content: []llm.ContentPart{{
-			Kind: llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{
-				ToolCallID:     "call_img",
-				Name:           "screenshot",
-				Content:        "captured image",
-				ImageData:      imgBytes,
-				ImageMediaType: "image/png",
+func TestWeb_SessionImage_ServesShaReferencedImagesFromTurns(t *testing.T) {
+	inputImage := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 'p', 'a', 'y', 'l', 'o', 'a', 'd'}
+	toolResultImage := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 't', 'o', 'o', 'l'}
+	tests := []struct {
+		name           string
+		projectSlug    string
+		sessionID      string
+		originalPrompt string
+		image          []byte
+		turn           schema.Turn
+	}{
+		{
+			// TestWeb_SessionImage_ServesShaReferencedInputImage verifies that USER_INPUT
+			// image bytes can be fetched lazily via /s/<id>/images/<sha>.
+			name:           "USER_INPUT image",
+			projectSlug:    "project-x-0123456789",
+			sessionID:      "02wMz5TxvHIJQPOuIBJQct",
+			originalPrompt: "image demo",
+			image:          inputImage,
+			turn: schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
+				{Kind: llm.ContentText, Text: "what color?"},
+				{Kind: llm.ContentImage, Image: &llm.ImageData{Data: inputImage, MediaType: "image/png"}},
+			}}),
+		},
+		{
+			name:           "tool-result image",
+			projectSlug:    "project-toolimg-0000000000",
+			sessionID:      "02wMz5TxvIl3yzzcpdlu4x",
+			originalPrompt: "tool image demo",
+			image:          toolResultImage,
+			turn: schema.Turn{
+				Kind: schema.TurnToolResults,
+				Message: llm.Message{Role: llm.RoleTool, ToolCallID: "call_img", Content: []llm.ContentPart{{
+					Kind: llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{
+						ToolCallID:     "call_img",
+						Name:           "screenshot",
+						Content:        "captured image",
+						ImageData:      toolResultImage,
+						ImageMediaType: "image/png",
+					},
+				}}},
 			},
-		}}},
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
+		},
 	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	web := newTestWebServerWithConfig(t, hubcore.WebConfig{
-		HubAddr: "127.0.0.1:9180",
-		Roster:  hubcore.NewRoster(t.TempDir(), nil),
-		Past:    idx,
-	})
-
-	imgReq := httptest.NewRequest(http.MethodGet, "/s/02wMz5TxvIl3yzzcpdlu4x/images/"+wantSha, nil)
-	imgReq.Host = "127.0.0.1:9180"
-	imgRec := httptest.NewRecorder()
-	web.Handler().ServeHTTP(imgRec, imgReq)
-	if imgRec.Code != http.StatusOK {
-		t.Fatalf("image status=%d, body=%q", imgRec.Code, imgRec.Body.String())
-	}
-	if !bytes.Equal(imgRec.Body.Bytes(), imgBytes) {
-		t.Errorf("image bytes mismatch: got %d bytes, want %d", imgRec.Body.Len(), len(imgBytes))
-	}
-	if ct := imgRec.Header().Get("Content-Type"); ct != "image/png" {
-		t.Errorf("Content-Type=%q, want image/png", ct)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			web := seedSessionImageWebServer(t, tc.projectSlug, tc.sessionID, tc.originalPrompt, tc.turn)
+			wantSha := imageSha(tc.image)
+			rec := getSessionImage(t, web, tc.sessionID, wantSha)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("image status=%d, body=%q", rec.Code, rec.Body.String())
+			}
+			if !bytes.Equal(rec.Body.Bytes(), tc.image) {
+				t.Errorf("image bytes mismatch: got %d bytes, want %d", rec.Body.Len(), len(tc.image))
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+				t.Errorf("Content-Type=%q, want image/png", ct)
+			}
+		})
 	}
 }
 
@@ -283,10 +274,7 @@ func TestWeb_SessionImage_BadSha(t *testing.T) {
 		Roster:  hubcore.NewRoster(t.TempDir(), nil),
 		Past:    hubcore.NewPastIndex(""),
 	})
-	req := httptest.NewRequest(http.MethodGet, "/s/01ABC/images/not-hex", nil)
-	req.Host = "127.0.0.1:9180"
-	rec := httptest.NewRecorder()
-	web.Handler().ServeHTTP(rec, req)
+	rec := getSessionImage(t, web, "01ABC", "not-hex")
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status=%d, want 400 (body=%q)", rec.Code, rec.Body.String())
 	}
@@ -295,37 +283,10 @@ func TestWeb_SessionImage_BadSha(t *testing.T) {
 // TestWeb_SessionImage_UnknownSha verifies 404 when the sha isn't in any
 // USER_INPUT turn for the session.
 func TestWeb_SessionImage_UnknownSha(t *testing.T) {
-	root := t.TempDir()
-	proj := filepath.Join(root, "projects", "project-y-0123456789")
-	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
-		ID: "02wMz5TxvKDoXaaLN6ENX1", UpdatedAt: time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	tpath := filepath.Join(proj, "sessions", "02wMz5TxvKDoXaaLN6ENX1.transcript.jsonl")
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: "02wMz5TxvKDoXaaLN6ENX1", ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("text only")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	web := newTestWebServerWithConfig(t, hubcore.WebConfig{HubAddr: "127.0.0.1:9180", Roster: hubcore.NewRoster(t.TempDir(), nil), Past: idx})
+	web := seedSessionImageWebServer(t, "project-y-0123456789", "02wMz5TxvKDoXaaLN6ENX1", "", schema.NewTurn(schema.TurnUserInput, llm.User("text only")))
 
 	allZeros := strings.Repeat("0", 64)
-	req := httptest.NewRequest(http.MethodGet, "/s/02wMz5TxvKDoXaaLN6ENX1/images/"+allZeros, nil)
-	req.Host = "127.0.0.1:9180"
-	rec := httptest.NewRecorder()
-	web.Handler().ServeHTTP(rec, req)
+	rec := getSessionImage(t, web, "02wMz5TxvKDoXaaLN6ENX1", allZeros)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status=%d, want 404 (body=%q)", rec.Code, rec.Body.String())
 	}
