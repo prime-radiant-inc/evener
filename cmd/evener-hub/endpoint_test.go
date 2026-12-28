@@ -281,13 +281,9 @@ func TestEndpointRejectsReusedPort(t *testing.T) {
 	if report.State == "running" || report.Running != nil {
 		t.Fatalf("accepted old identity: %+v", report)
 	}
-	select {
-	case h := <-requests:
-		if h.Get("Authorization") != "" {
-			t.Fatal("sent token on probe")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("did not probe replacement")
+	h := testwait.Receive(t, "the replacement probe request", requests)
+	if h.Get("Authorization") != "" {
+		t.Fatal("sent token on probe")
 	}
 }
 func TestEndpointConfigChangedWhileRunning(t *testing.T) {

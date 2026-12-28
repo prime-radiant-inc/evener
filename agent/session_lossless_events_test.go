@@ -170,13 +170,9 @@ func TestBlockedAuthoritativeSendReleasedByTheSessionLifetime(t *testing.T) {
 		defer close(emitterDone)
 		s.sendEvent(events.WarningData{Message: "blocked"}, nil)
 	}()
-	select {
-	case <-blocked:
 	// TRIPWIRE: this ceiling only fires if the emitter fails to reach the
 	// saturated channel; the callback is the deterministic synchronization.
-	case <-time.After(10 * time.Second):
-		t.Fatal("ordinary emitter did not reach the saturated channel")
-	}
+	testwait.Receive(t, "the ordinary emitter to reach the saturated channel", blocked)
 
 	s.closeCtxMu.RLock()
 	published := s.closeCtx

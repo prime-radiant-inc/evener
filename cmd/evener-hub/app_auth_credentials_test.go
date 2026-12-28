@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/tokenauth"
 	"primeradiant.com/evener/llm/registry"
@@ -542,11 +543,7 @@ func TestAuthTestCredentialsSupersededByStoredWrite(t *testing.T) {
 		joined := make(chan struct{})
 		c.credentialTestJoined = func() { close(joined) }
 		second := run(c)
-		select {
-		case <-joined:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the second caller did not join the pending probe; this case cannot prove joined callers see the refusal")
-		}
+		testwait.Receive(t, "the second caller joining the pending probe", joined)
 		release()
 
 		for i, got := range []outcome{<-first, <-second} {

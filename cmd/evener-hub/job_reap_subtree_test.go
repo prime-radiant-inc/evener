@@ -6,12 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // vendorProcess is one real vendor process group, the shape a worker claims at
@@ -70,11 +70,7 @@ func saveTestVendorGroup(t *testing.T, stateDir, sessionID string, v *vendorProc
 // the group was actually signaled and retired.
 func requireVendorGroupEnded(t *testing.T, stateDir, sessionID string, v *vendorProcess) {
 	t.Helper()
-	select {
-	case <-v.done:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("vendor group %d for %s survived the reap", v.pid(), sessionID)
-	}
+	testwait.Receive(t, "the vendor group to exit", v.done)
 	if _, ok := procgroup.ProcessStartTime(v.pid()); ok {
 		t.Fatalf("vendor group %d for %s survived the reap", v.pid(), sessionID)
 	}

@@ -30,6 +30,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -2246,15 +2247,11 @@ base = "anthropic"
 `)
 	f.ctl.mu.Unlock()
 
-	select {
-	case err := <-done:
-		// Errorf, not Fatalf: the credential check below is the other half of
-		// the finding and is worth reporting in the same run.
-		if _, refused := errors.AsType[*environmentBackedError](err); !refused {
-			t.Errorf("Remove = %v, want the refusal for the instance the name holds now", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never returned after the rename released the lock")
+	err := testwait.Receive(t, "the Remove return", done)
+	// Errorf, not Fatalf: the credential check below is the other half of
+	// the finding and is worth reporting in the same run.
+	if _, refused := errors.AsType[*environmentBackedError](err); !refused {
+		t.Errorf("Remove = %v, want the refusal for the instance the name holds now", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-neighbour" {
 		t.Fatalf("a removal that refused deleted a credential anyway: work = %q", v)
@@ -2287,13 +2284,9 @@ func TestInstances_RemoveWaitsForAnInFlightCredentialWrite(t *testing.T) {
 	}
 	f.ctl.auth.credMu.RUnlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Remove: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the removal never finished after the credential write released the lock")
+	err := testwait.Receive(t, "the Remove completion", done)
+	if err != nil {
+		t.Fatalf("Remove: %v", err)
 	}
 	if v, ok := f.store.Get("work"); ok || v != "" {
 		t.Fatalf("credential remains after Remove: value=%q present=%v", v, ok)
@@ -2342,13 +2335,9 @@ func TestInstances_MutationsWaitForAnInFlightCredentialWrite(t *testing.T) {
 			}
 			f.ctl.auth.credMu.RUnlock()
 
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("mutation: %v", err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the mutation never finished after the credential write released the lock")
+			err := testwait.Receive(t, "the mutation completion", done)
+			if err != nil {
+				t.Fatalf("mutation: %v", err)
 			}
 		})
 	}
@@ -2390,13 +2379,9 @@ func TestInstances_RemoveClearsACredentialItsRacerWrote(t *testing.T) {
 	if err := <-writeDone; err != nil {
 		t.Fatalf("ApiKeySet: %v", err)
 	}
-	select {
-	case err := <-removeDone:
-		if err != nil {
-			t.Fatalf("Remove: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never finished after the credential write completed")
+	err := testwait.Receive(t, "the Remove completion", removeDone)
+	if err != nil {
+		t.Fatalf("Remove: %v", err)
 	}
 	if v, ok := f.store.Get("work"); ok || v != "" {
 		t.Fatalf("a credential written across the removal survived it: value=%q present=%v", v, ok)
@@ -2456,32 +2441,24 @@ func TestInstances_RemoveRefusesWhenARacerMadeItEnvironmentBacked(t *testing.T) 
 	// The removal is now past the classification that read the row as the
 	// user's; the clear's own reload runs inside credMu, so the removal's
 	// locked re-check is guaranteed to read the registry the clear produced.
-	select {
-	case <-removeAtLock:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never reached the credential lock")
-	}
+	testwait.Receive(t, "the Remove reaching the credential lock", removeAtLock)
 	close(releaseClear)
 
 	if err := <-clearDone; err != nil {
 		t.Fatalf("ApiKeyClear: %v", err)
 	}
-	select {
-	case err := <-removeDone:
-		if _, refused := errors.AsType[*environmentBackedError](err); !refused {
-			t.Fatalf("Remove = %v, want the refusal for the instance the environment supplies once its stored key was cleared", err)
-		}
-		// The locked re-check answers with the same wire class the pre-lock
-		// classification uses: a caller-fixable condition is InvalidParams
-		// whichever race loses, not an internal fault when a concurrent clear
-		// makes the environment supply the row (mirrors
-		// TestInstances_RemoveRefusesImplicitInstance).
-		var wire appwire.WireError
-		if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
-			t.Fatalf("Remove = %v, want an InvalidParams wire error", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Remove never finished after the credential clear completed")
+	err := testwait.Receive(t, "the Remove completion", removeDone)
+	if _, refused := errors.AsType[*environmentBackedError](err); !refused {
+		t.Fatalf("Remove = %v, want the refusal for the instance the environment supplies once its stored key was cleared", err)
+	}
+	// The locked re-check answers with the same wire class the pre-lock
+	// classification uses: a caller-fixable condition is InvalidParams
+	// whichever race loses, not an internal fault when a concurrent clear
+	// makes the environment supply the row (mirrors
+	// TestInstances_RemoveRefusesImplicitInstance).
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("Remove = %v, want an InvalidParams wire error", err)
 	}
 	after := entry(t, f.ctl.List(), "openai")
 	if !after.Implicit || after.ActiveSource != "env:OPENAI_API_KEY" {
@@ -3365,13 +3342,9 @@ base = "anthropic"
 `)
 	f.ctl.mu.Unlock()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, errInstanceNotFound) {
-			t.Fatalf("SetDefault = %v, want the not-found refusal for the name the rename left behind", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("SetDefault never returned after the rename released the lock")
+	err := testwait.Receive(t, "the SetDefault return", done)
+	if !errors.Is(err, errInstanceNotFound) {
+		t.Fatalf("SetDefault = %v, want the not-found refusal for the name the rename left behind", err)
 	}
 	l, _, err := registry.ReadConfigFile(f.tomlPath)
 	if err != nil {
@@ -4660,13 +4633,9 @@ func TestInstances_EditRenameWaitsForAnInFlightCredentialWrite(t *testing.T) {
 	}
 	f.ctl.auth.credMu.RUnlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Edit(rename): %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the rename never finished after the credential write released the lock")
+	err := testwait.Receive(t, "the rename completion", done)
+	if err != nil {
+		t.Fatalf("Edit(rename): %v", err)
 	}
 	if v, _ := f.store.Get("personal"); v != "sk-stored" {
 		t.Fatalf("stored key did not move: personal = %q", v)
@@ -4696,13 +4665,9 @@ func TestAuth_ApiKeySetWaitsForARenameHoldingTheCredentialLock(t *testing.T) {
 	}
 	f.ctl.auth.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("ApiKeySet: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ApiKeySet never finished after the rename released the lock")
+	err := testwait.Receive(t, "the ApiKeySet completion", done)
+	if err != nil {
+		t.Fatalf("ApiKeySet: %v", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-new" {
 		t.Fatalf("stored key = %q, want the one ApiKeySet wrote", v)
@@ -5289,11 +5254,7 @@ func TestInstances_ListWaitsForAMutationHoldingTheLock(t *testing.T) {
 		editDone <- err
 	}()
 
-	select {
-	case <-loadEntered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Edit never reached its reload, so the loader was not paused")
-	}
+	testwait.Receive(t, "the edit reload seam", loadEntered)
 
 	listDone := make(chan appwire.InstanceListResponse, 1)
 	listFinished := make(chan struct{})
@@ -5327,12 +5288,7 @@ func TestInstances_ListWaitsForAMutationHoldingTheLock(t *testing.T) {
 		t.Fatalf("Edit: %v", err)
 	}
 
-	var resp appwire.InstanceListResponse
-	select {
-	case resp = <-listDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("List never returned after the mutation completed")
-	}
+	resp := testwait.Receive(t, "the List response", listDone)
 
 	// The generations in question, read from the settled pane after the edit.
 	settledB := entry(t, f.ctl.List(), "work")
@@ -5399,11 +5355,7 @@ func TestInstances_ListWaitsForACredentialWriteHoldingTheLock(t *testing.T) {
 		_, err := f.ctl.auth.Logout(appwire.AuthLogoutParams{Provider: "work"})
 		logoutDone <- err
 	}()
-	select {
-	case <-clearEntered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Logout never reached the credential clear, so its exclusive section was not held")
-	}
+	testwait.Receive(t, "the Logout credential clear entry", clearEntered)
 
 	listDone := make(chan appwire.InstanceListResponse, 1)
 	listFinished := make(chan struct{})
@@ -5434,13 +5386,9 @@ func TestInstances_ListWaitsForACredentialWriteHoldingTheLock(t *testing.T) {
 	}
 
 	release()
-	select {
-	case err := <-logoutDone:
-		if err != nil {
-			t.Fatalf("Logout: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Logout never finished after its section was released")
+	err := testwait.Receive(t, "the Logout completion", logoutDone)
+	if err != nil {
+		t.Fatalf("Logout: %v", err)
 	}
 
 	// The listing afterwards is one generation: the cleared credential state

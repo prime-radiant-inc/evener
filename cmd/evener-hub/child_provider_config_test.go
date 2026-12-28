@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -307,13 +308,9 @@ func TestHubSpawnAndResumeResolveRetainedProviderForChildLifetime(t *testing.T) 
 			if err := process.Kill(); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case dir := <-removed:
-				if dir != filepath.Dir(path) {
-					t.Fatal("wrong snapshot cleanup")
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("child waiter did not clean provider snapshot")
+			dir := testwait.Receive(t, "the child waiter to clean the provider snapshot", removed)
+			if dir != filepath.Dir(path) {
+				t.Fatal("wrong snapshot cleanup")
 			}
 			reaped = true
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -494,11 +491,7 @@ func TestRetainedProviderLaunchHonorsProjectOverrides(t *testing.T) {
 				t.Fatal(err)
 			}
 			if kind == "credentials" {
-				select {
-				case <-removed:
-				case <-time.After(10 * time.Second):
-					t.Fatal("child snapshot cleanup did not finish")
-				}
+				testwait.Receive(t, "the child snapshot cleanup", removed)
 				reaped = true
 			}
 			dirs, err := filepath.Glob(filepath.Join(filepath.Dir(f.tomlPath), "retained-providers-*"))
@@ -534,13 +527,9 @@ exit 1
 	if err == nil {
 		t.Fatal("failed daemon launch succeeded")
 	}
-	select {
-	case dir := <-removed:
-		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("exited failed child retained snapshot")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("failed child waiter did not clean snapshot")
+	dir := testwait.Receive(t, "the failed child waiter to clean the snapshot", removed)
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("exited failed child retained snapshot")
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const navigationTestSessionID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -1667,11 +1668,7 @@ func TestNavigationServiceJoinedTicketsShareExactCommittedOutcome(t *testing.T) 
 		m, _ := service.Refresh(t.Context(), navigationChangeHint{AllLoadedProjects: true})
 		results <- m
 	}()
-	select {
-	case <-attached:
-	case <-time.After(time.Second):
-		t.Fatal("second refresh did not attach")
-	}
+	testwait.Receive(t, "the second refresh to attach", attached)
 	close(source.release)
 	one, two := <-results, <-results
 	if !reflect.DeepEqual(one, two) {
@@ -1714,11 +1711,7 @@ func TestNavigationServiceBuildErrorCompletesEveryAttachedTicket(t *testing.T) {
 		_, err := service.Refresh(t.Context(), navigationChangeHint{Projects: []string{"p1"}})
 		errs <- err
 	}()
-	select {
-	case <-attached:
-	case <-time.After(time.Second):
-		t.Fatal("second ticket did not attach")
-	}
+	testwait.Receive(t, "the second ticket to attach", attached)
 	close(source.release)
 	for range 2 {
 		if err := <-errs; err == nil || !strings.Contains(err.Error(), "capture failed") {
@@ -2580,11 +2573,7 @@ func TestNavigationServiceStartUsesExactBoundaryAndResets(t *testing.T) {
 		t.Fatalf("reset boundary delay = %v, want %v", got, want)
 	}
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not stop with lifecycle context")
-	}
+	testwait.Receive(t, "the scheduler to stop with the lifecycle context", done)
 	if !secondTimer.stopped.Load() {
 		t.Fatal("active boundary timer was not stopped")
 	}
@@ -2617,11 +2606,7 @@ func TestNavigationServiceStartWaitsForOwnedBuildToStop(t *testing.T) {
 	default:
 	}
 	close(release)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Start did not return after owned build stopped")
-	}
+	testwait.Receive(t, "Start to return after the owned build stopped", done)
 }
 
 type fakeNavigationTimer struct {
@@ -2651,22 +2636,14 @@ func TestNavigationServiceSchedulerRetriesEmptyAndFailedCaptures(t *testing.T) {
 	}
 	t.Cleanup(func() { navigationBeforeSnapshotCommit = previousCommit })
 	go func() { service.Start(ctx); close(done) }()
-	select {
-	case <-source.captured:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not attempt failed capture")
-	}
+	testwait.Receive(t, "the scheduler to attempt the failed capture", source.captured)
 	source.mu.Lock()
 	source.err = nil
 	source.revision++
 	source.mu.Unlock()
 	<-retried
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not stop after retry")
-	}
+	testwait.Receive(t, "the scheduler to stop after the retry", done)
 }
 
 // perCaptureRetitleSource serves a different title on every capture without
@@ -2787,11 +2764,7 @@ func TestNavigationServiceStartRetriesFailedForcedRefreshWithoutWaitingForBounda
 		t.Fatalf("retry publications = %+v, want one project publication", publications)
 	}
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler did not stop after retry")
-	}
+	testwait.Receive(t, "the scheduler to stop after the retry", done)
 	// The retry was paced by the retryAfter window: the failed-phase
 	// attempt count (captured by the counting wrapper below) stays small.
 	// A spin — the pre-fix hot loop — burned ~50 attempts per 500ms.

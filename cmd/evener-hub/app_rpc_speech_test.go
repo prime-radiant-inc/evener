@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestSpeechSettings(t *testing.T) {
@@ -68,14 +68,10 @@ func TestSpeechSettings(t *testing.T) {
 	if saved != want {
 		t.Fatalf("saved speech %+v", saved)
 	}
-	select {
-	case n := <-observer.Notifications():
-		var changed appwire.SpeechSettings
-		if n.Method != appwire.NotifyEvenerSettingsSpeechChanged || json.Unmarshal(n.Params, &changed) != nil || changed != want {
-			t.Error("missing canonical update")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("no speech notification")
+	n := testwait.Receive(t, "the speech settings notification", observer.Notifications())
+	var changed appwire.SpeechSettings
+	if n.Method != appwire.NotifyEvenerSettingsSpeechChanged || json.Unmarshal(n.Params, &changed) != nil || changed != want {
+		t.Error("missing canonical update")
 	}
 	requireWireError(t, set(appwire.SpeechSettingsSetParams{}), appwire.CodeConflict)
 	checkSpeechCapability(t, server, cfg.AuthToken, true)

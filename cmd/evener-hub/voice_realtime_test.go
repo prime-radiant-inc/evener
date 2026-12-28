@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func realtimeCommittedInput(t *testing.T, v *VoiceRealtime, p realtimePeer) string {
@@ -387,11 +389,7 @@ func TestVoiceRealtimeQueuePressure(t *testing.T) {
 		for range 33 {
 			p.send(`{"type":"response.output_audio.delta","response_id":"speech-1","item_id":"audio-1","content_index":0,"delta":"AAABAA=="}`)
 		}
-		select {
-		case <-v.readerDone:
-		case <-time.After(time.Second):
-			t.Fatal("slow consumer did not abort")
-		}
+		testwait.Receive(t, "the reader to abort on output overflow", v.readerDone)
 		e := realtimeNextEvent(t, v)
 		if e.Kind != "error" || e.Err.Reason != "output_overflow" || !e.Err.ReplaceConnection {
 			t.Fatalf("pressure result=%+v", e)

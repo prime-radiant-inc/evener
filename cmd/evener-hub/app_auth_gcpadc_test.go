@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -136,13 +137,9 @@ func TestAuth_CredentialJsonSetRechecksTheInstanceUnderTheCredentialLock(t *test
 	renameProvidersEntry(t, ctrl, tomlPath, strings.ReplaceAll(vertexInstanceToml, "providers.vertex", "providers.vertex2"))
 	ctrl.credMu.Unlock()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, errNotGCPADCInstance) {
-			t.Fatalf("CredentialJsonSet = %v, want the refusal for the name the rename left behind", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("CredentialJsonSet never returned after the rename released the lock")
+	err := testwait.Receive(t, "the CredentialJsonSet return", done)
+	if !errors.Is(err, errNotGCPADCInstance) {
+		t.Fatalf("CredentialJsonSet = %v, want the refusal for the name the rename left behind", err)
 	}
 	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
 	if v, ok := store.Get("vertex"); ok {
