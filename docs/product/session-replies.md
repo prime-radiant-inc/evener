@@ -153,7 +153,7 @@ can run. A quiet acknowledgement creates no second report.
 
 ## Recognize tool-free endings
 
-The [session loop](../../agent/session_lifecycle.go) considers nonblank
+The [round handler](../../agent/turn_round.go) considers nonblank
 prose with a clean `FinishReasonStop`, no tool calls, and no accepted
 result. Truncation cannot qualify. Explicit result calls remain the
 reliable way to end a turn, particularly on autonomous wakes.
@@ -179,7 +179,7 @@ A successful quiet call records `communicate_quiet` and
 `communicate_quiet_note`. [Normalization](../../agent/schema/turn.go)
 folds whitespace without truncating the quiet note.
 
-Check how the round ended as well. A [post-tool hook](../../agent/session_lifecycle.go)
+Check how the round ended as well. A [post-tool hook](../../agent/turn_tools.go)
 can stop the round after Evener saves the result. If no question or
 visible reply wins, the hook stop takes precedence over the quiet
 wait. The steering record uses the first nonempty line of the
