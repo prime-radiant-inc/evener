@@ -1682,8 +1682,8 @@ func (s *Session) enqueueJobNotification(n jobNotification) {
 // The folded entry takes the UNION of both lineages: the notification turn
 // stamps the union of what it delivers, so keeping only the survivor's
 // provenance would narrow the turn's lineage every time a tick folded.
-// The caller holds pendingJobNotifsMu; this must never take jm.mu, because
-// the established order is jm.mu then pendingJobNotifsMu.
+// The caller holds pendingJobNotifsMu. This method must never take jm.mu:
+// the job manager releases it before calling the session's enqueue and wake hooks.
 func (s *Session) appendOrFoldJobNotificationLocked(n jobNotification) {
 	if n.JobID == "" {
 		// A self timer is about no one job: the recheck it schedules is news
