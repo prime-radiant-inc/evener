@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestGc_NoCacheDirYet(t *testing.T) {
@@ -313,7 +315,7 @@ func TestGc_ARegistryItCannotReadStopsTheSweepBeforeRemovingAnything(t *testing.
 // A leftover clone Gc cannot remove is an error, the clone stays, and it is not
 // reported as removed.
 func TestGc_ReportsALeftoverCloneItCannotRemove(t *testing.T) {
-	requireUnwritableDirEnforced(t)
+	testperm.RequireUnwritableDirEnforced(t)
 	m := NewManager(t.TempDir())
 	clone := m.marketplaceDir("acme")
 	if err := os.MkdirAll(clone, 0o755); err != nil {

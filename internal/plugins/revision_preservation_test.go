@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // publishedRevisionFixture keeps the original install's files and directory
@@ -275,7 +276,7 @@ func TestPublishedRevisionSurvivesRealPublicationFailure(t *testing.T) {
 			testfs.WriteFile(t, f.manager.registryPath(), "{")
 		}},
 		{name: "cache directory not writable", inject: func(t *testing.T, f publishedRevisionFixture) {
-			requireUnwritableDirEnforced(t)
+			testperm.RequireUnwritableDirEnforced(t)
 			parent := filepath.Dir(f.entry.InstallPath)
 			if err := os.Chmod(parent, 0o500); err != nil {
 				t.Fatal(err)
