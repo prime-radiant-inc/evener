@@ -92,10 +92,10 @@ func (r *turnRun) clearRoundAttemptState() {
 	r.imageCapRetries = 0
 }
 
-func (r *turnRun) startRound(round int, now time.Time, askBefore int) {
+func (r *turnRun) startRound(now time.Time, askBefore int) {
 	r.roundStart = now
 	r.askBefore = askBefore
-	r.timings = events.RoundTimings{Round: round}
+	r.timings = events.RoundTimings{Round: r.round}
 }
 
 type roundLimitOutcome struct {

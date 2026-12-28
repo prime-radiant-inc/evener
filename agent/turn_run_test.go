@@ -17,7 +17,7 @@ func TestTurnRunRoundProgression(t *testing.T) {
 		if got := run.round; got != 0 {
 			t.Fatalf("starting round = %d, want 0", got)
 		}
-		for want := 0; want < 2; want++ {
+		for want := range 2 {
 			if !run.moreRounds() {
 				t.Fatalf("round %d: rounds ended early", want)
 			}
@@ -318,7 +318,7 @@ func TestTurnRunAttemptRecoveryDecisions(t *testing.T) {
 
 	t.Run("image cap retries stay within budget", func(t *testing.T) {
 		run := newTurnRun("hello", nil, EntryUserInput, nil)
-		for i := 0; i < maxImageCapRecoveryRetries; i++ {
+		for i := range maxImageCapRecoveryRetries {
 			if !run.canRetryImageCap() {
 				t.Fatalf("image cap retry %d was refused early", i)
 			}
@@ -348,7 +348,7 @@ func TestTurnRunAttemptResultKeepsAttemptModel(t *testing.T) {
 func TestTurnRunToolRoundDecisions(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	run.startRound(0, time.Unix(0, 0), 2)
+	run.startRound(time.Unix(0, 0), 2)
 	if run.askedThisRound(2) {
 		t.Fatal("an unchanged ask count was treated as a new question")
 	}
@@ -367,7 +367,10 @@ func TestTurnRunToolRoundDecisions(t *testing.T) {
 func TestTurnRunRoundTimings(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	run.startRound(2, time.Unix(0, 0), 0)
+	run.configureRounds(3, 0)
+	run.afterRound()
+	run.afterRound()
+	run.startRound(time.Unix(0, 0), 0)
 	run.timings.LLMCall = 3 * time.Millisecond
 	run.timings.ToolExec = 2 * time.Millisecond
 	run.timings.Persistence = 1 * time.Millisecond

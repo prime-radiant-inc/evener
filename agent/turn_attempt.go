@@ -54,7 +54,6 @@ func (r *turnRun) claimProviderContextRecovery(err error, haveContextMgr bool) b
 }
 
 func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
-	round := run.round
 	run.clearRoundAttemptState()
 	// The same admission rule the drain loop applies before a turn, applied
 	// before every round after the first: an input does not stop being
@@ -65,7 +64,7 @@ func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
 	// transcript already refuses, leaving work that exists in memory and
 	// nowhere else. Round 0 is not re-checked: the drain loop's gate and
 	// this input's own user-input record already stand in front of it.
-	if round > 0 {
+	if run.round > 0 {
 		if err := s.refuseTurnOnUnhealthyTranscript(ctx); err != nil {
 			return err
 		}
@@ -82,7 +81,7 @@ func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
 	// round that never reaches its model call cannot settle on the previous
 	// round's partial output.
 	s.beginRoundRecorder()
-	run.startRound(round, now, askBefore)
+	run.startRound(now, askBefore)
 
 	s.mu.Lock()
 	s.totalRounds++
