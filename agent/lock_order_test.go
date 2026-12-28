@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -34,10 +36,18 @@ type lockOrderPair struct {
 	inner *tracedMutex
 }
 
+// lockObservation identifies a nesting path independently of any rule.
+type lockObservation struct {
+	outer  string
+	inner  string
+	frames [3]string
+}
+
 // lockRecorder implements lockObserver for the lock-order tests. It records,
 // for each goroutine, the locks that goroutine holds, and for each lock, the
 // goroutine that acquired it. On an acquire it walks the acquiring goroutine's
-// held set and records a violation for each held lock that a rule names as the
+// held set and records each nesting path, even when no rule names it. It
+// records a violation for each held lock that a rule names as the
 // inner partner of the acquired lock, and an ordered acquisition for each held
 // lock a rule names as the outer partner. Only locks of one tracer are compared.
 //
@@ -53,6 +63,8 @@ type lockRecorder struct {
 	mu         sync.Mutex
 	held       map[string]map[*tracedMutex]bool // goroutine -> the locks it holds
 	holder     map[*tracedMutex]string          // lock -> the goroutine that acquired it
+	acquired   map[string]int                   // acquisitions by lock name
+	observed   map[lockObservation]int          // acquisitions by nesting path
 	ordered    []lockOrderPair                  // inner acquired under outer
 	violations []lockOrderPair                  // outer acquired while inner held
 	handoffs   int
@@ -65,6 +77,8 @@ type lockRecorder struct {
 type lockRecorderSnapshot struct {
 	goroutines int                       // distinct goroutines attributed a lock
 	held       map[string][]*tracedMutex // goroutine -> the locks it holds; empty sets omitted
+	acquired   map[string]int
+	observed   map[lockObservation]int
 	ordered    []lockOrderPair
 	violations []lockOrderPair
 	handoffs   int
@@ -74,8 +88,10 @@ type lockRecorderSnapshot struct {
 
 func newLockRecorder() *lockRecorder {
 	return &lockRecorder{
-		held:   map[string]map[*tracedMutex]bool{},
-		holder: map[*tracedMutex]string{},
+		held:     map[string]map[*tracedMutex]bool{},
+		holder:   map[*tracedMutex]string{},
+		acquired: map[string]int{},
+		observed: map[lockObservation]int{},
 	}
 }
 
@@ -92,7 +108,7 @@ func (r *lockRecorder) observe(t *testing.T, tracer *lockTracer) {
 }
 
 // reset drops what the recorder remembers about finished scenarios, so a
-// recorder shared by several scenarios does not grow: the ordered pairs, the
+// recorder shared by several scenarios does not grow: the counts, the ordered pairs, the
 // violations, the attribution faults and the goroutines' held sets, which
 // stay (empty) until this point so distinct acquirers can be counted. The
 // handoff and imbalance counters keep their counts. Every goroutine of the
@@ -102,6 +118,8 @@ func (r *lockRecorder) reset() {
 	defer r.mu.Unlock()
 	r.held = map[string]map[*tracedMutex]bool{}
 	r.holder = map[*tracedMutex]string{}
+	clear(r.acquired)
+	clear(r.observed)
 	r.ordered = nil
 	r.violations = nil
 	r.faults = nil
@@ -115,11 +133,13 @@ func (r *lockRecorder) lockAcquired(lock *tracedMutex) {
 		r.faults = append(r.faults, err)
 		return
 	}
+	r.acquired[lock.rule]++
 	held := r.held[goroutine]
 	for other := range held {
 		if other.tracer != lock.tracer {
 			continue
 		}
+		r.observed[lockObservation{outer: other.rule, inner: lock.rule, frames: lockCallers()}]++
 		switch {
 		case matchesLockOrderRule(lock.rule, other.rule):
 			r.violations = append(r.violations, lockOrderPair{outer: lock, inner: other})
@@ -133,6 +153,25 @@ func (r *lockRecorder) lockAcquired(lock *tracedMutex) {
 	}
 	held[lock] = true
 	r.holder[lock] = goroutine
+}
+
+func lockCallers() [3]string {
+	var pcs [32]uintptr
+	// Skip runtime.Callers, lockCallers, lockAcquired and Lock or TryLock.
+	n := runtime.Callers(4, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	var callers [3]string
+	for i := 0; i < len(callers); {
+		frame, more := frames.Next()
+		if name, ok := strings.CutPrefix(frame.Function, agentPackagePath+"."); ok {
+			callers[i] = fmt.Sprintf("%s %s:%d", name, filepath.Base(frame.File), frame.Line)
+			i++
+		}
+		if !more {
+			break
+		}
+	}
+	return callers
 }
 
 func (r *lockRecorder) lockReleased(lock *tracedMutex) {
@@ -162,6 +201,8 @@ func (r *lockRecorder) snapshot() lockRecorderSnapshot {
 	snap := lockRecorderSnapshot{
 		goroutines: len(r.held),
 		held:       map[string][]*tracedMutex{},
+		acquired:   maps.Clone(r.acquired),
+		observed:   maps.Clone(r.observed),
 		ordered:    slices.Clone(r.ordered),
 		violations: slices.Clone(r.violations),
 		handoffs:   r.handoffs,
@@ -506,6 +547,38 @@ func TestLockOrderRecorderKeepsGoroutinesSeparate(t *testing.T) {
 	rec.snapshot().requireClean(t)
 }
 
+func TestLockOrderRecorderObservesNestingAcrossParentAndChild(t *testing.T) {
+	t.Parallel()
+	rec := newLockRecorder()
+	parent := newObservedSession(t, rec, "parent")
+	child := &Session{lockTracer: parent.lockTracer, jobManager: &jobManager{}}
+	child.jobManager.nameLocks(child.lockTracer)
+	sample := func() {
+		parent.subagents.mu.Lock()
+		defer parent.subagents.mu.Unlock()
+		child.jobManager.runningOwnedShellJobs()
+	}
+	sample()
+	child.jobManager.runningOwnedShellJobs()
+
+	snap := rec.snapshot()
+	snap.requireClean(t)
+	if snap.acquired["subagentManager.mu"] != 1 || snap.acquired["jobManager.mu"] != 2 {
+		t.Errorf("acquisitions = %v, want one parent and two child acquisitions", snap.acquired)
+	}
+	if len(snap.observed) != 1 {
+		t.Fatalf("observed %d nesting paths, want 1: %v", len(snap.observed), snap.observed)
+	}
+	for edge, n := range snap.observed {
+		if n != 1 || edge.outer != "subagentManager.mu" || edge.inner != "jobManager.mu" {
+			t.Errorf("observed %v %d times, want the child job manager under the parent manager once", edge, n)
+		}
+		if !strings.HasPrefix(edge.frames[0], "(*jobManager).runningOwnedShellJobs") || !strings.HasPrefix(edge.frames[2], t.Name()) {
+			t.Errorf("callers = %v, want the job sample through the test", edge.frames)
+		}
+	}
+}
+
 // TestLockOrderRecorderServesTwoSessions shares one recorder between two
 // sessions, each with its own tracer. First both sessions hold their manager
 // mutex and one child mutex at the same moment; then one goroutine holds a
@@ -566,6 +639,9 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 	}
 	if len(snap.violations) != 0 {
 		t.Errorf("recorded %d violations across two sessions' tracers, want none: %v", len(snap.violations), snap.violations)
+	}
+	if len(snap.observed) != 0 {
+		t.Errorf("observed nesting across unrelated tracers: %v", snap.observed)
 	}
 	snap.requireClean(t)
 }
