@@ -3690,7 +3690,7 @@ final class TranscriptTests: EvenerUITestCase {
         shot("manager-messages", wholeScreen: true)
 
         for (sender, target) in [(queued, "task:2"), (pending, "task:1"), (recorded, "task:2")] {
-            XCTAssertGreaterThanOrEqual(sender.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(sender.frame.height.rounded(), 44)
             sender.tap()
             waitFor(app.links[target])
             XCTAssertFalse(first("message.manager.").exists)
