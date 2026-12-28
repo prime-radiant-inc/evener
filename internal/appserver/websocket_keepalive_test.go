@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type controlledKeepaliveTicker struct {
@@ -78,11 +80,7 @@ func TestWebSocketKeepaliveCancelsConnectionWhenPingFails(t *testing.T) {
 
 	go runWebSocketKeepalive(ctx, pinger, func() { close(canceled) }, newWebSocketReadGate(), time.Millisecond, 50*time.Millisecond)
 
-	select {
-	case <-canceled:
-	case <-time.After(time.Second):
-		t.Fatal("keepalive did not cancel the connection after a failed ping")
-	}
+	testwait.Receive(t, "the connection cancellation after a failed ping", canceled)
 }
 
 func TestWebSocketKeepaliveSurvivesHealthyPings(t *testing.T) {
@@ -113,11 +111,7 @@ func TestWebSocketKeepaliveStopsOnContextCancel(t *testing.T) {
 	}()
 
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("keepalive did not return after context cancellation")
-	}
+	testwait.Receive(t, "the keepalive to return after context cancellation", done)
 }
 
 func TestWebSocketKeepaliveDefersActivePingWhileReaderIsUnavailable(t *testing.T) {
@@ -177,13 +171,9 @@ func TestWebSocketKeepaliveSkipsPingsWhileReaderIsUnavailable(t *testing.T) {
 		})
 	}()
 	ticker.Tick()
-	select {
-	case got := <-decision:
-		if got {
-			t.Fatal("keepalive attempted a ping while reader was unavailable")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("keepalive did not observe the controlled tick")
+	got := testwait.Receive(t, "the keepalive decision after the controlled tick", decision)
+	if got {
+		t.Fatal("keepalive attempted a ping while reader was unavailable")
 	}
 	select {
 	case got := <-pinger.started:
@@ -193,26 +183,14 @@ func TestWebSocketKeepaliveSkipsPingsWhileReaderIsUnavailable(t *testing.T) {
 
 	gate.readerAvailable()
 	ticker.Tick()
-	select {
-	case got := <-decision:
-		if !got {
-			t.Fatal("keepalive did not observe reader availability")
-		}
-		select {
-		case ping := <-pinger.started:
-			if ping != 1 {
-				t.Fatalf("resumed ping = %d, want 1", ping)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("ping did not resume after reader became available")
-		}
-	case <-time.After(time.Second):
+	got = testwait.Receive(t, "the keepalive decision after the reader became available", decision)
+	if !got {
 		t.Fatal("keepalive did not observe reader availability")
 	}
-	stop()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("keepalive did not stop after cleanup")
+	ping := testwait.Receive(t, "the ping to resume after the reader became available", pinger.started)
+	if ping != 1 {
+		t.Fatalf("resumed ping = %d, want 1", ping)
 	}
+	stop()
+	testwait.Receive(t, "the keepalive to stop after cleanup", done)
 }
