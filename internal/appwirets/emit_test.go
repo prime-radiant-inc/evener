@@ -772,6 +772,20 @@ func TestEmitCatalogEmitsRetrySafeMutationMethods(t *testing.T) {
 	}
 }
 
+// A shared scalar constant in types.gen.ts carries Go's own value, so the
+// copy a client enforces cannot drift from the wire's bound.
+func TestEmitCatalogEmitsMaxIntentRunesWithGoValue(t *testing.T) {
+	out := EmitCatalog()
+	const prefix = "export const MAX_INTENT_RUNES = "
+	_, rest, ok := strings.Cut(out, prefix)
+	if !ok {
+		t.Fatal("missing MAX_INTENT_RUNES")
+	}
+	if want := strconv.Itoa(appwire.MaxIntentRunes) + ";\n"; !strings.HasPrefix(rest, want) {
+		t.Fatalf("MAX_INTENT_RUNES = %.20q, want prefix %q", rest, want)
+	}
+}
+
 func TestEmitCatalogEmitsShippedTranscriptDisplayDefaults(t *testing.T) {
 	out := EmitCatalog()
 	const open = "export const SHIPPED_TRANSCRIPT_DISPLAY_DEFAULTS: TranscriptDisplayDefaults = "

@@ -106,3 +106,6 @@ public enum AgentToolName {
     public static let askUser: String = "ask_user"
     public static let schedule: String = "schedule"
 }
+
+/// The wire's bound on a session's latest tool intent, counted in Unicode code points.
+public let maxIntentRunes: Int = 200

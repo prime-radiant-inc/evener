@@ -8151,6 +8151,11 @@ export const SHIPPED_TRANSCRIPT_DISPLAY_DEFAULTS: TranscriptDisplayDefaults = {
   }
 };
 
+/**
+ * The wire's bound on a session's latest tool intent, counted in Unicode code points.
+ */
+export const MAX_INTENT_RUNES = 200;
+
 export const WIRE_FIELD_KEYS = {
   ThreadItemPosition: ["entry", "item", "sub"],
   TurnError: ["message", "additionalDetails", "codexErrorInfo", "source", "title", "hint", "cause"],
