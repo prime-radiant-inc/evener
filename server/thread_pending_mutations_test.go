@@ -9,7 +9,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
@@ -94,11 +93,7 @@ func TestOpenClientHoldsTheWaitingInputsAReadReturns(t *testing.T) {
 		defer close(turnDone)
 		_, _, _ = sess.ProcessClientMutationStart(turnCtx, func(string, agent.ClientMutationStartPhase) {})
 	}()
-	select {
-	case <-adapter.started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the turn never reached its provider")
-	}
+	testwait.Receive(t, "the turn to reach its provider", adapter.started)
 	call(appwire.MethodTurnSteer, appwire.TurnSteerParams{Ref: ref, ClientMutationID: "steer", ExpectedInstanceID: sess.ID(), Input: text("also this")})
 	compare("steer accepted", "steer")
 	call(appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: ref, ClientMutationID: "stop", ExpectedInstanceID: sess.ID()})
