@@ -1291,108 +1291,13 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// hooks to the first user turn, so nothing has been recorded yet — but
 	// attachTranscript still runs on both branches so the readiness gate that
 	// writeTranscript consults is closed exactly once, on every path.
-	var tw *transcript.Writer
-	if s.stateDir != "" {
-		tw = resumeTranscript
-		if tw == nil {
-			var twErr error
-			tw, twErr = s.createTranscript("restore_new_transcript", s.transcriptHeader(meta.CreatedAt))
-			if twErr != nil {
-				return nil, fmt.Errorf("create transcript for resume: %w", twErr)
-			}
-			resumeTranscript = tw
-		}
-		if tw != nil {
-			tw.SyncInterval = 1 * time.Second
-			// Seed the running failure count from the transcript this resume
-			// just read, bounded to the session's OWN span (a fork child's
-			// inherited prefix carries the parent's failures). Without the seed
-			// the live figure would restart at zero every daemon restart and
-			// report a session-scale "clean" for a run that was not.
-			tw.ContinueFailures(failures, transcriptEntries.Retained())
-		}
+	tw, resumeTranscript, err := s.attachRestoredTranscript(meta, resumeTranscript, failures, transcriptEntries)
+	if err != nil {
+		return nil, err
 	}
-	s.attachTranscript(tw, transcriptEntries)
-	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
-		observe(s)
-	}
-	// readAppended reads what a restore-time replay appended to the transcript,
-	// so later restore steps (crash closure, skill reconciliation, delegate
-	// attention rearm, and SessionStart TranscriptEntries) see the full file.
-	readAppended := func(reason string) error {
-		if transcriptEntries == nil {
-			transcriptEntries = transcript.EntriesOf(nil)
-		}
-		appended, err := openTranscriptFileAt(transcriptPath(s.stateDir, s.id), s.stateDir, transcriptEntries.End())
-		if err == nil {
-			err = transcriptEntries.ReadAppended(appended)
-			_ = appended.Close()
-		}
-		if err != nil {
-			return fmt.Errorf("refresh transcript after %s: %w", reason, err)
-		}
-		return nil
-	}
-	// An execution the crashed process left open ended when it died: record
-	// it interrupted, unless recovery is about to run it again.
-	warnUnclosed := func(err error) {
-		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
-	}
-	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All(), warnUnclosed) {
-		if err := readAppended("closing crashed executions"); err != nil {
-			return nil, err
-		}
-	}
-	s.delegateDeliveryMu.Lock()
-	hadPendingDelegateDeliveries := len(s.pendingDelegateDeliveries) != 0
-	s.delegateDeliveryMu.Unlock()
-	if err := s.flushPendingDelegateDeliveries(); err != nil {
-		return nil, fmt.Errorf("replay delegate deliveries: %w", err)
-	}
-	if tw != nil && hadPendingDelegateDeliveries {
-		if err := readAppended("delegate delivery replay"); err != nil {
-			return nil, err
-		}
-	}
-	// Client-mutation failure recovery appends the turns the crashed process
-	// never got to write (recordClientMutationFailure's user and failure
-	// turns, plus the environment-context turn that can precede the user
-	// one inside the same !items.User block). The interrupt recovery writes
-	// nothing — it only terminalizes the journal fence — so only the failure
-	// path can append. Restored history and the durable identity index stay
-	// on the pre-recovery list on purpose: the recovered turns enter
-	// s.history directly (recordClientMutationFailure appends them itself).
-	if err := s.recoverClientMutationFailures(false); err != nil {
-		return nil, fmt.Errorf("recover client mutation failures: %w", err)
-	}
-	if err := s.recoverClientMutationInterrupt(); err != nil {
-		return nil, fmt.Errorf("recover client mutation interrupt: %w", err)
-	}
-	// An execution left open for work the recovery just retired unrun is over.
-	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
-	s.mu.Lock()
-	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
-	s.mu.Unlock()
-	if tw != nil && clientMutationRecoveryAppended {
-		if err := readAppended("client mutation recovery"); err != nil {
-			return nil, err
-		}
-	}
-	// Re-drive user skill selections whose durable typed input record
-	// survived but whose admission did not (a metadata save failure or a
-	// crash between the input turn and the obligation persist). It runs over
-	// ALL decoded entries — after the catalog is discovered and the
-	// transcript is attached, before the delegate attention rearm folds the
-	// final entry list — and never repeats a covered invocation.
-	if s.reconcilePendingSkillSelections(context.Background(), transcriptEntries.All()) && tw != nil {
-		if err := readAppended("skill selection reconciliation"); err != nil {
-			return nil, err
-		}
-	}
-	// Run the attention rearm after every restore-time transcript append so
-	// the fold sees the same final entry list the file holds.
-	if err := s.rearmRootDelegateAttentionFromTranscript(transcriptEntries); err != nil {
-		return nil, fmt.Errorf("rearm root delegate attention: %w", err)
+	transcriptEntries, err = s.replayRestoredTranscript(tw, transcriptEntries)
+	if err != nil {
+		return nil, err
 	}
 
 	if !restoreCfg.deferRestoreSideEffects {
@@ -2145,6 +2050,117 @@ func (s *Session) restoreContextUsage(meta schema.SessionMeta) {
 			CacheReadTokens: cacheReadPtr(meta.CumulativeUsage.CacheReadTokens),
 		})
 	}
+}
+
+func (s *Session) attachRestoredTranscript(meta schema.SessionMeta, resumeTranscript *transcript.Writer, failures *transcript.FailureCounter, transcriptEntries *transcript.Entries) (*transcript.Writer, *transcript.Writer, error) {
+	var tw *transcript.Writer
+	if s.stateDir != "" {
+		tw = resumeTranscript
+		if tw == nil {
+			var twErr error
+			tw, twErr = s.createTranscript("restore_new_transcript", s.transcriptHeader(meta.CreatedAt))
+			if twErr != nil {
+				return nil, resumeTranscript, fmt.Errorf("create transcript for resume: %w", twErr)
+			}
+			resumeTranscript = tw
+		}
+		if tw != nil {
+			tw.SyncInterval = 1 * time.Second
+			// Seed the running failure count from the transcript this resume
+			// just read, bounded to the session's OWN span (a fork child's
+			// inherited prefix carries the parent's failures). Without the seed
+			// the live figure would restart at zero every daemon restart and
+			// report a session-scale "clean" for a run that was not.
+			tw.ContinueFailures(failures, transcriptEntries.Retained())
+		}
+	}
+	s.attachTranscript(tw, transcriptEntries)
+	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
+		observe(s)
+	}
+	return tw, resumeTranscript, nil
+}
+
+func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntries *transcript.Entries) (*transcript.Entries, error) {
+	// readAppended reads what a restore-time replay appended to the transcript,
+	// so later restore steps (crash closure, skill reconciliation, delegate
+	// attention rearm, and SessionStart TranscriptEntries) see the full file.
+	readAppended := func(reason string) error {
+		if transcriptEntries == nil {
+			transcriptEntries = transcript.EntriesOf(nil)
+		}
+		appended, err := openTranscriptFileAt(transcriptPath(s.stateDir, s.id), s.stateDir, transcriptEntries.End())
+		if err == nil {
+			err = transcriptEntries.ReadAppended(appended)
+			_ = appended.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("refresh transcript after %s: %w", reason, err)
+		}
+		return nil
+	}
+	// An execution the crashed process left open ended when it died: record
+	// it interrupted, unless recovery is about to run it again.
+	warnUnclosed := func(err error) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
+	}
+	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All(), warnUnclosed) {
+		if err := readAppended("closing crashed executions"); err != nil {
+			return nil, err
+		}
+	}
+	s.delegateDeliveryMu.Lock()
+	hadPendingDelegateDeliveries := len(s.pendingDelegateDeliveries) != 0
+	s.delegateDeliveryMu.Unlock()
+	if err := s.flushPendingDelegateDeliveries(); err != nil {
+		return nil, fmt.Errorf("replay delegate deliveries: %w", err)
+	}
+	if tw != nil && hadPendingDelegateDeliveries {
+		if err := readAppended("delegate delivery replay"); err != nil {
+			return nil, err
+		}
+	}
+	// Client-mutation failure recovery appends the turns the crashed process
+	// never got to write (recordClientMutationFailure's user and failure
+	// turns, plus the environment-context turn that can precede the user
+	// one inside the same !items.User block). The interrupt recovery writes
+	// nothing — it only terminalizes the journal fence — so only the failure
+	// path can append. Restored history and the durable identity index stay
+	// on the pre-recovery list on purpose: the recovered turns enter
+	// s.history directly (recordClientMutationFailure appends them itself).
+	if err := s.recoverClientMutationFailures(false); err != nil {
+		return nil, fmt.Errorf("recover client mutation failures: %w", err)
+	}
+	if err := s.recoverClientMutationInterrupt(); err != nil {
+		return nil, fmt.Errorf("recover client mutation interrupt: %w", err)
+	}
+	// An execution left open for work the recovery just retired unrun is over.
+	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
+	s.mu.Lock()
+	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
+	s.mu.Unlock()
+	if tw != nil && clientMutationRecoveryAppended {
+		if err := readAppended("client mutation recovery"); err != nil {
+			return nil, err
+		}
+	}
+	// Re-drive user skill selections whose durable typed input record
+	// survived but whose admission did not (a metadata save failure or a
+	// crash between the input turn and the obligation persist). It runs over
+	// ALL decoded entries — after the catalog is discovered and the
+	// transcript is attached, before the delegate attention rearm folds the
+	// final entry list — and never repeats a covered invocation.
+	if s.reconcilePendingSkillSelections(context.Background(), transcriptEntries.All()) && tw != nil {
+		if err := readAppended("skill selection reconciliation"); err != nil {
+			return nil, err
+		}
+	}
+	// Run the attention rearm after every restore-time transcript append so
+	// the fold sees the same final entry list the file holds.
+	if err := s.rearmRootDelegateAttentionFromTranscript(transcriptEntries); err != nil {
+		return nil, fmt.Errorf("rearm root delegate attention: %w", err)
+	}
+	return transcriptEntries, nil
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
