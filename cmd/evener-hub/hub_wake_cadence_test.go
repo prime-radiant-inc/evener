@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // stateWatchingSource is a scripted host that reports every Online() read, so a test
@@ -43,11 +44,7 @@ func (s *stateWatchingSource) setOnline(online bool) {
 // waitRead blocks until a notices derive has read this source's online state.
 func (s *stateWatchingSource) waitRead(t *testing.T, when string) {
 	t.Helper()
-	select {
-	case <-s.reads:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the notices derive never ran (%s)", when)
-	}
+	testwait.Receive(t, "the notices derive ("+when+")", s.reads)
 }
 
 func newStateWatchingSource(id string, online bool) *stateWatchingSource {
