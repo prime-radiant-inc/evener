@@ -1,17 +1,12 @@
 package agent
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,11 +32,11 @@ const (
 const (
 	// classifiedLockCountPin is the exact number of lock fields whose rule
 	// class is recorded.
-	classifiedLockCountPin = 32
+	classifiedLockCountPin = 34
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
-	unclassifiedLockCountPin = 70
+	unclassifiedLockCountPin = 68
 )
 
 const agentPackagePath = "primeradiant.com/evener/agent"
@@ -71,6 +66,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
 	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // acquired before s.mu, never the other way
 	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // jm.mu first, pendingJobNotifsMu second; never under sub.mu
+	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu; routing and teardown take it first
+	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // controller lock > jm.mu; never nests inside jm.mu
 	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.mu first, pendingJobNotifsMu second; never under sub.mu
 	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // s.mu > readFilesMu
 	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // sampling takes mu before this leaf
@@ -108,12 +105,10 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "delegateAttentionCauses", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateShellReceipt", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent", "delegateTreeController", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
 	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                   lockUnclassified,
 	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:     lockUnclassified,
-	{"primeradiant.com/evener/agent", "jobManager", "watchNotifyMu"}:       lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobStatusPolls", "mu"}:              lockUnclassified,
 	{"primeradiant.com/evener/agent", "liveJobFold", "mu"}:                 lockUnclassified,
@@ -248,95 +243,52 @@ func (k lockFieldKey) String() string {
 	return k.PackagePath + "." + k.OwnerType + "." + k.FieldName
 }
 
-type listedPackage struct {
-	ImportPath     string
-	Dir            string
-	GoFiles        []string
-	IgnoredGoFiles []string
-	CgoFiles       []string
-}
-
-// scanAgentLockFields lists every production Go file in the agent module,
+// scanAgentLockFields walks every production Go file in the agent module,
 // including files excluded by build constraints, and returns every struct
 // field whose type is sync.Mutex or sync.RWMutex, including embedded fields
-// and pointers to those types. The scan covers both platform pairs the
-// repository ships on (linux/amd64 and darwin/arm64) and ignores the caller's
-// Go environment, so the inventory does not depend on the host.
+// and pointers to those types. It skips test files, testdata, vendor,
+// node_modules, directories whose names start with "." or "_", and nested
+// modules.
 func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
 	t.Helper()
 
 	found := map[lockFieldKey]bool{}
-	seenFiles := map[string]bool{}
-	for _, platform := range []struct {
-		goos   string
-		goarch string
-	}{
-		{"linux", "amd64"},
-		{"darwin", "arm64"},
-	} {
-		for _, pkg := range listAgentPackages(t, platform.goos, platform.goarch) {
-			for _, name := range slices.Concat(pkg.GoFiles, pkg.IgnoredGoFiles, pkg.CgoFiles) {
-				if strings.HasSuffix(name, "_test.go") {
-					continue
-				}
-				path := filepath.Join(pkg.Dir, name)
-				if seenFiles[path] {
-					continue
-				}
-				seenFiles[path] = true
-				scanLockFieldsInFile(t, pkg.ImportPath, path, found)
-			}
+	err := filepath.WalkDir(".", func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
+		if entry.IsDir() {
+			if path == "." {
+				return nil
+			}
+			name := entry.Name()
+			if name == "testdata" || name == "vendor" || name == "node_modules" ||
+				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		relDir, err := filepath.Rel(".", filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		pkgPath := agentPackagePath
+		if relDir != "." {
+			pkgPath += "/" + filepath.ToSlash(relDir)
+		}
+		scanLockFieldsInFile(t, pkgPath, path, found)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk agent module for lock fields: %v", err)
 	}
 	return found
-}
-
-// listAgentPackages runs go list for one target GOOS/GOARCH pair with the
-// compiling toolchain and an offline environment that ignores the caller's Go
-// settings.
-func listAgentPackages(t *testing.T, goos, goarch string) []listedPackage {
-	t.Helper()
-	if memoryEvalToolchainError != nil {
-		t.Fatalf("resolve compiling Go toolchain: %v", memoryEvalToolchainError)
-	}
-
-	cmd := exec.Command(filepath.Join(memoryEvalToolchainRoot, "bin", "go"), "list", "-json", "-e", "./...")
-	cmd.Dir = "."
-	cmd.Env = append(os.Environ(),
-		"GOOS="+goos,
-		"GOARCH="+goarch,
-		"GOROOT="+memoryEvalToolchainRoot,
-		"GOTOOLCHAIN=local",
-		"GOPROXY=off",
-		"GOSUMDB=off",
-		"GOFLAGS=",
-		"GOPRIVATE=",
-		"GONOPROXY=",
-		"GONOSUMDB=",
-		"GOENV=off",
-	)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("go list -json -e ./... with GOOS=%s GOARCH=%s: %v\n%s", goos, goarch, err, stderr.String())
-	}
-
-	var packages []listedPackage
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var pkg listedPackage
-		if err := dec.Decode(&pkg); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatalf("decode go list output: %v", err)
-		}
-		if pkg.Dir == "" {
-			continue
-		}
-		packages = append(packages, pkg)
-	}
-	return packages
 }
 
 // scanLockFieldsInFile parses one production file and adds every lock field
