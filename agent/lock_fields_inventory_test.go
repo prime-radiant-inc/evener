@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -29,6 +30,13 @@ func TestLockFieldsAreInventoriedAndClassified(t *testing.T) {
 	}
 
 	accounted := make(map[lockFieldKey]lockFieldClass, len(found))
+	for _, key := range sortedLockFieldKeys(classifiedLockFields) {
+		switch class := classifiedLockFields[key]; class {
+		case lockOrder, lockExclusion, lockMode:
+		default:
+			t.Errorf("classifiedLockFields entry %s has unknown rule class %q", key, class)
+		}
+	}
 	for key, class := range classifiedLockFields {
 		accounted[key] = class
 	}
@@ -57,7 +65,7 @@ func TestLockFieldsAreInventoriedAndClassified(t *testing.T) {
 	}
 	for _, key := range sortedLockFieldKeys(found) {
 		if _, ok := accounted[key]; !ok {
-			t.Errorf("lock field %s has no inventory entry: add it to classifiedLockFields with its rule class, or to unclassifiedLockFields and raise the pin", key)
+			t.Errorf("lock field %s has no inventory entry: classify it with its rule class; if it truly has no rule, report it to the inventory owner instead of pinning it", key)
 		}
 	}
 
@@ -88,24 +96,67 @@ type listedPackage struct {
 	Dir            string
 	GoFiles        []string
 	IgnoredGoFiles []string
+	CgoFiles       []string
 }
 
 // scanAgentLockFields lists every production Go file in the agent module,
 // including files excluded by build constraints, and returns every struct
 // field whose type is sync.Mutex or sync.RWMutex, including embedded fields
-// and pointers to those types.
+// and pointers to those types. The scan covers both platforms the repository
+// ships on and ignores the caller's Go environment, so the inventory does not
+// depend on the host.
 func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
+	t.Helper()
+
+	found := map[lockFieldKey]bool{}
+	seenFiles := map[string]bool{}
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, pkg := range listAgentPackages(t, goos) {
+			files := make([]string, 0, len(pkg.GoFiles)+len(pkg.IgnoredGoFiles)+len(pkg.CgoFiles))
+			files = append(files, pkg.GoFiles...)
+			files = append(files, pkg.IgnoredGoFiles...)
+			files = append(files, pkg.CgoFiles...)
+			for _, name := range files {
+				if strings.HasSuffix(name, "_test.go") {
+					continue
+				}
+				path := filepath.Join(pkg.Dir, name)
+				if seenFiles[path] {
+					continue
+				}
+				seenFiles[path] = true
+				scanLockFieldsInFile(t, pkg.ImportPath, path, found)
+			}
+		}
+	}
+	return found
+}
+
+// listAgentPackages runs go list for one target platform with an offline
+// environment that ignores the caller's Go settings.
+func listAgentPackages(t *testing.T, goos string) []listedPackage {
 	t.Helper()
 
 	cmd := exec.Command("go", "list", "-json", "-e", "./...")
 	cmd.Dir = "."
-	out, err := cmd.CombinedOutput()
+	cmd.Env = append(os.Environ(),
+		"GOOS="+goos,
+		"GOPROXY=off",
+		"GOSUMDB=off",
+		"GOFLAGS=",
+		"GOPRIVATE=",
+		"GONOPROXY=",
+		"GONOSUMDB=",
+		"GOENV=off",
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("go list -json -e ./...: %v\n%s", err, out)
+		t.Fatalf("go list -json -e ./... with GOOS=%s: %v\n%s", goos, err, stderr.String())
 	}
 
-	found := map[lockFieldKey]bool{}
-	seenFiles := map[string]bool{}
+	var packages []listedPackage
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for {
 		var pkg listedPackage
@@ -117,22 +168,9 @@ func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
 		if pkg.Dir == "" {
 			continue
 		}
-		files := make([]string, 0, len(pkg.GoFiles)+len(pkg.IgnoredGoFiles))
-		files = append(files, pkg.GoFiles...)
-		files = append(files, pkg.IgnoredGoFiles...)
-		for _, name := range files {
-			if strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			path := filepath.Join(pkg.Dir, name)
-			if seenFiles[path] {
-				continue
-			}
-			seenFiles[path] = true
-			scanLockFieldsInFile(t, pkg.ImportPath, path, found)
-		}
+		packages = append(packages, pkg)
 	}
-	return found
+	return packages
 }
 
 // scanLockFieldsInFile parses one production file and adds every lock field
@@ -149,6 +187,9 @@ func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFiel
 	syncNames, dotSync := syncImportNames(file)
 	if len(syncNames) == 0 && !dotSync {
 		return
+	}
+	for _, alias := range lockTypeAliases(file, syncNames, dotSync) {
+		t.Errorf("%s declares lock type alias %s; lock types may not be aliased", path, alias)
 	}
 	owners := structOwnerNames(file, fset, path)
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -172,6 +213,28 @@ func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFiel
 		}
 		return true
 	})
+}
+
+// lockTypeAliases returns the package-level type aliases in file whose right
+// side is a sync mutex type.
+func lockTypeAliases(file *ast.File, syncNames map[string]bool, dotSync bool) []string {
+	var aliases []string
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || !ts.Assign.IsValid() {
+				continue
+			}
+			if syncLockTypeName(ts.Type, syncNames, dotSync) != "" {
+				aliases = append(aliases, ts.Name.Name)
+			}
+		}
+	}
+	return aliases
 }
 
 // syncImportNames resolves the local names a file gives the "sync" import,

@@ -47,8 +47,6 @@ var classifiedLockFields = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
 	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // acquired before s.mu, never the other way
 	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.mu first, pendingJobNotifsMu second; never under sub.mu
-	{agentPackagePath, "Session", "turnNameRetryMu"}:       lockOrder, // never held across notify, which takes s.mu
-	{agentPackagePath, "Session", "releaseRetryMu"}:        lockOrder, // never held across notify, which takes s.mu
 	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // s.mu > readFilesMu
 	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // sampling takes mu before this leaf
 	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // attentionMu > s.mu; non-blocking readers use TryLock
@@ -65,6 +63,8 @@ var classifiedLockFields = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "externalSessionStartMu"}: lockExclusion, // taken outside any worker lock
 	{agentPackagePath, "Session", "codeEscalationMu"}:       lockExclusion, // at most one pending escalation card per cell
 	{agentPackagePath, "Session", "memoryMu"}:               lockExclusion, // no host I/O under it; shared through the pre-read window
+	{agentPackagePath, "Session", "turnNameRetryMu"}:        lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
 
 	// Mode rules.
 	{agentPackagePath, "Session", "eventsMu"}:                lockMode, // emit holds the read lock; Close takes the write lock
@@ -75,8 +75,9 @@ var classifiedLockFields = map[lockFieldKey]lockFieldClass{
 }
 
 // unclassifiedLockFields pins every lock field whose rule class is still
-// unknown, grouped by package path and owner type. Entries may leave this list
-// in a change that lowers the pinned count; none may join it without a new pin.
+// unknown, grouped by package path and owner type. The count of unclassified
+// locks never grows: a new lock must be classified, and an entry leaves this
+// list when its lock is classified or removed.
 var unclassifiedLockFields = []lockFieldKey{
 	// primeradiant.com/evener/agent
 	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"},
