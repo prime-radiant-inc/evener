@@ -11,8 +11,6 @@ import (
 // FuzzSkillFileParse drives the SKILL.md discovery path — ScanSkillsDir →
 // parseSkillFile (frontmatter decode + required-field validation + the
 // allowed-tools scalar-vs-list coercion) → Load.
-// The whole skill package was fuzz-unreachable; only fixed-fixture unit tests
-// exercised this parser, so arbitrary SKILL.md bytes never hit it.
 //
 // The fuzzer owns SKILL.md bytes; a t.TempDir skill directory is the only I/O.
 //
