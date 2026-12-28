@@ -159,6 +159,128 @@ func TestNewSessionUnarchivesOnlyItsOwningSource(t *testing.T) {
 	assertProjectArchived(t, store, local)
 }
 
+func TestLiveEntriesDecideProjectUnarchive(t *testing.T) {
+	type liveEntryInput struct {
+		sessionID          string
+		hasStateDir        bool
+		sourceID           string
+		projectID          string
+		runningSubagentIDs []string
+	}
+	decided := time.Date(2026, 8, 19, 16, 51, 56, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		source string
+		meta   schema.SessionMeta
+		live   []liveEntryInput
+		assert func(t *testing.T, store *hubcore.ArchiveStore, key hubcore.ArchiveKey)
+	}{
+		// A session the hub has not yet folded into its past index still counts: its
+		// own state dir carries the meta the launch decision needs, and navigation
+		// has already resolved the live entry's project.
+		{
+			name:   "live session missing from the index",
+			source: "",
+			meta: schema.SessionMeta{
+				ID:        "s-live",
+				CreatedAt: decided.Add(time.Hour),
+				EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
+			},
+			live: []liveEntryInput{{
+				sessionID:   "s-live",
+				hasStateDir: true,
+				projectID:   "p",
+			}},
+			assert: assertProjectUnarchived,
+		},
+		// An in-process child is a subagent even before its meta is folded into the
+		// past index, so its launch does not unarchive the project.
+		{
+			name:   "running subagent launch",
+			source: "",
+			meta: schema.SessionMeta{
+				ID:        "s-child",
+				CreatedAt: decided.Add(time.Hour),
+				EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
+			},
+			live: []liveEntryInput{
+				{
+					sessionID:          "s-worker",
+					projectID:          "p",
+					runningSubagentIDs: []string{"s-child"},
+				},
+				{
+					sessionID:   "s-child",
+					hasStateDir: true,
+					projectID:   "p",
+				},
+			},
+			assert: assertProjectArchived,
+		},
+		// A delegate that runs as its own daemon carries IsSubagent in its meta and
+		// lists itself in no parent's running children, so the meta must decide it.
+		{
+			name:   "live-only subagent launch",
+			source: "",
+			meta: schema.SessionMeta{
+				ID:         "s-delegate",
+				CreatedAt:  decided.Add(time.Hour),
+				IsSubagent: true,
+				EnvInfo:    schema.EnvironmentInfo{WorkingDir: "/work/proj"},
+			},
+			live: []liveEntryInput{{
+				sessionID:   "s-delegate",
+				hasStateDir: true,
+				projectID:   "p",
+			}},
+			assert: assertProjectArchived,
+		},
+		// The live pre-check and the rule must read the same owning source, or a
+		// roster-only launch is dropped before the rule sees it.
+		{
+			name:   "live entry on the remote source",
+			source: "host-a",
+			meta: schema.SessionMeta{
+				ID:        "s-live",
+				CreatedAt: decided.Add(time.Hour),
+				EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/proj"},
+			},
+			live: []liveEntryInput{{
+				sessionID:   "s-live",
+				hasStateDir: true,
+				sourceID:    "host-a",
+				projectID:   "p",
+			}},
+			assert: assertProjectUnarchived,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newArchiveDecisionStore(t)
+			project := archiveProject(t, store, tc.source, decided)
+			stateDir := t.TempDir()
+			if err := schema.SaveSessionMeta(stateDir, tc.meta); err != nil {
+				t.Fatal(err)
+			}
+			live := make([]hubcore.LiveEntry, 0, len(tc.live))
+			for _, entry := range tc.live {
+				entryStateDir := ""
+				if entry.hasStateDir {
+					entryStateDir = stateDir
+				}
+				live = append(live, hubcore.LiveEntry{
+					StateDir:           entryStateDir,
+					SessionID:          entry.sessionID,
+					SourceID:           entry.sourceID,
+					Project:            identifier.Project{ID: entry.projectID},
+					RunningSubagentIDs: entry.runningSubagentIDs,
+				})
+			}
+			unarchiveProjectsUsedSinceNewSessions(store, navigationSnapshot{live: live})
+			tc.assert(t, store, project)
+		})
+	}
+}
+
 // A session the hub has not yet folded into its past index still counts: its
 // own state dir carries the meta the launch decision needs, and navigation
 // has already resolved the live entry's project.
