@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -114,15 +114,11 @@ func TestFailedRelayReadStartsRecoveryAfterAnEmptyPlanPass(t *testing.T) {
 	dialMu.Unlock()
 
 	// The pass the read claimed must redial the target it recorded.
-	select {
-	case call := <-daemon.reads:
-		if call.request.Method != appwire.MethodThreadRead {
-			t.Fatalf("recovery issued %s, want %s", call.request.Method, appwire.MethodThreadRead)
-		}
-		call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "resumed"))
-	case <-time.After(5 * time.Second):
-		t.Fatal("recovery never redialed the target the failed read recorded")
+	call := testwait.Receive(t, "the recovery read", daemon.reads)
+	if call.request.Method != appwire.MethodThreadRead {
+		t.Fatalf("recovery issued %s, want %s", call.request.Method, appwire.MethodThreadRead)
 	}
+	call.transport.recv <- appwire.ResponseMessage(call.request.ID, relaySnapshot("thread-1", "resumed"))
 }
 
 // A pass that finishes its plan with nothing recorded since releases the claim,
