@@ -98,26 +98,19 @@ func TestSessionToolsWatchSnapshotHandoff(t *testing.T) {
 	defer cancel()
 	const ref = "local:manager-workspace"
 	const instance = "manager-instance"
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
-	defer daemon.Close()
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(identity, nil)
-	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
-	}, upstream.Client())
-	sources := appsource.NewRegistry()
-	// Change state only after the real upstream snapshot is captured, before
-	// its canonical handoff commits or the Manager watch starts listening.
-	sources.Add(&snapshotBoundarySource{LocalDaemonSource: source, afterRead: func() {
-		daemon.SetProcessingTurn("turn-at-snapshot-boundary")
-	}})
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
+	stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+		daemonConfig: daemonserver.ServerConfig{HubToken: "test-token"},
+		ref:          ref,
+		instance:     instance,
+		wrapSource: func(daemon *daemonserver.Server, source *appsource.LocalDaemonSource) appsource.Source {
+			// Change state only after the real upstream snapshot is captured, before
+			// its canonical handoff commits or the Manager watch starts listening.
+			return &snapshotBoundarySource{LocalDaemonSource: source, afterRead: func() {
+				daemon.SetProcessingTurn("turn-at-snapshot-boundary")
+			}}
+		},
+	})
+	daemon, source, sources, cfg := stack.daemon, stack.source, stack.sources, stack.cfg
 	server := appserver.NewServer(appserver.ServerConfig{})
 	defer server.Shutdown(ctx)
 	relays := newHubRelay(server, cfg, sources)

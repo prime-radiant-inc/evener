@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -916,22 +914,15 @@ func TestManagerTurnsContinuationFollowsInitialCursor(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
-	defer daemon.Close()
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@manager").WithRecordedLength(length), nil)
-	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
-	}, upstream.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
+	stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+		daemonConfig:   daemonserver.ServerConfig{HubToken: "test-token"},
+		ref:            ref,
+		instance:       instance,
+		transcriptPath: path,
+		bootGeneration: "7@manager",
+		recordedLength: length,
+	})
+	source, sources, cfg := stack.source, stack.sources, stack.cfg
 	server := appserver.NewServer(appserver.ServerConfig{})
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, owner.Read)
