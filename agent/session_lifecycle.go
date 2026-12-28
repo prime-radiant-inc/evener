@@ -1299,9 +1299,15 @@ type inputTurnState struct {
 
 	queuedIdentity    queuedClientMutationIdentity
 	carrierAnswersAsk bool
+
+	rootAttentionIDs      []string
+	rootAttentionAccepted bool
+	admittedToRounds      bool
+	runningTurnID         string
 }
 
 func (s *Session) processOneInput(ctx context.Context, input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) (out string, progressed bool, err error) {
+	st := &inputTurnState{}
 	communicatePreviewCalls := map[string]struct{}{}
 	// The accepted input's own attachments ride its requests even when the
 	// target row is image-blind, so the provider can refuse them with the
@@ -1323,10 +1329,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// Only an input that reached its round loop was admitted as a turn; a wake
 	// that stood down earlier (an unnameable turn, a parked rail) does not
 	// count toward an owed completion's undispatched turns.
-	admittedToRounds := false
-	defer func() { s.endTurnForJobNotificationsAwaitingRequest(admittedToRounds) }()
-	var rootAttentionIDs []string
-	rootAttentionAccepted := false
+	defer func() { s.endTurnForJobNotificationsAwaitingRequest(st.admittedToRounds) }()
 	// Consume the deliveries this turn's settled rounds presented, armed
 	// before or during the turn, at every exit that ran the turn. A delivery
 	// injected as steering rode the turn's requests; leaving it for the wake it
@@ -1345,17 +1348,17 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// this defer must read a non-nil err to skip consuming coverage on the
 	// success path.
 	defer func() {
-		if kind == EntryNotification && !rootAttentionAccepted {
+		if kind == EntryNotification && !st.rootAttentionAccepted {
 			return
 		}
-		finishErr := s.finishAttentionTurn(rootAttentionIDs, err)
+		finishErr := s.finishAttentionTurn(st.rootAttentionIDs, err)
 		if finishErr == nil {
 			return
 		}
 		// rootAttentionAccepted is set only in the notification branch, so this
 		// predicate is exactly "an accepted notification turn with a non-empty
 		// begin snapshot" — the begin-snapshot contract that joins failures.
-		if rootAttentionAccepted && len(rootAttentionIDs) != 0 {
+		if st.rootAttentionAccepted && len(st.rootAttentionIDs) != 0 {
 			err = errors.Join(err, finishErr)
 			return
 		}
@@ -1383,7 +1386,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		panic(fault)
 	}
 
-	st := &inputTurnState{}
 	input = s.resolveInputSkillRoute(ctx, input, kind, st)
 
 	// Derive a context that cancels when either the caller's ctx or the session
@@ -1407,213 +1409,20 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// Registered before anything mints so no path can return between taking
 	// the name and releasing it; the closure reads the variable at unwind
 	// time, so this one defer covers whichever branch below does the minting.
-	var runningTurnID string
 	defer func() {
-		s.releaseRunningTurnID(runningTurnID)
+		s.releaseRunningTurnID(st.runningTurnID)
 	}()
 
-	if kind == EntryNotification {
-		// A Stop parked this rail: stand down BEFORE minting or consuming
-		// any wake state — the same ordering the name refusal below keeps.
-		// Job notifications are not the user's to stop mid-delivery, so a
-		// wake that carries any still runs.
-		if s.rootAttentionRailParked() && s.peekNotifications() == 0 {
-			s.finishNotificationNoop()
-			return "", false, nil
-		}
-		// Take the name first, and in ONE atomic take-or-refuse against the
-		// durable store. Asking whether the name is free and then taking it
-		// are two operations with a gap, and a turn/start running on an RPC
-		// goroutine can claim it in that gap -- after which this wake would
-		// proceed unnamed, which is precisely the failure this work exists to
-		// prevent. mintRunningTurnID either takes the name or reports it
-		// taken, with nothing in between.
-		//
-		// Deciding here, before beginRootDelegateAttentionTurn, is the other
-		// half. That call consumes the process-local wake: it clears
-		// rootAttentionWake and cancels any scheduled retry, and only a wake
-		// that is ACCEPTED re-arms them. A stand-down decided after it would
-		// strand the very attention it was woken for.
-		var refusal turnNameRefusal
-		runningTurnID, refusal = s.mintRunningTurnID()
-		if s.servedByDaemon() && runningTurnID == "" {
-			// Settle the SessionProcessing transition this call already made
-			// (above), the way every other refusal on this path does. Without
-			// it the session reports itself busy with nothing running.
-			s.finishNotificationNoop()
-			// Ask for another wake. Nothing else will: the EntryNotification
-			// that got us here is consumed, and the drain loop deliberately does
-			// not run another notification immediately after an EntryNotification
-			// turn. For delegate attention, the wake flag we deliberately did NOT
-			// consume is itself what suppresses a new one --
-			// armRootDelegateAttention notifies only when the flag is clear, and
-			// the retry scheduler returns early while it is set.
-			//
-			// The wake is guaranteed rather than best-effort, but it is PACED
-			// rather than immediate (kata ajg5). An immediate notify() pushes
-			// into a one-slot channel the serve loop is about to read, so it is
-			// a hot loop for as long as its condition holds: dequeue, stand
-			// down, notify, dequeue. That was accepted because the condition
-			// was assumed brief -- a client turn/start about to hand the name
-			// back. A mutation store failing writes makes it permanent, since
-			// the turn holding the name can then neither be claimed nor
-			// released, and the owner check below reads it as owned throughout.
-			// scheduleRunningTurnNameRetry keeps the guarantee and backs off.
-			//
-			// Which of the three refusals arrived decides between waiting and
-			// giving up:
-			//
-			// A store that would not take the write says NOTHING about the
-			// name -- it may be free. Reading that as a stale name is what left
-			// delegate attention stranded: the stand-down warned and did not
-			// re-arm, while rootAttentionWake stayed set and suppressed every
-			// other source of a wake. So retry, and let mintRunningTurnID's own
-			// warning be the diagnostic.
-			//
-			// A name a pending execution owns is coming back, whether promptly
-			// or once the disk recovers. So is a slot an accepted interrupt has
-			// fenced -- and a fence over a turn the daemon never named carries
-			// the EMPTY name that turn had, so the owner check answers false for
-			// it and it needs its own arm. Retry both.
-			//
-			// A name NO pending execution owns is not coming back at all: it
-			// was left by a crash between reserving and releasing, or by a
-			// failed release write, and only forgetRunningTurnNoOneOwns at load
-			// clears it. Waiting on that is the hot loop with a timer in front
-			// of it, so say so once and let the wake wait for a real one.
-			switch {
-			case refusal == turnNameStoreFailed:
-				s.scheduleRunningTurnNameRetry(turnNameStoreRetryMaxDelay)
-			case refusal == turnNameFenced, s.runningTurnNameHasOwner():
-				s.scheduleRunningTurnNameRetry(jobNotificationRetryMaxDelay)
-			default:
-				s.emit(events.WarningData{
-					Message: "a turn name is held with no pending mutation to release it; deferring this wake would never resume",
-				})
-			}
-			return "", false, nil
-		}
-		// Named: drop any backoff this session accumulated standing down.
-		s.resetRunningTurnNameRetry()
-		rootAttentionIDs = s.beginRootDelegateAttentionTurn()
-	}
-
-	// Name the turn before the event that opens it, so the AppWire projection
-	// adopts this id in stream order rather than minting a turn_<n> of its own
-	// that no mutation precondition accepts. User input arrives already named
-	// by its own durable reservation; a goal continuation and a notification
-	// wake have nothing to name them.
-	//
-	// A notification wake took its name above, before it consumed any
-	// wake state, so that a wake it cannot name stands down while standing
-	// down is still free.
-	if kind.isContinuation() {
-		runningTurnID, _ = s.mintRunningTurnID()
-	}
-
-	// Admit the execution before its first entry: a continuation or a
-	// notification runs under the name minted above, user input under the
-	// name its durable claim reserved, anything else under a fresh id.
-	executionName := runningTurnID
-	if executionName == "" {
-		executionName = st.queuedIdentity.StableTurnID
-	}
-	s.beginExecution(executionName)
-
-	if kind.isContinuation() {
-		renderedInput, proceed, evalErr := s.evaluateDueGoalProgressAtContinuationStart(ctx, input, kind == EntryGoalContinuation)
-		if evalErr != nil {
-			return "", false, evalErr
-		}
-		// A filtered wake and an ineligible inline drive stand down the same
-		// way: no turn admitted, no fold.
-		if !proceed || !s.acceptContinuationInput(ctx, renderedInput, runningTurnID) {
-			s.mu.Lock()
-			s.contStoodDown = true
-			s.mu.Unlock()
-			s.finishProcessingAtBoundary(ctx, SessionIdle)
-			return "", false, nil
-		}
-	} else if kind == EntryNotification {
-		if !s.acceptNotificationInput(ctx, runningTurnID) {
-			// The name taken above is released by the deferred handback, which
-			// was registered before the mint precisely so this path cannot
-			// leak it.
-			return "", false, nil
-		}
-		rootAttentionAccepted = true
-	} else if kind == EntryDelegateAttention {
-		s.acceptDelegateAttentionInput()
-	} else if kind == EntryRuntime {
-		s.acceptRuntimeInput(inputProvenance)
-	} else if err := s.acceptUserInputWithSkillSelection(ctx, input, images, inputProvenance, kind == EntryUserInput, st.skillSelection); err != nil {
-		if errors.Is(err, errSteeringCarrierStoodDown) {
-			// A carrier that stood down ran no model turn. Record it so the
-			// claim's caller can report ran=false truthfully (issue #185 item 3).
-			s.markSteeringCarrierStoodDown(st.queuedIdentity.StableTurnID)
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	// A real turn was admitted (past all no-op notification and steering
-	// stand-downs), so release any pending or parked dependents hold from a
-	// prior turn: this turn will either re-arm its own hold on quiet yield or
-	// resume the goal when it settles.
-	s.clearGoalDependentsHoldOnAdmission()
-	// A UserPromptSubmit hook's continue:false ends the turn before its first
-	// model request: its reason was delivered to the user while the input was
-	// accepted, and no model work dispatches. A SessionStart hook's stop does the
-	// same for the first USER turn; both are consumed unconditionally here so a
-	// short-circuit cannot leave the other flag set for a later turn.
-	//
-	// The startup stop waits for that user turn. A notification, continuation or
-	// delegate-attention turn can arrive first (a child's update, a watched job),
-	// and letting one of those consume the flag would swallow the user's first
-	// prompt's stop: the reason names start-up, and the input it guards is the
-	// user's.
-	promptStopReason := s.takePromptHookStop()
-	startStopReason := ""
-	if kind == EntryUserInput {
-		startStopReason = s.takeSessionStartHookStop()
-	}
-	stopReason := promptStopReason + startStopReason
-	if stopReason != "" {
-		// The stop owns the whole input, not only this turn: the drain would
-		// otherwise fold the goal gate and schedule a continuation, which runs
-		// without these hooks and sends the stopped prompt to the model.
-		s.mu.Lock()
-		s.hookStoppedInput = true
-		s.mu.Unlock()
-		// The reason is kept for a delegate's terminal packet, which would
-		// otherwise report a completed run with an empty message. The input's
-		// own return stays empty: a stopped turn delivers nothing to the model.
-		s.mu.Lock()
-		s.hookStopReason = stopReason
-		s.mu.Unlock()
-		s.finishProcessingAtBoundary(ctx, SessionIdle)
+	if !s.nameInputTurn(st, kind) {
 		return "", false, nil
 	}
-	if st.skillRouteErr != nil {
-		// A known but failed skill route is a visible failed input: the
-		// original request is recorded above for correction and explicit
-		// retry, and no dependent model work dispatches.
-		s.emitTurnFailure(errorDataFromError(st.skillRouteErr))
-		s.finishProcessingAtBoundary(ctx, SessionIdle)
+
+	proceed, admitErr := s.admitInputTurn(ctx, input, images, kind, inputProvenance, st)
+	if admitErr != nil {
+		return "", false, admitErr
+	}
+	if !proceed {
 		return "", false, nil
-	}
-	if st.skillBatch != nil {
-		if err := s.admitSkillActivationBatch(st.skillBatch); err != nil {
-			s.emitTurnFailure(errorDataFromError(err))
-			s.finishProcessingAtBoundary(ctx, SessionIdle)
-			return "", false, nil
-		}
-	}
-	if delegateEntryRequiresReport(kind) && s.delegateController != nil {
-		if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok {
-			if err := s.delegateController.escalateCompletionRequirement(lease); err != nil {
-				return "", false, err
-			}
-		}
 	}
 
 	var toolSigs []string
@@ -1634,7 +1443,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		roundCap = max(roundCap-s.executionSpentRounds(), 0)
 	}
 
-	admittedToRounds = true
+	st.admittedToRounds = true
 	s.beginAttentionCoverageRounds()
 	defer s.endAttentionCoverageRounds()
 	for round := 0; roundCap < 0 || round < roundCap; round++ {
@@ -2487,6 +2296,216 @@ func (s *Session) beginInputProcessing(ctx context.Context, kind EntryKind, st *
 	default:
 	}
 	return nil
+}
+
+func (s *Session) nameInputTurn(st *inputTurnState, kind EntryKind) bool {
+	if kind == EntryNotification {
+		// A Stop parked this rail: stand down BEFORE minting or consuming
+		// any wake state — the same ordering the name refusal below keeps.
+		// Job notifications are not the user's to stop mid-delivery, so a
+		// wake that carries any still runs.
+		if s.rootAttentionRailParked() && s.peekNotifications() == 0 {
+			s.finishNotificationNoop()
+			return false
+		}
+		// Take the name first, and in ONE atomic take-or-refuse against the
+		// durable store. Asking whether the name is free and then taking it
+		// are two operations with a gap, and a turn/start running on an RPC
+		// goroutine can claim it in that gap -- after which this wake would
+		// proceed unnamed, which is precisely the failure this work exists to
+		// prevent. mintRunningTurnID either takes the name or reports it
+		// taken, with nothing in between.
+		//
+		// Deciding here, before beginRootDelegateAttentionTurn, is the other
+		// half. That call consumes the process-local wake: it clears
+		// rootAttentionWake and cancels any scheduled retry, and only a wake
+		// that is ACCEPTED re-arms them. A stand-down decided after it would
+		// strand the very attention it was woken for.
+		var refusal turnNameRefusal
+		st.runningTurnID, refusal = s.mintRunningTurnID()
+		if s.servedByDaemon() && st.runningTurnID == "" {
+			// Settle the SessionProcessing transition this call already made
+			// (above), the way every other refusal on this path does. Without
+			// it the session reports itself busy with nothing running.
+			s.finishNotificationNoop()
+			// Ask for another wake. Nothing else will: the EntryNotification
+			// that got us here is consumed, and the drain loop deliberately does
+			// not run another notification immediately after an EntryNotification
+			// turn. For delegate attention, the wake flag we deliberately did NOT
+			// consume is itself what suppresses a new one --
+			// armRootDelegateAttention notifies only when the flag is clear, and
+			// the retry scheduler returns early while it is set.
+			//
+			// The wake is guaranteed rather than best-effort, but it is PACED
+			// rather than immediate (kata ajg5). An immediate notify() pushes
+			// into a one-slot channel the serve loop is about to read, so it is
+			// a hot loop for as long as its condition holds: dequeue, stand
+			// down, notify, dequeue. That was accepted because the condition
+			// was assumed brief -- a client turn/start about to hand the name
+			// back. A mutation store failing writes makes it permanent, since
+			// the turn holding the name can then neither be claimed nor
+			// released, and the owner check below reads it as owned throughout.
+			// scheduleRunningTurnNameRetry keeps the guarantee and backs off.
+			//
+			// Which of the three refusals arrived decides between waiting and
+			// giving up:
+			//
+			// A store that would not take the write says NOTHING about the
+			// name -- it may be free. Reading that as a stale name is what left
+			// delegate attention stranded: the stand-down warned and did not
+			// re-arm, while rootAttentionWake stayed set and suppressed every
+			// other source of a wake. So retry, and let mintRunningTurnID's own
+			// warning be the diagnostic.
+			//
+			// A name a pending execution owns is coming back, whether promptly
+			// or once the disk recovers. So is a slot an accepted interrupt has
+			// fenced -- and a fence over a turn the daemon never named carries
+			// the EMPTY name that turn had, so the owner check answers false for
+			// it and it needs its own arm. Retry both.
+			//
+			// A name NO pending execution owns is not coming back at all: it
+			// was left by a crash between reserving and releasing, or by a
+			// failed release write, and only forgetRunningTurnNoOneOwns at load
+			// clears it. Waiting on that is the hot loop with a timer in front
+			// of it, so say so once and let the wake wait for a real one.
+			switch {
+			case refusal == turnNameStoreFailed:
+				s.scheduleRunningTurnNameRetry(turnNameStoreRetryMaxDelay)
+			case refusal == turnNameFenced, s.runningTurnNameHasOwner():
+				s.scheduleRunningTurnNameRetry(jobNotificationRetryMaxDelay)
+			default:
+				s.emit(events.WarningData{
+					Message: "a turn name is held with no pending mutation to release it; deferring this wake would never resume",
+				})
+			}
+			return false
+		}
+		// Named: drop any backoff this session accumulated standing down.
+		s.resetRunningTurnNameRetry()
+		st.rootAttentionIDs = s.beginRootDelegateAttentionTurn()
+	}
+
+	// Name the turn before the event that opens it, so the AppWire projection
+	// adopts this id in stream order rather than minting a turn_<n> of its own
+	// that no mutation precondition accepts. User input arrives already named
+	// by its own durable reservation; a goal continuation and a notification
+	// wake have nothing to name them.
+	//
+	// A notification wake took its name above, before it consumed any
+	// wake state, so that a wake it cannot name stands down while standing
+	// down is still free.
+	if kind.isContinuation() {
+		st.runningTurnID, _ = s.mintRunningTurnID()
+	}
+	return true
+}
+
+func (s *Session) admitInputTurn(ctx context.Context, input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal, st *inputTurnState) (bool, error) {
+	// Admit the execution before its first entry: a continuation or a
+	// notification runs under the name minted above, user input under the
+	// name its durable claim reserved, anything else under a fresh id.
+	executionName := st.runningTurnID
+	if executionName == "" {
+		executionName = st.queuedIdentity.StableTurnID
+	}
+	s.beginExecution(executionName)
+
+	if kind.isContinuation() {
+		renderedInput, proceed, evalErr := s.evaluateDueGoalProgressAtContinuationStart(ctx, input, kind == EntryGoalContinuation)
+		if evalErr != nil {
+			return false, evalErr
+		}
+		// A filtered wake and an ineligible inline drive stand down the same
+		// way: no turn admitted, no fold.
+		if !proceed || !s.acceptContinuationInput(ctx, renderedInput, st.runningTurnID) {
+			s.mu.Lock()
+			s.contStoodDown = true
+			s.mu.Unlock()
+			s.finishProcessingAtBoundary(ctx, SessionIdle)
+			return false, nil
+		}
+	} else if kind == EntryNotification {
+		if !s.acceptNotificationInput(ctx, st.runningTurnID) {
+			// The name taken above is released by the deferred handback, which
+			// was registered before the mint precisely so this path cannot
+			// leak it.
+			return false, nil
+		}
+		st.rootAttentionAccepted = true
+	} else if kind == EntryDelegateAttention {
+		s.acceptDelegateAttentionInput()
+	} else if kind == EntryRuntime {
+		s.acceptRuntimeInput(inputProvenance)
+	} else if err := s.acceptUserInputWithSkillSelection(ctx, input, images, inputProvenance, kind == EntryUserInput, st.skillSelection); err != nil {
+		if errors.Is(err, errSteeringCarrierStoodDown) {
+			// A carrier that stood down ran no model turn. Record it so the
+			// claim's caller can report ran=false truthfully (issue #185 item 3).
+			s.markSteeringCarrierStoodDown(st.queuedIdentity.StableTurnID)
+			return false, nil
+		}
+		return false, err
+	}
+	// A real turn was admitted (past all no-op notification and steering
+	// stand-downs), so release any pending or parked dependents hold from a
+	// prior turn: this turn will either re-arm its own hold on quiet yield or
+	// resume the goal when it settles.
+	s.clearGoalDependentsHoldOnAdmission()
+	// A UserPromptSubmit hook's continue:false ends the turn before its first
+	// model request: its reason was delivered to the user while the input was
+	// accepted, and no model work dispatches. A SessionStart hook's stop does the
+	// same for the first USER turn; both are consumed unconditionally here so a
+	// short-circuit cannot leave the other flag set for a later turn.
+	//
+	// The startup stop waits for that user turn. A notification, continuation or
+	// delegate-attention turn can arrive first (a child's update, a watched job),
+	// and letting one of those consume the flag would swallow the user's first
+	// prompt's stop: the reason names start-up, and the input it guards is the
+	// user's.
+	promptStopReason := s.takePromptHookStop()
+	startStopReason := ""
+	if kind == EntryUserInput {
+		startStopReason = s.takeSessionStartHookStop()
+	}
+	stopReason := promptStopReason + startStopReason
+	if stopReason != "" {
+		// The stop owns the whole input, not only this turn: the drain would
+		// otherwise fold the goal gate and schedule a continuation, which runs
+		// without these hooks and sends the stopped prompt to the model.
+		s.mu.Lock()
+		s.hookStoppedInput = true
+		s.mu.Unlock()
+		// The reason is kept for a delegate's terminal packet, which would
+		// otherwise report a completed run with an empty message. The input's
+		// own return stays empty: a stopped turn delivers nothing to the model.
+		s.mu.Lock()
+		s.hookStopReason = stopReason
+		s.mu.Unlock()
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+		return false, nil
+	}
+	if st.skillRouteErr != nil {
+		// A known but failed skill route is a visible failed input: the
+		// original request is recorded above for correction and explicit
+		// retry, and no dependent model work dispatches.
+		s.emitTurnFailure(errorDataFromError(st.skillRouteErr))
+		s.finishProcessingAtBoundary(ctx, SessionIdle)
+		return false, nil
+	}
+	if st.skillBatch != nil {
+		if err := s.admitSkillActivationBatch(st.skillBatch); err != nil {
+			s.emitTurnFailure(errorDataFromError(err))
+			s.finishProcessingAtBoundary(ctx, SessionIdle)
+			return false, nil
+		}
+	}
+	if delegateEntryRequiresReport(kind) && s.delegateController != nil {
+		if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok {
+			if err := s.delegateController.escalateCompletionRequirement(lease); err != nil {
+				return false, err
+			}
+		}
+	}
+	return true, nil
 }
 
 // acceptUserInput records a new user input at the start of an input turn: it
