@@ -669,7 +669,11 @@ func testHostAdminFanOutLeavesReconnectToTheSupervisorWhileOffline(t *testing.T)
 	}
 
 	cancel()
-	testwait.Receive(t, "the fan-out exit after cancellation", done)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fanOut did not return after its context was canceled")
+	}
 }
 
 func TestHostAdminFanOutReEmitsOnlyConfigNotifications(t *testing.T) {
@@ -954,7 +958,11 @@ func testHostAdminAttachWakesBackoffSleepingFanOut(t *testing.T) {
 	}
 
 	cancel()
-	testwait.Receive(t, "the fan-out exit after cancellation", done)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fanOut did not return after its context was canceled")
+	}
 }
 
 // TestHostAdminFanOutExitClearSparesReplacementWake pins the round-4 M5
@@ -1015,7 +1023,11 @@ func testHostAdminFanOutExitClearSparesReplacementWake(t *testing.T) {
 	// makes the ordering exact: the deferred wake clear has run before the
 	// attach event below fires.
 	cancel1()
-	testwait.Receive(t, "the cancelled fan-out exit", done1)
+	select {
+	case <-done1:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled fan-out did not exit")
+	}
 
 	// The attach flips the host online and wakes the replacement through the
 	// wake entry the REPLACEMENT registered. The replacement must subscribe
@@ -1035,7 +1047,11 @@ func testHostAdminFanOutExitClearSparesReplacementWake(t *testing.T) {
 	}
 
 	cancel2()
-	testwait.Receive(t, "the replacement fan-out exit", done2)
+	select {
+	case <-done2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the replacement fan-out did not return after its context was canceled")
+	}
 }
 
 // TestHostAdminFanOutLateCancelledPredecessorCannotOrphanReplacementWake pins
