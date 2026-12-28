@@ -16,25 +16,13 @@ import (
 	"primeradiant.com/evener/internal/bundled"
 )
 
-func portableWriteSkill(t *testing.T, dir, name, content string) string {
-	t.Helper()
-	path := filepath.Join(dir, name, "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func TestPortableProjectDirectory(t *testing.T) {
 	// The project root is what discovery resolves before it scans.
 	root := fixtureRoot(t)
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	want := portableWriteSkill(t, filepath.Join(root, ".agents", "skills"), "probe", "---\nname: probe\ndescription: fixture\n---\nPORTABLE_31ac\n")
+	want := writeSkillFile(t, filepath.Join(root, ".agents", "skills", "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nPORTABLE_31ac\n")
 	catalog := Discover(execenv.NewLocalExecutionEnvironment(root), DiscoverOptions{HomeDir: t.TempDir()})
 	if got := catalog.Entries["probe"].Meta.SkillFile; got != want {
 		t.Fatalf("source=%q want=%q", got, want)
@@ -62,7 +50,7 @@ func TestSkillDiscoveryPrecedence(t *testing.T) {
 	}
 	roots := []string{filepath.Join(home, ".agents", "skills"), user, filepath.Join(root, ".agents", "skills"), filepath.Join(root, "skills"), filepath.Join(cwd, ".agents", "skills"), filepath.Join(cwd, "skills"), extra1, extra2}
 	for _, dir := range roots {
-		want := portableWriteSkill(t, dir, "fixture", "---\nname: "+name+"\ndescription: fixture\n---\nPRECEDENCE_1\n")
+		want := writeSkillFile(t, filepath.Join(dir, "fixture"), "SKILL.md", "---\nname: "+name+"\ndescription: fixture\n---\nPRECEDENCE_1\n")
 		c := Discover(env, opts)
 		if got := c.Entries[name].Meta.SkillFile; got != want {
 			t.Fatalf("winner=%q want=%q", got, want)
@@ -78,8 +66,8 @@ func TestSkillDiscoveryPrecedence(t *testing.T) {
 		}
 		previous = want
 	}
-	bare := portableWriteSkill(t, extra2, "qualified", "---\nname: plug:probe\ndescription: fixture\n---\nQUALIFIED_1\n")
-	winner := portableWriteSkill(t, filepath.Join(plug, "skills"), "probe", "---\nname: probe\ndescription: fixture\nuser-invocable: \"true\"\n---\nINVALID_1\n")
+	bare := writeSkillFile(t, filepath.Join(extra2, "qualified"), "SKILL.md", "---\nname: plug:probe\ndescription: fixture\n---\nQUALIFIED_1\n")
+	winner := writeSkillFile(t, filepath.Join(plug, "skills", "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\nuser-invocable: \"true\"\n---\nINVALID_1\n")
 	c := Discover(env, opts)
 	d, err := c.ResolveExact("plug:probe")
 	if err != nil || !d.Unavailable || d.Meta.Name != "probe" || d.Meta.SkillFile != winner {
@@ -118,7 +106,7 @@ func TestSkillDiscoveryWalksGitRootToCwdThenExtraDirs(t *testing.T) {
 	extraFirst, extraLast := t.TempDir(), t.TempDir()
 	const doc = "---\nname: %s\ndescription: fixture\n---\nbody\n"
 	write := func(dir, name string) string {
-		return portableWriteSkill(t, dir, name, strings.ReplaceAll(doc, "%s", name))
+		return writeSkillFile(t, filepath.Join(dir, name), "SKILL.md", strings.ReplaceAll(doc, "%s", name))
 	}
 	rootDir, projectDir, cwdDir := filepath.Join(root, "skills"), filepath.Join(project, "skills"), filepath.Join(cwd, "skills")
 	write(rootDir, "shared")
@@ -155,8 +143,8 @@ func TestSkillDiscoveryWalksGitRootToCwdThenExtraDirs(t *testing.T) {
 func TestSkillDiscoveryWithoutUsableCwdFindsNoProjectSkills(t *testing.T) {
 	process := fixtureRoot(t)
 	const blank = " \t "
-	portableWriteSkill(t, filepath.Join(process, "skills"), "probe", "---\nname: probe\ndescription: fixture\n---\nbody\n")
-	portableWriteSkill(t, filepath.Join(process, blank, "skills"), "probe", "---\nname: probe\ndescription: fixture\n---\nbody\n")
+	writeSkillFile(t, filepath.Join(process, "skills", "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nbody\n")
+	writeSkillFile(t, filepath.Join(process, blank, "skills", "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nbody\n")
 	t.Chdir(process)
 	for name, env := range map[string]execenv.ExecutionEnvironment{
 		"nil environment": nil,
@@ -176,8 +164,8 @@ func TestSkillDiscoveryListsEveryOrdinarySkillInARoot(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	greet := portableWriteSkill(t, filepath.Join(root, "skills"), "greet", "---\nname: greet\ndescription: fixture\n---\nGREET_1\n")
-	deploy := portableWriteSkill(t, filepath.Join(root, "skills"), "deploy", "---\nname: deploy\ndescription: fixture\n---\nDEPLOY_1\n")
+	greet := writeSkillFile(t, filepath.Join(root, "skills", "greet"), "SKILL.md", "---\nname: greet\ndescription: fixture\n---\nGREET_1\n")
+	deploy := writeSkillFile(t, filepath.Join(root, "skills", "deploy"), "SKILL.md", "---\nname: deploy\ndescription: fixture\n---\nDEPLOY_1\n")
 	catalog := Discover(execenv.NewLocalExecutionEnvironment(root), DiscoverOptions{HomeDir: t.TempDir()})
 	got := map[string]string{}
 	for name, d := range catalog.Entries {
@@ -249,7 +237,7 @@ func TestBundledSkillLoadsFromEmbed(t *testing.T) {
 
 func TestBundledSkillOverrideStaysNonBundled(t *testing.T) {
 	extra := t.TempDir()
-	want := portableWriteSkill(t, extra, "doctoring-evener", "---\nname: doctoring-evener\ndescription: project override\n---\nOVERRIDE_d81f\n")
+	want := writeSkillFile(t, filepath.Join(extra, "doctoring-evener"), "SKILL.md", "---\nname: doctoring-evener\ndescription: project override\n---\nOVERRIDE_d81f\n")
 	catalog := Discover(nil, DiscoverOptions{HomeDir: t.TempDir(), ExtraDirs: []string{extra}})
 	descriptor, ok := catalog.Entries["doctoring-evener"]
 	if !ok || descriptor.Bundled || descriptor.Meta.SkillFile != want {
@@ -321,9 +309,9 @@ func TestBundledDiscoveryAndLoadLeaveTheHomeRootEmpty(t *testing.T) {
 
 func TestSkillDiscoveryInvalidWinnerAndDiagnostics(t *testing.T) {
 	low, high := t.TempDir(), t.TempDir()
-	portableWriteSkill(t, low, "probe", "---\nname: probe\ndescription: fixture\n---\nLOW_1\n")
-	want := portableWriteSkill(t, high, "probe", "---\nname: probe\ndescription: fixture\ndisable-model-invocation: \"false\"\n---\nHIGH_1\n")
-	malformed := portableWriteSkill(t, high, "malformed", "---\nname: [\n---\n")
+	writeSkillFile(t, filepath.Join(low, "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nLOW_1\n")
+	want := writeSkillFile(t, filepath.Join(high, "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\ndisable-model-invocation: \"false\"\n---\nHIGH_1\n")
+	malformed := writeSkillFile(t, filepath.Join(high, "malformed"), "SKILL.md", "---\nname: [\n---\n")
 	unreadable := filepath.Join(high, "unreadable", "SKILL.md")
 	if err := os.MkdirAll(unreadable, 0o755); err != nil {
 		t.Fatal(err)
@@ -365,12 +353,12 @@ func TestSkillDiscoveryInvalidWinnerAndDiagnostics(t *testing.T) {
 func TestSkillCatalogResolutionAndViews(t *testing.T) {
 	dir, one, two := t.TempDir(), t.TempDir(), t.TempDir()
 	for _, f := range []struct{ name, controls string }{{"both", ""}, {"user", "disable-model-invocation: true\n"}, {"model", "user-invocable: false\n"}, {"neither", "disable-model-invocation: true\nuser-invocable: false\n"}} {
-		portableWriteSkill(t, dir, f.name, "---\nname: "+f.name+"\ndescription: fixture\n"+f.controls+"---\nVIEW_1\n")
+		writeSkillFile(t, filepath.Join(dir, f.name), "SKILL.md", "---\nname: "+f.name+"\ndescription: fixture\n"+f.controls+"---\nVIEW_1\n")
 	}
 	for _, root := range []string{one, two} {
-		portableWriteSkill(t, filepath.Join(root, "skills"), "probe", "---\nname: probe\ndescription: fixture\n---\nRESOLVE_1\n")
+		writeSkillFile(t, filepath.Join(root, "skills", "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nRESOLVE_1\n")
 	}
-	portableWriteSkill(t, filepath.Join(one, "skills"), "unique", "---\nname: unique\ndescription: fixture\n---\nUNIQUE_1\n")
+	writeSkillFile(t, filepath.Join(one, "skills", "unique"), "SKILL.md", "---\nname: unique\ndescription: fixture\n---\nUNIQUE_1\n")
 	c := Discover(nil, DiscoverOptions{HomeDir: t.TempDir(), ExtraDirs: []string{dir}, Plugins: []PluginSource{{Name: "one", Dir: one}, {Name: "two", Dir: two}}})
 	d, err := c.Resolve("unique")
 	if err != nil || d.CatalogName != "one:unique" || d.Meta.Name != "unique" {
@@ -405,7 +393,7 @@ func TestSkillCatalogResolutionAndViews(t *testing.T) {
 			t.Fatalf("%s view=%v want=%v", kind, got, want)
 		}
 	}
-	portableWriteSkill(t, dir, "probe", "---\nname: probe\ndescription: fixture\n---\nEXACT_1\n")
+	writeSkillFile(t, filepath.Join(dir, "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nEXACT_1\n")
 	c = Discover(nil, DiscoverOptions{HomeDir: t.TempDir(), ExtraDirs: []string{dir}, Plugins: []PluginSource{{Name: "one", Dir: one}, {Name: "two", Dir: two}}})
 	if d, err := c.Resolve("probe"); err != nil || d.CatalogName != "probe" {
 		t.Fatalf("exact not preferred: %+v %v", d, err)
@@ -417,7 +405,7 @@ func TestSkillCatalogResolutionAndViews(t *testing.T) {
 
 func TestSkillCatalogInspectionCopiesNonStringKeyMetadata(t *testing.T) {
 	dir := t.TempDir()
-	portableWriteSkill(t, dir, "numeric", "---\nname: numeric\ndescription: fixture\nmetadata:\n  1:\n    - ORIGINAL\n    - true: [ORIGINAL]\n---\nBODY\n")
+	writeSkillFile(t, filepath.Join(dir, "numeric"), "SKILL.md", "---\nname: numeric\ndescription: fixture\nmetadata:\n  1:\n    - ORIGINAL\n    - true: [ORIGINAL]\n---\nBODY\n")
 	catalog := Discover(nil, DiscoverOptions{HomeDir: t.TempDir(), ExtraDirs: []string{dir}})
 	descriptor, err := catalog.ResolveExact("numeric")
 	if err != nil || descriptor.Unavailable {

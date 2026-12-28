@@ -123,7 +123,7 @@ native:agent:./doctor:FuzzDoctorLoadTranscript
 native:agent:./doctor:FuzzDoctorFilesystemProgram
 native:agent:./mcpconfig:FuzzMCPConfigLoad
 native:agent:./mcpauth:FuzzOAuthParsing
-native:agent:./skill:FuzzApSkillFileParse
+native:agent:./skill:FuzzSkillFileParse
 native:agent:./internal/atif:FuzzATIFConvert
 native:agent:./internal/atif:FuzzATIFConversionProgram
 native:agent:./internal/sessionlog:FuzzSessionLogLoad

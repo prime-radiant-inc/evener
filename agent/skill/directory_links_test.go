@@ -48,7 +48,7 @@ func checkDirectoryLinkLoad(t *testing.T, d Descriptor, name, source, content st
 // Catches ignoring child directory links, with byte-identical supported layouts as controls.
 func TestSkillDirectoryLinksPersonalRegression(t *testing.T) {
 	t.Parallel()
-	target := filepath.Dir(portableWriteSkill(t, t.TempDir(), "target", directoryLinkBytes))
+	target := filepath.Dir(writeSkillFile(t, filepath.Join(t.TempDir(), "target"), "SKILL.md", directoryLinkBytes))
 	for _, layout := range []string{"real-directory", "file-link", "directory-link"} {
 		t.Run(layout, func(t *testing.T) {
 			root := t.TempDir()
@@ -56,7 +56,7 @@ func TestSkillDirectoryLinksPersonalRegression(t *testing.T) {
 			source := filepath.Join(child, "SKILL.md")
 			switch layout {
 			case "real-directory":
-				portableWriteSkill(t, root, "installed-name", directoryLinkBytes)
+				writeSkillFile(t, filepath.Join(root, "installed-name"), "SKILL.md", directoryLinkBytes)
 			case "file-link":
 				directoryLink(t, filepath.Join(target, "SKILL.md"), source)
 			case "directory-link":
@@ -90,7 +90,7 @@ func TestSkillDirectoryLinksPublicRoots(t *testing.T) {
 				opts := DiscoverOptions{HomeDir: home, UserSkillsDir: user, ExtraDirs: []string{extra}, Plugins: []PluginSource{{Name: "plug", Dir: plugin}}}
 				roots := map[string]string{"home": filepath.Join(home, ".agents", "skills"), "user": user, "project-agents-root": filepath.Join(project, ".agents", "skills"), "project-root": filepath.Join(project, "skills"), "project-agents-cwd": filepath.Join(cwd, ".agents", "skills"), "project-cwd": filepath.Join(cwd, "skills"), "extra": extra, "plugin": filepath.Join(plugin, "skills")}
 				root := roots[category]
-				target := filepath.Dir(portableWriteSkill(t, t.TempDir(), "target", directoryLinkBytes))
+				target := filepath.Dir(writeSkillFile(t, filepath.Join(t.TempDir(), "target"), "SKILL.md", directoryLinkBytes))
 				before, err := os.Stat(filepath.Join(target, "SKILL.md"))
 				if err != nil {
 					t.Fatal(err)
@@ -159,11 +159,11 @@ func TestSkillDirectoryLinksPublicRoots(t *testing.T) {
 func TestSkillDirectoryLinksDiagnosticsAndRecovery(t *testing.T) {
 	t.Parallel()
 	root, outside := t.TempDir(), t.TempDir()
-	target := filepath.Dir(portableWriteSkill(t, outside, "target", directoryLinkBytes))
+	target := filepath.Dir(writeSkillFile(t, filepath.Join(outside, "target"), "SKILL.md", directoryLinkBytes))
 	link := filepath.Join(root, "linked")
 	directoryLink(t, target, link)
-	healthy := portableWriteSkill(t, root, "healthy", "---\nname: healthy\ndescription: fixture\n---\nHEALTHY_3689\n")
-	fileTarget := portableWriteSkill(t, outside, "file-target", "---\nname: file-healthy\ndescription: fixture\n---\nFILE_HEALTHY_3689\n")
+	healthy := writeSkillFile(t, filepath.Join(root, "healthy"), "SKILL.md", "---\nname: healthy\ndescription: fixture\n---\nHEALTHY_3689\n")
+	fileTarget := writeSkillFile(t, filepath.Join(outside, "file-target"), "SKILL.md", "---\nname: file-healthy\ndescription: fixture\n---\nFILE_HEALTHY_3689\n")
 	directoryLink(t, fileTarget, filepath.Join(root, "file-healthy", "SKILL.md"))
 	broken := filepath.Join(root, "broken")
 	directoryLink(t, filepath.Join(outside, "restored"), broken)
@@ -241,7 +241,7 @@ func TestSkillDirectoryLinksDiagnosticsAndRecovery(t *testing.T) {
 	if _, err := discover().ResolveExact("linked-probe"); err != nil {
 		t.Fatal(err)
 	}
-	portableWriteSkill(t, outside, "restored", "---\nname: restored\ndescription: fixture\n---\nRESTORED_3689\n")
+	writeSkillFile(t, filepath.Join(outside, "restored"), "SKILL.md", "---\nname: restored\ndescription: fixture\n---\nRESTORED_3689\n")
 	recovered := discover()
 	if _, err := recovered.ResolveExact("restored"); err != nil {
 		t.Fatal(err)
@@ -250,25 +250,19 @@ func TestSkillDirectoryLinksDiagnosticsAndRecovery(t *testing.T) {
 		t.Fatalf("stale broken diagnostic=%+v", recovered.Diagnostics)
 	}
 	updated := strings.Replace(directoryLinkBytes, "LINKED_BYTES_3689", "UPDATED_BYTES_3689", 1)
-	if err := os.WriteFile(filepath.Join(target, "SKILL.md"), []byte(updated), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSkillFile(t, target, "SKILL.md", updated)
 	loaded, _, err := Load(retained)
 	updatedDigest := sha256.Sum256([]byte(updated))
 	if err != nil || loaded.Body != "UPDATED_BYTES_3689\n" || loaded.Digest != hex.EncodeToString(updatedDigest[:]) {
 		t.Fatalf("same-name current bytes=%+v err=%v", loaded, err)
 	}
 	changed := strings.Replace(directoryLinkBytes, "name: linked-probe", "name: changed-probe", 1)
-	if err := os.WriteFile(filepath.Join(target, "SKILL.md"), []byte(changed), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSkillFile(t, target, "SKILL.md", changed)
 	_, diagnostics, err = Load(retained)
 	if err == nil || !slices.ContainsFunc(diagnostics, func(d Diagnostic) bool { return d.Category == "source_identity_changed" }) {
 		t.Fatalf("identity err=%v diagnostics=%+v", err, diagnostics)
 	}
-	if err := os.WriteFile(filepath.Join(target, "SKILL.md"), []byte(directoryLinkBytes), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSkillFile(t, target, "SKILL.md", directoryLinkBytes)
 	checkDirectoryLinkLoad(t, retained, "linked-probe", filepath.Join(link, "SKILL.md"), directoryLinkBytes)
 	if data, err := os.ReadFile(healthy); err != nil || string(data) != "---\nname: healthy\ndescription: fixture\n---\nHEALTHY_3689\n" {
 		t.Fatalf("sibling changed=%q err=%v", data, err)
@@ -282,12 +276,12 @@ func TestSkillDirectoryLinksDiagnosticsAndRecovery(t *testing.T) {
 func TestSkillDirectoryLinksPrecedenceAndControls(t *testing.T) {
 	t.Parallel()
 	low, high, outside := t.TempDir(), t.TempDir(), t.TempDir()
-	previous := portableWriteSkill(t, low, "probe", directoryLinkBytes)
+	previous := writeSkillFile(t, filepath.Join(low, "probe"), "SKILL.md", directoryLinkBytes)
 	for _, f := range []struct{ name, controls string }{{"linked-probe", "user-invocable: \"true\"\n"}, {"user-only", "disable-model-invocation: true\n"}, {"model-only", "user-invocable: false\n"}, {"hidden", "disable-model-invocation: true\nuser-invocable: false\n"}} {
-		source := portableWriteSkill(t, outside, f.name, "---\nname: "+f.name+"\ndescription: fixture\n"+f.controls+"---\nCONTROLS_3689\n")
+		source := writeSkillFile(t, filepath.Join(outside, f.name), "SKILL.md", "---\nname: "+f.name+"\ndescription: fixture\n"+f.controls+"---\nCONTROLS_3689\n")
 		directoryLink(t, filepath.Dir(source), filepath.Join(high, f.name))
 	}
-	malformed := portableWriteSkill(t, outside, "malformed", "---\nname: [\n---\n")
+	malformed := writeSkillFile(t, filepath.Join(outside, "malformed"), "SKILL.md", "---\nname: [\n---\n")
 	directoryLink(t, filepath.Dir(malformed), filepath.Join(high, "malformed"))
 	catalog := Discover(nil, DiscoverOptions{ExtraDirs: []string{low, high}})
 	winner, err := catalog.ResolveExact("linked-probe")
@@ -328,7 +322,7 @@ func TestSkillDirectoryLinksPrecedenceAndControls(t *testing.T) {
 func TestSkillDirectoryLinksSymlinkedRoot(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	target := filepath.Dir(portableWriteSkill(t, t.TempDir(), "target", directoryLinkBytes))
+	target := filepath.Dir(writeSkillFile(t, filepath.Join(t.TempDir(), "target"), "SKILL.md", directoryLinkBytes))
 	directoryLink(t, target, filepath.Join(root, "child"))
 	configured := filepath.Join(t.TempDir(), "root-link")
 	directoryLink(t, root, configured)
