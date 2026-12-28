@@ -1,21 +1,18 @@
 package repoaudit
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // writeScriptFixture writes content to path, creating any missing parent
-// directories, for checks that read real files at chosen paths.
+// directories through testfs.WriteFile, for checks that read real files at
+// chosen paths; other test files in this package call this name.
 func writeScriptFixture(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
+	testfs.WriteFile(t, path, content)
 }
 
 // TestRecursiveDeleteAllowlistDoesNotInheritByBasename is the regression

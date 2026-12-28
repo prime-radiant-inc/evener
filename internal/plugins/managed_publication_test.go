@@ -14,16 +14,13 @@ import (
 	"time"
 
 	"primeradiant.com/evener/internal/bundled"
+	"primeradiant.com/evener/internal/testfs"
 )
 
+// writeTestFile delegates to testfs.WriteFile for the package's other test files.
 func writeTestFile(t *testing.T, path, body string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testfs.WriteFile(t, path, body)
 }
 
 func TestCopyTreeSkipsGitAndKeepsGitAliasAsLink(t *testing.T) {
