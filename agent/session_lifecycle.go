@@ -1304,6 +1304,10 @@ type inputTurnState struct {
 	rootAttentionAccepted bool
 	admittedToRounds      bool
 	runningTurnID         string
+
+	roundStart time.Time
+	askBefore  int
+	timings    events.RoundTimings
 }
 
 func (s *Session) processOneInput(ctx context.Context, input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) (out string, progressed bool, err error) {
@@ -1447,52 +1451,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	s.beginAttentionCoverageRounds()
 	defer s.endAttentionCoverageRounds()
 	for round := 0; roundCap < 0 || round < roundCap; round++ {
-		// The same admission rule the drain loop applies before a turn, applied
-		// before every round after the first: an input does not stop being
-		// admitted once it has started. A record this input already made can
-		// stop the writer mid-input -- a tool-result line that landed partially
-		// is the ordinary way -- and every round behind it would make another
-		// model request and another batch of tool executions whose results the
-		// transcript already refuses, leaving work that exists in memory and
-		// nowhere else. Round 0 is not re-checked: the drain loop's gate and
-		// this input's own user-input record already stand in front of it.
-		if round > 0 {
-			if err := s.refuseTurnOnUnhealthyTranscript(ctx); err != nil {
-				return "", progressed, err
-			}
-		}
-		// A server whose first connect failed has no registered tool, so nothing
-		// else in the turn would ever redial it. Retrying before the round is
-		// prepared keeps a recovered server's tools out of the round that already
-		// started without them and in effect from this one; the manager's own
-		// backoff window makes a still-failed attempt free.
-		s.retryFailedMCP(ctx)
-		roundStart := s.sclock().Now()
-		// Snapshot the pending-ask count before this round's tool calls run, so
-		// the delivery check below can compute the per-round delta (spec §5.1):
-		// a round that posts a question ends the turn, and the delta is the
-		// robust, self-contained way to detect that (rather than trusting the
-		// global count, which a later round should never even reach).
-		askBefore := s.askPendingCount()
-		// Install this round's salvage recorder before anything can fail, so a
-		// round that never reaches its model call cannot settle on the previous
-		// round's partial output.
-		s.beginRoundRecorder()
-		var timings events.RoundTimings
-		timings.Round = round
-
-		s.mu.Lock()
-		s.totalRounds++
-		s.mu.Unlock()
-
-		select {
-		case <-ctx.Done():
-			s.emit(errorDataFromError(ctx.Err()))
-			// Leave the processing boundary for the outer cancellation handler.
-			// A cancellation between rounds has the same marker-admission and
-			// pending-ask boundary as cancellation before the first round.
-			return "", progressed, ctx.Err()
-		default:
+		if err := s.beginInputRound(ctx, round, st); err != nil {
+			return "", progressed, err
 		}
 
 		var (
@@ -1526,7 +1486,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			if kind == EntryNotification {
 				s.injectLaterJobNotifications(ctx)
 			}
-			profile, sys, _, req, fullHistory, reqEffort, prepareErr = s.prepareModelRequestWithError(ctx, round, &timings)
+			profile, sys, _, req, fullHistory, reqEffort, prepareErr = s.prepareModelRequestWithError(ctx, round, &st.timings)
 			if prepareErr != nil {
 				break
 			}
@@ -1619,7 +1579,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 		resp := modelResp.Response
 
-		timings.LLMCall = s.since(tPhaseStart)
+		st.timings.LLMCall = s.since(tPhaseStart)
 
 		if err == nil {
 			// A speculative document strip whose retry succeeded was the fix:
@@ -1854,9 +1814,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if resp.Finish.Reason == llm.FinishReasonPauseTurn {
 			round-- // Don't count pause_turn as a tool round.
 			serverContinuations++
-			timings.TotalRound = s.since(roundStart)
-			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
-			s.emit(timings)
+			st.timings.TotalRound = s.since(st.roundStart)
+			st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
+			s.emit(st.timings)
 			if serverContinuations >= maxServerContinuations {
 				// Stop the chain on its own budget; the pause responses
 				// already emitted stay in history, so the turn is resumable.
@@ -1894,9 +1854,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			if steerErr != nil {
 				return "", progressed, steerErr
 			}
-			timings.TotalRound = s.since(roundStart)
-			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
-			s.emit(timings)
+			st.timings.TotalRound = s.since(st.roundStart)
+			st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
+			s.emit(st.timings)
 			if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 				// A scheduling cut: the worker was still doing tools.
 				s.noteGoalBoundary(moreWork)
@@ -1934,9 +1894,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				return "", progressed, ferr
 			}
 			round-- // Don't count empty/bare-text retries as tool rounds.
-			timings.TotalRound = s.since(roundStart)
-			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
-			s.emit(timings)
+			st.timings.TotalRound = s.since(st.roundStart)
+			st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall
+			s.emit(st.timings)
 			continue
 		}
 
@@ -1988,7 +1948,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			s.hasMutated.Store(true)
 		}
 
-		timings.ToolExec = s.since(tPhaseStart)
+		st.timings.ToolExec = s.since(tPhaseStart)
 
 		// --- Phase: Persistence ---
 		tPhaseStart = s.sclock().Now()
@@ -1997,7 +1957,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", progressed, persistErr
 		}
 
-		timings.Persistence = s.since(tPhaseStart)
+		st.timings.Persistence = s.since(tPhaseStart)
 
 		// PostToolBatch hooks, fired before injectPostToolSteering so their
 		// additionalContext is queued when that function's injectDrainedSteering
@@ -2051,7 +2011,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", progressed, afterErr
 		}
 
-		timings.AfterAction = s.since(tPhaseStart)
+		st.timings.AfterAction = s.since(tPhaseStart)
 
 		// Evaluate post-tool context usage (including persisted tool outputs and
 		// any completed task_list seam in this batch) before injectPostToolSteering
@@ -2074,14 +2034,14 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.applyPendingForceCompact(ctx)
 
 		// Emit round timings before checking result delivery.
-		timings.TotalRound = s.since(roundStart)
-		timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall - timings.ToolExec - timings.Persistence - timings.AfterAction
-		s.emit(timings)
+		st.timings.TotalRound = s.since(st.roundStart)
+		st.timings.LoopOverhead = st.timings.TotalRound - st.timings.SystemPrompt - st.timings.ContextMgmt - st.timings.HistoryExpand - st.timings.ToolDefs - st.timings.RequestBuild - st.timings.LLMCall - st.timings.ToolExec - st.timings.Persistence - st.timings.AfterAction
+		s.emit(st.timings)
 
 		// communicate sets the flag, or this round posted question(s) (spec
 		// §5.1) — either ends the turn; deliverIfCommunicated decides the
 		// boundary state and composes them.
-		askedThisRound := s.askPendingCount() > askBefore
+		askedThisRound := s.askPendingCount() > st.askBefore
 		if batchBlocked {
 			// A post-tool hook stopped this round: stop automatic goal
 			// re-arming for this input so no further model call runs behind
@@ -2506,6 +2466,56 @@ func (s *Session) admitInputTurn(ctx context.Context, input string, images []Ima
 		}
 	}
 	return true, nil
+}
+
+func (s *Session) beginInputRound(ctx context.Context, round int, st *inputTurnState) error {
+	// The same admission rule the drain loop applies before a turn, applied
+	// before every round after the first: an input does not stop being
+	// admitted once it has started. A record this input already made can
+	// stop the writer mid-input -- a tool-result line that landed partially
+	// is the ordinary way -- and every round behind it would make another
+	// model request and another batch of tool executions whose results the
+	// transcript already refuses, leaving work that exists in memory and
+	// nowhere else. Round 0 is not re-checked: the drain loop's gate and
+	// this input's own user-input record already stand in front of it.
+	if round > 0 {
+		if err := s.refuseTurnOnUnhealthyTranscript(ctx); err != nil {
+			return err
+		}
+	}
+	// A server whose first connect failed has no registered tool, so nothing
+	// else in the turn would ever redial it. Retrying before the round is
+	// prepared keeps a recovered server's tools out of the round that already
+	// started without them and in effect from this one; the manager's own
+	// backoff window makes a still-failed attempt free.
+	s.retryFailedMCP(ctx)
+	st.roundStart = s.sclock().Now()
+	// Snapshot the pending-ask count before this round's tool calls run, so
+	// the delivery check below can compute the per-round delta (spec §5.1):
+	// a round that posts a question ends the turn, and the delta is the
+	// robust, self-contained way to detect that (rather than trusting the
+	// global count, which a later round should never even reach).
+	st.askBefore = s.askPendingCount()
+	// Install this round's salvage recorder before anything can fail, so a
+	// round that never reaches its model call cannot settle on the previous
+	// round's partial output.
+	s.beginRoundRecorder()
+	st.timings = events.RoundTimings{Round: round}
+
+	s.mu.Lock()
+	s.totalRounds++
+	s.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		s.emit(errorDataFromError(ctx.Err()))
+		// Leave the processing boundary for the outer cancellation handler.
+		// A cancellation between rounds has the same marker-admission and
+		// pending-ask boundary as cancellation before the first round.
+		return ctx.Err()
+	default:
+	}
+	return nil
 }
 
 // acceptUserInput records a new user input at the start of an input turn: it
