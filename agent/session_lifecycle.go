@@ -1293,6 +1293,8 @@ func delegateEntryRequiresReport(kind EntryKind) bool {
 
 // inputTurnState carries the state shared across the stages of one input turn.
 type inputTurnState struct {
+	communicatePreviewCalls map[string]struct{}
+
 	skillSelection *schema.SkillInputRecord
 	skillBatch     *skillActivationBatch
 	skillRouteErr  error
@@ -1308,11 +1310,23 @@ type inputTurnState struct {
 	roundStart time.Time
 	askBefore  int
 	timings    events.RoundTimings
+
+	contentFilterRetried     bool
+	documentRejectRetried    bool
+	localAdmissionCompacted  bool
+	providerContextRecovered bool
+
+	profile, usedProfile *provider.Profile
+	sys                  string
+	req                  llm.Request
+	modelResp            sessionModelResponse
+	attempt              ModelAttemptMetadata
+	kept                 *refusedReply
+	resp                 llm.Response
 }
 
 func (s *Session) processOneInput(ctx context.Context, input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) (out string, progressed bool, err error) {
-	st := &inputTurnState{}
-	communicatePreviewCalls := map[string]struct{}{}
+	st := &inputTurnState{communicatePreviewCalls: map[string]struct{}{}}
 	// The accepted input's own attachments ride its requests even when the
 	// target row is image-blind, so the provider can refuse them with the
 	// actionable message. Request shaping uses this provenance to tell them
@@ -1326,7 +1340,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// before the retry that would commit or roll it back (#4465).
 	defer s.rollbackSpeculativeToolResultDocuments()
 	defer func() {
-		for callID := range communicatePreviewCalls {
+		for callID := range st.communicatePreviewCalls {
 			s.emit(events.CommunicatePreviewResetData{CallID: callID})
 		}
 	}()
@@ -1431,13 +1445,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 
 	var toolSigs []string
 	var toolSigFailed []bool
-	var lastText string            // accumulated assistant text for round-limit return
-	contentFilterRetried := false  // track whether we've already tried recovering from a content filter error
-	documentRejectRetried := false // track whether we've already retried without a provider-rejected tool-result document
-	localAdmissionCompacted := false
-	providerContextRecovered := false
+	var lastText string // accumulated assistant text for round-limit return
 	var tracker retryTracker
 	serverContinuations := 0
+	var tPhaseStart time.Time
 
 	// Continuation (goal) turns clamp the per-input round cap to GoalTurnMaxRounds
 	// (spec §2b/C13); a config of <0 is "unbounded", so a bare min would be wrong.
@@ -1455,253 +1466,49 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", progressed, err
 		}
 
-		var (
-			profile, usedProfile *provider.Profile
-			sys, reqEffort       string
-			req                  llm.Request
-			fullHistory          []llm.Message
-			modelResp            sessionModelResponse
-			attempt              ModelAttemptMetadata
-			tPhaseStart          time.Time
-			err, prepareErr      error
-			imageCapRetries      int
-		)
-		// A turn the disk cut short goes on from the reply it could not record.
-		kept := s.takeReply()
-		if kept != nil {
-			profile, usedProfile, sys, req = kept.profile, kept.usedProfile, kept.systemPrompt, kept.request
-			modelResp, attempt, tPhaseStart = kept.response, kept.attempt, s.sclock().Now()
+		retryRound, callErr := s.callRoundModelWithRecovery(ctx, kind, round, st)
+		if callErr != nil {
+			return "", progressed, callErr
 		}
-		// A call that waited out a usage limit (waitOutUsageLimit) makes the
-		// round's request again: prepared afresh, so it runs on a model
-		// switched to meanwhile and carries steering and notifications that
-		// arrived meanwhile, and within the same round, so waiting spends no
-		// round.
-		for kept == nil {
-			// Notifications that arrived since the opener's drain or the
-			// previous request join this request, including a pause_turn
-			// continuation, which does not advance the round. They count as
-			// delivered only once a request is dispatched (below), so any exit
-			// before that leaves them owed.
-			if kind == EntryNotification {
-				s.injectLaterJobNotifications(ctx)
-			}
-			profile, sys, _, req, fullHistory, reqEffort, prepareErr = s.prepareModelRequestWithError(ctx, round, &st.timings)
-			if prepareErr != nil {
-				break
-			}
-			// --- Phase: LLMCall ---
-			tPhaseStart = s.sclock().Now()
-			quotaWakes := s.quotaWakeCount()
-			s.noteParentJobActivity(jobPhaseAwaitingModel)
-			// Completions awaiting a request settle only once one built from
-			// the transcript holding their reminders has actually been handed
-			// to the provider; the client reports that moment. A provider
-			// error after it still settles them (the turn fails visibly, or
-			// waits and retries from the same transcript), while a Stop, an
-			// admission refusal or any other failure before it leaves them
-			// owed.
-			var requestSent atomic.Bool
-			sentCtx := llm.WithRequestSentObserver(ctx, func() { requestSent.Store(true) })
-			modelResp, req, attempt, usedProfile, err = s.callModelWithFallback(sentCtx, profile, req, fullHistory, reqEffort, round)
-			if requestSent.Load() {
-				s.settleJobNotificationsCarriedByRequest(ctx)
-			}
-			for _, callID := range modelResp.CommunicatePreviewCallIDs {
-				communicatePreviewCalls[callID] = struct{}{}
-			}
-			// Recover from an unsupported-image 4xx within the same tool round
-			// so stripping the image and retrying does not spend MaxToolRoundsPerInput.
-			if err != nil {
-				if imgRetry, imgCancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); imgCancelErr != nil {
-					s.settleInterruptedRound()
-					return "", progressed, imgCancelErr
-				} else if imgRetry {
-					s.resetCommunicatePreviews(communicatePreviewCalls)
-					continue
-				}
-				// Evict the oldest tool-result image bytes (the transcript
-				// keeps them) and retry within the same tool round, so the
-				// provider's per-request image cap neither ends the session nor
-				// spends MaxToolRoundsPerInput (#8569).
-				if imageCapRetries < maxImageCapRecoveryRetries && s.recoverToolResultImageCap(err, req) {
-					imageCapRetries++
-					s.resetCommunicatePreviews(communicatePreviewCalls)
-					continue
-				}
-				// When a request carrying an overlaid one-turn tool preview hits
-				// a provider context-length or payload-size error, retry the
-				// compact digest already in history within the same tool round
-				// before stripping documents or spending compaction recovery.
-				// Clearing pending previews guarantees req.UncachedTailMessages == 0
-				// on the retry.
-				if (isProviderContextLengthError(err) || isDocumentPayloadSizeRejection(err)) && req.UncachedTailMessages > 0 {
-					s.mu.Lock()
-					s.clearPendingToolPreviewsLocked()
-					s.mu.Unlock()
-					s.emit(bareWarningDataFromError(
-						"Context length exceeded with one-turn tool preview — retrying with compact digest", err))
-					s.resetCommunicatePreviews(communicatePreviewCalls)
-					continue
-				}
-			}
-			// The wait reports the retry group that met the limit — the last
-			// group the round ran, the one whose error this is — not the
-			// phase's: a fallback that hits quota after the primary failed is
-			// neither billed the primary's runtime nor reported under the
-			// primary's name, and the post-call settlement below is not the
-			// call. The wait's start announcement samples both, so a client's
-			// chip renders the call's real runtime, not a wait that starts at
-			// zero, under the model that actually met the limit.
-			sample := quotaGroupFacts(s.roundSalvageRecorder())
-			retry, waitErr := s.waitOutUsageLimit(ctx, err, sample.Model, quotaWakes, sample.Elapsed)
-			if waitErr != nil {
-				err = waitErr
-			}
-			if !retry {
-				break
-			}
-			s.resetCommunicatePreviews(communicatePreviewCalls)
-		}
-		if prepareErr != nil {
-			// A speculative document strip this attempt never dispatched cannot
-			// have resolved anything; restore the payload before another
-			// recovery branch runs (#4465).
-			s.rollbackSpeculativeToolResultDocuments()
-			if isLocalContextCompactionError(prepareErr) && !localAdmissionCompacted && s.contextMgr != nil {
-				s.emit(warningDataFromError(
-					"Local context admission failed; compacting context and retrying", prepareErr))
-				localAdmissionCompacted = true
-				s.forceCompactForModelRecovery(ctx)
-				continue
-			}
-			return "", progressed, prepareErr
-		}
-		resp := modelResp.Response
-
-		st.timings.LLMCall = s.since(tPhaseStart)
-
-		if err == nil {
-			// A speculative document strip whose retry succeeded was the fix:
-			// keep those payloads out of later requests (#4465).
-			s.commitSpeculativeToolResultDocuments()
-			if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_model")); abortErr != nil {
-				return "", progressed, abortErr
-			}
-		}
-
-		if err != nil {
-			// The attempt carrying a speculative strip failed, so the strip did
-			// not resolve the error: restore the payload before any recovery
-			// branch below, including compaction (#4465).
-			s.rollbackSpeculativeToolResultDocuments()
-			if isLocalContextCompactionError(err) && !localAdmissionCompacted && s.contextMgr != nil {
-				s.emit(warningDataFromError(
-					"Local context admission failed; compacting context and retrying", err))
-				localAdmissionCompacted = true
-				s.forceCompactForModelRecovery(ctx)
-				continue
-			}
-			if isLocalContextBudgetError(err) {
-				return "", progressed, err
-			}
-			// A request-size rejection (413) on a request carrying tool-result
-			// documents is bounded document recovery, not context pressure:
-			// compaction preserves the newest tool results, so the oversized
-			// payload would survive it and fail again (#4465).
-			if isDocumentPayloadSizeRejection(err) && !documentRejectRetried {
-				if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
-					documentRejectRetried = true
-					s.mu.Lock()
-					s.clearPendingToolPreviewsLocked()
-					s.mu.Unlock()
-					s.speculateRejectedToolResultDocuments(ids)
-					s.emit(bareWarningDataFromError(
-						"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
-					s.resetCommunicatePreviews(communicatePreviewCalls)
-					continue
-				}
-			}
-			if isProviderContextLengthError(err) && !providerContextRecovered && s.contextMgr != nil {
-				failedProvider, failedModel := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
-				if failedProvider == "" {
-					failedProvider = profile.ID()
-				}
-				if failedModel == "" {
-					failedModel = profile.Model()
-				}
-				s.emit(bareWarningDataFromError(
-					"Context length exceeded: Provider context disagreement for "+failedProvider+"/"+failedModel+"; compacting context and retrying", err))
-				providerContextRecovered = true
-				// Drop any pending previews, including previews locally declined
-				// against a measured baseline, before compaction clears
-				// LastInputTokens so the compacted retry cannot re-overlay them.
-				s.mu.Lock()
-				s.clearPendingToolPreviewsLocked()
-				s.mu.Unlock()
-				s.forceCompactForModelRecovery(ctx)
-				continue
-			}
-			// Compaction preserves the newest tool results, so a context-length
-			// rejection caused by a document batch survives it. After the one
-			// bounded compaction, retry once with the documents stripped and
-			// annotated (#4465).
-			if isProviderContextLengthError(err) && !documentRejectRetried {
-				if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
-					documentRejectRetried = true
-					s.mu.Lock()
-					s.clearPendingToolPreviewsLocked()
-					s.mu.Unlock()
-					s.speculateRejectedToolResultDocuments(ids)
-					s.emit(bareWarningDataFromError(
-						"Context length exceeded with tool-result documents — retrying without the document payload", err))
-					s.resetCommunicatePreviews(communicatePreviewCalls)
-					continue
-				}
-			}
-			retry, ferr := s.handleModelError(ctx, err, req, &contentFilterRetried, &documentRejectRetried, providerContextRecovered)
-			if retry {
-				s.resetCommunicatePreviews(communicatePreviewCalls)
-				continue
-			}
-			return "", progressed, ferr
+		if retryRound {
+			continue
 		}
 		// The round settled, so its staged attention is now covered. A round
 		// that failed — or was retried after compaction folded the steering
 		// turn away — never reaches here, so coverage always means
 		// "presented in a settled call of this turn".
-		s.promoteStagedAttentionCoverage(req)
+		s.promoteStagedAttentionCoverage(st.req)
 
 		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
-		if kept == nil {
+		if st.kept == nil {
 			// Accumulate usage and record exact input token count for pressure calculation.
-			s.recordResponseUsage(resp, req, usedProfile)
+			s.recordResponseUsage(st.resp, st.req, st.usedProfile)
 
 			// Best-effort nudge: when pressure crosses WarnThreshold, steer the agent to
 			// self-compact at its next clean seam. recordResponseUsage above just refreshed
 			// lastInputTokens, so pressure reflects the round that completed. The latch keeps
 			// this one-shot until the next compaction; the nudge is queued as steering and
 			// reaches the model before the next round's model call.
-			s.maybeNudgeSelfCompact(len(sys))
+			s.maybeNudgeSelfCompact(len(st.sys))
 		}
 
 		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
-		if strip, stripped := stripLiveRollover(&resp); stripped {
+		if strip, stripped := stripLiveRollover(&st.resp); stripped {
 			// A stored response ID is the continuation anchor a later request
 			// chains to (Google's interaction, the Responses API's
 			// previous_response_id), and the provider's copy of it still holds
 			// the forged suffix this strip removed. Drop the anchor so the next
 			// request replays full history instead of continuing from that copy.
 			anchor := ""
-			if resp.ID != "" {
-				anchor = fmt.Sprintf(", and cleared continuation anchor %q", resp.ID)
-				resp.ID = ""
+			if st.resp.ID != "" {
+				anchor = fmt.Sprintf(", and cleared continuation anchor %q", st.resp.ID)
+				st.resp.ID = ""
 			}
 			s.emitDiagnosticWarning(events.WarningData{
 				Code:   "live_rollover_stripped",
@@ -1711,14 +1518,14 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 					strip.Marker, strip.Bytes, strip.Parts, strip.ToolCalls, anchor),
 			})
 		}
-		txt := resp.Text()
+		txt := st.resp.Text()
 		lastText = txt
-		calls := resp.ToolCalls()
-		googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(usedProfile.Protocol(), resp.Finish)
-		if isGoogleNonAuthorizingStatus(usedProfile.Protocol(), resp.Finish) {
-			resp.Message = stripToolCallsFromMessage(resp.Message)
+		calls := st.resp.ToolCalls()
+		googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(st.usedProfile.Protocol(), st.resp.Finish)
+		if isGoogleNonAuthorizingStatus(st.usedProfile.Protocol(), st.resp.Finish) {
+			st.resp.Message = stripToolCallsFromMessage(st.resp.Message)
 			calls = nil
-			s.resetCommunicatePreviews(communicatePreviewCalls)
+			s.resetCommunicatePreviews(st.communicatePreviewCalls)
 		}
 
 		// Two concepts of "empty":
@@ -1727,22 +1534,22 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		//    truly nothing to append. Responses with phase annotations
 		//    (e.g., "final_answer") must be preserved in history so the
 		//    model sees its own phase metadata and can course-correct.
-		rc := classifyRoundContent(txt, len(calls), resp.Message.Content)
+		rc := classifyRoundContent(txt, len(calls), st.resp.Message.Content)
 		noContent := rc.NoContent
 		skipHistory := rc.SkipHistory
 		// A pause_turn response is the provider's partial state. Even when it
 		// carries only server-side tool blocks (a web search still running) and
 		// no text or client tool calls, the continuation must see it again, so
 		// keep it in history instead of dropping it as a no-content round.
-		if resp.Finish.Reason == llm.FinishReasonPauseTurn && len(resp.Message.Content) > 0 {
+		if st.resp.Finish.Reason == llm.FinishReasonPauseTurn && len(st.resp.Message.Content) > 0 {
 			skipHistory = false
 		}
-		if googleTerminalSettlement && len(resp.Message.Content) > 0 {
+		if googleTerminalSettlement && len(st.resp.Message.Content) > 0 {
 			skipHistory = false
 		}
 
 		roundCtx := context.WithValue(ctx, communicateEntryKindKey{}, kind)
-		bareTextStop := len(calls) == 0 && resp.Finish.Reason == llm.FinishReasonStop &&
+		bareTextStop := len(calls) == 0 && st.resp.Finish.Reason == llm.FinishReasonStop &&
 			!noContent && strings.TrimSpace(lastText) != "" && !s.communicated()
 		var bareReply, bareQuiet bool
 		if bareTextStop {
@@ -1763,16 +1570,16 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		var bareStop hooks.StopResult
 		quietCompanion := !bareQuiet && strings.TrimSpace(txt) != "" && s.hasQuietCommunicateCall(calls)
 		if quietCompanion {
-			roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(resp.Message.Content)})
+			roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(st.resp.Message.Content)})
 		}
-		if bareReply && kept != nil {
-			bareStop = kept.hook
+		if bareReply && st.kept != nil {
+			bareStop = st.kept.hook
 		} else if bareReply {
 			bareStop = s.runReplyStopHook(ctx, lastText)
 			if bareStop.Stopped {
 				// The provider's stored response holds only the vetoed draft; clear
 				// its continuation anchor so the next request replays full history.
-				resp.ID = ""
+				st.resp.ID = ""
 			}
 		}
 		acceptedBareReply := bareReply && !bareStop.Blocked && !bareStop.Stopped
@@ -1784,34 +1591,34 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
 			bareStop.ModelContext = nil
 		}
-		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
+		if abortErr := errors.Join(s.emitAssistantResponse(ctx, st.resp, st.modelResp, txt, skipHistory, st.attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
 			if refused, ok := errors.AsType[refusedEntryError](abortErr); ok && refused.entry.Kind == schema.TurnAssistant {
 				// Its text left every screen with the turn, so it is sent again.
-				modelResp.StreamedAssistant, modelResp.CommunicatePreviewCallIDs = false, nil
+				st.modelResp.StreamedAssistant, st.modelResp.CommunicatePreviewCallIDs = false, nil
 				abortErr = refusedEntryError{error: abortErr, reply: &refusedReply{
-					entry: refused.entry, response: modelResp, request: req, attempt: attempt,
-					profile: profile, usedProfile: usedProfile, systemPrompt: sys, hook: bareStop,
+					entry: refused.entry, response: st.modelResp, request: st.req, attempt: st.attempt,
+					profile: st.profile, usedProfile: st.usedProfile, systemPrompt: st.sys, hook: bareStop,
 				}}
 			}
 			return "", progressed, abortErr
 		}
 		if googleTerminalSettlement {
 			settlementErr := &googleInteractionSettlementError{
-				InteractionID: resp.ID,
-				Status:        resp.Finish.Raw,
+				InteractionID: st.resp.ID,
+				Status:        st.resp.Finish.Raw,
 			}
 			errData := errorDataFromError(settlementErr)
 			errData.Cause = &events.ErrorCause{
 				Kind:     "provider",
-				Provider: usedProfile.ID(),
-				Model:    usedProfile.Model(),
+				Provider: st.usedProfile.ID(),
+				Model:    st.usedProfile.Model(),
 			}
 			s.emitTurnFailure(errData)
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", progressed, settlementErr
 		}
 		// pause_turn: model needs another turn (e.g. server-side web search still running).
-		if resp.Finish.Reason == llm.FinishReasonPauseTurn {
+		if st.resp.Finish.Reason == llm.FinishReasonPauseTurn {
 			round-- // Don't count pause_turn as a tool round.
 			serverContinuations++
 			st.timings.TotalRound = s.since(st.roundStart)
@@ -1838,7 +1645,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 
 		if len(calls) == 0 && !skipHistory {
-			s.maybeSteerCompact(len(sys), compactSteerOptions{allowEarly: true})
+			s.maybeSteerCompact(len(st.sys), compactSteerOptions{allowEarly: true})
 		}
 
 		if bareReply {
@@ -1918,9 +1725,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// Execute tool calls (possibly in parallel) and send results back.
 		s.noteParentJobActivity(jobPhaseToolRunning)
 		s.beginToolRound()
-		dispatchProfile := usedProfile
+		dispatchProfile := st.usedProfile
 		if dispatchProfile == nil {
-			dispatchProfile = profile
+			dispatchProfile = st.profile
 		}
 		var dispatchNameMap map[string]string
 		if dispatchProfile != nil {
@@ -1928,9 +1735,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 		var admitted *admittedDirectTools
 		if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
-			admitted = snapshotAdmittedDirectTools(req.Tools, dispatchNameMap)
+			admitted = snapshotAdmittedDirectTools(st.req.Tools, dispatchNameMap)
 		}
-		results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, resp.Finish.Reason, admitted)
+		results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, st.resp.Finish.Reason, admitted)
 		execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 		if execErr != nil {
 			return "", progressed, execErr
@@ -2018,7 +1825,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// drains steering into the next request. WarnThreshold stays governed by
 		// maybeNudgeSelfCompact and automatic compaction so near-limit tool results
 		// never inject extra steering right before checkpointing.
-		s.maybeSteerCompact(len(sys), compactSteerOptions{
+		s.maybeSteerCompact(len(st.sys), compactSteerOptions{
 			allowEarly: true,
 			taskSeam:   taskResultsCompletedWithRemaining(results),
 		})
@@ -2516,6 +2323,223 @@ func (s *Session) beginInputRound(ctx context.Context, round int, st *inputTurnS
 	default:
 	}
 	return nil
+}
+
+func (s *Session) callRoundModelWithRecovery(ctx context.Context, kind EntryKind, round int, st *inputTurnState) (retryRound bool, retErr error) {
+	var (
+		profile, usedProfile *provider.Profile
+		sys, reqEffort       string
+		req                  llm.Request
+		fullHistory          []llm.Message
+		modelResp            sessionModelResponse
+		attempt              ModelAttemptMetadata
+		tPhaseStart          time.Time
+		err, prepareErr      error
+		imageCapRetries      int
+	)
+	// A turn the disk cut short goes on from the reply it could not record.
+	kept := s.takeReply()
+	if kept != nil {
+		profile, usedProfile, sys, req = kept.profile, kept.usedProfile, kept.systemPrompt, kept.request
+		modelResp, attempt, tPhaseStart = kept.response, kept.attempt, s.sclock().Now()
+	}
+	// A call that waited out a usage limit (waitOutUsageLimit) makes the
+	// round's request again: prepared afresh, so it runs on a model
+	// switched to meanwhile and carries steering and notifications that
+	// arrived meanwhile, and within the same round, so waiting spends no
+	// round.
+	for kept == nil {
+		// Notifications that arrived since the opener's drain or the
+		// previous request join this request, including a pause_turn
+		// continuation, which does not advance the round. They count as
+		// delivered only once a request is dispatched (below), so any exit
+		// before that leaves them owed.
+		if kind == EntryNotification {
+			s.injectLaterJobNotifications(ctx)
+		}
+		profile, sys, _, req, fullHistory, reqEffort, prepareErr = s.prepareModelRequestWithError(ctx, round, &st.timings)
+		if prepareErr != nil {
+			break
+		}
+		// --- Phase: LLMCall ---
+		tPhaseStart = s.sclock().Now()
+		quotaWakes := s.quotaWakeCount()
+		s.noteParentJobActivity(jobPhaseAwaitingModel)
+		// Completions awaiting a request settle only once one built from
+		// the transcript holding their reminders has actually been handed
+		// to the provider; the client reports that moment. A provider
+		// error after it still settles them (the turn fails visibly, or
+		// waits and retries from the same transcript), while a Stop, an
+		// admission refusal or any other failure before it leaves them
+		// owed.
+		var requestSent atomic.Bool
+		sentCtx := llm.WithRequestSentObserver(ctx, func() { requestSent.Store(true) })
+		modelResp, req, attempt, usedProfile, err = s.callModelWithFallback(sentCtx, profile, req, fullHistory, reqEffort, round)
+		if requestSent.Load() {
+			s.settleJobNotificationsCarriedByRequest(ctx)
+		}
+		for _, callID := range modelResp.CommunicatePreviewCallIDs {
+			st.communicatePreviewCalls[callID] = struct{}{}
+		}
+		// Recover from an unsupported-image 4xx within the same tool round
+		// so stripping the image and retrying does not spend MaxToolRoundsPerInput.
+		if err != nil {
+			if imgRetry, imgCancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); imgCancelErr != nil {
+				s.settleInterruptedRound()
+				return false, imgCancelErr
+			} else if imgRetry {
+				s.resetCommunicatePreviews(st.communicatePreviewCalls)
+				continue
+			}
+			// Evict the oldest tool-result image bytes (the transcript
+			// keeps them) and retry within the same tool round, so the
+			// provider's per-request image cap neither ends the session nor
+			// spends MaxToolRoundsPerInput (#8569).
+			if imageCapRetries < maxImageCapRecoveryRetries && s.recoverToolResultImageCap(err, req) {
+				imageCapRetries++
+				s.resetCommunicatePreviews(st.communicatePreviewCalls)
+				continue
+			}
+			// When a request carrying an overlaid one-turn tool preview hits
+			// a provider context-length or payload-size error, retry the
+			// compact digest already in history within the same tool round
+			// before stripping documents or spending compaction recovery.
+			// Clearing pending previews guarantees req.UncachedTailMessages == 0
+			// on the retry.
+			if (isProviderContextLengthError(err) || isDocumentPayloadSizeRejection(err)) && req.UncachedTailMessages > 0 {
+				s.mu.Lock()
+				s.clearPendingToolPreviewsLocked()
+				s.mu.Unlock()
+				s.emit(bareWarningDataFromError(
+					"Context length exceeded with one-turn tool preview — retrying with compact digest", err))
+				s.resetCommunicatePreviews(st.communicatePreviewCalls)
+				continue
+			}
+		}
+		// The wait reports the retry group that met the limit — the last
+		// group the round ran, the one whose error this is — not the
+		// phase's: a fallback that hits quota after the primary failed is
+		// neither billed the primary's runtime nor reported under the
+		// primary's name, and the post-call settlement below is not the
+		// call. The wait's start announcement samples both, so a client's
+		// chip renders the call's real runtime, not a wait that starts at
+		// zero, under the model that actually met the limit.
+		sample := quotaGroupFacts(s.roundSalvageRecorder())
+		retry, waitErr := s.waitOutUsageLimit(ctx, err, sample.Model, quotaWakes, sample.Elapsed)
+		if waitErr != nil {
+			err = waitErr
+		}
+		if !retry {
+			break
+		}
+		s.resetCommunicatePreviews(st.communicatePreviewCalls)
+	}
+	if prepareErr != nil {
+		// A speculative document strip this attempt never dispatched cannot
+		// have resolved anything; restore the payload before another
+		// recovery branch runs (#4465).
+		s.rollbackSpeculativeToolResultDocuments()
+		if isLocalContextCompactionError(prepareErr) && !st.localAdmissionCompacted && s.contextMgr != nil {
+			s.emit(warningDataFromError(
+				"Local context admission failed; compacting context and retrying", prepareErr))
+			st.localAdmissionCompacted = true
+			s.forceCompactForModelRecovery(ctx)
+			return true, nil
+		}
+		return false, prepareErr
+	}
+	resp := modelResp.Response
+
+	st.timings.LLMCall = s.since(tPhaseStart)
+
+	if err == nil {
+		// A speculative document strip whose retry succeeded was the fix:
+		// keep those payloads out of later requests (#4465).
+		s.commitSpeculativeToolResultDocuments()
+		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_model")); abortErr != nil {
+			return false, abortErr
+		}
+	}
+
+	if err != nil {
+		// The attempt carrying a speculative strip failed, so the strip did
+		// not resolve the error: restore the payload before any recovery
+		// branch below, including compaction (#4465).
+		s.rollbackSpeculativeToolResultDocuments()
+		if isLocalContextCompactionError(err) && !st.localAdmissionCompacted && s.contextMgr != nil {
+			s.emit(warningDataFromError(
+				"Local context admission failed; compacting context and retrying", err))
+			st.localAdmissionCompacted = true
+			s.forceCompactForModelRecovery(ctx)
+			return true, nil
+		}
+		if isLocalContextBudgetError(err) {
+			return false, err
+		}
+		// A request-size rejection (413) on a request carrying tool-result
+		// documents is bounded document recovery, not context pressure:
+		// compaction preserves the newest tool results, so the oversized
+		// payload would survive it and fail again (#4465).
+		if isDocumentPayloadSizeRejection(err) && !st.documentRejectRetried {
+			if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
+				st.documentRejectRetried = true
+				s.mu.Lock()
+				s.clearPendingToolPreviewsLocked()
+				s.mu.Unlock()
+				s.speculateRejectedToolResultDocuments(ids)
+				s.emit(bareWarningDataFromError(
+					"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
+				s.resetCommunicatePreviews(st.communicatePreviewCalls)
+				return true, nil
+			}
+		}
+		if isProviderContextLengthError(err) && !st.providerContextRecovered && s.contextMgr != nil {
+			failedProvider, failedModel := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
+			if failedProvider == "" {
+				failedProvider = profile.ID()
+			}
+			if failedModel == "" {
+				failedModel = profile.Model()
+			}
+			s.emit(bareWarningDataFromError(
+				"Context length exceeded: Provider context disagreement for "+failedProvider+"/"+failedModel+"; compacting context and retrying", err))
+			st.providerContextRecovered = true
+			// Drop any pending previews, including previews locally declined
+			// against a measured baseline, before compaction clears
+			// LastInputTokens so the compacted retry cannot re-overlay them.
+			s.mu.Lock()
+			s.clearPendingToolPreviewsLocked()
+			s.mu.Unlock()
+			s.forceCompactForModelRecovery(ctx)
+			return true, nil
+		}
+		// Compaction preserves the newest tool results, so a context-length
+		// rejection caused by a document batch survives it. After the one
+		// bounded compaction, retry once with the documents stripped and
+		// annotated (#4465).
+		if isProviderContextLengthError(err) && !st.documentRejectRetried {
+			if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
+				st.documentRejectRetried = true
+				s.mu.Lock()
+				s.clearPendingToolPreviewsLocked()
+				s.mu.Unlock()
+				s.speculateRejectedToolResultDocuments(ids)
+				s.emit(bareWarningDataFromError(
+					"Context length exceeded with tool-result documents — retrying without the document payload", err))
+				s.resetCommunicatePreviews(st.communicatePreviewCalls)
+				return true, nil
+			}
+		}
+		retry, ferr := s.handleModelError(ctx, err, req, &st.contentFilterRetried, &st.documentRejectRetried, st.providerContextRecovered)
+		if retry {
+			s.resetCommunicatePreviews(st.communicatePreviewCalls)
+			return true, nil
+		}
+		return false, ferr
+	}
+	st.profile, st.usedProfile, st.sys, st.req = profile, usedProfile, sys, req
+	st.modelResp, st.attempt, st.kept, st.resp = modelResp, attempt, kept, resp
+	return false, nil
 }
 
 // acceptUserInput records a new user input at the start of an input turn: it
