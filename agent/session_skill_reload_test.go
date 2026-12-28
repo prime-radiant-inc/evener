@@ -1463,7 +1463,7 @@ func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing
 		t.Cleanup(func() { _ = s.transcript.Close() })
 	}
 	s.transcript = writer
-	s.transcriptReady = true
+	s.recorder.ready = true
 	s.mu.Unlock()
 
 	_, _, _, err = s.prepareCompactedSkillReloads(context.Background())
@@ -1707,7 +1707,7 @@ func failSessionTranscript(t *testing.T, s *Session) {
 		t.Cleanup(func() { _ = s.transcript.Close() })
 	}
 	s.transcript = writer
-	s.transcriptReady = true
+	s.recorder.ready = true
 	s.mu.Unlock()
 }
 

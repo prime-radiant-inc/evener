@@ -1155,8 +1155,8 @@ func TestCovAppendSteeringTurn(t *testing.T) {
 	if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindHookContext || s.history[0].Message.Text() != "steer now" {
 		t.Fatalf("steering history = %+v", s.history)
 	}
-	if len(s.pendingTranscriptTurns) != 1 || s.pendingTranscriptTurns[0].SteeringKind != events.SteeringKindHookContext || s.pendingTranscriptTurns[0].Message.Text() != "steer now" {
-		t.Fatalf("persisted steering queue = %+v", s.pendingTranscriptTurns)
+	if len(s.recorder.held) != 1 || s.recorder.held[0].SteeringKind != events.SteeringKindHookContext || s.recorder.held[0].Message.Text() != "steer now" {
+		t.Fatalf("persisted steering queue = %+v", s.recorder.held)
 	}
 	event := <-s.Events()
 	data, ok := event.Data.(events.SteeringInjectedData)
@@ -1174,7 +1174,7 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 			t.Fatalf("NewWriter: %v", err)
 		}
 		t.Cleanup(func() { _ = writer.Close() })
-		s := &Session{id: "session_1", transcript: writer, transcriptReady: true, stream: newEventStream(1)}
+		s := &Session{id: "session_1", transcript: writer, recorder: turnRecorder{ready: true}, stream: newEventStream(1)}
 		if err := s.appendSteeringTurnDurablyForOwner("durable steer", events.SteeringKindNotification, "turn_owner"); err != nil {
 			t.Fatalf("appendSteeringTurnDurablyForOwner: %v", err)
 		}
@@ -1203,7 +1203,7 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = writer.Close() })
 		fs.failNextSync()
-		s := &Session{id: "session_fail", transcript: writer, transcriptReady: true, stream: newEventStream(1)}
+		s := &Session{id: "session_fail", transcript: writer, recorder: turnRecorder{ready: true}, stream: newEventStream(1)}
 		err = s.appendSteeringTurnDurablyForOwner("must not enter history", events.SteeringKindNotification, "turn_owner")
 		if err == nil || !strings.Contains(err.Error(), "injected attention resolution sync failure") {
 			t.Fatalf("durable append error = %v", err)

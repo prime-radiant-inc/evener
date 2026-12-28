@@ -599,7 +599,7 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 	}
 
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.ready
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -1075,7 +1075,7 @@ func (s *Session) delegateAttentionFoldLocked() (delegateAttentionFold, error) {
 		return delegateAttentionFold{}, nil
 	}
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.ready
 	sessionID := s.id
 	stateDir := s.stateDir
 	s.mu.Unlock()
@@ -2298,7 +2298,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 		(s.clientMutations.queueHeld() || s.clientMutations.steeringHeld())
 	s.attentionMu.Lock()
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.ready
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -2605,7 +2605,7 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 	defer s.attentionMu.Unlock()
 
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.ready
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -2714,7 +2714,7 @@ func (s *Session) stabilizeAttentionForStop(attentionID string) error {
 	defer s.attentionMu.Unlock()
 
 	s.mu.Lock()
-	ready := s.transcriptReady
+	ready := s.recorder.ready
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir

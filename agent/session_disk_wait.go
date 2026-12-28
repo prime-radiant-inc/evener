@@ -61,7 +61,7 @@ func (s *Session) armDiskRetryLocked() {
 // the session closes, since Close makes the last attempt.
 func (s *Session) retryDisk() (again bool) {
 	s.mu.Lock()
-	if s.closingOrClosedLocked() || s.transcript == nil && s.missingTranscript == nil {
+	if s.closingOrClosedLocked() || s.transcript == nil && s.recorder.missing == nil {
 		s.mu.Unlock()
 		return false
 	}

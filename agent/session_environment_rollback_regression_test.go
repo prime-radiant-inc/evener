@@ -269,7 +269,7 @@ func historyEnvironmentTurnIDs(sess *Session) []string {
 func pairLogEnvironmentTurnIDs(t *testing.T, sess *Session) []string {
 	t.Helper()
 	sess.mu.Lock()
-	refs := append([]persistedPairRef{}, sess.persistedPairLog...)
+	refs := append([]persistedPairRef{}, sess.recorder.pairs...)
 	sess.mu.Unlock()
 	var ids []string
 	if len(refs) == 0 {
@@ -1592,7 +1592,7 @@ func TestBufferedRetainedWriteDiagnosticReachesTheSink(t *testing.T) {
 func TestSyncedWriteRefusesAHeldPreAttachTurn(t *testing.T) {
 	t.Parallel()
 	s := &Session{id: "sess-not-ready", stateDir: t.TempDir()}
-	// transcriptReady is false: attachTranscript has not run.
+	// recorder.ready is false: attachTranscript has not run.
 	if err := s.writeTranscriptSyncedLocked(schema.NewTurn(schema.TurnUserInput, llm.User("held"))); err == nil {
 		t.Fatal("writeTranscriptSyncedLocked returned nil for a held pre-attach turn; an owner would read that as durable")
 	}

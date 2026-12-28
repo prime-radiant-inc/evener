@@ -40,7 +40,7 @@ func TestExecutionTurnsAndWhichAreOpen(t *testing.T) {
 
 // A fold's rewrite re-appends a persisted pair as a copy carrying
 // OriginalOrdinal, its first entry restamped with the turn's TurnKind exactly
-// as the original was (session.go's markLastPairOrdinalLocked). A copy of an
+// as the original was (turnRecorder.settlePair). A copy of an
 // already-completed turn's opening entry must not resurrect it as open: the
 // copy is not a new start, and nothing after it in the file completes it
 // again.

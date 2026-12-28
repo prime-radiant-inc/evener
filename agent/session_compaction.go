@@ -270,8 +270,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// base invariant ever break, and the ceiling keeps a shrunk log from
 	// doing the same to a stale snapshot's start.
 	s.mu.Lock()
-	pairTailStart := max(0, min(snapAppends-s.persistedPairLogBase, len(s.persistedPairLog)))
-	pairTail := s.persistedPairLog[pairTailStart:]
+	pairTail := s.recorder.tail(snapAppends)
 	s.mu.Unlock()
 	var entries []transcript.Entry
 	if commit.stagedCompactionCount() > 0 && s.stateDir != "" {
@@ -373,10 +372,10 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// rewrite cannot be resurrected. The log is pruned wholesale: a competing
 	// fold still in flight must re-snapshot to publish after this
 	// one (its revision check fails otherwise), so no older snapshot can
-	// need the pruned entries — and snapAppends >= persistedPairLogBase
+	// need the pruned entries, and snapAppends >= the recorder's base
 	// for the same reason, since only publications advance the base. A pair
 	// whose write failed cleanly is emptied to a tombstone ref
-	// (clearLastPairPersistedLocked) precisely so these positions stay stable across a snapshot taken
+	// (turnRecorder.discardPair) so these positions stay stable across a snapshot taken
 	// mid-write: the ref keeps its slot, so a pair recorded after the failed
 	// one cannot shift into the dropped position. The start clamp
 	// bounds both ends as invariant armor, not an expected path: the floor
@@ -401,8 +400,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// The rewrite resolves each pair's form only when the fold's own markers
 	// land, in the transcript-commit phase below — the pairTail slice keeps
 	// the refs past the prune, because only the log's header is dropped.
-	s.persistedPairLogBase += len(s.persistedPairLog)
-	s.persistedPairLog = nil
+	s.recorder.prune()
 	if onPublishLocked != nil {
 		onPublishLocked(published, restoredAt)
 	}
@@ -673,7 +671,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		histCopy := append([]schema.Turn{}, s.history...)
 		snapLen := len(s.history)
 		snapRevision := s.historyRevision
-		snapAppends := s.persistedPairLogBase + len(s.persistedPairLog)
+		snapAppends := s.recorder.position()
 		s.mu.Unlock()
 		// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 		// before it is folded. A damaged transcript refuses the fold rather than

@@ -208,7 +208,7 @@ func TestDelegateAttentionCleanupRejectsReplacedRuntime(t *testing.T) {
 		t.Fatalf("OpenWriterForSession original runtime: %v", err)
 	}
 	defer func() { _ = originalWriter.Close() }()
-	original := &Session{id: "child-dlg_target", stateDir: c.stateDir, transcript: originalWriter, transcriptReady: true}
+	original := &Session{id: "child-dlg_target", stateDir: c.stateDir, transcript: originalWriter, recorder: turnRecorder{ready: true}}
 	c.live["dlg_target"] = &delegateLiveState{runtime: original}
 	if _, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target"); err != nil {
 		t.Fatalf("StopSubtree: %v", err)
@@ -295,7 +295,7 @@ func TestDelegateControllerLiveAttentionCleanupKeepsOneWriterSequence(t *testing
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
-	runtime := &Session{id: sessionID, stateDir: c.stateDir, transcript: writer, transcriptReady: true}
+	runtime := &Session{id: sessionID, stateDir: c.stateDir, transcript: writer, recorder: turnRecorder{ready: true}}
 	attention := schema.NewTurn(schema.TurnSteering, llm.User("attention"))
 	attention.AttentionID = "attention-live"
 	if err := runtime.writeTranscriptDurable(attention); err != nil {
