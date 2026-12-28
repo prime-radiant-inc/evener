@@ -29,8 +29,7 @@ func hostAttachRegistry(t *testing.T, cfg hubcore.WebConfig) *hostreg.Registry {
 
 // hostAttachFailureFixture builds the hub configuration, source registry and
 // host registry for one attach failure on host alpha: the client returns
-// attachErr, and a real remote hub source classifies the failure the way its
-// own call path does.
+// attachErr.
 func hostAttachFailureFixture(t *testing.T, attachErr error) (hubcore.WebConfig, *appsource.Registry, *hostreg.Registry) {
 	t.Helper()
 	cfg := hubcore.WebConfig{
@@ -39,6 +38,8 @@ func hostAttachFailureFixture(t *testing.T, attachErr error) (hubcore.WebConfig,
 			return nil, attachErr
 		},
 	}
+	// A real remote hub source: the terminal classes under test are the
+	// ones its own classifier deliberately leaves raw.
 	sources := appsource.NewRegistry()
 	sources.Add(appsource.NewRemoteHubSource("alpha", nil, cfg.RemoteHostClient))
 	hosts := hostAttachRegistry(t, cfg)
@@ -271,9 +272,7 @@ func TestHostAttachPopulatesHostIdentityAndHandshake(t *testing.T) {
 // The manager's terminal attach failures reach the browser as typed wire
 // errors, not generic internal errors: a protocol/contract refusal is
 // actionUnavailable, and a deploy failure (including the dirty-controller
-// refusal) is hubLaunch (component 06 §"Connect action failure"). The
-// manager's terminal failure classes are the ones the source's classifier
-// deliberately leaves raw.
+// refusal) is hubLaunch (component 06 §"Connect action failure").
 func TestHostAttachTerminalFailuresAreTypedWireErrors(t *testing.T) {
 	rows := []struct {
 		name      string
@@ -281,12 +280,16 @@ func TestHostAttachTerminalFailuresAreTypedWireErrors(t *testing.T) {
 		code      int
 		info      appwire.ErrorInfo
 	}{
+		// A real remote hub source: the classification under test is the
+		// mapping its own call path uses.
 		{
 			name:      "ssh start chain",
 			attachErr: fmt.Errorf("%w: host %q link dropped before the channel was usable", sshconn.ErrSSHStart, "alpha"),
 			code:      appwire.CodeUnavailable,
 			info:      appwire.ErrorSessionUnavailable,
 		},
+		// A real remote hub source: the precedence under test is between its
+		// own deadline mapping and the manager's terminal classes.
 		{
 			name:      "deploy wrapped with deadline chain",
 			attachErr: fmt.Errorf("%w: host %q build: %w", sshconn.ErrDeploy, "alpha", context.DeadlineExceeded),
