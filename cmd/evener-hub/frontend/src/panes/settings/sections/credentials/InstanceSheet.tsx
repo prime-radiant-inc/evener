@@ -1174,7 +1174,8 @@ export function InstanceSheet({
                     )}
                     {shownModels.map((row) => {
                       const summaryText = formatModelRowSummary(row);
-                      const toggleError = modelToggleErrors?.get(`${name}/${row.id}`);
+                      const toggleKey = `${name}/${row.id}`;
+                      const toggleError = modelToggleErrors?.get(toggleKey);
                       return (
                         <div key={row.id} className={CLASS.modelRowGroup} data-model={row.id}>
                           <div className={CLASS.modelRow}>
@@ -1182,7 +1183,7 @@ export function InstanceSheet({
                               <Switch
                                 label={row.id}
                                 checked={!row.disabled}
-                                pending={pendingToggles?.has(`${name}/${row.id}`) ?? false}
+                                pending={pendingToggles?.has(toggleKey) ?? false}
                                 disabled={busy || writesRefused}
                                 onChange={(checked) =>
                                   renameGap ? refuseDuringRename() : onToggleModel(row.id, !checked)

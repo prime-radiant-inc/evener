@@ -441,7 +441,8 @@ export function InstanceModelEditor({
   const isDisabled = listedModel !== undefined ? Boolean(listedModel.disabled) : (detail?.disabled ?? false);
   const activeEffortValues = draft.effortValues ?? detail?.effective.effortValues ?? [];
   const activeModalities = draft.inputModalities ?? detail?.effective.inputModalities ?? ["text"];
-  const toggleError = detail === null ? undefined : toggleErrors?.get(`${instance.name}/${detail.model}`);
+  const toggleKey = `${instance.name}/${activeModelId}`;
+  const toggleError = toggleErrors?.get(toggleKey);
   const showModelError = mode === "create" && (draft.model !== "" || submitAttempted) ? errors.model : undefined;
   const compactionThresholdId = `${ids}-compaction-threshold`;
   const contextWindowId = `${ids}-context-window`;
@@ -506,7 +507,7 @@ export function InstanceModelEditor({
               <Switch
                 label="Enabled"
                 checked={!isDisabled}
-                pending={pendingToggles?.has(`${instance.name}/${detail.model}`) ?? false}
+                pending={pendingToggles?.has(toggleKey) ?? false}
                 disabled={busy || writesRefused}
                 description={
                   detail.disabledLockstepTarget

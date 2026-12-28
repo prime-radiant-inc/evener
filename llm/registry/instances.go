@@ -725,15 +725,9 @@ func (r *Registry) AuthFingerprint(instance string) (string, bool) {
 		_, _ = fmt.Fprintf(sum, "%s\x01", k)
 		hashSlot(v)
 	}
-	// The listing fetch sends the default row's merged headers when one
-	// resolves, and the provider's own headers otherwise (no default
-	// row, or one that cannot resolve, or a config-disabled row —
-	// ResolveInstanceListing falls back to ResolveInstance). Both states
-	// hash the resolved wire map through the same framing: buildHeaders
-	// drops raw-empty removals and unset or empty expansions before the
-	// wire, so a visibility toggle that leaves the request unchanged
-	// leaves the identity unchanged, while transmitted material rotates
-	// it.
+	// Both paths hash the headers sent on the wire with the same framing.
+	// buildHeaders drops removals and empty expansions, so hiding the
+	// default model preserves the listing when the request is unchanged.
 	var headers map[string]string
 	if res, ok := r.resolveDefaultRow(rec, resolveFacts); ok && !listsThroughConfiguredTransport(rec) {
 		// The listing fetch resolves through the default row and sends
