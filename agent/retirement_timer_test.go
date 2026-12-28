@@ -96,11 +96,8 @@ func (c *retirementAckClock) awaitArm(t *testing.T) time.Duration {
 
 func (c *retirementAckClock) awaitDisarm(t *testing.T) {
 	t.Helper()
-	select {
-	case <-c.disarms:
-	case <-time.After(10 * time.Second): // TRIPWIRE: disarm delivery is synchronous on the ack channel; the expected disarm is virtual-time, not wall-time.
-		t.Fatal("no timer disarm observed")
-	}
+	// TRIPWIRE: disarm delivery is synchronous on the ack channel; the expected disarm is virtual-time, not wall-time.
+	testwait.Receive(t, "the timer disarm", c.disarms)
 }
 
 // assertNoArmWithin fails on any arm during the grace window; disarms are
@@ -509,13 +506,10 @@ func TestRetirementTimerRunStopsWithContext(t *testing.T) {
 	clk.awaitArm(t)
 
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Run returned %v, want nil on context cancellation", err)
-		}
-	case <-time.After(10 * time.Second): // TRIPWIRE: Run must return promptly once its context is canceled; synchronization is the done channel.
-		t.Fatal("Run did not stop with its context")
+	// TRIPWIRE: Run must return promptly once its context is canceled; synchronization is the done channel.
+	err := testwait.Receive(t, "the run to stop with its context", done)
+	if err != nil {
+		t.Fatalf("Run returned %v, want nil on context cancellation", err)
 	}
 	clk.awaitDisarm(t)
 	clk.Advance(100 * time.Hour)
