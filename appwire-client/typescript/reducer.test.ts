@@ -41,6 +41,7 @@ import type {
   Turn,
 } from "./types.gen";
 import { NOTIFICATION_NAMES } from "./types.gen";
+import { WarningCodeContextBudget } from "./warnings";
 
 type HistoryUpdateParams = Parameters<typeof applyHistory>[1];
 type FoldItem = NonNullable<HistoryUpdateParams["items"]>[number];
@@ -1594,6 +1595,7 @@ test("warning mid-turn appends an item to the active turn with text=message and 
         source: "provider",
         title: "Provider warning",
         hint: "slow down",
+        code: WarningCodeContextBudget,
       },
     },
     1002,
@@ -1607,7 +1609,7 @@ test("warning mid-turn appends an item to the active turn with text=message and 
     type: "warning",
     text: "rate limit approaching",
     status: "completed",
-    warning: { source: "provider", title: "Provider warning", hint: "slow down" },
+    warning: { source: "provider", title: "Provider warning", hint: "slow down", code: WarningCodeContextBudget },
   });
 });
 
