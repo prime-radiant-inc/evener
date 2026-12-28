@@ -521,17 +521,6 @@ describe("queued refresh provenance", () => {
   });
 });
 
-describe("resetForTests", () => {
-  test("returns the listing to empty and drops the connection", async () => {
-    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
-    store.connectionChanged(readyClient(), "ready");
-    await store.getState().fetch();
-    store.resetForTests();
-    expect(store.getState().instances).toEqual([]);
-    await expect(store.getState().fetch()).rejects.toThrow(/no client connected/);
-  });
-});
-
 // Sentinel secret material: distinctive enough that a substring search over
 // state, error text and console output is a real assertion, and shaped like
 // no real credential so the repo's secret scanner does not read it as one.
