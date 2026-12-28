@@ -419,6 +419,181 @@ func TestHubSessionImageRefusals(t *testing.T) {
 	})
 }
 
+// Every refusal the contract names is typed: malformed or ambiguous request
+// fields are InvalidParams, and anything the host cannot resolve — unknown
+// session, missing transcript, unresolvable path or sha, unsupported media,
+// an over-bound image or record — is ResourceNotFound. Nothing is guessed and
+// nothing is served.
+func TestHubSessionImageTypedRefusals(t *testing.T) {
+	oversize := bytes.Repeat([]byte{0x89, 'P', 'N', 'G'}, outputImageMaxBytes/4+1)
+	overRecord := overRecordBoundImage(t)
+	tests := []struct {
+		name   string
+		folder func(*testing.T) string
+		image  []byte
+		params appwire.SessionImageParams
+		want   appwire.ErrorInfo
+	}{
+		{
+			name:   "sha and path together are invalidParams",
+			folder: func(*testing.T) string { return "" },
+			image:  sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				SHA:       imageSha(sessionImageTestPNG),
+				Path:      "shot.png",
+			},
+			want: appwire.ErrorInvalidParams,
+		},
+		{
+			name:   "no selector is invalidParams",
+			folder: func(*testing.T) string { return "" },
+			image:  sessionImageTestPNG,
+			params: appwire.SessionImageParams{SessionID: sessionImageTestSession},
+			want:   appwire.ErrorInvalidParams,
+		},
+		{
+			name:   "uppercase sha is invalidParams",
+			folder: func(*testing.T) string { return "" },
+			image:  sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				SHA:       strings.ToUpper(imageSha(sessionImageTestPNG)),
+			},
+			want: appwire.ErrorInvalidParams,
+		},
+		{
+			name:   "unknown session is resourceNotFound",
+			folder: func(*testing.T) string { return "" },
+			image:  sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: "02wMissingSession0000000000",
+				SHA:       imageSha(sessionImageTestPNG),
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+		{
+			name:   "unknown sha is resourceNotFound",
+			folder: func(*testing.T) string { return "" },
+			image:  sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				SHA:       strings.Repeat("b", 64),
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+		{
+			name: "missing file is resourceNotFound",
+			folder: func(t *testing.T) string {
+				return t.TempDir()
+			},
+			image: sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				Path:      "missing.png",
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+		{
+			name: "directory is resourceNotFound",
+			folder: func(t *testing.T) string {
+				cwd := t.TempDir()
+				if err := os.Mkdir(filepath.Join(cwd, "dir.png"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return cwd
+			},
+			image: sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				Path:      "dir.png",
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+		{
+			name: "unsupported media is resourceNotFound",
+			folder: func(t *testing.T) string {
+				cwd := t.TempDir()
+				if err := os.WriteFile(filepath.Join(cwd, "notes.png"), []byte("not an image"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return cwd
+			},
+			image: sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				Path:      "notes.png",
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+		{
+			name: "over-bound file is resourceNotFound",
+			folder: func(t *testing.T) string {
+				cwd := t.TempDir()
+				if err := os.WriteFile(filepath.Join(cwd, "big.png"), oversize, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return cwd
+			},
+			image: sessionImageTestPNG,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				Path:      "big.png",
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+		{
+			name:   "over-bound transcript image is resourceNotFound",
+			folder: func(*testing.T) string { return "" },
+			image:  oversize,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				SHA:       imageSha(oversize),
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+		{
+			name:   "over-bound transcript record is resourceNotFound",
+			folder: func(*testing.T) string { return "" },
+			image:  overRecord,
+			params: appwire.SessionImageParams{
+				SessionID: sessionImageTestSession,
+				SHA:       imageSha(overRecord),
+			},
+			want: appwire.ErrorResourceNotFound,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			request := sessionImageRefusalRequester(t, tc.folder(t), tc.image)
+			_, err := request(tc.params)
+			if got := sessionImageErrorInfo(t, err); got != string(tc.want) {
+				t.Fatalf("refusal = %q, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// An escaping path is refused, not served: each candidate stays under the
+// session folder's containment root or is invalidParams.
+func TestHubSessionImageRefusesEscapingPaths(t *testing.T) {
+	cwd := t.TempDir()
+	outside := filepath.Join(filepath.Dir(cwd), "outside.png")
+	if err := os.WriteFile(outside, sessionImageTestPNG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	request := sessionImageRefusalRequester(t, cwd, sessionImageTestPNG)
+	for _, rel := range []string{"../outside.png", outside, "a/../../outside.png"} {
+		_, err := request(appwire.SessionImageParams{
+			SessionID: sessionImageTestSession,
+			Path:      rel,
+		})
+		if got := sessionImageErrorInfo(t, err); got != string(appwire.ErrorInvalidParams) {
+			t.Fatalf("path %q = %q, want invalidParams", rel, got)
+		}
+	}
+}
+
 // A transcript can hold over-bound records around the one that carries the
 // requested image — a huge tool result before it, or after. The bounded read
 // refuses a record it cannot decode without materializing it, but ReadLine
