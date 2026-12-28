@@ -2,7 +2,7 @@
 
 Run Claude Code, Codex, Pi, OpenCode, Antigravity or your own agent inside Evener, using the Agent Client Protocol (ACP). By default, the agent uses its own model and tools. You get Evener's browser and iPhone interface, history, **Stop**, queueing, steering and permission prompts.
 
-**External harnesses run outside Evener's sandbox.** If one shouldn't reach your files, network or credentials, isolate it yourself, for example with a separate OS account.
+**External harnesses run outside Evener's sandbox in both Traditional and Full mode.** If one shouldn't reach your files, network or credentials, isolate it yourself, for example with a separate OS account.
 
 ## Set up a harness
 
@@ -33,6 +33,8 @@ Do this on the machine that holds your project.
 | Pi | [Pi](https://github.com/earendil-works/pi), Node 22.19 or newer | run `pi` and choose a provider; see **Sign-in instructions** in its details |
 | OpenCode | [OpenCode](https://github.com/anomalyco/opencode) | `opencode auth login` |
 | Antigravity | [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) | `agy acp --login` |
+
+These are vendor sign-ins for the external harness. Evener's native connections offer account sign-in only for **OpenAI Codex** and **GitHub Copilot**, through **Connect provider** or `evener openai login` and `evener github-copilot login`; the **Codex** row here is the external Codex harness (`codex login`), separate from Evener's native **OpenAI Codex** connection. Claude Code works through this harness and `claude auth login`, and native Anthropic or Gemini connections use API keys. Antigravity needs an eligible Google account; it does not add a native Gemini connection or grant Gemini API access.
 
 On Linux, the Claude connector needs glibc 2.26 or newer. Pi can pass the connection check with no provider set up and then fail on your first prompt.
 
@@ -103,22 +105,34 @@ The registry names programs that Evener will run, so review the change. Never pu
 
 Open **Settings → Agent setup → External harnesses** on the host.
 Claude, Pi, and Antigravity offer a choice of tool mode.
-Codex and OpenCode use Traditional mode.
+Codex and OpenCode use Traditional mode. In Full mode, Pi needs version 1.10.0 or newer.
 
-- **Traditional** keeps the harness's own tools. By default, it has
-  no Evener tools. You can share your session notes, links, tasks,
-  and memory as a group. The harness can read your note, write its
-  own, add or remove links, and change the task list.
+- **Traditional** keeps the harness's own prompt, built-in tools
+  and subagents. Use it when you want the vendor agent to work as
+  it normally does. By default, it has no Evener tools. You can
+  share your session notes, links, tasks, and memory as a group
+  (`tools = true`). The harness can read your note, write its own,
+  add or remove links, and change the task list.
 - **Full (Evener tools)** replaces the harness's usual prompt and
-  tools. Check the host's plugins first. Their skills and hooks can
-  load, including hooks that run at startup. The **Plugins** selector
-  on **New session** applies only to the Evener harness.
+  built-in tools with Evener's system prompt and full tool set over
+  the private Evener MCP server. Use it when you want Evener's file,
+  shell, web, memory and MCP tools, plugins, skills and hooks inside
+  the harness. Check the host's plugins first: their skills and
+  hooks can load in Full mode, including hooks that run at startup. The
+  **Plugins** selector on **New session** applies only to the Evener
+  harness.
+
+Full mode changes which tools the harness uses. It does not put the
+vendor process inside Evener's sandbox: the harness still runs outside
+it, so isolate the process yourself if it shouldn't reach your files,
+network or credentials.
 
 **Sharing memory gives the harness access across projects.** In
-Traditional mode, the group includes reading, changing, and deleting
-both personal and project [memory](memory.md). The harness can send
-what it reads to its provider. Changes to personal guidance can
-affect future sessions in other projects.
+Traditional mode, `tools = true` includes reading, changing, and
+deleting both personal and project [memory](memory.md); Full mode
+includes that access in Evener's tool set. The harness can send what
+it reads to its provider. Changes to personal guidance can affect
+future sessions in other projects.
 
 To share the group with an existing Pi profile in Traditional mode,
 edit `evener/acp-harnesses.toml` under the hub account's state

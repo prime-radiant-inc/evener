@@ -86,15 +86,27 @@ missing remote setup but do not expose the controller's credential editor.
 
 **Save and test** persists the credential or resolved host access and requests
 only that connection's model list. A failed check keeps a successfully saved
-credential and offers retry; unsupported listing has an explicit unverified
-continuation. A successful check hands the connection's actual instance name to
-**Choose model**, which scopes the first view to that instance. Failed or empty
-model reads offer a cache-bypassing retry. Local launches may reopen connection
-settings; remote launches cannot write controller credentials.
+credential and offers retry; an unsupported listing has an explicit unverified
+continuation (GitHub Copilot has none). A verified account with no usable models
+is reported as such: guided setup does not finish and offers no bypass. A
+successful check closes the dialog, refreshes the host's instances and model
+list, and returns focus to the draft. An untouched New session draft adopts the
+connected instance's single marked default model from the fresh listing;
+otherwise the draft leaves the model as it was and the user keeps or changes it. Failed
+or empty model reads offer a cache-bypassing retry. Local launches may reopen
+connection settings; remote launches cannot write controller credentials.
+
+In **Settings → Providers & credentials**, connection fields wait for **Save**.
+Each model's enable switch saves immediately, and a failed save returns the
+switch to its saved state with an inline error. **Refresh live models** re-fetches
+that instance's model list on demand, and **★ make default** sets the default
+provider instance.
 
 Provider connection and model choice never start a session. A person explicitly
-chooses the session model and selects **Start**. Start may also create a blank
-session, whose task is written later. The Effective access summary, a tile under
+chooses the session model and selects **Start**, or presses Cmd+Enter on macOS or
+Ctrl+Enter. Start may also create a blank session, whose task is written later.
+In an open session, **Send** posts a follow-up with the same default chord, and
+**Steer** sends a mid-turn correction. The Effective access summary, a tile under
 the task card beside the working-directory tile, comes from launch resolution; an explicit Advanced sandbox override wins over
 the Access mode choice. Its Change action opens this form's Advanced controls and
 focuses the setting that owns the displayed value. Task prose does not grant or
@@ -204,7 +216,9 @@ and browser notifications use [browser preferences](../../cmd/evener-hub/fronten
 Session list style has separate phone, tablet, and desktop values.
 **Input & shortcuts** keeps **Enter sends** and **Character-key shortcuts**
 local to the browser. The [shortcut editor](keybindings.md#shortcut-editor)
-syncs overrides with the connected hub. See the
+syncs overrides with the connected hub. Cmd+Enter on macOS or Ctrl+Enter
+starts a task in **New session** and sends a follow-up in an open session by
+default. See the
 [composer examples](../daily-work.md#change-how-you-read-and-send-messages)
 for Enter and Shift+Enter.
 
@@ -610,7 +624,7 @@ select and focuses its pane first.
 
 | Tab | What to look for |
 | --- | --- |
-| About | Check the goal, usage, workspace, session, and launch settings. Where goal editing is available, choose **Set goal** for a new goal, **Save** for an edit, or **Clear** to remove it. Leaving the field won't save an edit. |
+| About | Check the goal, usage, workspace, session, and launch settings. **Usage** shows tokens used against the model's context window, or its auto-compact threshold when set, with percentage and remaining headroom; a `~` on the window marks an assumed window, and ended sessions omit the meter. Where goal editing is available, choose **Set goal** for a new goal, **Save** for an edit, or **Clear** to remove it. Leaving the field won't save an edit. |
 | Links | Filter saved links, switch between Recent and Grouped, or open a local file beside the conversation. |
 | Agents | Compare active subagents with the total at every depth. Expand inactive branches for finished runs. |
 | Jobs | Check running and total background jobs in this session. Expand completed jobs to find failures too. |
