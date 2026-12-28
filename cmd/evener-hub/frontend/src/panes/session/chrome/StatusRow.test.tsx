@@ -372,12 +372,7 @@ test("falls back to the default effort ladder when the model reasons but names n
   expect(Array.from(select.options).map((o) => o.value)).toEqual(["", "minimal", "low", "medium", "high"]);
 });
 
-// none-vs-(default): an unset reasoning effort is the model running on its own
-// default, NOT the user having picked a level. With no resolved tier (an older
-// daemon, an unresolved row) it must read "(default)", never the first ladder
-// level (which a value-"" select would otherwise display) and never a literal
-// "none".
-test("an unset reasoning effort with no resolved tier shows as (default), never the first ladder level or an explicit 'none'", () => {
+test("provider choice keeps effort unset and has its own readout distinct from the menu options", () => {
   render(
     <StatusRow
       sessionRef="ref_a"
@@ -387,14 +382,10 @@ test("an unset reasoning effort with no resolved tier shows as (default), never 
   );
   const select = screen.getByRole("combobox", { name: /reasoning effort/i }) as HTMLSelectElement;
   expect(select.value).toBe("");
-  const ladder = ["low", "medium", "high"];
-  expect(select.options[select.selectedIndex]?.textContent).toBe(effortLabel("", ladder));
-  expect(select.options[select.selectedIndex]?.textContent).not.toBe(effortLabel("low", ladder));
   expect(Array.from(select.options).map((o) => o.value)).not.toContain("none");
-  // The VISIBLE readout must say the same thing - a quiet trigger whose face
-  // showed "low" while its select sat at "" would be the exact lie this rule
-  // exists to prevent.
-  expect(screen.getByTestId("status-row-effort-value").textContent).toBe(effortLabel("", ladder));
+  const face = screen.getByTestId("status-row-effort-value").textContent;
+  expect(face).toBeTruthy();
+  expect(Array.from(select.options, (option) => option.textContent)).not.toContain(face);
 });
 
 function effortOptionText(select: HTMLSelectElement, value: string): string | null | undefined {

@@ -178,7 +178,7 @@ export function expectModelReadsDefault(): void {
 
 export function expectResolvedDefaultModel(model: string): void {
   expect(modelState()).toBe("resolved-default");
-  expect(modelValue().textContent).toContain(model);
+  expect(modelValue().textContent).toBe(model);
 }
 
 export async function waitForPluginPreviewState(state: string): Promise<void> {

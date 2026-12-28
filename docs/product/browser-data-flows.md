@@ -422,7 +422,12 @@ for the background queue.
   provider, model and plugin discovery and directory checks follow the selected
   host. Access asks for a directory until the form has one. Choosing a
   directory starts the launch settings lookup; clearing it discards the
-  preview. A directory picked in the form targets the host it was browsed on. A
+  preview. The effort preview uses the configured launch effort first, then
+  the selected model's `defaultReasoningEffort` from `model/list` for the
+  current host, harness and directory. A refresh can change or withdraw that
+  default. The form ignores results from a previous selection and never copies
+  preview values into the draft or sends them as overrides on Start.
+  A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. An explicit Session spawning

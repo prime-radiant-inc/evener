@@ -33,6 +33,7 @@ import {
   modelValue,
   pickModel,
   readyClient,
+  readyRemoteHost,
   renderSpawn,
   routedDiscoveryDefault,
   scriptModelList,
@@ -40,6 +41,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  submitAndReadStart,
 } from "./spawnTestUtils";
 
 /** The visible effort readout (aria-hidden: the select speaks the value). */
@@ -77,8 +79,17 @@ installSpawnTestHooks();
 // state. The preview is fail-open (an unmocked/failing resolve never blocks
 // Spawn) - only a CONFIRMED empty default does.
 
-test("Model keeps reading '(default)' and Spawn stays untouched when the hub resolves a real default (kata xgk8, happy path)", async () => {
+test("the inherited model and its effort are visible without sending either override", async () => {
   const user = setupUser();
+  scriptModelList([
+    {
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      supportsReasoning: true,
+      reasoningEffortLevels: ["low", "high"],
+      defaultReasoningEffort: "high",
+    },
+  ]);
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => ({
       effective: { model: "anthropic/claude-sonnet-4-5" },
@@ -92,13 +103,16 @@ test("Model keeps reading '(default)' and Spawn stays untouched when the hub res
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
 
-  expectModelReadsDefault();
+  expectResolvedDefaultModel("anthropic/claude-sonnet-4-5");
+  await waitFor(() => expectEffortDefaultNames("high"));
   expect(screen.queryByRole("alert")).toBeNull();
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 
   await fillPrompt(user, "do the thing");
-  await user.click(screen.getByTestId("spawn-submit"));
-
+  const start = await submitAndReadStart(user, fake);
+  expect(start.model).toBeUndefined();
+  expect(start.reasoningEffort).toBeUndefined();
+  expect(start.launchOverrides?.reasoningEffort).toBeUndefined();
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
 });
 
@@ -315,6 +329,7 @@ test("an Advanced-options model override set after the top-level Model still win
   await user.type(advancedCombo, "gpt-5");
   await user.click(await screen.findByText("openai/gpt-5"));
 
+  expect(modelValue().textContent).toBe("openai/gpt-5");
   await fillPrompt(user, "override wins");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
@@ -353,8 +368,11 @@ function effortOptionLabels(): (string | null)[] {
   return Array.from(select.options).map((o) => o.textContent);
 }
 
-test("Effort, Model, and the mobile rows name the resolved default once launch/resolve lands", async () => {
+test("the launch configuration takes priority over the model's own effort", async () => {
   const user = setupUser();
+  scriptModelList([
+    { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true, defaultReasoningEffort: "low" },
+  ]);
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => ({
       effective: { model: "anthropic/claude-sonnet-4-5", reasoningEffort: "high" },
@@ -369,12 +387,10 @@ test("Effort, Model, and the mobile rows name the resolved default once launch/r
   // no effort.
   expect(effortOptionLabels()[0]).not.toContain("high");
   expect(modelState()).toBe("default");
-  // The visible effort readout names the effort a session started now would run
-  // at: once the resolve lands, an unset effort shows the resolved tier itself,
-  // not the bare "(default)" it shows before then. The open list keeps marking
-  // that tier as the default (expectEffortDefaultNames).
+  // The model's tier alone cannot tell us what the launch configuration will use.
   expect(effortReadout().textContent).not.toBe("");
   expect(effortReadout().textContent).not.toContain("high");
+  expect(effortReadout().textContent).not.toBe("low");
 
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
@@ -587,7 +603,7 @@ test.each([false, true])(
   },
 );
 
-test("effective access clears stale resolution while the next directory is pending without changing Start eligibility", async () => {
+test("access and composer defaults clear while the next directory is pending without changing Start eligibility", async () => {
   const user = setupUser();
   const first = deferred<LaunchConfigResolved>();
   const second = deferred<LaunchConfigResolved>();
@@ -600,30 +616,37 @@ test("effective access clears stale resolution while the next directory is pendi
 
   await setWorkingDir(user, "/tmp/access-a");
   const summary = screen.getByTestId("spawn-effective-access");
+  const pendingEffort = effortReadout().textContent;
+  const pendingModel = modelValue().textContent;
   expect(summary.getAttribute("data-state")).toBe("pending");
   expect(summary.hasAttribute("data-sandbox")).toBe(false);
   await act(async () =>
     first.resolve({
-      effective: { sandbox: "read-only", model: "anthropic/claude-sonnet-4-5" },
+      effective: { sandbox: "read-only", model: "anthropic/claude-sonnet-4-5", reasoningEffort: "high" },
       layers: {},
       provenance: {},
     }),
   );
   await waitFor(() => expect(summary.getAttribute("data-sandbox")).toBe("read-only"));
+  expectEffortDefaultNames("high");
+  expectResolvedDefaultModel("anthropic/claude-sonnet-4-5");
   const eligibility = start.disabled;
 
   await setWorkingDir(user, "/tmp/access-b");
   await waitFor(() => expect(summary.getAttribute("data-state")).toBe("pending"));
+  expect(effortReadout().textContent).toBe(pendingEffort);
+  expect(modelValue().textContent).toBe(pendingModel);
   expect(summary.hasAttribute("data-sandbox")).toBe(false);
   expect(start.disabled).toBe(eligibility);
   await act(async () =>
     second.resolve({
-      effective: { sandbox: "workspace-write", model: "anthropic/claude-sonnet-4-5" },
+      effective: { sandbox: "workspace-write", model: "anthropic/claude-sonnet-4-5", reasoningEffort: "low" },
       layers: {},
       provenance: {},
     }),
   );
   await waitFor(() => expect(summary.getAttribute("data-sandbox")).toBe("workspace-write"));
+  expectEffortDefaultNames("low");
   expect(start.disabled).toBe(eligibility);
 });
 
@@ -751,7 +774,7 @@ test("Advanced sandbox override wins in effective access and Change focuses its 
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Restricted" })));
 });
 
-test("the (default) labels stay plain when the resolve fails", async () => {
+test("the controls stay unresolved when the launch preview fails", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => {
@@ -761,12 +784,16 @@ test("the (default) labels stay plain when the resolve fails", async () => {
   renderSpawn(fake);
   await settled();
   const plainEffort = effortOptionLabels()[0];
+  const pendingEffort = effortReadout().textContent;
+  const pendingModel = modelValue().textContent;
 
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
   await act(async () => {}); // let the rejection's state writes land
 
   expect(effortOptionLabels()[0]).toBe(plainEffort);
+  expect(effortReadout().textContent).toBe(pendingEffort);
+  expect(modelValue().textContent).toBe(pendingModel);
   expect(modelTrigger().textContent).not.toContain("claude");
   expect(modelState()).toBe("default");
   expect(screen.getByTestId("spawn-effective-access").getAttribute("data-state")).toBe("error");
@@ -1467,11 +1494,7 @@ test("a disabled effort control renders its disabled state on the visible wrappe
   expect(trigger.getAttribute("data-disabled")).toBe("true");
 });
 
-// The quiet Select's transparent overlay is the topmost hittable layer, so it
-// must inherit the trigger's cursor - its own `pointer` would otherwise win
-// over the trigger's `not-allowed` on a disabled control. CSS gate: jsdom
-// evaluates no cascade, so the computed cursor is asserted on the source.
-test("with Model left at '(default)', the Effort select follows the hub's resolved default model", async () => {
+test("effort follows the selected model until the user pins the same level explicitly", async () => {
   const user = setupUser();
   scriptModelList([
     {
@@ -1480,6 +1503,7 @@ test("with Model left at '(default)', the Effort select follows the hub's resolv
       displayName: "anthropic/claude-sonnet-4-5",
       supportsReasoning: true,
       reasoningEffortLevels: ["low", "medium", "high"],
+      defaultReasoningEffort: "medium",
     },
     {
       provider: "openai",
@@ -1487,6 +1511,7 @@ test("with Model left at '(default)', the Effort select follows the hub's resolv
       displayName: "openai/gpt-5",
       supportsReasoning: true,
       reasoningEffortLevels: ["low", "high"],
+      defaultReasoningEffort: "high",
     },
   ]);
   const fake = readyClient((f) => {
@@ -1502,11 +1527,21 @@ test("with Model left at '(default)', the Effort select follows the hub's resolv
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
 
-  // gpt-5's provider IS in readyClient's model/list, so the uncredentialed
-  // fallback doesn't preselect it - Model stays "(default)" and the ladder
-  // still has to be gpt-5's own.
   expectModelReadsDefault();
   await waitFor(() => expect(effortOptionValues()).toEqual(["", "low", "high", "none"]));
+  expectEffortDefaultNames("high");
+  await pickModel(user, "sonnet", "anthropic/claude-sonnet-4-5");
+  await waitFor(() => expectEffortDefaultNames("medium"));
+  await pickModel(user, "gpt-5", "openai/gpt-5");
+  await waitFor(() => expectEffortDefaultNames("high"));
+  await user.selectOptions(effortSelect(), "high");
+  await pickModel(user, "sonnet", "anthropic/claude-sonnet-4-5");
+  expect(effortSelect().value).toBe("high");
+  expect(effortReadout().textContent).toBe("high");
+  await fillPrompt(user, "use this level");
+  const start = await submitAndReadStart(user, fake);
+  expect(start.model).toBe("anthropic/claude-sonnet-4-5");
+  expect(start.reasoningEffort).toBe("high");
 });
 
 test("the classic ladder remains when the hub can't enumerate the model's own levels", async () => {
@@ -1639,6 +1674,38 @@ test("an open model picker updates in place when the hub announces a refreshed l
   await act(async () => release());
   await screen.findByText("google-vertex/gemini-3.8-flash");
   expect(screen.getByRole("combobox", { name: "Model" })).toBeTruthy();
+});
+
+test("switching hosts clears the local tier until the new host confirms who chooses effort", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const remote = deferred<LaunchConfigResolved>();
+  const row = { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true };
+  const preview = { effective: { model: "anthropic/claude-sonnet-4-5" }, layers: {}, provenance: {} };
+  const fake = readyClient((f) => {
+    f.on("model/list", () => ({ data: [{ ...row, defaultReasoningEffort: "high" }] }));
+    f.on("evener/launch/resolve", () => preview);
+    readyRemoteHost(f, {
+      "evener/launch/resolve": remote.promise,
+      "model/list": { data: [row] },
+      "evener/harnesses/list": routedDiscoveryDefault("evener/harnesses/list"),
+    });
+  });
+  renderSpawn(fake);
+  await settled();
+  const pending = effortReadout().textContent;
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expectEffortDefaultNames("high"));
+  await chooseHost("buildbox");
+  await waitFor(() => expect(effortReadout().textContent).toBe(pending));
+  await act(async () => remote.resolve(preview));
+  await waitFor(() => expectResolvedDefaultModel(preview.effective.model));
+  expect(effortSelect().value).toBe("");
+  expect(effortReadout().textContent).not.toBe(pending);
+  expect(effortOptionLabels()).not.toContain(effortReadout().textContent);
 });
 
 // A host switch is a new scope, not newer data: the picker drops the old

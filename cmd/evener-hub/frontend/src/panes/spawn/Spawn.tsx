@@ -1025,8 +1025,7 @@ function SpawnForm({
     effective: LaunchConfigLayer;
   } | null>(null);
   const [resolveStatus, setResolveStatus] = useState<"pending" | "ready" | "error">("pending");
-  // Every unset launch-config control names its entry in this effective layer:
-  // "high (default)", "On (default)", etc. Unknown defaults remain plain.
+  // A preview belongs to one directory draft on one host.
   const resolvedDefaults =
     defaultPreview?.draft === draft && defaultPreview.host === submittedSource ? defaultPreview.effective : null;
   // kata xgk8: true only once evener/launch/resolve has CONFIRMED the hub has
@@ -1059,8 +1058,7 @@ function SpawnForm({
     scope: string;
     loader: () => Promise<ModelCatalog>;
   } | null>(null);
-  // The hub's resolved default model for this cwd ("" until resolve confirms
-  // one): what the Effort ladder keys off while Model reads "(default)".
+  // The inherited model supplies the effort ladder until a choice overrides it.
   const resolvedDefaultModel = (resolvedDefaults?.model ?? "").trim();
   const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
   const providerInstancesPending = usesEvenerModels && providerSetup.instancesPending && resolvedDefaults !== null;
@@ -2267,18 +2265,7 @@ function SpawnForm({
           : resolvedDefaultModel !== ""
             ? "resolved-default"
             : "default";
-  const modelTriggerLabel =
-    modelTriggerState === "required"
-      ? MODEL_CHOOSE_LABEL
-      : advancedOverrideOwnsModel
-        ? resolvedDefaultModel !== ""
-          ? `${resolvedDefaultModel} (default)`
-          : "(default)"
-        : modelDecision.primary === ""
-          ? "(default)"
-          : modelDecision.automatic && !modelDecision.fallback
-            ? `${modelDecision.primary} (default)`
-            : modelDecision.primary;
+  const modelTriggerLabel = modelTriggerState === "required" ? MODEL_CHOOSE_LABEL : modelDecision.primary || "Model";
   const currentLaunch = {
     scope: `${harness}\0${cwd}`,
     scopeMismatch: modelCatalogScopeMismatch,
@@ -2366,21 +2353,22 @@ function SpawnForm({
   const winningReasoningEffort =
     (slashPreview?.kind === "scalars" ? slashPreview.scalars.reasoningEffort : undefined) ??
     (advancedEffort || reasoningEffort);
-  const activeReasoningEffort =
+  const droppedEffort =
     automaticFallback &&
     winningReasoningEffort !== "" &&
     winningReasoningEffort !== "none" &&
     knownEffortLevels !== null &&
-    !knownEffortLevels.includes(winningReasoningEffort)
-      ? ""
-      : winningReasoningEffort;
-  // The effort a session started now would inherit, once launch/resolve has
-  // landed with one: the open list names it on the empty option's
-  // "(default)", and the closed readout shows it as the effort itself.
-  const resolvedEffortDefault =
-    typeof resolvedDefaults?.reasoningEffort === "string" ? resolvedDefaults.reasoningEffort.trim() : "";
-  const effortDefault =
-    winningReasoningEffort !== "" && activeReasoningEffort === "" ? undefined : resolvedEffortDefault;
+    !knownEffortLevels.includes(winningReasoningEffort);
+  const activeReasoningEffort = droppedEffort ? "" : winningReasoningEffort;
+  // Only a current preview can rule out a configured effort. The catalog
+  // describes the selected model, not a choice to send with thread/start.
+  let effortDefault: string | undefined;
+  if (resolvedDefaults && !droppedEffort) {
+    const entry = !effortDisabled && modelTriggerState !== "required" ? modelDecision.entry : undefined;
+    effortDefault =
+      resolvedDefaults.reasoningEffort?.trim() ||
+      (entry?.defaultReasoningEffort ?? (entry?.supportsReasoning ? "" : undefined));
+  }
   // The preview includes explicit access overrides. Only name it as the
   // inherited default when no sandbox override contributed to that preview.
   const sandboxOverride = mergeAccessModeSandbox(advancedOverrides, accessMode)?.sandbox?.trim();
@@ -3518,11 +3506,6 @@ function SpawnForm({
                 nativeSettings ? (
                   <div className={CLASS.leading}>
                     <AttachControl inputRef={fileInputRef} testId="spawn-attach" />
-                    {/* The label follows the same rules the old desktop field's
-                      did - the required-choice word when the hub has confirmed
-                      no default (kata xgk8), otherwise the chosen model, the
-                      resolved default model's own "<model> (default)", or
-                      plain "(default)" until the resolve lands. */}
                     <ComposerModelSlot
                       state={modelTriggerState}
                       label={modelTriggerLabel}

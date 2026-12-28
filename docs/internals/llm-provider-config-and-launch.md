@@ -1408,6 +1408,12 @@ level-shaped models pass it through when no supported-level list is supplied.
 Budget-shaped thinking can still use effort to size its token budget. See
 [Reasoning and thinking dialects](#reasoning-and-thinking-dialects) for each mapping.
 
+**Default shown in the composer.** `model/list` and the running session use
+`agent.DefaultReasoningEffort` for `defaultReasoningEffort`. It reports the
+tier the model declares or the adapter uses when no effort is configured.
+The field is absent when Evener cannot name a tier. The order of the supported
+levels says nothing about the default.
+
 **Provider mapping.** The openai-chat dialects send the `reasoning_effort`
 enum (see [Reasoning and thinking dialects](#reasoning-and-thinking-dialects)
 above). On the anthropic protocol, a row whose `ThinkingShape` is `adaptive`
