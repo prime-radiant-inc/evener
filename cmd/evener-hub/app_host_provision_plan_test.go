@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/launchconfig"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -852,13 +853,9 @@ func TestProvisionPlan_DoesNotBlockLocalRequestsOnSameConnection(t *testing.T) {
 	default:
 	}
 	openGate()
-	select {
-	case err := <-plan:
-		if err != nil {
-			t.Fatalf("plan after releasing inspect: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("plan never answered after releasing inspect")
+	err := testwait.Receive(t, "the provision plan answer after releasing the inspect", plan)
+	if err != nil {
+		t.Fatalf("plan after releasing inspect: %v", err)
 	}
 }
 

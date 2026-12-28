@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -275,13 +276,9 @@ func TestRelayedStatusRefreshesNavigation(t *testing.T) {
 					cache.SetOnChange(onChange)
 					source.notifications <- notice
 				}
-				select {
-				case n := <-client.Notifications():
-					if n.Method != notice.Method {
-						t.Fatalf("relayed %q, want %q", n.Method, notice.Method)
-					}
-				case <-time.After(2 * time.Second):
-					t.Fatal("no subscriber delivery")
+				n := testwait.Receive(t, "the subscriber delivery", client.Notifications())
+				if n.Method != notice.Method {
+					t.Fatalf("relayed %q, want %q", n.Method, notice.Method)
 				}
 				select {
 				case <-changed:

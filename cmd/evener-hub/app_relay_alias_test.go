@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHubRelaySharedSessionAliasesDeliverEachNotificationOnce(t *testing.T) {
@@ -621,11 +622,7 @@ func (p *aliasRelayPool) emit(t *testing.T, notification appwire.Notification) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("relay listener did not accept notification")
 		}
-		select {
-		case <-ack:
-		case <-time.After(2 * time.Second):
-			t.Fatal("relay listener did not acknowledge notification")
-		}
+		testwait.Receive(t, "the relay listener acknowledgement", ack)
 	}
 }
 

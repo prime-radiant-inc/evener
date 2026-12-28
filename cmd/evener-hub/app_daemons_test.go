@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -1062,11 +1063,7 @@ func TestDaemonRetireCheckedBeforeAnOverlappingArchive(t *testing.T) {
 		}
 		retired <- resp
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the retire never reached the daemon")
-	}
+	testwait.Receive(t, "the retire reaching the daemon", entered)
 	// The retire is past archivedRetireRefusal and parked in the daemon, so an
 	// archive decision landing now must not cancel it.
 	if err := archive.Set("", "session", entry.SessionID, true, time.Now()); err != nil {
