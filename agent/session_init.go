@@ -1116,68 +1116,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, err
 	}
 
-	// Recover history from transcript JSONL. No snapshot fallback.
-	var resumeHistory []schema.Turn
-	var repairInsertions []int
-	// The superseded attention identities the history build and the
-	// coordinate mappers below share: the transcript folds for them once,
-	// not once per reopen marker and boundary they map.
-	var superseded map[string]bool
-	if transcriptEntries.Len() > 0 {
-		superseded = supersededDelegateAttentionIDs(transcriptEntries)
-		// The scan's ranges are indexed by entry position in the full
-		// transcript. Attach them to the retained suffix so the existing
-		// conversion copies each range onto the turn it builds; a compacted
-		// prefix's ranges stay out of resident history instead of pinning the
-		// scan's whole range table for the session.
-		start := retainedFrom(transcriptEntries)
-		retainedRanges := make([]schema.TurnStored, transcriptEntries.Len()-start)
-		if len(resumeStored) == transcriptEntries.Len() {
-			copy(retainedRanges, resumeStored[start:])
-			for i := range retainedRanges {
-				if retainedRanges[i].Length == 0 {
-					continue
-				}
-				transcriptEntries.SetStored(start+i, &retainedRanges[i])
-			}
-		}
-		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
-	}
-	if resumeHistory == nil {
-		resumeHistory = []schema.Turn{}
-	}
-	// The durable transcript keeps the raw notes block for display, so model
-	// context must receive the escaped copy: rewrite those turns before the
-	// history becomes model context. The projection record is read first, because
-	// it is compared against raw renders (see lastNotesProjection).
-	restoredNotesBlock, notesEverProjected := lastNotesProjection(resumeHistory)
-	// A fork's inherited prefix belongs to the parent's session, so only the
-	// session's own turns consult its journal (see
-	// escapeHistoryWithSessionProvenance). DivergenceTurn indexes the full
-	// transcript, and a compacted transcript resumes partway through it, so the
-	// bound shifts by where the retained history begins.
-	divergenceTurn := meta.DivergenceTurn
-	if transcriptEntries.Len() > 0 {
-		// The resumed history starts at the retained window, leaves out the
-		// transcript-only entries, and repair insertions before the fork
-		// boundary shift it right by one each (resumedDivergence carries the
-		// mechanism).
-		divergenceTurn = resumedDivergence(transcriptEntries, divergenceTurn, repairInsertions, superseded)
-	}
-	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutations.steeringOrigins())
-	if transcriptEntries.Len() > 0 {
-		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits, store)
-	}
-	restoredClientMutationTurns := make(map[string]string)
-	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
-	for _, entry := range transcriptEntries.All() {
-		if entry.Turn.ClientMutationID != "" {
-			restoredClientMutationTurns[entry.Turn.ClientMutationID] = entry.Turn.StableTurnID
-			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
-		}
-	}
-
-	env, err = bindSessionApps(env, cfg, meta.ID, meta.IsSubagent, restoreCfg.NonInteractiveLaunch)
+	resumeHistory, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems := recoverRestoredHistory(transcriptEntries, meta, cfg, clientMutations, store, resumeStored)
+	env, err = bindRestoredSessionApps(env, cfg, meta, restoreCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -2059,6 +1999,78 @@ func prepareRestoredSessionState(cfg SessionConfig, env execenv.ExecutionEnviron
 	// fold; nothing is inferred from old text or tool calls.
 	reconcileSkillCompactionReceipts(transcriptEntries.All(), meta.Skills, meta.ID)
 	return nil
+}
+
+func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta schema.SessionMeta, cfg SessionConfig, clientMutations *clientMutationStore, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
+	// Recover history from transcript JSONL. No snapshot fallback.
+	var resumeHistory []schema.Turn
+	var repairInsertions []int
+	// The superseded attention identities the history build and the
+	// coordinate mappers below share: the transcript folds for them once,
+	// not once per reopen marker and boundary they map.
+	var superseded map[string]bool
+	if transcriptEntries.Len() > 0 {
+		superseded = supersededDelegateAttentionIDs(transcriptEntries)
+		// The scan's ranges are indexed by entry position in the full
+		// transcript. Attach them to the retained suffix so the existing
+		// conversion copies each range onto the turn it builds; a compacted
+		// prefix's ranges stay out of resident history instead of pinning the
+		// scan's whole range table for the session.
+		start := retainedFrom(transcriptEntries)
+		retainedRanges := make([]schema.TurnStored, transcriptEntries.Len()-start)
+		if len(resumeStored) == transcriptEntries.Len() {
+			copy(retainedRanges, resumeStored[start:])
+			for i := range retainedRanges {
+				if retainedRanges[i].Length == 0 {
+					continue
+				}
+				transcriptEntries.SetStored(start+i, &retainedRanges[i])
+			}
+		}
+		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
+	}
+	if resumeHistory == nil {
+		resumeHistory = []schema.Turn{}
+	}
+	// The durable transcript keeps the raw notes block for display, so model
+	// context must receive the escaped copy: rewrite those turns before the
+	// history becomes model context. The projection record is read first, because
+	// it is compared against raw renders (see lastNotesProjection).
+	restoredNotesBlock, notesEverProjected := lastNotesProjection(resumeHistory)
+	// A fork's inherited prefix belongs to the parent's session, so only the
+	// session's own turns consult its journal (see
+	// escapeHistoryWithSessionProvenance). DivergenceTurn indexes the full
+	// transcript, and a compacted transcript resumes partway through it, so the
+	// bound shifts by where the retained history begins.
+	divergenceTurn := meta.DivergenceTurn
+	if transcriptEntries.Len() > 0 {
+		// The resumed history starts at the retained window, leaves out the
+		// transcript-only entries, and repair insertions before the fork
+		// boundary shift it right by one each (resumedDivergence carries the
+		// mechanism).
+		divergenceTurn = resumedDivergence(transcriptEntries, divergenceTurn, repairInsertions, superseded)
+	}
+	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutations.steeringOrigins())
+	if transcriptEntries.Len() > 0 {
+		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits, store)
+	}
+	restoredClientMutationTurns := make(map[string]string)
+	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
+	for _, entry := range transcriptEntries.All() {
+		if entry.Turn.ClientMutationID != "" {
+			restoredClientMutationTurns[entry.Turn.ClientMutationID] = entry.Turn.StableTurnID
+			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
+		}
+	}
+	return resumeHistory, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
+}
+
+func bindRestoredSessionApps(env execenv.ExecutionEnvironment, cfg SessionConfig, meta schema.SessionMeta, restoreCfg RestoreSessionConfig) (execenv.ExecutionEnvironment, error) {
+	env, err := bindSessionApps(env, cfg, meta.ID, meta.IsSubagent, restoreCfg.NonInteractiveLaunch)
+	if err != nil {
+		return nil, err
+	}
+	return env, nil
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
