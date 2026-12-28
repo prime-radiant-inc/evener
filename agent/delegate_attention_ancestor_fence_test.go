@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -517,9 +518,9 @@ func TestDelegateAttention_ColdRestoreEscalatesFencedDescendantOnce(t *testing.T
 	closeDelegateControllerResumability(t, c, "dlg_parent", "turn_budget_exhausted")
 	const attentionID = "delegate:cold-fenced-child"
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "child-dlg_parent"), "child-dlg_parent")
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	countEscalations := func() (int, string) {
@@ -597,9 +598,9 @@ func TestDelegateAttention_ColdTransferLeavesAReadOnlySourceUnwritten(t *testing
 	closeDelegateControllerResumability(t, c, "dlg_parent", "turn_budget_exhausted")
 	const attentionID = "delegate:cold-readonly-child"
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "child-dlg_parent"), "child-dlg_parent")
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 	if err := os.Chmod(childPath, 0o444); err != nil {
 		t.Fatalf("make the fenced child transcript read-only: %v", err)
@@ -665,10 +666,10 @@ func TestDelegateAttention_EscalationCrashWindowSurvivesCascadeAndGrowth(t *test
 	const attentionB = "delegate:crash-window-b"
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
 	rootPath := transcriptPath(c.stateDir, "root-session")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionA)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "child-dlg_grand"), "child-dlg_grand")
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "child-dlg_parent"), "child-dlg_parent")
-	writeEmptyAttentionTranscript(t, rootPath, "root-session")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionA)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_grand"})
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 
 	// The grandparent closes; escalation of A transfers to the root and then
 	// crashes before the source resolution becomes durable.
