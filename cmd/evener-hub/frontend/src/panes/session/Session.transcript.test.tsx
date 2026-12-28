@@ -1,36 +1,28 @@
 import type { AnyNotification, Thread } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import { act, cleanup, fireEvent, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { appliedReceipt } from "../../mutationReceiptTestUtils";
-import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
 import * as StatusBarModule from "../../shell/statusbar/StatusBar";
-import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests } from "../../shell/workspace";
-import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { activitySummary } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import * as SessionChromeModule from "./chrome/SessionChrome";
-import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import { askPendingStatusChanged } from "./composer/askDock/askDockTestUtils";
 import * as ComposerModule from "./composer/Composer";
-import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
+import { refreshPendingTurnsProjection } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import "./index";
 import { CommittedSession as Session } from "./testing/CommittedSession";
 import { installMobileViewport } from "./testing/mobileViewport";
 import { seedHeld } from "./transcript/messages/testing/heldSteerTestUtils";
-import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
+  installSessionSuite,
   readResponse,
   scrollRootOf,
   stubScrolledAway,
@@ -41,62 +33,7 @@ import * as useTranscriptScrollModule from "./transcript/flow/useTranscriptScrol
 
 stubSessionSlots();
 
-// jsdom performs no real layout (every element's offsetHeight is 0, no
-// ResizeObserver) - VirtualList's own test suite stubs this for the exact
-// same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
-// comment): without it, @tanstack/react-virtual sees a 0px-tall viewport
-// and never renders a single row, which wouldn't exercise TurnBlock at all.
-const CONTAINER_HEIGHT = 500;
-
-let offsetHeightDescriptor: PropertyDescriptor | undefined;
-
-let mutationStorage: MutationOutboxIndexedDB;
-
-// jsdom computes no layout, so the transcript's scroll port reads as
-// zero-tall (every scroll* property is 0). The offsetHeight stub below is what
-// gives it a rendered box, which is what scrollMetrics.shouldAutoLoadOlder
-// requires before it reads "nothing overflows" as the "too short to fill"
-// shape - so a pane rendered here pages on its own, the way a real browser's
-// short first page does. LoadOlderRow's own suite drives the geometry and the
-// resize re-check explicitly.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
-
-beforeEach(() => {
-  stubSessionSlots();
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.IDBKeyRange = IDBKeyRange;
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetTranscriptPagingForTests();
-  resetAskDockStoreForTests();
-  resetNavigationStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  mutationStorage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(mutationStorage);
-  resetPendingTurnsStoreForTests();
-  localStorage.clear();
-  offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
-});
-
-afterEach(() => {
-  cleanup();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  resetWorkspaceStoreForTests();
-  window.history.pushState({}, "", "/");
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  if (offsetHeightDescriptor) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
-  }
-});
+const getMutationStorage = installSessionSuite();
 
 // --- Composer / SessionChrome placement ----------------------------------
 
@@ -879,7 +816,7 @@ test("a resume-required session keeps its unattempted queued send's waiting row 
   );
   await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
   await act(async () => {
-    await mutationStorage.enqueueIntent({
+    await getMutationStorage().enqueueIntent({
       targetRef: "ref_a",
       threadId: "thr_ref_a",
       method: "turn/start",
@@ -931,7 +868,7 @@ test.each(["shell", "run_code"])("a %s call cut off with its daemon reads as an 
     const markup = row.outerHTML.replace(/ aria-controls="[^"]*"/g, "");
     view.unmount();
     resetThreadsStoreForTests();
-    setMutationStorageForTests(mutationStorage);
+    setMutationStorageForTests(getMutationStorage());
     return markup;
   };
   const running = await rowFor("active", "inProgress");
@@ -998,7 +935,7 @@ test("a session whose daemon died shows the input it accepted and never ran", as
     for (const control of controls) fireEvent.click(control);
   });
   await flushPendingTurnsProjectionForTests();
-  expect(await mutationStorage.listOutbox("ref_a")).toEqual([]);
+  expect(await getMutationStorage().listOutbox("ref_a")).toEqual([]);
 
   response = readResponse("ref_a", {
     turns: [
@@ -1081,7 +1018,7 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
   // Stop cancels attempted work, but this never-attempted row stays locally
   // owned by QueueStrip.
   await act(async () => {
-    await mutationStorage.cancelUnattempted("ref_a");
+    await getMutationStorage().cancelUnattempted("ref_a");
     await refreshPendingTurnsProjection("ref_a");
   });
   await flushPendingTurnsProjectionForTests();
@@ -1196,7 +1133,7 @@ test("a dormant session keeps the held outcome region through final rejected gho
   expect(screen.getByTestId("held-steer-announcements")).toBe(announcements);
 
   await act(async () => {
-    await mutationStorage.transferToRecovery(id, "rejected");
+    await getMutationStorage().transferToRecovery(id, "rejected");
     await refreshPendingTurnsProjection("ref_a");
   });
   await flushPendingTurnsProjectionForTests();
@@ -1738,7 +1675,7 @@ test.each<[string, () => Partial<Thread>, string, () => Promise<void>]>([
     () => liveSurfaceThread(),
     "stopped mid-flight",
     async () => {
-      await mutationStorage.enqueueIntent({
+      await getMutationStorage().enqueueIntent({
         targetRef: "ref_a",
         threadId: "thr_ref_a",
         method: "turn/start",
@@ -1746,7 +1683,7 @@ test.each<[string, () => Partial<Thread>, string, () => Promise<void>]>([
         attachments: [],
         optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "stopped mid-flight" }] },
       });
-      await mutationStorage.cancelUnattempted("ref_a");
+      await getMutationStorage().cancelUnattempted("ref_a");
       await refreshPendingTurnsProjection("ref_a");
     },
   ],

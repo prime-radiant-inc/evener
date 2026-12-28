@@ -34,20 +34,17 @@ import type { AnyNotification, Thread, ThreadCapabilities, ThreadReadResponse } 
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
-import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
-import { resetPrefsStoreForTests } from "../../../stores/prefs";
-import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import { connectionStore } from "../../../stores/connection";
+import { threadsStore } from "../../../stores/threads";
 import { Toast } from "../../../widgets";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts } from "../../../widgets/toast/store";
 import "../testing/editorGeometry";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { Composer as ComposerView } from "./Composer";
+import { installComposerSuite } from "./composerTestUtils";
 
 function Composer(props: React.ComponentProps<typeof ComposerView>) {
   const client = connectionStore.getState().client;
@@ -59,13 +56,10 @@ function Composer(props: React.ComponentProps<typeof ComposerView>) {
   );
 }
 
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
 import { resetStoplessComposerSightingsForTests, stoplessComposerSightings } from "./stoplessComposer";
 
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
+installComposerSuite();
 
 const REF = "ref_a";
 
@@ -232,17 +226,6 @@ function expectMenuStop(): void {
 async function type(text: string): Promise<void> {
   await userEvent.type(screen.getByRole("textbox", { name: /^message$/i }), text);
 }
-
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetToastStoreForTests();
-});
 
 // Kata 06t8's report, end to end: a cold exited session opened from the rail,
 // a follow-up sent into it, and the daemon the hub relaunches to answer it.

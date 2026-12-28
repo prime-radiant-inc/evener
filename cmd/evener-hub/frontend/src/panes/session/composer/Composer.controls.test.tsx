@@ -1,23 +1,15 @@
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import {
-  activitySidebarStore,
-  resetActivitySidebarStoreForTests,
-} from "../../../shell/activitybar/activitySidebarStore";
+import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../../shell/clientContext";
-import { paletteStore } from "../../../shell/palette/paletteController";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import { useCommandCatalog } from "../../../stores/commandCatalog";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
-import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
+import { workspaceStore } from "../../../shell/workspace";
+import { prefsStore } from "../../../stores/prefs";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import { answerActivityRead } from "../../../stores/sessionActivityTestUtils";
-import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import { threadsStore } from "../../../stores/threads";
 import actionSymbolStyles from "../../../styles/actionSymbol.module.css";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
@@ -25,18 +17,17 @@ import { Toast } from "../../../widgets";
 import buttonStyles from "../../../widgets/button/button.module.css";
 import iconButtonStyles from "../../../widgets/iconbutton/iconbutton.module.css";
 import promptCardStyles from "../../../widgets/promptcard/promptcard.module.css";
-import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { hoverForTooltip } from "../../../widgets/tooltip/tooltipTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, replaceEditorText } from "../testing/editor";
 import { installMobileViewport } from "../testing/mobileViewport";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
+import { requestComposerFocus } from "./composerFocus";
 import {
   Composer,
   currentWorkEvener,
   foldStatusFrame,
+  installComposerSuite,
   mountComposer,
   mountComposerWithHandle,
   PAST_THREAD_CAPABILITIES,
@@ -48,57 +39,10 @@ import {
 } from "./composerTestUtils";
 import { submitTooltipLabel } from "./controlTooltips";
 import { draftStorageKey, readComposerDraft, writeComposerDraft } from "./draft";
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
-import {
-  consumeQuoteInsert,
-  requestQuoteInsert,
-  resetQuoteInsertStoreForTests,
-  useQuoteInsertRequest,
-} from "./quoteInsert";
+import { consumeQuoteInsert, requestQuoteInsert, useQuoteInsertRequest } from "./quoteInsert";
 
-beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
-  await import("../index");
-});
-
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  // askDockStore reconciles reactively off threadsStore (registered once at
-  // module load - askDockStore.ts's own header comment), so its byRef map
-  // outlives resetThreadsStoreForTests() the same way the toast store
-  // outlives RTL's cleanup below: without this, a pending-ask batch minted
-  // for "ref_a" in one test would still be sitting there for the next
-  // test's own "ref_a" mount.
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  // useCommandCatalog is module state the same way, and is entirely unused
-  // by every OTHER test in this file - only the slash-completion tests
-  // below ever populate it - so resetting it here is purely additive
-  // isolation, never a behavior change for the rest of the suite.
-  useCommandCatalog.setState(useCommandCatalog.getInitialState());
-  // The toast store is module state that outlives RTL's own cleanup, so a
-  // toast pushed by one test would otherwise still be in the next test's
-  // tree and make a getByText for the same message ambiguous.
-  resetToastStoreForTests();
-  paletteStore.setState({ open: false, query: "" });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetActivitySidebarStoreForTests();
-  resetWorkspaceStoreForTests();
-});
+installComposerSuite();
 
 async function mountExitedComposer(status: "notLoaded" | "ended" | "closed" = "notLoaded") {
   return mountComposer("ref_a", {
