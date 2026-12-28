@@ -725,17 +725,16 @@ func (r *Registry) AuthFingerprint(instance string) (string, bool) {
 		_, _ = fmt.Fprintf(sum, "%s\x01", k)
 		hashSlot(v)
 	}
-	// The provider-level headers are the fallback's request shape: the
-	// fetch sends them when there is no default row to resolve through
-	// (or the row cannot resolve — ResolveInstanceListing falls back to
-	// the provider's own transport then), so both states hash the same
-	// bytes the request would carry.
-	hashProviderHeaders := func() {
-		for _, k := range slices.Sorted(maps.Keys(h.Headers)) {
-			_, _ = fmt.Fprintf(sum, "%s\x01", k)
-			hashSlot(h.Headers[k])
-		}
-	}
+	// The listing fetch sends the default row's merged headers when one
+	// resolves, and the provider's own headers otherwise (no default
+	// row, or one that cannot resolve, or a config-disabled row —
+	// ResolveInstanceListing falls back to ResolveInstance). Both states
+	// hash the resolved wire map through the same framing: buildHeaders
+	// drops raw-empty removals and unset or empty expansions before the
+	// wire, so a visibility toggle that leaves the request unchanged
+	// leaves the identity unchanged, while transmitted material rotates
+	// it.
+	var headers map[string]string
 	if res, ok := r.resolveDefaultRow(rec, resolveFacts); ok && !listsThroughConfiguredTransport(rec) {
 		// The listing fetch resolves through the default row and sends
 		// the merged headers with the request — provider, exact row,
@@ -743,15 +742,7 @@ func (r *Registry) AuthFingerprint(instance string) (string, bool) {
 		// never appear on the folded head's own row. The fingerprint
 		// hashes what the request actually carries, resolved at facts
 		// depth so no credential stage ever runs.
-		for _, k := range slices.Sorted(maps.Keys(res.Headers)) {
-			// The resolved value hashes verbatim: it is wire
-			// material, not authored text, and re-parsing a value
-			// that itself contains '$' would shred it — an embedded
-			// unset ref contributes nothing, so two different wire
-			// values would hash alike and a header rotation would
-			// keep publishing stale rows under the old identity.
-			_, _ = fmt.Fprintf(sum, "row\x01%s\x01%s\x01", k, res.Headers[k])
-		}
+		headers = res.Headers
 	} else {
 		// No default row names the launch — or it cannot resolve, or the
 		// config disabled it: the listing falls back to the provider's
@@ -759,7 +750,16 @@ func (r *Registry) AuthFingerprint(instance string) (string, bool) {
 		// headers alone. A Copilot roster takes this branch too: its
 		// configured listing transport never resolves through the
 		// default generation row.
-		hashProviderHeaders()
+		headers = r.buildHeaders(h.Headers)
+	}
+	for _, k := range slices.Sorted(maps.Keys(headers)) {
+		// The resolved value hashes verbatim: it is wire material, not
+		// authored text, and re-parsing a value that itself contains '$'
+		// would shred it — an embedded unset ref contributes nothing, so
+		// two different wire values would hash alike and a header
+		// rotation would keep publishing stale rows under the old
+		// identity.
+		_, _ = fmt.Fprintf(sum, "row\x01%s\x01%s\x01", k, headers[k])
 	}
 	return hex.EncodeToString(sum.Sum(nil)), true
 }

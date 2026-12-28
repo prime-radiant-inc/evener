@@ -1932,6 +1932,101 @@ func TestAuthFingerprintCoversProviderHeadersWhenTheDefaultRowCannotResolve(t *t
 	}
 }
 
+// Disabling a default row is a visibility change: the listing fetch falls
+// back to the provider's own resolved headers, the same bytes it sends when
+// provider headers are unchanged. The fingerprint must be the digest of the
+// sent headers in both states, so a visibility-only transition keeps the
+// identity while a row-only header that leaves the request still rotates it.
+func TestAuthFingerprintDefaultRowDisabledFollowsSentHeaders(t *testing.T) {
+	t.Parallel()
+	type listingProbe struct {
+		fingerprint       string
+		headers           map[string]string
+		credentialHeaders map[string]string
+		protocol          string
+		baseURL           string
+		modelsEndpoint    string
+		auth              string
+		credSource        string
+	}
+	mk := func(t *testing.T, providerHeaders, rowHeaders string, disabled bool) listingProbe {
+		t.Helper()
+		config := "[providers.gw]\n" +
+			"base = \"openai-codex\"\n" +
+			"default_model = \"house-model\"\n" +
+			"[providers.gw.headers]\n" +
+			providerHeaders +
+			"[providers.gw.models.\"house-model\"]\n" +
+			"alias_of = \"openai/gpt-5.6\"\n"
+		if disabled {
+			config += "disabled = true\n"
+		}
+		if rowHeaders != "" {
+			config += "[providers.gw.models.\"house-model\".headers]\n" + rowHeaders
+		}
+		r := fixtureLoad(t, nil, config)
+		fp, ok := r.AuthFingerprint("gw")
+		if !ok || fp == "" {
+			t.Fatalf("AuthFingerprint(gw) = (%q, %v)", fp, ok)
+		}
+		listing, err := r.ResolveInstanceListing("gw")
+		if err != nil {
+			t.Fatalf("ResolveInstanceListing(gw): %v", err)
+		}
+		return listingProbe{
+			fingerprint:       fp,
+			headers:           listing.Headers,
+			credentialHeaders: listing.CredentialHeaders,
+			protocol:          listing.Protocol,
+			baseURL:           listing.Transport.BaseURL,
+			modelsEndpoint:    listing.Transport.ModelsEndpoint,
+			auth:              listing.Transport.Auth,
+			credSource:        listing.Credential.Source,
+		}
+	}
+	for _, tc := range []struct {
+		name            string
+		providerHeaders string
+		rowHeaders      string
+		wantSame        bool
+	}{
+		{
+			name:            "provider header removals",
+			providerHeaders: "\"X-Removed\" = \"\"\n",
+			wantSame:        true,
+		},
+		{
+			name:            "provider header still sent",
+			providerHeaders: "\"X-Keep\" = \"keep\"\n",
+			wantSame:        true,
+		},
+		{
+			name:            "disabled row stops sending its header",
+			providerHeaders: "\"X-Keep\" = \"keep\"\n",
+			rowHeaders:      "\"X-Row\" = \"row\"\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			enabled := mk(t, tc.providerHeaders, tc.rowHeaders, false)
+			disabled := mk(t, tc.providerHeaders, tc.rowHeaders, true)
+			requestSame := maps.Equal(enabled.headers, disabled.headers) &&
+				maps.Equal(enabled.credentialHeaders, disabled.credentialHeaders) &&
+				enabled.protocol == disabled.protocol &&
+				enabled.baseURL == disabled.baseURL &&
+				enabled.modelsEndpoint == disabled.modelsEndpoint &&
+				enabled.auth == disabled.auth &&
+				enabled.credSource == disabled.credSource
+			if requestSame != tc.wantSame {
+				t.Fatalf("listing request unchanged across default visibility toggle = %v, want %v", requestSame, tc.wantSame)
+			}
+			if fpSame := enabled.fingerprint == disabled.fingerprint; fpSame != tc.wantSame {
+				t.Fatalf("fingerprint unchanged across default visibility toggle = %v, want %v", fpSame, tc.wantSame)
+			}
+		})
+	}
+}
+
 // LaunchMintsCredentialCommand reports whether any row a live listing can
 // resolve executes the instance's credential command. A row auth override,
 // a cached live row, and an auth-bearing glob make the command reachable;

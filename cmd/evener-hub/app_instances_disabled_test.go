@@ -284,6 +284,39 @@ func TestInstances_SetModelDisabledImplicitCuratedAliasShadows(t *testing.T) {
 	}
 }
 
+func TestInstances_SetModelDisabledImplicitCuratedDefaultKeepsLiveListing(t *testing.T) {
+	f := newInstancesFixture(t, map[string]string{"OPENAI_API_KEY": "sk"})
+	if err := f.ctl.auth.saveAuth(f.stateDir, "openai-codex", makeOAuthRecord("openai-codex", "bot@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ctl.reg.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	const liveID = "gpt-live-synthetic"
+	f.ctl.reg.Get().ApplyLive("openai-codex", []registry.Model{{ID: liveID}})
+	assertModels := func(defaultDisabled bool) {
+		t.Helper()
+		got := entry(t, f.ctl.List(), "openai-codex").Models
+		if !slices.ContainsFunc(got, func(m appwire.InstanceModelEntry) bool { return m.ID == liveID && !m.Disabled }) {
+			t.Fatalf("entry models = %+v, want live-only %s listed enabled", got, liveID)
+		}
+		if !slices.ContainsFunc(got, func(m appwire.InstanceModelEntry) bool { return m.ID == "gpt-5.6" && m.Disabled == defaultDisabled }) {
+			t.Fatalf("entry models = %+v, want gpt-5.6 disabled=%v", got, defaultDisabled)
+		}
+	}
+	assertModels(false)
+
+	if err := f.ctl.SetModelDisabled(appwire.InstanceSetModelDisabledParams{Name: "openai-codex", Model: "gpt-5.6", Disabled: true}); err != nil {
+		t.Fatalf("SetModelDisabled(default): %v", err)
+	}
+	assertModels(true)
+
+	if err := f.ctl.SetModelDisabled(appwire.InstanceSetModelDisabledParams{Name: "openai-codex", Model: "gpt-5.6", Disabled: false}); err != nil {
+		t.Fatalf("SetModelDisabled(default, false): %v", err)
+	}
+	assertModels(false)
+}
+
 func TestInstances_SetModelDisabledRefusals(t *testing.T) {
 	f := newInstancesFixture(t, nil)
 	writeMinimalProvidersToml(t, f.tomlPath)
