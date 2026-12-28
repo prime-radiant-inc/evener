@@ -69,8 +69,8 @@ their own (see below). What breaks is converting the wider package around them.
 
 2. **Process-global state that static screening cannot see.** Two classes bit
    this effort:
-   - **Swappable package-level seams.** Tests assign to `openAPILogFile`,
-     `openTranscriptFile`, etc. and count calls. Under concurrency a sibling's
+   - **Swappable package-level seams.** Tests assign to `openTranscriptFile`
+     and the like, and count calls. Under concurrency a sibling's
      traffic goes through the swapped hook, so the counter reads 7 (or 200)
      instead of 0. Detectable statically once you know to look for assignment
      to a package-level func var — which is why the screen now does.

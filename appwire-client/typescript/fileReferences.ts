@@ -3,23 +3,16 @@ import { basename } from "./pathRows";
 export type FileReferenceKind = "prose" | "code" | "link";
 
 export interface FileReference {
-  /** The path inside `cwd`, which for a session file is the session's working
-   * directory and for a retained artifact is that session's artifacts
-   * directory (see `root`). */
+  /** The path under the selected root, or the upload's display name. */
   readonly path: string;
-  /** The directory `path` is relative to and `readTarget` must stay inside. */
+  /** The binding directory. Empty for a staged upload. */
   readonly cwd: string;
+  /** The absolute path to read. A directory change can leave an absolute
+   * reference outside the new working directory. */
   readonly readTarget: string;
   readonly provenance: "relative" | "absolute";
-  /** Which of the session's two served roots `cwd` names. Absent means the
-   * session's working directory, the only root this type knew before
-   * artifacts were linkable. A retained-artifact reference names the
-   * artifacts directory instead, so a caller holding both roots can tell
-   * which one to rebind against. "scratch" names the session's scratch
-   * directory the same way. */
-  /** "attached" names a staged composer upload: its `readTarget` is outside
-   * every served root, so it stays as bound when the working directory
-   * changes. */
+  /** Omit for a working file. Artifacts and scratch each use their
+   * advertised directory. An upload retains its absolute stage path. */
   readonly root?: "artifacts" | "scratch" | "attached";
   /** The reference names a file tile rather than a rendered image, even when
    * its media type could be displayed inline. */

@@ -1,20 +1,11 @@
 # Web UI keybindings
 
-Status: **current** (Phase 4b). The web hub's global keyboard chords are
-owned by one shared keybinding group (the `keybinding*.ts` modules of the
-AppWire package, `appwire-client/typescript/`), one app-side registry
-instance and one window-level dispatcher (both in
-`cmd/evener-hub/frontend/src/keybindings/`), instead of each component installing its own
-`keydown` listener. User overrides persist on the hub and sync to every
-paired browser. Phase 3 added the navigation bindings (session-pane
-cycling, transcript scroll) on that infrastructure, plus full keyboard
-operation of the AskDock ask-user surface. Phase 4a finalized the default
-map (strict Mod chords for ⌘K/⌘I/⌘J, new `settings` and transcript
-end-jump bindings) and shipped the two discoverability surfaces: the
-cheatsheet overlay (⌘/ or `?`) and hold-modifier hint chips.
-Phase 4b turned Settings → Keybindings into a capture-based editor over
-the synced overrides: pre-flight conflict validation, per-action
-unbind/reset (the Settings section below).
+Each web app instance has a shortcut registry. Its dispatcher
+listens on the main app window. A [Dockview popout](../../cmd/evener-hub/frontend/src/shell/paneActions.ts)
+moves the pane into another document without installing another
+dispatcher there. [Input & shortcuts](#shortcut-editor)
+edits the connected hub's overrides. On desktop, the keyboard shortcuts
+overlay (Cmd+/ or Ctrl+/ by default) lists the current bindings.
 
 ## Architecture
 
@@ -49,10 +40,8 @@ factory.
   single window-level `keydown` listener. On every registry change it
   rebuilds a tinykeys `createKeybindingsHandler` over the active scope set:
   the scope stack top-down, then the `global` scope.
-- **keybindingDefaults.ts** — the built-in binding map (the six legacy shell chords,
-  the six Phase 3 navigation chords, and the Phase 4a additions:
-  `settings`, `transcript.scrollTop`/`scrollBottom`, and the cheatsheet
-  triggers) and `registerDefaultBindings`, which also registers each
+- **keybindingDefaults.ts** defines the built-in map. The installer
+  `registerDefaultBindings` also registers each
   `$mod` chord's cross-platform Meta/Control twin (the pre-dispatcher
   listeners accepted `metaKey || ctrlKey` on every platform, so both work
   everywhere). `DEFAULT_BINDINGS` is also the canonical action universe:
@@ -76,7 +65,7 @@ factory.
   (browser/OS-claimed) chords, and conflicts each become a typed
   `ValidationWarning` and the rule is skipped.
 - **keybindingDisplay.ts** — the shared read model for the two binding-list UIs
-  (Settings → Keybindings and the cheatsheet overlay):
+  (Settings → Input & shortcuts and the cheatsheet overlay):
   `ACTION_DISPLAY_ROWS` (one row per action, in default-map order) and
   `displayBindingsFor`, which picks an action's effective display bindings
   from the live registry (the override alone when one is applied, else
@@ -89,7 +78,7 @@ factory.
   palette, composer and ask dock's own key handling.
 
 The one wiring point that touches React and the app's stores is
-`src/shell/installKeybindings.ts`: an idempotent per-window installer that
+[`installKeybindings`](../../cmd/evener-hub/frontend/src/shell/installKeybindings.ts), an idempotent installer that
 registers the default bindings, installs the character-key-trigger
 reconcile (the `?` pref gating), and attaches the dispatcher with the real
 predicates injected. AppShell calls it at mount; every component that
@@ -119,9 +108,8 @@ When a `keydown` arrives, in order:
      binding. The injected predicate is
      `paletteStore.getState().open || target.closest('[aria-modal="true"]')`
      — the palette is not an `[aria-modal]` element, so the store half is
-     required. `palette.open`, `rail.toggle` and `selection.quote` are
-     exempt (`allowInModal: true`) because their pre-dispatcher listeners
-     had no modal guard.
+     required. `palette.open`, `rail.toggle`, `selection.quote`, and the
+     primary `cheatsheet.toggle` binding allow firing in a modal.
    - `allowInEditable` (default **false**): an editable event target
      (`input`/`textarea`/`select`/contenteditable) suppresses the binding.
      `rail.toggle` keeps this suppression so Ctrl+B keeps its emacs
@@ -140,7 +128,7 @@ equivalent of the per-component listeners the dispatcher replaced.
 Phase 3's transcript scroll uses the same contract, keyed on the focused
 pane instead of a captured selection (see below).
 
-## Default binding map (final since Phase 4a)
+## Default binding map
 
 Every entry of `DEFAULT_BINDINGS` (`appwire-client/typescript/keybindingDefaults.ts`), in map
 order. Chords are rendered the way `KeyHint`/`formatChord` render them:
@@ -161,6 +149,8 @@ is on (see the cheatsheet section below).
 | ⌘, / Ctrl+, | `settings` | global | `allowInEditable` | Open settings (the action id IS the palette's `settings` command id) |
 | Alt+ArrowRight | `session.next` | global | — | Focus the next session pane |
 | Alt+ArrowLeft | `session.previous` | global | — | Focus the previous session pane |
+| Alt+Shift+ArrowRight | `session.liveNext` | global | — | Open the next live session |
+| Alt+Shift+ArrowLeft | `session.livePrevious` | global | — | Open the previous live session |
 | Alt+ArrowUp | `transcript.lineUp` | global | — | Scroll the focused pane's transcript up one line |
 | Alt+ArrowDown | `transcript.lineDown` | global | — | Scroll the focused pane's transcript down one line |
 | Alt+Shift+ArrowUp | `transcript.pageUp` | global | — | Scroll the focused pane's transcript up one page |
@@ -170,32 +160,22 @@ is on (see the cheatsheet section below).
 | ⌘F / Ctrl+F | `transcript.find` | global | `allowInEditable` | Open Find in the focused conversation; every handler declines elsewhere, so the browser keeps its own find |
 | Escape | `settings.close` | settings | `allowInEditable` | Close settings |
 | ⌘/ / Ctrl+/ | `cheatsheet.toggle` | global | `allowInEditable`, `allowInModal` | Open/close the keyboard shortcuts overlay |
-| ? | `cheatsheet.toggle` | global | conditional on the character-key-triggers pref | Open/close the keyboard shortcuts overlay |
+| ? | `cheatsheet.toggle` | global | conditional on the character-key-triggers pref | Open the keyboard shortcuts overlay |
 | Escape | `cheatsheet.close` | cheatsheet | `allowInEditable` | Close the keyboard shortcuts overlay |
 
-Match permissiveness, per chord. The legacy chords preserve the
-pre-dispatcher listeners exactly except where Phase 4a deliberately
-tightened them — called out first:
+Modifier handling in the default map follows these rules.
 
-- **Phase 4a behavior change: ⌘K / ⌘I / ⌘J are now STRICT.** The 2a map
-  had carried the legacy AppShell listener's missing shift/alt guard as
-  `[Shift]+[Alt]` optionality, so ⌘⌥I fired `composer.focus` and
-  Ctrl+Shift+J fired `next-needs-you` — hijacking the browser's DevTools
-  chords. Phase 4a dropped that optionality
-  (`docs/superpowers/plans/2026-09-04-webui-keybindings-p4-plan.md`,
-  Design decision 1): ⌘⌥I, Ctrl+Shift+J, and ⌘⇧J now revert to the
-  browser. The `legacyEitherMod` either/both-Meta-Ctrl permissiveness
-  stays.
+- The palette, composer focus, and next-needs-you shortcuts reject extra
+  Shift and Alt modifiers so that the browser keeps shortcuts such as
+  Ctrl+Shift+J.
 - Every `$mod` chord also registers its cross-platform Meta/Control twin,
   so e.g. Ctrl+K fires on macOS exactly like ⌘K. On top of that, the five
   legacy `$mod` chords carry `legacyEitherMod`: the other of Meta/Ctrl is
   an *optional* modifier on both the entry and its twin, so Meta+Ctrl+K
   fires too.
-- ⌘' allows an extra Shift but never Alt (the legacy `!event.altKey`
-  AltGr guard); ⌘B is strict — no extra modifiers at all.
-- ⌘, (`settings`) and ⌘/ (`cheatsheet.toggle`) are new chords with no
-  legacy listener to match: strict `$mod` with the cross-platform twin
-  only, no `legacyEitherMod`.
+- Quote accepts Shift and rejects Alt to avoid AltGr. The sidebar
+  shortcut rejects Shift and Alt. Settings, find, and the primary
+  overlay shortcut accept only their specified modifier or its twin.
 - `?` lists Shift as optional because tinykeys rejects an event carrying
   any modifier the binding does not name, and every common layout types
   `?` WITH Shift held — a bare `?` binding would never fire. Display
@@ -203,7 +183,7 @@ tightened them — called out first:
 - `settings.close`'s Escape lists every modifier optional (the legacy
   listener checked only `event.key === "Escape"`); `cheatsheet.close`'s
   Escape is the same.
-- The eight Alt chords are strict single-family chords with no
+- The ten Alt chords are strict single-family chords with no
   optional modifiers — Alt+ArrowUp and Alt+Shift+ArrowUp must stay
   distinct bindings (line vs page scroll), which forbids a `[Shift]` on
   the plain chord — and no `$mod` twin. All keep the default
@@ -211,62 +191,44 @@ tightened them — called out first:
   their native word-move/selection/caret meaning inside inputs and the
   composer.
 
-The map is final as of Phase 4a: the provisional ledger Phase 3 carried
-is closed — the DevTools-chord hijack permissiveness is gone (above) and
-`transcript.scrollTop`/`scrollBottom` have their chords. Every binding
-stays remappable through the hub-synced overrides store (Persistence
-below); Settings → Keybindings edits them directly (the Settings section
-at the end of this document).
+Use the [shortcut editor](#shortcut-editor) to change an action's
+bindings. The second overlay trigger follows the browser preference
+only when the action still uses its defaults.
 
 ## Phase 3: session-pane cycling
 
-`session.next` / `session.previous` (Alt+ArrowRight / Alt+ArrowLeft) cycle
-focus through the workspace's **session** panes — panes of
-`type === "session"` only; transcript/doc/tasks panels are not cycling
-targets. The semantics live in `src/shell/sessionCycle.ts`
-(`cycleSessionPane`), against the store; AppShell's handlers are one line
-each:
-
-- Order is `workspaceStore.panes` order, wrapping at both ends.
-- Fewer than two session panes open is a no-op (cycling one pane onto
-  itself would be motion without movement).
-- When the focused pane is not a session (settings, a doc, nothing
-  focused), `next` lands on the FIRST session pane and `previous` on the
-  LAST — the `nextNeedsYouRef` precedent for "current not in the list".
-- The handlers always **claim** the chord (they never decline), even when
-  cycling no-ops: Alt+ArrowLeft is the browser's Back shortcut, and
-  declining it would navigate the SPA's history underneath a user with a
-  single session open.
-- Desktop only: AppShell registers nothing on mobile (RailHost's
-  `rail.toggle` no-registration pattern), so the bindings are inert there.
+On desktop, Alt+ArrowRight (`session.next`) and Alt+ArrowLeft
+(`session.previous`) move focus through session panes in workspace order,
+wrapping at both ends. [`cycleSessionPane`](../../cmd/evener-hub/frontend/src/shell/sessionCycle.ts)
+skips parked panes and other pane types. From outside that set, Next picks
+the first session and Previous the last. With fewer than two eligible
+panes, neither moves focus. The handlers still claim the shortcut so that
+Alt+ArrowLeft doesn't trigger browser Back.
 
 ## Live-session navigation
 
-`session.liveNext` / `session.livePrevious` (Alt+Shift+ArrowRight /
-Alt+Shift+ArrowLeft) **navigate** across the rail's live section — unlike
-`session.next`/`previous`, which only move focus between already-open panes.
-The selection semantics live in `src/shell/rail/liveSessionCycle.ts`
-(`adjacentLiveSessionRef`); AppShell's handlers read the rail's Live order
-(`liveBandRefs` in `src/shell/rail/liveBands.ts`) and navigate via
-`openLiveSession` (`openSessionRoute` in `src/shell/routing.ts`, whereas ⌘J
-navigates via `openAttentionSession` in `src/shell/attentionHistory.ts`):
+On desktop, Alt+Shift+ArrowRight (`session.liveNext`) and Alt+Shift+ArrowLeft
+(`session.livePrevious`) open and focus sessions in the rail's Live order.
+They leave word selection alone in editable fields.
 
-- Order is the order the rail shows Live in — Needs you, then Working,
-  then Idle, each in its band's order — wrapping at both ends.
-- When the focused pane is not a live session (settings, a doc, a recent
-  session, nothing focused), `next` lands on the FIRST live session and
-  `previous` on the LAST — the `nextNeedsYouRef` precedent.
-- Empty live list is a no-op; a single live session cycles onto itself,
-  which the same-URL navigation no-ops.
-- The live section paginates (limit 50). `next` at the last loaded row
-  demand-loads the following page and continues into it (a page that
-  carries only rows already shown continues to the next, and wraps once
-  Live is exhausted); `previous` from
-  an unloaded section, or wrapping at the first loaded row while pages
-  remain, demand-loads through the remaining pages to the true tail.
-- Both chords suppress in editable targets: Alt+Shift+ArrowLeft/Right are
-  native word-selection chords in text fields.
-- Desktop only, same as pane cycling.
+- [`liveCycleRefs`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
+  walks Needs you, Working, Waiting, then Idle. It includes folded rows
+  and uses the selected order within each group. A page control never
+  becomes a destination.
+- From outside that list, Next picks the first session and Previous
+  the last. An empty, fully loaded list has no target. If you already
+  have the only session focused, neither shortcut refocuses it.
+- If Live still needs its first page, the [controller](../../cmd/evener-hub/frontend/src/shell/liveSessionController.ts)
+  asks for it even if Needs you arrived first. At the last loaded row,
+  Next reads forward past pages of duplicates. When new rows arrive, it
+  takes the current row's successor in the new order or, if there is
+  none, the first new row. With no more rows it wraps.
+- Previous from the first row or outside the list reads through the
+  remaining pages to find the true last row. A failed read leaves the
+  shortcut available to retry.
+- A late page cannot move focus after a reconnect, route change, or
+  newer navigation. The controller checks the pane and session again.
+  An open palette, blocking modal, or editable focus also cancels the jump.
 - Tree-keyboard note: the desktop rail's Tree widget leaves the arrow keys
   alone when Alt is held (Alt alone or Alt+Shift — the live-session chord)
   plus Alt-held Home/End, so these and every other global Alt chord still
@@ -384,41 +346,25 @@ Triggers:
   binding for `cheatsheet.toggle`. `allowInEditable` (not a printable
   character) and `allowInModal`, so the same chord also toggles the
   overlay CLOSED while it is open.
-- **?** — the secondary trigger, and the default map's one CONDITIONAL
-  entry (`CHARACTER_KEY_TRIGGER_BINDING_ID`). It is registered exactly
-  while the **Character-key shortcuts** pref
-  (`prefsStore.characterKeyTriggers`, browser-local localStorage, default
-  ON) is on — the WCAG 2.1.4 turn-off for single-character shortcuts. The
-  pref surfaces as a Switch row at the top of Settings → Keybindings;
-  turning it off leaves every shortcut on a modifier chord. Because `?` is
-  a printable character it never fires from an editable target or over a
-  modal. The reconcile (`cheatsheetController.ts`) subscribes to both the
-  prefs store and the overrides store: an applied override (or unbind)
-  owns the action's whole chord set, so `?` never reappears on an
-  overridden `cheatsheet.toggle` — the override is the user's own
-  replacement for both triggers. A pref flip also RE-VALIDATES the
-  persisted rules (the overrides store's prefs subscription re-applies
-  the raw set): the simulation treats `?` as pref-authoritative — the
-  re-apply runs in the flip instant, before the reconcile has
-  unregistered/re-registered the entry, and must simulate the map the
-  reconcile is about to establish — so a chord claimed while the pref
-  was off (say `composer.focus` on Shift+?) is un-applied by the
-  restore-wins rule with a conflict warning when the pref flips back
-  on, and a rule skipped while the pref was on applies when it flips
-  off. The reconcile's register path is separately overlap-checked as
-  the guard for overlaps validation does not manage (a foreign binding
-  squatting the chord): it skips the registration and surfaces a
-  `character-key-conflict` warning naming the holder in the Settings
-  section's warnings list until the overlap clears.
+- **?** opens the overlay outside editable fields and modals.
+  **Character-key shortcuts** in **Input & shortcuts** enables this
+  built-in trigger by default. `prefsStore.characterKeyTriggers` lives
+  in browser storage. Custom single-key bindings can still fire with the
+  switch off. An applied override for `cheatsheet.toggle` replaces both
+  defaults, even if the switch remains on.
+- [The controller](../../cmd/evener-hub/frontend/src/shell/cheatsheet/cheatsheetController.ts)
+  tracks the preference and overrides. A toggle revalidates the raw
+  rules against the map that will take effect. Turning on `?` can displace
+  a conflicting override and produce a warning. Turning it off can make a
+  skipped rule valid. If another registered binding still claims the key,
+  the controller skips registration and reports `character-key-conflict`.
 - **Close**: Escape (the OverlayPanel's own handler claims it first
   whenever focus is inside the dialog; the scope-gated `cheatsheet.close`
   binding is the window-level backstop) or ⌘/ again.
 
-Desktop-only: AppShell mounts the overlay only off mobile, so no action
-is registered on a touch viewport and the trigger chords stay inert there
-(RailHost's `rail.toggle` no-registration pattern). The `?` reconcile
-installs with the dispatcher, not the overlay, so the pref invariant — and
-the Settings section's customized-marker comparison — holds on mobile too.
+AppShell mounts the overlay only in the desktop layout. The dispatcher
+keeps the conditional trigger in sync on mobile too, so Settings can
+compare bindings even where the overlay action has no handler.
 
 ## Phase 4a: hold-modifier hints
 
@@ -621,77 +567,57 @@ warnings or a surfaced `hubError` with the last good (or default) bindings
 in place; the `changed`-notification path catches so a reconcile failure
 never escapes the client's notification dispatch.
 
-### Settings section (Phase 4b editor)
+### Shortcut editor
 
-Settings → Keybindings edits the synced overrides, not just lists them.
-Whenever the hub advertises `features.keybindingsSettings`
-(`hubSupport === "supported"`) every row is editable; an `unknown` or
-`unsupported` hub keeps the read-only listing and its status text — the
-overrides layer is hub-only by design, so there is nothing to edit
-against. The rows themselves are unchanged from Phase 4a: one per action
-from `DEFAULT_BINDINGS` via the package's `keybindingDisplay.ts` (never a
-hand-maintained copy), the chord rendered with the `KeyHint` widget from
-the live registry, a "Customized" marker on actions whose effective
-bindings differ from the default map (including unbound actions; the `?`
-entry's pref-conditional registration is not itself a customization), and
-the **Character-key shortcuts** Switch row at the top owning the WCAG
-2.1.4 pref.
+[Input & shortcuts](../../cmd/evener-hub/frontend/src/panes/settings/sections/keybindings.tsx)
+keeps **Character-key shortcuts**, connection errors, and retry controls
+visible above **Customize shortcuts**. The editor filters action labels
+and IDs without regard to case. Each row reads the live bindings from
+`keybindingDisplay.ts`. **Customized** compares the effective set with
+the defaults for this browser's `?` preference. **Reset** depends on
+whether a raw rule exists, even if validation skipped it.
 
-- **Capture.** Clicking a row's chord ("Change the shortcut for {title}",
-  or "Set a shortcut" when unbound) swaps the row's controls for a focused
-  capture box showing "Press new shortcut…". Held modifiers echo live as
-  `KeyHint` chips; the first non-modifier press records the chord. Plain
-  Enter saves. Plain Escape ALWAYS cancels the capture — bare Escape
-  cannot be assigned through the editor (Escape-as-cancel is the
-  keybinding-editor convention), so the two built-in Escape bindings
-  (Close settings, Close the keyboard shortcuts overlay) are restored via
-  **Reset to default** rather than re-captured. Enter/Escape WITH a
-  modifier still record as chords (Shift+Escape is bindable). Clicking
-  away cancels, whether or not the click target can take focus. The
-  capture box preventDefaults and stopPropagations every keydown, so the
-  dispatcher and `settings.close`'s own Escape stay inert while capturing.
-  IME composition keydowns are ignored with the dispatcher's own guard
-  (`isComposing` / `keyCode === 229` / `Process` / `Unidentified`), so a
-  composition or its commit Enter can never record or save. A save is a
-  hub round trip that can outlive the box: a click-away cancel mid-save
-  bumps a per-capture generation token, and the stale save's resolution
-  applies only while its generation is current — it cannot close or
-  repaint a capture the user reopened before it landed. Editability loss
-  (a disconnect, support loss, hub replacement, or a hub error making the
-  section read-only) cancels an open capture the same way — generation
-  bumped, no focus return — so an interactive box never strands in the
-  read-only listing.
-- **Single-press only.** Capture records one press — no multi-press
-  sequences — matching the all-single-press default map (multi-press
-  conflict checking is deliberately coarser). Bare-character chords (a
-  plain "A") CAN be authored; the character-key pref governs only the
-  built-in `?` trigger, not user-authored character chords, so bind bare
-  characters only if you know you mean it.
-- **Conflict semantics.** Every save is pre-flight validated in the store
-  — the same `validateOverrideRules` simulation over the final effective
-  map the reconcile path uses — BEFORE any hub request. A chord already
-  held by another binding in the same scope is rejected inline with a
-  message naming the chord, the scope, and the action holding it; the
-  capture box stays open so another chord can be tried, and nothing
-  reaches the hub. Reserved (browser/OS-claimed) and unparseable chords
-  reject the same way. A passing save sends the FULL replacement rule set
-  with `expectedRevision` optimistic concurrency (the apply flow above); a
-  revision conflict refreshes to the server's current payload.
-- **Unbind / Reset.** "Unbind" (bound actions) writes a `chord: null`
-  rule; "Reset" (actions carrying a RAW override rule — including a
-  persisted rule validation skips, where dropping it is exactly the
-  meaningful action) drops the action from the payload, restoring its
-  defaults through the reconcile's `restoreDefaultBinding`. Failures
-  surface inline under the row.
-- **cheatsheet.toggle.** The ⌘/ base chord edits like any other. The `?`
-  character-key entry renders read-only with a note while it is
-  registered: it follows the character-key pref and the
-  cheatsheetController reconcile, not this editor — and because an
-  override owns the action's whole chord set, rebinding or unbinding the
-  base chord replaces `?` too.
+The editor enables writes when the hub supports synced shortcuts,
+the current client has applied a confirmed payload, no refresh is in
+progress, and no hub error remains. Until then, keep showing the status
+and bindings in effect. After a failed rollback the last overrides can
+remain active even on an unsupported hub.
 
-The store's `hubSupport`/`hubError`/validation warnings surface as the
-same quiet status or alert text as before.
+1. **Capture one press.** Select the chord or **Unbound**. The box
+   displays held modifiers and records the first other key. Later
+   presses cannot replace it. Enter saves and Escape cancels when
+   pressed alone. With a modifier either can become part of the chord.
+   To restore a default Escape binding, use **Reset**. Ignore input
+   method composition and keep captured presses out of the dispatcher.
+2. **Check for conflicts.** A proposed chord can be a single letter.
+   Turning off **Character-key shortcuts** affects only the built-in
+   `?` trigger. The store validates the proposed set before writing.
+   A conflict in the same scope, a reserved chord, or a parse error
+   leaves the box open with an error. Cancel and capture again to
+   change the proposal.
+3. **Save the whole set.** Each queued edit starts with the latest raw
+   rules when the write runs. Replace just this action's rules and send
+   the full set with `expectedRevision`. **Unbind** writes `chord: null`.
+   **Reset** drops the rule. Preserve other actions' rules, including
+   those this client skipped. Changing or unbinding `cheatsheet.toggle`
+   replaces both default triggers. Its conditional `?` entry appears as
+   a read-only note while registered.
+4. **Recover before resubmitting.** Folding, filtering, a failed save,
+   and recovery on the same client can preserve a captured proposal.
+   A lost reply can hide a successful write. When available, **Retry**
+   reloads the hub's bindings. The box still shows the proposal. After
+   the reload, note the proposal, focus the box, and press Escape to
+   reveal the effective binding. Recapture and save only if needed.
+   Replacing the client discards the capture.
+
+An outside click normally cancels capture when the click completes.
+Search, fold, and retry controls count as part of the editor. A press
+can move focus before the click. Holding the row in place through release
+keeps the intended target under the pointer. Canceling a capture leaves
+an outstanding write in flight. A generation check prevents an old result
+from closing a new capture. Loss of write access invalidates that result
+even when the proposal survives.
+
 
 ## Deliberately not here yet
 

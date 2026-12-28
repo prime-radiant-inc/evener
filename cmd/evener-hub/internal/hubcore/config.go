@@ -85,7 +85,7 @@ type WebConfig struct {
 	AvailabilityProbe func(context.Context) (bool, error)
 	ResumeLocks       *ResumeLocks   // shared session ownership and recovery authority; web construction loads from HubStateRoot when nil
 	DeletionStore     *DeletionStore // host-authoritative deletion fences; production persists this under HubStateRoot
-	PastPerPage       int            // results per page for /past; defaults to 50 when zero
+	PastPerPage       int            // past_results_per_page for Settings, independent of search limits
 	// NavigationCacheBytes is the byte budget for the navigation delta
 	// history; zero uses the service default (64 MiB).
 	NavigationCacheBytes int64

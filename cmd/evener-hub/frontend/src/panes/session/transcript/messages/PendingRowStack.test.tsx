@@ -227,6 +227,110 @@ test("renders every steer-family entry as a provisional user message, in the sha
   expect(rows.every((row) => row.getAttribute("data-provisional") === "true")).toBe(true);
 });
 
+test("a waiting steer names its sending Manager session only on that message", async () => {
+  const fake = connectFakeClient();
+  await hydrate(fake, "ref_a");
+  const managerRef = "local:manager-origin";
+  const steer = { method: "turn/steer", executionState: "accepted", projectionState: "pending" };
+  fake.emitNotification({
+    method: "thread/pending-mutations/changed",
+    params: {
+      ref: "ref_a",
+      threadId: "thr_ref_a",
+      pendingMutations: [
+        { ...steer, clientMutationId: "m1", input: [{ type: "text", text: "human-input" }] },
+        {
+          ...steer,
+          clientMutationId: "m2",
+          input: [{ type: "text", text: "manager-input" }],
+          actor: { kind: "manager", managerRef },
+        },
+      ],
+    },
+  });
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  expect(screen.getByText("manager-input").closest("li")?.textContent).toContain(managerRef);
+  expect(screen.getByText("human-input").closest("li")?.textContent).not.toContain(managerRef);
+});
+
+test("a queue update names the sending Manager before the pending set catches up", async () => {
+  const fake = connectFakeClient();
+  await hydrate(fake, "ref_a");
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  const managerRef = "remote:queue-origin";
+  const queue = {
+    revision: 1,
+    depth: 2,
+    ids: ["q1", "q2"],
+    clientMutationIds: ["m1", "m2"],
+    texts: ["human-input", "manager-input"],
+    actors: [{ kind: "human" }, { kind: "manager", managerRef }],
+  };
+  await act(async () => {
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: { ref: "ref_a", threadId: "thr_ref_a", queue },
+    });
+  });
+  expect(screen.getByText("manager-input").closest("li")?.textContent).toContain(managerRef);
+  expect(screen.getByText("human-input").closest("li")?.textContent).not.toContain(managerRef);
+});
+
+test("a queued Manager message keeps its sender while it leaves the queue for delivery", async () => {
+  const fake = connectFakeClient();
+  const managerRef = "remote:manager-origin";
+  await hydrate(fake, "ref_a", {
+    evener: {
+      ref: "ref_a",
+      capabilities: CAPABILITIES,
+      mutationStateAuthoritative: true,
+      queue: { revision: 1, depth: 1, ids: ["q1"], clientMutationIds: ["m1"], texts: ["queued-input"] },
+      pendingMutations: [
+        {
+          clientMutationId: "m1",
+          method: "turn/queue",
+          queueEntryIds: ["q1"],
+          input: [{ type: "text", text: "queued-input" }],
+          executionState: "accepted",
+          projectionState: "pending",
+          actor: { kind: "manager", managerRef },
+        },
+      ],
+    },
+  });
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  expect(screen.getByRole("link", { name: new RegExp(managerRef) }).getAttribute("href")).toBe(
+    "/s/remote%3Amanager-origin",
+  );
+
+  // The queue has moved on, but the follow-up read has no recorded item yet.
+  const queue = { revision: 2, depth: 0, ids: [] };
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        capabilities: CAPABILITIES,
+        mutationStateAuthoritative: true,
+        queue,
+        pendingMutations: [],
+      },
+    }),
+  );
+  await act(async () => {
+    fake.emitNotification({
+      method: "thread/queueChanged",
+      params: { ref: "ref_a", threadId: "thr_ref_a", queue, consumedClientMutationIds: ["m1"] },
+    });
+  });
+  expect(threadsStore.getState().threads.get("ref_a")?.pendingMutations).toEqual([]);
+  expect(screen.getByRole("link", { name: new RegExp(managerRef) }).getAttribute("href")).toBe(
+    "/s/remote%3Amanager-origin",
+  );
+});
+
 test("excludes a durable family row's id from the pending entries - one rendering per message", async () => {
   const fake = connectFakeClient();
   await hydrate(fake, "ref_a");

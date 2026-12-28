@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,27 +230,16 @@ func TestHubRPCThreadReadRelaysNotificationsBySourceQualifiedThread(t *testing.T
 	}
 	srv := newWebSourceTestServer(t, sourceA, sourceB)
 
-	clientA := dialHubRPC(t, srv)
-	defer clientA.Close()
-	mustInitializeHubClient(t, clientA)
+	clientA := dialHubRPCInitialized(t, srv)
 	if _, err := clientA.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex-a:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead clientA: %v", err)
 	}
-	clientB := dialHubRPC(t, srv)
-	defer clientB.Close()
-	mustInitializeHubClient(t, clientB)
+	clientB := dialHubRPCInitialized(t, srv)
 	if _, err := clientB.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex-b:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead clientB: %v", err)
 	}
 
-	sourceB.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: threadID,
-			Ref:      "codex-b:" + threadID,
-			Delta:    "from source b",
-		}),
-	}
+	sourceB.notifications <- relayDeltaNotification(t, threadID, "codex-b:"+threadID, "from source b")
 
 	got := testwait.Receive(t, "the source b notification", clientB.Notifications())
 	if got.Method != appwire.NotifyOverlayDelta {
@@ -261,14 +249,7 @@ func TestHubRPCThreadReadRelaysNotificationsBySourceQualifiedThread(t *testing.T
 	// If sourceB's notification had leaked to clientA it would have arrived
 	// first (it was broadcast before the sentinel), so receiving the sentinel
 	// as the first notification structurally proves no cross-source leak.
-	sourceA.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: threadID,
-			Ref:      "codex-a:" + threadID,
-			Delta:    "sentinel",
-		}),
-	}
+	sourceA.notifications <- relayDeltaNotification(t, threadID, "codex-a:"+threadID, "sentinel")
 	got = testwait.Receive(t, "the sentinel notification on clientA", clientA.Notifications())
 	var params appwire.OverlayDeltaParams
 	if err := json.Unmarshal(got.Params, &params); err != nil {
@@ -296,14 +277,7 @@ func TestHubRPCThreadReadSubscribeOverridesSourceReadRelayPolicy(t *testing.T) {
 	}
 	expectRelaySubscription(t, source.subscribed)
 
-	source.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: threadID,
-			Ref:      "codex:" + threadID,
-			Delta:    "from codex",
-		}),
-	}
+	source.notifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "from codex")
 
 	got := testwait.Receive(t, "the subscribed codex notification", client.Notifications())
 	if got.Method != appwire.NotifyOverlayDelta {
@@ -324,12 +298,8 @@ func TestHubRPCThreadUnsubscribeDropsDownstreamSubscription(t *testing.T) {
 		subscribed:    make(chan struct{}, 1),
 		canceled:      make(chan struct{}, 1),
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	web := NewWebServer(hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")})
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+	srv, web := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true}); err != nil {
@@ -377,90 +347,75 @@ func TestHubRPCThreadUnsubscribeUnresolvedSourceIsQuiet(t *testing.T) {
 	}
 }
 
-func TestHubRPCThreadReadRecoversEstablishedRelayAfterSourceClose(t *testing.T) {
-	const threadID = "th_recover"
-	results := make(chan relaySubscribeResult)
-	subscribeCalls := make(chan struct{})
-	source := &scriptedRelaySource{
-		thread:         codexRelayThread(threadID),
-		results:        results,
-		subscribeCalls: subscribeCalls,
-	}
-	srv := newWebSourceTestServer(t, source)
-
-	client := dialHubRPCInitialized(t, srv)
-
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsA := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsA}
-	awaitRelayThreadRead(t, readErr)
-
-	notificationsA <- relayDeltaNotification(t, threadID, "event A")
-	expectRelayDelta(t, client.Notifications(), "event A")
-	close(notificationsA)
-
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsB := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsB}
-	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-	notificationsB <- relayDeltaNotification(t, threadID, "event B")
-	expectRelayDelta(t, client.Notifications(), "event B")
+type relayFailedRecoveryAttempt struct {
+	delay time.Duration
+	err   error
 }
 
 func TestHubRelayRecoveryEmitsThreadResyncBeforeReplacementNotifications(t *testing.T) {
-	const threadID = "th_resync"
-	results := make(chan relaySubscribeResult)
-	subscribeCalls := make(chan struct{})
-	retryClock := newScriptedRelayRetryClock()
-	source := &scriptedRelaySource{
-		thread:         codexRelayThread(threadID),
-		results:        results,
-		subscribeCalls: subscribeCalls,
+	tests := []struct {
+		name             string
+		threadID         string
+		initialDelta     string
+		failedAttempts   []relayFailedRecoveryAttempt
+		replacementDelta string
+	}{
+		{
+			name:             "recovers directly when replacement subscription succeeds",
+			threadID:         "th_recover",
+			initialDelta:     "event A",
+			replacementDelta: "event B",
+		},
+		{
+			name:         "recovers after a failed replacement subscription",
+			threadID:     "th_resync",
+			initialDelta: "initial event",
+			failedAttempts: []relayFailedRecoveryAttempt{
+				{delay: 100 * time.Millisecond, err: errors.New("replacement unavailable")},
+			},
+			replacementDelta: "replacement event",
+		},
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
-	cfg.RelayHooks.RetryWait = retryClock.Wait
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			results := make(chan relaySubscribeResult)
+			subscribeCalls := make(chan struct{})
+			retryClock := newScriptedRelayRetryClock()
+			source := &scriptedRelaySource{
+				thread:         codexRelayThread(tc.threadID),
+				results:        results,
+				subscribeCalls: subscribeCalls,
+			}
+			cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+			cfg.RelayHooks.RetryWait = retryClock.Wait
+			srv, _ := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPCInitialized(t, srv)
+			client := dialHubRPCInitialized(t, srv)
 
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsA := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsA}
-	awaitRelayThreadRead(t, readErr)
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("initial relay emitted notification %+v, want none", got)
-	default:
+			notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + tc.threadID, Subscribe: true})
+			select {
+			case got := <-client.Notifications():
+				t.Fatalf("initial relay emitted notification %+v, want none", got)
+			default:
+			}
+			notificationsA <- relayDeltaNotification(t, tc.threadID, "codex:"+tc.threadID, tc.initialDelta)
+			expectRelayDelta(t, client.Notifications(), tc.initialDelta)
+
+			close(notificationsA)
+			for _, attempt := range tc.failedAttempts {
+				awaitRelaySubscribeCall(t, subscribeCalls)
+				results <- relaySubscribeResult{err: attempt.err}
+				retryClock.releaseWait(t, attempt.delay)
+			}
+			awaitRelaySubscribeCall(t, subscribeCalls)
+			notificationsB := make(chan appwire.Notification)
+			results <- relaySubscribeResult{notifications: notificationsB}
+			expectRelayResync(t, client.Notifications(), tc.threadID, "codex:"+tc.threadID)
+
+			notificationsB <- relayDeltaNotification(t, tc.threadID, "codex:"+tc.threadID, tc.replacementDelta)
+			expectRelayDelta(t, client.Notifications(), tc.replacementDelta)
+		})
 	}
-	notificationsA <- relayDeltaNotification(t, threadID, "initial event")
-	expectRelayDelta(t, client.Notifications(), "initial event")
-
-	close(notificationsA)
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	results <- relaySubscribeResult{err: errors.New("replacement unavailable")}
-	retryClock.releaseWait(t, 100*time.Millisecond)
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsB := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsB}
-	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-
-	notificationsB <- relayDeltaNotification(t, threadID, "replacement event")
-	expectRelayDelta(t, client.Notifications(), "replacement event")
 }
 
 // A source that hands its subscription a leading resync — the remote hub source
@@ -477,25 +432,12 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 		results:        results,
 		subscribeCalls: subscribeCalls,
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsA := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsA}
-	awaitRelayThreadRead(t, readErr)
+	notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -512,7 +454,7 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 	// relay's own ("codex:"+threadID).
 	expectRelayResync(t, client.Notifications(), threadID, "codex:canonical")
 	// A duplicate would have been sent before the frames that follow it.
-	notificationsB <- relayDeltaNotification(t, threadID, "after recovery")
+	notificationsB <- relayDeltaNotification(t, threadID, "codex:"+threadID, "after recovery")
 	expectRelayDelta(t, client.Notifications(), "after recovery")
 }
 
@@ -522,94 +464,64 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 // downstream entry by thread.ID left a ref-addressed subscription — and, with
 // it, the source-side subscription — live forever.
 func TestHubRPCThreadUnsubscribeDropsStableRefRelay(t *testing.T) {
-	const stableRef = "host:stable"
-	source := &relayBroadcastSource{
-		id: "host",
-		thread: appwire.Thread{
-			ID:        "current",
-			SessionID: "current",
-			Source:    "host",
-			Evener:    appwire.EvenerThread{Ref: stableRef, Capabilities: appwire.ThreadCapabilities{Send: true}},
+	tests := []struct {
+		name          string
+		readThreadID  string
+		wrongIdentity string
+	}{
+		{
+			name:          "drops the stable-ref relay when the read names only the stable ref",
+			wrongIdentity: "thread.ID",
 		},
-		notifications: make(chan appwire.Notification, 4),
-		subscribed:    make(chan struct{}, 1),
-		canceled:      make(chan struct{}, 1),
-	}
-	srv := httptest.NewUnstartedServer(nil)
-	web := NewWebServer(hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")})
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
-
-	client := dialHubRPCInitialized(t, srv)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: stableRef, Subscribe: true}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
-	expectRelaySubscription(t, source.subscribed)
-	if got := web.appRPC.SubscriberCount(stableRef); got != 1 {
-		t.Fatalf("subscriber count at the stable ref = %d, want 1 (relay keyed by thread.ID instead of the ref)", got)
-	}
-	if got := web.appRPC.SubscriberCount("host:current"); got != 0 {
-		t.Fatalf("subscriber count at the live thread id = %d, want 0", got)
-	}
-
-	if _, err := client.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: stableRef}); err != nil {
-		t.Fatalf("ThreadUnsubscribe: %v", err)
-	}
-	if got := web.appRPC.SubscriberCount(stableRef); got != 0 {
-		t.Fatalf("subscriber count after ref-only unsubscribe = %d, want 0", got)
-	}
-
-	requireOffRelay(t, srv, web, source, client, stableRef)
-}
-
-// A federated (non-atomic) source is addressed by its ref, so a thread/read that
-// carries both the stable ref and the thread's current ID must register its relay
-// under the ref identity thread/unsubscribe resolves — otherwise the ref-only
-// unsubscribe names a key that was never subscribed and the downstream entry (and
-// the source-side subscription behind it) stays live forever.
-func TestHubRPCThreadUnsubscribeDropsStableRefRelayWhenReadAlsoNamedThreadID(t *testing.T) {
-	const stableRef = "host:stable"
-	source := &relayBroadcastSource{
-		id: "host",
-		thread: appwire.Thread{
-			ID:        "current",
-			SessionID: "current",
-			Source:    "host",
-			Evener:    appwire.EvenerThread{Ref: stableRef, Capabilities: appwire.ThreadCapabilities{Send: true}},
+		{
+			// A federated source is addressed by its ref: a read carrying both
+			// the stable ref and the current thread ID must register under the
+			// ref identity thread/unsubscribe resolves, not the current ID.
+			name:          "drops the stable-ref relay when the read also names the current thread id",
+			readThreadID:  "current",
+			wrongIdentity: "the caller's current ID",
 		},
-		notifications: make(chan appwire.Notification, 4),
-		subscribed:    make(chan struct{}, 1),
-		canceled:      make(chan struct{}, 1),
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	web := NewWebServer(hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")})
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			const stableRef = "host:stable"
+			source := &relayBroadcastSource{
+				id: "host",
+				thread: appwire.Thread{
+					ID:        "current",
+					SessionID: "current",
+					Source:    "host",
+					Evener:    appwire.EvenerThread{Ref: stableRef, Capabilities: appwire.ThreadCapabilities{Send: true}},
+				},
+				notifications: make(chan appwire.Notification, 4),
+				subscribed:    make(chan struct{}, 1),
+				canceled:      make(chan struct{}, 1),
+			}
+			cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+			srv, web := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPCInitialized(t, srv)
-	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: stableRef, ThreadID: "current", Subscribe: true}); err != nil {
-		t.Fatalf("ThreadRead: %v", err)
-	}
-	expectRelaySubscription(t, source.subscribed)
-	if got := web.appRPC.SubscriberCount(stableRef); got != 1 {
-		t.Fatalf("subscriber count at the stable ref = %d, want 1 (relay keyed by the caller's current ID instead of the ref)", got)
-	}
-	if got := web.appRPC.SubscriberCount("host:current"); got != 0 {
-		t.Fatalf("subscriber count at the live thread id = %d, want 0 (the ref is the delivery identity)", got)
-	}
+			client := dialHubRPCInitialized(t, srv)
+			if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: stableRef, ThreadID: tc.readThreadID, Subscribe: true}); err != nil {
+				t.Fatalf("ThreadRead: %v", err)
+			}
+			expectRelaySubscription(t, source.subscribed)
+			if got := web.appRPC.SubscriberCount(stableRef); got != 1 {
+				t.Fatalf("subscriber count at the stable ref = %d, want 1 (relay keyed by %s instead of the ref)", got, tc.wrongIdentity)
+			}
+			if got := web.appRPC.SubscriberCount("host:current"); got != 0 {
+				t.Fatalf("subscriber count at the live thread id = %d, want 0 (the ref is the delivery identity)", got)
+			}
 
-	if _, err := client.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: stableRef}); err != nil {
-		t.Fatalf("ThreadUnsubscribe: %v", err)
-	}
-	if got := web.appRPC.SubscriberCount(stableRef); got != 0 {
-		t.Fatalf("subscriber count after ref-only unsubscribe = %d, want 0", got)
-	}
+			if _, err := client.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: stableRef}); err != nil {
+				t.Fatalf("ThreadUnsubscribe: %v", err)
+			}
+			if got := web.appRPC.SubscriberCount(stableRef); got != 0 {
+				t.Fatalf("subscriber count after ref-only unsubscribe = %d, want 0", got)
+			}
 
-	requireOffRelay(t, srv, web, source, client, stableRef)
+			requireOffRelay(t, srv, web, source, client, stableRef)
+		})
+	}
 }
 
 // A relay's recovery must re-address the thread by the authoritative ref the read
@@ -635,25 +547,12 @@ func TestHubRelayRecoveryUsesAuthoritativeRefNotStaleThreadID(t *testing.T) {
 		Source:    "host",
 		Evener:    appwire.EvenerThread{Ref: stableRef, Capabilities: appwire.ThreadCapabilities{Send: true}},
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
 
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: stableRef, ThreadID: liveID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsA := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsA}
-	awaitRelayThreadRead(t, readErr)
+	notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: stableRef, ThreadID: liveID, Subscribe: true})
 
 	// The subscription ends, so the relay recovers. The current ID has moved on
 	// (an identity replacement), leaving the original bare threadId stale.
@@ -663,7 +562,7 @@ func TestHubRelayRecoveryUsesAuthoritativeRefNotStaleThreadID(t *testing.T) {
 	results <- relaySubscribeResult{notifications: notificationsB}
 	// The source claimed its subscription again, so the recovered relay delivers.
 	expectRelayResync(t, client.Notifications(), liveID, stableRef)
-	notificationsB <- relayDeltaNotification(t, liveID, "recovered event")
+	notificationsB <- relayDeltaNotification(t, liveID, "codex:"+liveID, "recovered event")
 	expectRelayDelta(t, client.Notifications(), "recovered event")
 
 	params := source.subscribeParams()
@@ -724,25 +623,12 @@ func TestHubRPCThreadReadRelayRecoveryBackoffAndReset(t *testing.T) {
 		results:        results,
 		subscribeCalls: subscribeCalls,
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsA := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsA}
-	awaitRelayThreadRead(t, readErr)
+	notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -755,7 +641,7 @@ func TestHubRPCThreadReadRelayRecoveryBackoffAndReset(t *testing.T) {
 	notificationsB := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsB}
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-	notificationsB <- relayDeltaNotification(t, threadID, "recovered")
+	notificationsB <- relayDeltaNotification(t, threadID, "codex:"+threadID, "recovered")
 	expectRelayDelta(t, client.Notifications(), "recovered")
 
 	close(notificationsB)
@@ -886,27 +772,14 @@ func TestHubRelayGivesUpOnARunningTurnAfterRepeatedRedialFailures(t *testing.T) 
 		results:        results,
 		subscribeCalls: subscribeCalls,
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
 	logged := &logCapture{notify: make(chan struct{}, 16)}
 	cfg.Log = logged.logger()
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, web := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notifications := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notifications}
-	awaitRelayThreadRead(t, readErr)
+	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	// The turn opens; the reader is now watching a spinner. Then the daemon
 	// is gone (kill -9): its notification channel closes with no error and
@@ -986,27 +859,14 @@ func TestHubRelayGivesUpAnchorsAtHistoryStartWhenNothingWasForwarded(t *testing.
 		results:        results,
 		subscribeCalls: subscribeCalls,
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
 	logged := &logCapture{notify: make(chan struct{}, 16)}
 	cfg.Log = logged.logger()
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notifications := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notifications}
-	awaitRelayThreadRead(t, readErr)
+	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	// The turn opens, but the daemon dies before recording anything: the
 	// relay forwards a running status and nothing else.
@@ -1048,25 +908,12 @@ func TestHubRelayNoSyntheticFailureWithoutActiveTurn(t *testing.T) {
 		results:        results,
 		subscribeCalls: subscribeCalls,
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, web := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notifications := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notifications}
-	awaitRelayThreadRead(t, readErr)
+	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 	close(notifications)
 
 	for i, delay := range []time.Duration{
@@ -1092,25 +939,12 @@ func TestHubRPCThreadReadRecoveryBacksOffUnusableChannelsWithoutDroppingFirstNot
 		results:        results,
 		subscribeCalls: subscribeCalls,
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	established := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: established}
-	awaitRelayThreadRead(t, readErr)
+	established := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	close(established)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1125,7 +959,7 @@ func TestHubRPCThreadReadRecoveryBacksOffUnusableChannelsWithoutDroppingFirstNot
 
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	buffered := make(chan appwire.Notification, 1)
-	buffered <- relayDeltaNotification(t, threadID, "first notification")
+	buffered <- relayDeltaNotification(t, threadID, "codex:"+threadID, "first notification")
 	close(buffered)
 	results <- relaySubscribeResult{notifications: buffered}
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
@@ -1150,8 +984,7 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	afterIdleDelete := make(chan struct{})
 	var idleOnce sync.Once
 	var afterIdleOnce sync.Once
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
 	cfg.RelayHooks.IdleExit = func(gotThreadID string) {
 		if gotThreadID == threadID {
@@ -1163,23 +996,10 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 			afterIdleOnce.Do(func() { close(afterIdleDelete) })
 		}
 	}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notifications := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notifications}
-	awaitRelayThreadRead(t, readErr)
+	client := dialHubRPCInitialized(t, srv)
+	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	close(notifications)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1200,20 +1020,8 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	default:
 	}
 
-	replacementClient := dialHubRPC(t, srv)
-	defer replacementClient.Close()
-	mustInitializeHubClient(t, replacementClient)
-	replacementReadErr := make(chan error, 1)
-	go func() {
-		_, err := replacementClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		replacementReadErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	replacementNotifications := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: replacementNotifications}
-	if err := testwait.Receive(t, "the replacement ThreadRead", replacementReadErr); err != nil {
-		t.Fatalf("replacement ThreadRead: %v", err)
-	}
+	replacementClient := dialHubRPCInitialized(t, srv)
+	openScriptedRelay(t, replacementClient, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 }
 
 func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.T) {
@@ -1233,8 +1041,7 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 	afterIdleDelete := make(chan struct{})
 	var idleOnce sync.Once
 	var deleteOnce sync.Once
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.IdleExit = func(gotThreadID string) {
 		if gotThreadID == threadID {
 			idleOnce.Do(func() { close(idleExit) })
@@ -1245,14 +1052,9 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 			deleteOnce.Do(func() { close(afterIdleDelete) })
 		}
 	}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, srv)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true}); err != nil {
 		t.Fatalf("ThreadRead: %v", err)
 	}
@@ -1266,9 +1068,7 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 	testwait.Receive(t, "the blocking recovery subscribe to be joined", source.recoveryReturned)
 	testwait.Receive(t, "the blocking recovery relay handle to be removed", afterIdleDelete)
 
-	replacementClient := dialHubRPC(t, srv)
-	defer replacementClient.Close()
-	mustInitializeHubClient(t, replacementClient)
+	replacementClient := dialHubRPCInitialized(t, srv)
 	replacementRead := make(chan error, 1)
 	go func() {
 		_, err := replacementClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -1293,25 +1093,12 @@ func TestHubRPCThreadReadRereadJoinsRelayRecovery(t *testing.T) {
 		results:        results,
 		subscribeCalls: subscribeCalls,
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
 	client := dialHubRPCInitialized(t, srv)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	notificationsA := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: notificationsA}
-	awaitRelayThreadRead(t, readErr)
+	notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	close(notificationsA)
 	awaitRelaySubscribeCall(t, subscribeCalls)
@@ -1333,7 +1120,7 @@ func TestHubRPCThreadReadRereadJoinsRelayRecovery(t *testing.T) {
 	notificationsB := make(chan appwire.Notification)
 	results <- relaySubscribeResult{notifications: notificationsB}
 	expectRelayResync(t, client.Notifications(), threadID, "codex:"+threadID)
-	notificationsB <- relayDeltaNotification(t, threadID, "after joined recovery")
+	notificationsB <- relayDeltaNotification(t, threadID, "codex:"+threadID, "after joined recovery")
 	expectRelayDelta(t, client.Notifications(), "after joined recovery")
 }
 
@@ -1368,8 +1155,7 @@ func TestHubRPCThreadReadReplacementStopsOldRelayRecovery(t *testing.T) {
 	idleExit := make(chan struct{})
 	afterIdleDelete := make(chan struct{})
 	var idleOnce sync.Once
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.RetryWait = retryClock.Wait
 	cfg.RelayHooks.IdleExit = func(threadID string) {
 		if threadID == oldThreadID {
@@ -1381,26 +1167,10 @@ func TestHubRPCThreadReadReplacementStopsOldRelayRecovery(t *testing.T) {
 			close(afterIdleDelete)
 		}
 	}
-	web := NewWebServer(cfg)
-	web.sources.Add(oldSource)
-	web.sources.Add(newSource)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, oldSource, newSource)
 
 	client := dialHubRPCInitialized(t, srv)
-	readErr := make(chan error, 1)
-	go func() {
-		_, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex-a:" + oldThreadID, Subscribe: true, ReplaceSubscription: true})
-		readErr <- err
-	}()
-	awaitRelaySubscribeCall(t, subscribeCalls)
-	oldNotifications := make(chan appwire.Notification)
-	results <- relaySubscribeResult{notifications: oldNotifications}
-	err := testwait.Receive(t, "the old ThreadRead", readErr)
-	if err != nil {
-		t.Fatalf("old ThreadRead: %v", err)
-	}
+	oldNotifications := openScriptedRelay(t, client, oldSource, appwire.ThreadReadParams{Ref: "codex-a:" + oldThreadID, Subscribe: true, ReplaceSubscription: true})
 	close(oldNotifications)
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	results <- relaySubscribeResult{err: errors.New("old recovery failed")}
@@ -1419,7 +1189,7 @@ func TestHubRPCThreadReadReplacementStopsOldRelayRecovery(t *testing.T) {
 	default:
 	}
 
-	newSource.notifications <- relayDeltaNotification(t, "th_active_replacement", "active replacement")
+	newSource.notifications <- relayDeltaNotification(t, "th_active_replacement", "codex:th_active_replacement", "active replacement")
 	expectRelayDelta(t, client.Notifications(), "active replacement")
 }
 
@@ -1460,25 +1230,11 @@ func TestHubRPCThreadReadReplaceSubscriptionDropsPreviousRelaySubscriber(t *test
 	}
 	expectRelaySubscription(t, sourceB.subscribed)
 
-	sourceA.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: "th_a",
-			Ref:      "codex-a:th_a",
-			Delta:    "from source a",
-		}),
-	}
+	sourceA.notifications <- relayDeltaNotification(t, "th_a", "codex-a:th_a", "from source a")
 	// Send sourceB notification immediately after sourceA. If the replaced
 	// subscription leaked, sourceA's notification would arrive first; the
 	// client must receive sourceB's as the first notification.
-	sourceB.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: "th_b",
-			Ref:      "codex-b:th_b",
-			Delta:    "from source b",
-		}),
-	}
+	sourceB.notifications <- relayDeltaNotification(t, "th_b", "codex-b:th_b", "from source b")
 	got := testwait.Receive(t, "the active replacement subscription notification", client.Notifications())
 	if got.Method != appwire.NotifyOverlayDelta {
 		t.Fatalf("notification method=%q", got.Method)
@@ -1530,22 +1286,8 @@ func TestHubRPCThreadReadAdditiveSubscriptionsReceiveBothRelays(t *testing.T) {
 	}
 	expectRelaySubscription(t, sourceB.subscribed)
 
-	sourceA.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: "th_a",
-			Ref:      "codex-a:th_a",
-			Delta:    "from source a",
-		}),
-	}
-	sourceB.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: "th_b",
-			Ref:      "codex-b:th_b",
-			Delta:    "from source b",
-		}),
-	}
+	sourceA.notifications <- relayDeltaNotification(t, "th_a", "codex-a:th_a", "from source a")
+	sourceB.notifications <- relayDeltaNotification(t, "th_b", "codex-b:th_b", "from source b")
 
 	gotRefs := make(map[string]bool, 2)
 	deadline := time.After(testwait.Budget(t))
@@ -1579,16 +1321,10 @@ func TestHubRPCThreadReadRetiresRelayWhenClientDisconnects(t *testing.T) {
 		},
 		canceled: make(chan struct{}),
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, srv)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_1"}); err != nil {
 		t.Fatalf("ThreadRead: %v", err)
 	}
@@ -1610,12 +1346,11 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 		notifications: make(chan appwire.Notification, 4),
 		canceled:      make(chan struct{}, 2),
 	}
-	srv := httptest.NewUnstartedServer(nil)
 
 	idleReached := make(chan struct{})
 	releaseIdle := make(chan struct{})
 	var idleOnce sync.Once
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.IdleExit = func(threadID string) {
 		if threadID != "th_1" {
 			return
@@ -1623,14 +1358,9 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 		idleOnce.Do(func() { close(idleReached) })
 		<-releaseIdle
 	}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client1)
+	client1 := dialHubRPCInitialized(t, srv)
 	if _, err := client1.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_1"}); err != nil {
 		t.Fatalf("ThreadRead client1: %v", err)
 	}
@@ -1640,22 +1370,13 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 
 	testwait.Receive(t, "the relay to reach the idle retirement window", idleReached)
 
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client2 := dialHubRPCInitialized(t, srv)
 	if _, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_1"}); err != nil {
 		t.Fatalf("ThreadRead client2: %v", err)
 	}
 	close(releaseIdle)
 
-	source.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: "th_1",
-			Ref:      "codex:th_1",
-			Delta:    "still live",
-		}),
-	}
+	source.notifications <- relayDeltaNotification(t, "th_1", "codex:th_1", "still live")
 
 	select {
 	case got := <-client2.Notifications():
@@ -1682,8 +1403,7 @@ func TestHubRPCThreadReadSerializesRereadRegistrationAgainstIdleRetirement(t *te
 	idleReached := make(chan struct{})
 	var registrationOnce sync.Once
 	var idleOnce sync.Once
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.BeforeExistingRegistration = func(gotThreadID string) {
 		if gotThreadID == threadID {
 			registrationOnce.Do(func() {
@@ -1697,22 +1417,15 @@ func TestHubRPCThreadReadSerializesRereadRegistrationAgainstIdleRetirement(t *te
 			idleOnce.Do(func() { close(idleReached) })
 		}
 	}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client1)
+	client1 := dialHubRPCInitialized(t, srv)
 	if _, err := client1.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true}); err != nil {
 		t.Fatalf("ThreadRead client1: %v", err)
 	}
 	expectRelaySubscription(t, source.subscribed)
 
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client2 := dialHubRPCInitialized(t, srv)
 	rereadResult := make(chan error, 1)
 	go func() {
 		_, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -1729,7 +1442,7 @@ func TestHubRPCThreadReadSerializesRereadRegistrationAgainstIdleRetirement(t *te
 		t.Fatalf("reread ThreadRead: %v", err)
 	}
 
-	source.notifications <- relayDeltaNotification(t, threadID, "joined before idle delete")
+	source.notifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "joined before idle delete")
 	expectRelayDelta(t, client2.Notifications(), "joined before idle delete")
 	select {
 	case <-source.canceled:
@@ -1746,14 +1459,13 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 		subscribed:    make(chan struct{}, 4),
 		canceled:      make(chan struct{}, 2),
 	}
-	srv := httptest.NewUnstartedServer(nil)
 
 	afterIdleDelete := make(chan struct{})
 	releaseCleanup := make(chan struct{})
 	cleanupDone := make(chan struct{})
 	var idleOnce sync.Once
 	var cleanupOnce sync.Once
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	cfg.RelayHooks.AfterIdleDelete = func(threadID string) {
 		if threadID != "th_cleanup" {
 			return
@@ -1762,14 +1474,9 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 		<-releaseCleanup
 		cleanupOnce.Do(func() { close(cleanupDone) })
 	}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client1)
+	client1 := dialHubRPCInitialized(t, srv)
 	if _, err := client1.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead client1: %v", err)
 	}
@@ -1780,9 +1487,7 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 
 	testwait.Receive(t, "the relay to reach the post-delete cleanup window", afterIdleDelete)
 
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client2 := dialHubRPCInitialized(t, srv)
 	if _, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead client2: %v", err)
 	}
@@ -1816,20 +1521,11 @@ func TestHubRPCThreadReadPropagatesInFlightRelaySubscribeFailure(t *testing.T) {
 	waiterJoined := make(chan struct{}, 1)
 	restoreWait := installObserveHubRelayWait(func() { waiterJoined <- struct{}{} })
 	t.Cleanup(restoreWait)
-	srv := httptest.NewUnstartedServer(nil)
-	cfg := hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")}
-	web := NewWebServer(cfg)
-	web.sources.Add(source)
-	srv.Config.Handler = web.Handler()
-	srv.Start()
-	defer srv.Close()
+	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
+	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	defer client1.Close()
-	mustInitializeHubClient(t, client1)
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client1 := dialHubRPCInitialized(t, srv)
+	client2 := dialHubRPCInitialized(t, srv)
 
 	readErrs := make(chan error, 2)
 	go func() {
@@ -1865,27 +1561,16 @@ func TestHubRPCThreadReadSubscribeFailureDoesNotLeaveClientSubscribed(t *testing
 	}
 	srv := newWebSourceTestServer(t, source)
 
-	failedClient := dialHubRPC(t, srv)
-	defer failedClient.Close()
-	mustInitializeHubClient(t, failedClient)
+	failedClient := dialHubRPCInitialized(t, srv)
 	if _, err := failedClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err == nil || !strings.Contains(err.Error(), "subscribe failed once") {
 		t.Fatalf("ThreadRead failedClient error=%v, want subscribe failed once", err)
 	}
 
-	okClient := dialHubRPC(t, srv)
-	defer okClient.Close()
-	mustInitializeHubClient(t, okClient)
+	okClient := dialHubRPCInitialized(t, srv)
 	if _, err := okClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead okClient: %v", err)
 	}
-	source.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: threadID,
-			Ref:      "codex:" + threadID,
-			Delta:    "after retry",
-		}),
-	}
+	source.notifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "after retry")
 	got := testwait.Receive(t, "the retry relay notification", okClient.Notifications())
 	if got.Method != appwire.NotifyOverlayDelta {
 		t.Fatalf("okClient method=%q", got.Method)
@@ -1895,14 +1580,7 @@ func TestHubRPCThreadReadSubscribeFailureDoesNotLeaveClientSubscribed(t *testing
 	// notification that failedClient (if wrongly subscribed) would have
 	// received from the first broadcast is already in its buffer, because
 	// Broadcast enqueues to all subscribers synchronously before moving on.
-	source.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: threadID,
-			Ref:      "codex:" + threadID,
-			Delta:    "sentinel",
-		}),
-	}
+	source.notifications <- relayDeltaNotification(t, threadID, "codex:"+threadID, "sentinel")
 	testwait.Receive(t, "the sentinel notification", okClient.Notifications())
 	select {
 	case got := <-failedClient.Notifications():
@@ -1916,8 +1594,8 @@ func TestHubRPCThreadReadSubscribeFailureDoesNotLeaveClientSubscribed(t *testing
 // inspected. ID is "host", standing in for a federated source.
 type recordingSubscribeParamsSource struct {
 	relayLifecycleSource
-	results        <-chan relaySubscribeResult
-	subscribeCalls chan<- struct{}
+	results        chan relaySubscribeResult
+	subscribeCalls chan struct{}
 
 	mu     sync.Mutex
 	params []appwire.ThreadReadParams
@@ -1940,6 +1618,14 @@ func (s *recordingSubscribeParamsSource) subscribeParams() []appwire.ThreadReadP
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]appwire.ThreadReadParams(nil), s.params...)
+}
+
+func (s *recordingSubscribeParamsSource) relaySubscribeResults() chan<- relaySubscribeResult {
+	return s.results
+}
+
+func (s *recordingSubscribeParamsSource) relaySubscribeCalls() <-chan struct{} {
+	return s.subscribeCalls
 }
 
 type blockingRecoveryRelaySource struct {
@@ -2042,28 +1728,13 @@ func expectRelayResync(t *testing.T, notifications <-chan appwire.Notification, 
 	expectResyncParams(t, got, wantThreadID, wantRef)
 }
 
-// relayResyncTimeout is the bound awaitRelayResync waits: the requested timeout,
-// raised to relayResyncRaceFloor under the race detector. The relay's ordered
-// goroutines run ~10x slower under -race, so a request-sized bound can expire
-// while the resync is genuinely on its way (issue #2977). Outside -race the
-// requested bound stands. The floor is a build-tagged constant, not t.Deadline:
-// the CI shards run a prebuilt test binary directly with no -test.timeout, so a
-// test there has no deadline to scale against.
-func relayResyncTimeout(requested time.Duration) time.Duration {
-	return max(requested, relayResyncRaceFloor)
-}
-
 // awaitRelayResync is expectRelayResync for a client that also receives other
-// traffic (navigation invalidations, status frames): those are skipped, and
-// the resync may take as long as timeout to arrive.
-//
-// The resync is awaited on its channel; the bound is only a tripwire. It is
-// scaled under -race (relayResyncTimeout) because a fixed wall-clock bound can
-// expire before a resync that is genuinely on its way — which is what failed
-// under -race on a loaded runner.
-func awaitRelayResync(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string, timeout time.Duration) {
+// traffic (navigation invalidations, status frames): those are skipped.
+// The timeout argument is unused and kept only for out-of-lane callers: the
+// plan item replaces per-wait limits with the shared testwait budget.
+func awaitRelayResync(t *testing.T, notifications <-chan appwire.Notification, wantThreadID, wantRef string, unusedTimeout time.Duration) {
 	t.Helper()
-	bound := relayResyncTimeout(timeout)
+	bound := testwait.Budget(t)
 	timer := time.After(bound)
 	for {
 		select {

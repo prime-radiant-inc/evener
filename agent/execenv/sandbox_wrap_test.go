@@ -39,14 +39,7 @@ func kernelWrappedEnv(t *testing.T, bwrapPath, home, cwd, sessionTmp string, mod
 // the resolved bwrap path for tests that actually spawn confined commands.
 func realBwrapPath(t *testing.T) string {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("real-bwrap integration test skipped under -short")
-	}
-	facts := sandbox.RealProber{}.Probe()
-	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
-		t.Skip("bwrap not capable on this host")
-	}
-	return facts.BwrapPath
+	return sandboxtest.RealBwrap(t).BwrapPath
 }
 
 func TestNoSandboxByteIdentical(t *testing.T) {

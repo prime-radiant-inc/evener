@@ -23,7 +23,7 @@ const (
 )
 
 // hubSearch answers evener/search: the live sessions and the ended ones whose
-// ID, title or prompt match (each session once, live when it is live), and,
+// ID, title, prompt, or working directory match (live takes priority), and,
 // with a message index, the sessions whose messages match (S14). Every group
 // keeps only the sessions params.Scope admits, and every result says whether
 // the rail files it as archived.

@@ -18,7 +18,7 @@ None of these are secrets.
 
 | Variable | Purpose |
 | --- | --- |
-| `EVENER_ALLOWED_DECISIONS` | Sets allowed `communicate.output.decision` values for workflow routing as a JSON array or comma-separated list. An empty array (`[]`) adds no decision requirement. Tool approvals are separate. |
+| `EVENER_ALLOWED_DECISIONS` | Requires a routing choice in `output.decision` for an [object result](automation.md#get-structured-output) with a `properties` map. Use a JSON array of strings or a comma-separated list. An empty list adds no requirement. Tool approvals are separate. |
 | `EVENER_HOST_TEMP_BASES` | OS path list of absolute directories that replaces the system temp directory, `/tmp` and `/var/tmp` as the places for session temp directories, for the scratch of a sandboxed session that can write the system temp directory, and for the startup cleanup of both. Each must be a world-writable sticky directory. Empty or malformed is refused. |
 | `EVENER_HUB_LISTEN_ADDR` | Hub listen address, `host:port`. Overrides `addr` in `hub.toml`. |
 | `EVENER_HUB_URL` | Hub origin, HTTP(S), for development tooling that connects as a client. |
@@ -127,4 +127,10 @@ Old variable names don't work as aliases. `KIMI_API_KEY` means the coding plan, 
 
 ## Evaluation switch
 
-`EVENER_NO_USER_SKILLS=1` omits home and user-config skills, installed plugins' skills, global MCP servers and user-global commands. Bundled, project and explicitly added sources remain, and networking is unaffected. See [MCP](mcp.md) and [Sandboxing](sandboxing.md).
+`EVENER_NO_USER_SKILLS=1` skips home and user-config skills, global
+MCP configuration, and user-global commands. Native sessions also skip
+skills from every plugin, even one you name with `--plugin-dir`.
+Other plugin components, including hooks, can still run. Bundled
+skills, project skills, and directories added with `--skills-dir`
+remain available. The variable does not restrict networking.
+See [MCP](mcp.md) and [Sandboxing](sandboxing.md).

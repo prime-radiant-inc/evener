@@ -21,6 +21,10 @@ const (
 	keybindingsStateFilename          = "state.json"
 )
 
+// ErrRevisionOverflow reports a store patch whose expected revision is already
+// the maximum unsigned integer, so it cannot advance.
+var ErrRevisionOverflow = errors.New("revision overflow")
+
 type keybindingsSnapshot struct {
 	Version  uint64                    `json:"version"`
 	Revision uint64                    `json:"revision"`
@@ -151,7 +155,7 @@ func (s *KeybindingsStore) Patch(params appwire.KeybindingsPatchParams) (appwire
 	}
 	if s.state.Revision == math.MaxUint64 {
 		s.mu.Unlock()
-		return appwire.KeybindingsOverrides{}, errors.New("keybindings revision overflow")
+		return appwire.KeybindingsOverrides{}, fmt.Errorf("keybindings %w", ErrRevisionOverflow)
 	}
 
 	next := keybindingsSnapshot{

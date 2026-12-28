@@ -247,3 +247,24 @@ func TestDenylistAddIgnoresBlankEntries(t *testing.T) {
 		t.Errorf("blank denylist entries changed the effective denylist:\n got: %v\nwant: %v", got, base)
 	}
 }
+
+func TestModeIsOff(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "off", value: "off", want: true},
+		{name: "empty defaults off", value: "", want: true},
+		{name: "upper with spaces", value: "  OFF  ", want: true},
+		{name: "restricted is not off", value: "restricted", want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ModeIsOff(tc.value); got != tc.want {
+				t.Errorf("ModeIsOff(%q) = %v, want %v", tc.value, got, tc.want)
+			}
+		})
+	}
+}

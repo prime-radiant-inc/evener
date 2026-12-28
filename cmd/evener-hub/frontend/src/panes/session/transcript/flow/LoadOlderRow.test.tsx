@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../../../resizeObserverTestUtils";
 import { LoadOlderRow as LoadOlderRowImpl, type LoadOlderRowProps } from "./LoadOlderRow";
 
 // The row's page key is the model's older cursor. The geometry cases below do
@@ -24,37 +25,12 @@ function LoadOlderRow(
 }
 
 // jsdom implements no ResizeObserver at all (the same gap the row's earlier
-// IntersectionObserver sentinel needed stubbed). This stub records every
-// observed element and exposes a trigger, so a test can say "the port's
-// geometry changed" explicitly rather than depending on layout jsdom never
-// performs.
-class StubResizeObserver {
-  static instances: StubResizeObserver[] = [];
-  observed: Element[] = [];
-  disconnected = false;
-  constructor(private readonly callback: ResizeObserverCallback) {
-    StubResizeObserver.instances.push(this);
-  }
-  observe(el: Element): void {
-    this.observed.push(el);
-  }
-  unobserve(el: Element): void {
-    this.observed = this.observed.filter((target) => target !== el);
-  }
-  disconnect(): void {
-    this.disconnected = true;
-  }
-  /** Fires the callback as if every observed element changed size. */
-  resize(): void {
-    this.callback(
-      this.observed.map((target) => ({ target }) as ResizeObserverEntry),
-      this as unknown as ResizeObserver,
-    );
-  }
-}
-
-function latestObserver(): StubResizeObserver {
-  const last = StubResizeObserver.instances[StubResizeObserver.instances.length - 1];
+// IntersectionObserver sentinel needed stubbed). RecordingResizeObserver
+// records every observed element and exposes a trigger, so a test can say
+// "the port's geometry changed" explicitly rather than depending on layout
+// jsdom never performs.
+function latestObserver(): RecordingResizeObserver {
+  const last = RecordingResizeObserver.instances[RecordingResizeObserver.instances.length - 1];
   if (!last) throw new Error("no ResizeObserver was constructed");
   return last;
 }
@@ -74,13 +50,33 @@ function scrollPort(scrollHeight: number, clientHeight: number) {
   return { el, set };
 }
 
+type RowProps = Parameters<typeof LoadOlderRow>[0];
+
+function mountRow(port: ReturnType<typeof scrollPort> | null, props: Partial<RowProps> = {}) {
+  let current: RowProps = {
+    onLoad: () => {},
+    loading: false,
+    error: null,
+    scrollElement: port ? () => port.el : () => null,
+    ...props,
+  };
+  const view = render(<LoadOlderRow {...current} />);
+  return {
+    ...view,
+    update: (next: Partial<RowProps>) => {
+      current = { ...current, ...next };
+      view.rerender(<LoadOlderRow {...current} />);
+    },
+  };
+}
+
 // The row always has a port in production; these tests give one a scrollHeight
 // that overflows by default so the render-only cases below never auto-load.
 const OVERFLOWING = () => scrollPort(5000, 500);
 
 beforeEach(() => {
-  StubResizeObserver.instances = [];
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  RecordingResizeObserver.reset();
+  vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
 });
 
 afterEach(() => {
@@ -91,7 +87,7 @@ afterEach(() => {
 
 test("watches the transcript's scroll port and its content, not a sentinel of its own", () => {
   const port = OVERFLOWING();
-  render(<LoadOlderRow onLoad={() => {}} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port);
 
   const observer = latestObserver();
   expect(observer.observed).toEqual([port.el, port.el.firstElementChild]);
@@ -100,7 +96,7 @@ test("watches the transcript's scroll port and its content, not a sentinel of it
 test("loads older turns when the port is not full", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   // The stub stands in for a browser's initial notification for each observed
   // target.
@@ -124,7 +120,7 @@ test("does not load while rendered rows are unmeasured, then loads once they mea
     return row;
   });
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   latestObserver().resize();
   expect(onLoad).not.toHaveBeenCalled();
@@ -148,7 +144,7 @@ test("does not load while only some rendered rows have measured", () => {
   });
   Object.defineProperty(rows[3]!, "offsetHeight", { configurable: true, value: 53 });
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   latestObserver().resize();
 
@@ -161,7 +157,7 @@ test("does not load while only some rendered rows have measured", () => {
 test("an empty port with no rendered rows still auto-loads when short", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   latestObserver().resize();
 
@@ -181,7 +177,7 @@ test("auto-loads when a measured zero-height row sits beside visible rows", () =
   Object.defineProperty(visible, "offsetHeight", { configurable: true, value: 40 });
   port.el.firstElementChild?.appendChild(visible);
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   latestObserver().resize();
 
@@ -195,7 +191,7 @@ test("auto-loads when a measured zero-height row sits beside visible rows", () =
 test("does not load while the transcript already overflows its port", () => {
   const port = OVERFLOWING();
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   latestObserver().resize();
 
@@ -209,7 +205,7 @@ test("does not load while the transcript already overflows its port", () => {
 test("re-checks on a later geometry change and loads once the port is no longer full", () => {
   const port = OVERFLOWING();
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   latestObserver().resize();
   expect(onLoad).not.toHaveBeenCalled();
@@ -228,29 +224,13 @@ test("re-checks on a later geometry change and loads once the port is no longer 
 test("asks for the next page after a successful page that changed no geometry", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-    />,
-  );
+  const { update } = mountRow(port, { onLoad, pageKey: "server:cursor_a" });
   latestObserver().resize();
   expect(onLoad).toHaveBeenCalledTimes(1);
 
   // The page settled: the model's cursor is B, and the observed nodes and the
   // port's geometry are exactly what they were.
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ pageKey: "server:cursor_b" });
 
   expect(onLoad).toHaveBeenCalledTimes(2);
 });
@@ -260,36 +240,12 @@ test("asks for the next page after a successful page that changed no geometry", 
 test("does not repeat the demand for a page key it already checked", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-    />,
-  );
+  const { update } = mountRow(port, { onLoad, pageKey: "server:cursor_a" });
   latestObserver().resize();
   expect(onLoad).toHaveBeenCalledTimes(1);
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={true}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-    />,
-  );
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ loading: true });
+  update({ loading: false });
 
   expect(onLoad).toHaveBeenCalledTimes(1);
 });
@@ -300,38 +256,14 @@ test("does not repeat the demand for a page key it already checked", () => {
 test("waits for a new page key to settle before re-asking", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-    />,
-  );
+  const { update } = mountRow(port, { onLoad, pageKey: "server:cursor_a" });
   latestObserver().resize();
   expect(onLoad).toHaveBeenCalledTimes(1);
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={true}
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ loading: true, pageKey: "server:cursor_b" });
   expect(onLoad).toHaveBeenCalledTimes(1);
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ loading: false });
   expect(onLoad).toHaveBeenCalledTimes(2);
 });
 
@@ -340,25 +272,9 @@ test("waits for a new page key to settle before re-asking", () => {
 test("a new page key adds no demand while the transcript already overflows", () => {
   const port = OVERFLOWING();
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-    />,
-  );
+  const { update } = mountRow(port, { onLoad, pageKey: "server:cursor_a" });
   latestObserver().resize();
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ pageKey: "server:cursor_b" });
 
   expect(onLoad).not.toHaveBeenCalled();
 });
@@ -371,41 +287,18 @@ test("a new page key adds no demand while the transcript already overflows", () 
 test("holds the re-check of an advanced page key until the reader is active", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      readerActive={false}
-      scrollElement={() => port.el}
-    />,
-  );
+  const { update } = mountRow(port, {
+    onLoad,
+    pageKey: "server:cursor_a",
+    readerActive: false,
+  });
   latestObserver().resize();
   expect(onLoad).not.toHaveBeenCalled();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive={false}
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ pageKey: "server:cursor_b", readerActive: false });
   expect(onLoad).not.toHaveBeenCalled();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ readerActive: true });
 
   expect(onLoad).toHaveBeenCalledTimes(1);
 });
@@ -417,60 +310,19 @@ test("holds the re-check of an advanced page key until the reader is active", ()
 test("checks an advance seen while hidden against the geometry the reader returns to", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      readerActive={false}
-      scrollElement={() => port.el}
-    />,
-  );
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive={false}
-      scrollElement={() => port.el}
-    />,
-  );
+  const { update } = mountRow(port, {
+    onLoad,
+    pageKey: "server:cursor_a",
+    readerActive: false,
+  });
+  update({ pageKey: "server:cursor_b", readerActive: false });
   port.set(5000, 500);
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ readerActive: true });
   expect(onLoad).not.toHaveBeenCalled();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive={false}
-      scrollElement={() => port.el}
-    />,
-  );
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ readerActive: false });
+  update({ readerActive: true });
   expect(onLoad).not.toHaveBeenCalled();
 });
 
@@ -481,57 +333,22 @@ test("checks an advance seen while hidden against the geometry the reader return
 test("asks once when the reader returns after a page settled while hidden", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-    />,
-  );
+  const { update } = mountRow(port, { onLoad, pageKey: "server:cursor_a" });
   latestObserver().resize();
   expect(onLoad).toHaveBeenCalledTimes(1);
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={true}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive={false}
-      scrollElement={() => port.el}
-    />,
-  );
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive={false}
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ loading: true, pageKey: "server:cursor_b", readerActive: false });
+  update({ loading: false, readerActive: false });
   expect(onLoad).toHaveBeenCalledTimes(1);
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      readerActive
-      scrollElement={() => port.el}
-    />,
-  );
+  update({ readerActive: true });
 
   expect(onLoad).toHaveBeenCalledTimes(2);
 });
 
 test("a null scroll element never loads", () => {
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => null} />);
+  mountRow(null, { onLoad });
 
   latestObserver().resize();
 
@@ -545,16 +362,15 @@ test("re-points the observation at a port that appears on a later render", () =>
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
   let mounted = false;
-  const { rerender } = render(
-    <LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => (mounted ? port.el : null)} />,
-  );
+  const { update } = mountRow(port, {
+    onLoad,
+    scrollElement: () => (mounted ? port.el : null),
+  });
   expect(latestObserver().observed).toEqual([]);
   expect(onLoad).not.toHaveBeenCalled();
 
   mounted = true;
-  rerender(
-    <LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => (mounted ? port.el : null)} />,
-  );
+  update({ scrollElement: () => (mounted ? port.el : null) });
 
   expect(latestObserver().observed).toEqual([port.el, port.el.firstElementChild]);
   // The port the row just started watching is short, so the check it gets now
@@ -570,11 +386,11 @@ test("re-points the observation when the transcript hands back a different port"
   const second = scrollPort(300, 500);
   const onLoad = vi.fn();
   let port = first.el;
-  const { rerender } = render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port} />);
+  const { update } = mountRow(first, { onLoad, scrollElement: () => port });
   expect(latestObserver().observed).toEqual([first.el, first.el.firstElementChild]);
 
   port = second.el;
-  rerender(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port} />);
+  update({ scrollElement: () => port });
 
   expect(latestObserver().observed).toEqual([second.el, second.el.firstElementChild]);
   latestObserver().resize();
@@ -585,15 +401,13 @@ test("re-points the observation when the transcript hands back a different port"
 
 test("there is no 'load more' button to press - paging is automatic", () => {
   const port = OVERFLOWING();
-  render(<LoadOlderRow onLoad={() => {}} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port);
   expect(screen.queryByRole("button")).toBeNull();
 });
 
 test("shows a quiet loading state while a page is in flight", () => {
   const port = OVERFLOWING();
-  render(
-    <LoadOlderRow onLoad={() => {}} loading={true} readInFlight={true} error={null} scrollElement={() => port.el} />,
-  );
+  mountRow(port, { loading: true, readInFlight: true });
   const row = screen.getByTestId("load-older-row");
   expect(row.getAttribute("data-state")).toBe("loading");
   expect(row.textContent).not.toBe("");
@@ -604,7 +418,7 @@ test("shows a quiet loading state while a page is in flight", () => {
 // the wire then, so the fetching line would claim I/O that is not happening.
 test("retained demand between reads shows no fetching affordance", () => {
   const port = OVERFLOWING();
-  render(<LoadOlderRow onLoad={() => {}} loading={true} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { loading: true });
   const row = screen.getByTestId("load-older-row");
   expect(row.getAttribute("data-state")).toBe("idle");
   expect(row.textContent).toBe("");
@@ -612,7 +426,7 @@ test("retained demand between reads shows no fetching affordance", () => {
 
 test("idle with more history to fetch, it shows no banner at all", () => {
   const port = OVERFLOWING();
-  render(<LoadOlderRow onLoad={() => {}} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port);
   const row = screen.getByTestId("load-older-row");
   expect(row.getAttribute("data-state")).toBe("idle");
   expect(row.textContent).toBe("");
@@ -620,14 +434,7 @@ test("idle with more history to fetch, it shows no banner at all", () => {
 
 test("a failed fetch surfaces inline, announced, with a Retry - never silently", () => {
   const port = OVERFLOWING();
-  render(
-    <LoadOlderRow
-      onLoad={() => {}}
-      loading={false}
-      error="Couldn't load older turns: network error"
-      scrollElement={() => port.el}
-    />,
-  );
+  mountRow(port, { error: "Couldn't load older turns: network error" });
   const alert = screen.getByRole("alert");
   expect(alert.textContent).toMatch(/couldn't load older turns/i);
   expect(alert.textContent).toMatch(/network error/i);
@@ -640,21 +447,14 @@ test("a failed fetch surfaces inline, announced, with a Retry - never silently",
 // here would talk over that.
 test("the row shows the caller's own sentence verbatim, adding no label of its own", () => {
   const port = OVERFLOWING();
-  render(
-    <LoadOlderRow
-      onLoad={() => {}}
-      loading={false}
-      error="Couldn't start this session: fork/exec evener"
-      scrollElement={() => port.el}
-    />,
-  );
+  mountRow(port, { error: "Couldn't start this session: fork/exec evener" });
   expect(screen.getByRole("alert").textContent).toBe("Couldn't start this session: fork/exec evener");
 });
 
 test("Retry calls onLoad", () => {
   const port = OVERFLOWING();
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error="network error" scrollElement={() => port.el} />);
+  mountRow(port, { onLoad, error: "network error" });
 
   fireEvent.click(screen.getByTestId("load-older-retry"));
 
@@ -666,7 +466,7 @@ test("Retry calls onLoad", () => {
 test("while an error is showing, the geometry check stops auto-loading", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error="network error" scrollElement={() => port.el} />);
+  mountRow(port, { onLoad, error: "network error" });
   latestObserver().resize();
 
   expect(onLoad).not.toHaveBeenCalled();
@@ -675,13 +475,11 @@ test("while an error is showing, the geometry check stops auto-loading", () => {
 test("clearing the error re-arms the automatic trigger", () => {
   const port = scrollPort(300, 500);
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow onLoad={onLoad} loading={false} error="network error" scrollElement={() => port.el} />,
-  );
+  const { update } = mountRow(port, { onLoad, error: "network error" });
   latestObserver().resize();
   expect(onLoad).not.toHaveBeenCalled();
 
-  rerender(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  update({ error: null });
   latestObserver().resize();
 
   expect(onLoad).toHaveBeenCalledTimes(1);
@@ -689,9 +487,7 @@ test("clearing the error re-arms the automatic trigger", () => {
 
 test("the observer is torn down on unmount", () => {
   const port = scrollPort(300, 500);
-  const { unmount } = render(
-    <LoadOlderRow onLoad={() => {}} loading={false} error={null} scrollElement={() => port.el} />,
-  );
+  const { unmount } = mountRow(port);
   const observer = latestObserver();
   expect(observer.disconnected).toBe(false);
 
@@ -708,7 +504,7 @@ test("checks once and still renders in an environment that has no ResizeObserver
   vi.unstubAllGlobals();
   vi.stubGlobal("ResizeObserver", undefined);
 
-  render(<LoadOlderRow onLoad={onLoad} loading={false} error={null} scrollElement={() => port.el} />);
+  mountRow(port, { onLoad });
 
   expect(screen.getByTestId("load-older-row")).toBeTruthy();
   expect(onLoad).toHaveBeenCalledTimes(1);
@@ -725,29 +521,15 @@ test("continues the lookahead for a reader up in history when a settled page cha
   port.el.scrollTop = 400; // inside the 1500px band above the top
   const onLoad = vi.fn();
   const seekingOlder = () => true;
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  const { update } = mountRow(port, {
+    onLoad,
+    pageKey: "server:cursor_a",
+    seekingOlder,
+  });
   latestObserver().resize();
   expect(onLoad).not.toHaveBeenCalled();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  update({ pageKey: "server:cursor_b" });
 
   expect(onLoad).toHaveBeenCalledTimes(1);
 });
@@ -759,28 +541,14 @@ test.each([
   const port = OVERFLOWING();
   port.el.scrollTop = scrollTop;
   const onLoad = vi.fn();
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  const { update } = mountRow(port, {
+    onLoad,
+    pageKey: "server:cursor_a",
+    seekingOlder,
+  });
   latestObserver().resize();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  update({ pageKey: "server:cursor_b" });
 
   expect(onLoad).not.toHaveBeenCalled();
 });
@@ -790,40 +558,17 @@ test("the lookahead continuation keeps the in-flight and failed guards", () => {
   port.el.scrollTop = 400;
   const onLoad = vi.fn();
   const seekingOlder = () => true;
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  const { update } = mountRow(port, {
+    onLoad,
+    pageKey: "server:cursor_a",
+    seekingOlder,
+  });
   latestObserver().resize();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  update({ loading: true, pageKey: "server:cursor_b" });
   expect(onLoad).not.toHaveBeenCalled();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error="request failed"
-      pageKey="server:cursor_c"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  update({ loading: false, error: "request failed", pageKey: "server:cursor_c" });
   expect(onLoad).not.toHaveBeenCalled();
 });
 
@@ -837,28 +582,14 @@ test("adds no lookahead demand while the local opening holds the port", () => {
   port.el.setAttribute("data-opening-hold", "");
   const onLoad = vi.fn();
   const seekingOlder = () => true;
-  const { rerender } = render(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_a"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  const { update } = mountRow(port, {
+    onLoad,
+    pageKey: "server:cursor_a",
+    seekingOlder,
+  });
   latestObserver().resize();
 
-  rerender(
-    <LoadOlderRow
-      onLoad={onLoad}
-      loading={false}
-      error={null}
-      pageKey="server:cursor_b"
-      scrollElement={() => port.el}
-      seekingOlder={seekingOlder}
-    />,
-  );
+  update({ pageKey: "server:cursor_b" });
 
   expect(onLoad).not.toHaveBeenCalled();
 });

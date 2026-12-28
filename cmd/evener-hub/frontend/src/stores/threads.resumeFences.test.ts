@@ -1,4 +1,4 @@
-import { deferred } from "@evener/appwire-client/testing/deferred";
+import { type Deferred, deferred } from "@evener/appwire-client/testing/deferred";
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../threadTestUtils";
 import "fake-indexeddb/auto";
@@ -91,6 +91,90 @@ afterEach(() => {
   cache.close();
   vi.restoreAllMocks();
 });
+
+type RefreshStopStatus = "idle" | "restartRequired";
+
+// The stopped session the recovery UX opens on: recovery-blocked until a
+// resume proves otherwise, and stopped again once the Stop below lands.
+async function stageRefreshStop(options: {
+  createMutationId: string;
+  initialStatus?: RefreshStopStatus;
+  onSend: () => void;
+}): Promise<{
+  storage: MutationOutboxIndexedDB;
+  setStatus: (status: RefreshStopStatus) => void;
+  holdNextRead: () => { arrived: Promise<void>; release: () => void };
+}> {
+  const { createMutationId, initialStatus = "restartRequired", onSend } = options;
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => createMutationId });
+  setMutationStorageForTests(storage);
+  const fake = connectFakeClient("connecting");
+  let status: RefreshStopStatus = initialStatus;
+  let heldRead: { arrived: Deferred<void>; release: Deferred<void> } | undefined;
+  fake.on("thread/read", () => {
+    const response = readResponse("ref_a", { status: { type: status } });
+    const held = heldRead;
+    heldRead = undefined;
+    if (!held) return response;
+    held.arrived.resolve();
+    return held.release.promise.then(() => response);
+  });
+  fake.on("thread/shutdown", () => ({}));
+  fake.on("turn/start", (params) => {
+    onSend();
+    return {
+      receipt: mutationReceipt(params.clientMutationId),
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+    };
+  });
+  fake.emitReady();
+  await threadsStore.getState().ensureThread("ref_a");
+  // Drain the snapshot's own reconciliation before arming anything, so a held
+  // call is unambiguously the refreshed read's.
+  await threadsStore.getState().refreshThread("ref_a");
+  // A message queued while the session was recovery-blocked, never attempted.
+  await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_ref_a",
+    method: "turn/start",
+    payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
+  });
+  return {
+    storage,
+    setStatus: (next) => {
+      status = next;
+    },
+    // The one-shot read hold: the refresh under test parks its thread/read on
+    // holdNextRead, so the Stop below lands in that refresh's pre-publication
+    // window; every later read (the scan's resync among them) answers live.
+    // For a test that also drives a newer resume, the Stop and the newer resume
+    // land inside that refresh's pre-publication window; every later read
+    // answers live.
+    holdNextRead: () => {
+      const arrived = deferred<void>();
+      const release = deferred<void>();
+      heldRead = { arrived, release };
+      return { arrived: arrived.promise, release: () => release.resolve() };
+    },
+  };
+}
+
+function holdReconcileIdentities(): { started: Promise<void>; release: () => void; restore: () => void } {
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const reconcile = MutationDispatcher.prototype.reconcileIdentities;
+  const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
+    this: MutationDispatcher,
+    ...args
+  ) {
+    started.resolve();
+    await release.promise;
+    return reconcile.apply(this, args);
+  });
+  return { started: started.promise, release: () => release.resolve(), restore: () => spy.mockRestore() };
+}
 
 // RoboRev Medium (round 13): the off-shut-down clear ends only the
 // merely-resumable window a genuinely resume-only snapshot opened. A ref that
@@ -923,59 +1007,28 @@ test("a background note save does not reopen an unrelated blocked record for the
 // that fence has already passed; the dispatch must recheck it (as handleReady's
 // targeted tail does at the scheduling point) rather than run after a Stop.
 test("a Stop during refreshThread's reconciliation is not overtaken by its dispatch", async () => {
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "refresh-stop" });
-  setMutationStorageForTests(storage);
-  const fake = connectFakeClient("connecting");
-  fake.on("thread/read", () => readResponse("ref_a", { status: { type: "idle" } }));
-  fake.on("thread/shutdown", () => ({}));
   let sends = 0;
-  fake.on("turn/start", (params) => {
-    sends += 1;
-    return {
-      receipt: mutationReceipt(params.clientMutationId),
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-    };
+  await stageRefreshStop({
+    createMutationId: "refresh-stop",
+    initialStatus: "idle",
+    onSend: () => {
+      sends += 1;
+    },
   });
-  fake.emitReady();
-  await threadsStore.getState().ensureThread("ref_a");
-  // Drain the initial hydration's own reconciliation before arming the gate, so
-  // the held call is unambiguously the refreshed read's.
-  await threadsStore.getState().refreshThread("ref_a");
-  await storage.enqueueIntent({
-    targetRef: "ref_a",
-    threadId: "thr_ref_a",
-    method: "turn/start",
-    payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-    attachments: [],
-    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-  });
-  const release = deferred<void>();
-  let reconciliationStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    reconciliationStarted = resolve;
-  });
-  const reconcile = MutationDispatcher.prototype.reconcileIdentities;
-  const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
-    this: MutationDispatcher,
-    ...args
-  ) {
-    reconciliationStarted();
-    await release.promise;
-    return reconcile.apply(this, args);
-  });
+  const hold = holdReconcileIdentities();
   try {
     const fence = resumeStopFence("ref_a");
     const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-    await started;
+    await hold.started;
     // The Stop lands while the refreshed read's reconciliation is in flight,
     // after its beforePublish fence has already been evaluated once.
     await threadsStore.getState().shutdown("ref_a");
-    release.resolve();
+    hold.release();
     await expect(refresh).rejects.toThrow("Stop canceled this pending action");
     await flushIndexedDBUntil(() => sends >= 1);
     expect(sends).toBe(0);
   } finally {
-    spy.mockRestore();
+    hold.restore();
   }
 });
 
@@ -989,64 +1042,28 @@ test("a Stop during refreshThread's reconciliation is not overtaken by its dispa
 // the gate closes and the obligation re-arms before the rejection.
 test("a later discovery cannot dispatch what a Stop-canceled refresh earned", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "refresh-stop-discovery" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise - and stopped again once the Stop below lands.
-    let status = "restartRequired";
-    fake.on("thread/read", () => readResponse("ref_a", { status: { type: status } }));
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
+    const { setStatus } = await stageRefreshStop({
+      createMutationId: "refresh-stop-discovery",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything,
-    // so the held call below is unambiguously the resumed read's.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The resume: a fresh authoritative snapshot whose reconciliation is the
     // window the Stop lands in.
-    status = "idle";
-    const release = deferred<void>();
-    let reconciliationStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      reconciliationStarted = resolve;
-    });
-    const reconcile = MutationDispatcher.prototype.reconcileIdentities;
-    const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
-      this: MutationDispatcher,
-      ...args
-    ) {
-      reconciliationStarted();
-      await release.promise;
-      return reconcile.apply(this, args);
-    });
+    setStatus("idle");
+    const hold = holdReconcileIdentities();
     try {
       const fence = resumeStopFence("ref_a");
       const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-      await started;
+      await hold.started;
       // The Stop lands while the resume's reconciliation is in flight, and the
       // stopped daemon's fresh reads are recovery-blocked again.
       await threadsStore.getState().shutdown("ref_a");
-      status = "restartRequired";
-      release.resolve();
+      setStatus("restartRequired");
+      hold.release();
       await expect(refresh).rejects.toThrow("Stop canceled this pending action");
       // Publication itself was not undone - the finding's premise - so the
       // canceled refresh's earned dispatchability is all there is to unwind.
@@ -1061,7 +1078,7 @@ test("a later discovery cannot dispatch what a Stop-canceled refresh earned", as
       // recovery again.
       expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
     } finally {
-      spy.mockRestore();
+      hold.restore();
     }
   } finally {
     vi.useRealTimers();
@@ -1081,71 +1098,33 @@ test("a later discovery cannot dispatch what a Stop-canceled refresh earned", as
 // pre-publication evaluation must unwind the canceled refresh too.
 test("a later discovery cannot dispatch what a Stop during a refresh's pre-publication left banked", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "refresh-stop-prepublication" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise - and stopped again once the Stop below lands.
-    let status = "restartRequired";
-    // The one-shot read hold: the refresh under test parks its thread/read on
-    // `holdRead`, so the Stop below lands in that refresh's pre-publication
-    // window; every later read (the scan's resync among them) answers live.
-    let holdRead: Promise<void> | undefined;
-    let heldReadArrived!: () => void;
-    const readArrived = new Promise<void>((resolve) => {
-      heldReadArrived = resolve;
+    const { setStatus, holdNextRead } = await stageRefreshStop({
+      createMutationId: "refresh-stop-prepublication",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.on("thread/read", () => {
-      const response = readResponse("ref_a", { status: { type: status } });
-      const hold = holdRead;
-      holdRead = undefined;
-      if (!hold) return response;
-      heldReadArrived();
-      return hold.then(() => response);
-    });
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
-    });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The resume's proven snapshot: its publication opens the replay gate and
     // its reconciliation clears the obligation - recovery banked, exactly
     // what a later Stop must unwind again.
-    status = "idle";
+    setStatus("idle");
     await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
     expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("idle");
     // One more refresh, and its read hangs: the Stop lands before that
     // refresh ever publishes.
-    const release = deferred<void>();
-    holdRead = release.promise;
+    const held = holdNextRead();
     const fence = resumeStopFence("ref_a");
     const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-    await readArrived;
+    await held.arrived;
     // The Stop lands while the refreshed read is in flight, and the stopped
     // daemon's fresh reads are recovery-blocked again.
     await threadsStore.getState().shutdown("ref_a");
-    status = "restartRequired";
-    release.resolve();
+    setStatus("restartRequired");
+    held.release();
     await expect(refresh).rejects.toThrow("Stop canceled this pending action");
     // Publication itself never happened - the fence canceled it first - so
     // the canceled refresh must still unwind what recovery banked before it.
@@ -1175,65 +1154,27 @@ test("a later discovery cannot dispatch what a Stop during a refresh's pre-publi
 // owns the ref's convergence from fresh state.
 test("a superseded refresh's stale Stop fence cannot unwind a newer resume's state", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "superseded-unwind" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise.
-    let status = "restartRequired";
-    // The one-shot read hold: the refresh under test parks its thread/read on
-    // `holdRead`, so the Stop and the newer resume below land inside that
-    // refresh's pre-publication window; every later read answers live.
-    let holdRead: Promise<void> | undefined;
-    let heldReadArrived!: () => void;
-    const readArrived = new Promise<void>((resolve) => {
-      heldReadArrived = resolve;
+    const { storage, setStatus, holdNextRead } = await stageRefreshStop({
+      createMutationId: "superseded-unwind",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.on("thread/read", () => {
-      const response = readResponse("ref_a", { status: { type: status } });
-      const hold = holdRead;
-      holdRead = undefined;
-      if (!hold) return response;
-      heldReadArrived();
-      return hold.then(() => response);
-    });
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
-    });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The refresh under test: fenced with a PRE-Stop baseline, its read held.
-    const release = deferred<void>();
-    holdRead = release.promise;
+    const held = holdNextRead();
     const fence = resumeStopFence("ref_a");
     const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-    await readArrived;
+    await held.arrived;
     // The Stop lands while the held read is still in flight.
     await threadsStore.getState().shutdown("ref_a");
     // The newer resume: a fresh fenced refresh captured AFTER the Stop. It
     // supersedes the held read and proves recovery from a fresh snapshot -
     // its publication opens the gate and its reconciliation clears the
     // obligation.
-    status = "idle";
+    setStatus("idle");
     const resumeFence = resumeStopFence("ref_a");
     const resumed = threadsStore.getState().refreshThread("ref_a", resumeFence);
     await resumed;
@@ -1241,7 +1182,7 @@ test("a superseded refresh's stale Stop fence cannot unwind a newer resume's sta
     // The held read releases late: its PRE-Stop fence still throws, and the
     // rejection is still its caller's honest cancellation - but the superseded
     // refresh must not unwind the newer resume's banked state.
-    release.resolve();
+    held.release();
     await expect(refresh).rejects.toThrow("Stop canceled this pending action");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
     // The newer resume's dispatchability stands. The shutdown durably canceled
@@ -1270,59 +1211,24 @@ test("a superseded refresh's stale Stop fence cannot unwind a newer resume's sta
 // evaluation.
 test("a refresh overtaken before its tail recheck cannot unwind the newer resume's state", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "overtaken-tail-unwind" });
+  let sends = 0;
   try {
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient("connecting");
-    // The stopped session the recovery UX opens on: recovery-blocked until a
-    // resume proves otherwise - and stopped again once the Stop below lands.
-    let status = "restartRequired";
-    fake.on("thread/read", () => readResponse("ref_a", { status: { type: status } }));
-    fake.on("thread/shutdown", () => ({}));
-    let sends = 0;
-    fake.on("turn/start", (params) => {
-      sends += 1;
-      return {
-        receipt: mutationReceipt(params.clientMutationId),
-        turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-      };
+    const { storage, setStatus } = await stageRefreshStop({
+      createMutationId: "overtaken-tail-unwind",
+      onSend: () => {
+        sends += 1;
+      },
     });
-    fake.emitReady();
-    await threadsStore.getState().ensureThread("ref_a");
-    // Drain the stopped snapshot's own reconciliation before arming anything.
-    await threadsStore.getState().refreshThread("ref_a");
     expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true);
-    // A message queued while the session was recovery-blocked, never attempted.
-    await storage.enqueueIntent({
-      targetRef: "ref_a",
-      threadId: "thr_ref_a",
-      method: "turn/start",
-      payload: { ref: "ref_a", input: [{ type: "text", text: "pending" }] },
-      attachments: [],
-      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "pending" }] },
-    });
     // The resume's proven snapshot: the refresh under test publishes it, and
     // its held reconciliation is the window where the Stop and the newer
     // refresh both land.
-    status = "idle";
-    const release = deferred<void>();
-    let reconciliationStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      reconciliationStarted = resolve;
-    });
-    const reconcile = MutationDispatcher.prototype.reconcileIdentities;
-    const spy = vi.spyOn(MutationDispatcher.prototype, "reconcileIdentities").mockImplementation(async function (
-      this: MutationDispatcher,
-      ...args
-    ) {
-      reconciliationStarted();
-      await release.promise;
-      return reconcile.apply(this, args);
-    });
+    setStatus("idle");
+    const hold = holdReconcileIdentities();
     try {
       const fence = resumeStopFence("ref_a");
       const refresh = threadsStore.getState().refreshThread("ref_a", fence);
-      await started;
+      await hold.started;
       // The Stop lands while the resume-proving refresh's reconciliation is
       // in flight.
       await threadsStore.getState().shutdown("ref_a");
@@ -1338,7 +1244,7 @@ test("a refresh overtaken before its tail recheck cannot unwind the newer resume
       // recheck then finds the acknowledged Stop and throws - its rejection
       // is its caller's honest cancellation, but it must not unwind the newer
       // resume's state.
-      release.resolve();
+      hold.release();
       await expect(refresh).rejects.toThrow("Stop canceled this pending action");
       await resumed;
       expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
@@ -1352,7 +1258,7 @@ test("a refresh overtaken before its tail recheck cannot unwind the newer resume
       await flushIndexedDBUntil(() => sends >= 1);
       expect(sends).toBe(1);
     } finally {
-      spy.mockRestore();
+      hold.restore();
     }
   } finally {
     vi.useRealTimers();

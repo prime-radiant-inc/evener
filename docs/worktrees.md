@@ -19,7 +19,16 @@ git log parser-rename
 git diff main...parser-rename
 ```
 
-The agent removes a worktree it created once the work is committed, and keeps the branch. Merge when you're satisfied, then ask Evener to delete the branch.
+To [inspect a file](daily-work.md#inspect-and-download-a-file) before
+cleanup, ask the agent to stay in the worktree and link the file
+in its reply. After a switch, the same relative path can lead to
+another checkout. Use the branch or commit to review a particular
+revision.
+
+Evener asks the agent to remove its worktree once the work is
+committed and nobody needs the checkout. It can keep the branch
+for you to merge later. After merging, ask Evener to delete the
+branch.
 
 Worktrees live outside your project folder by default, so they don't show in `git status` and `git clean` doesn't touch them. If you set `worktree_dir` to a folder inside your project, they still stay out of `git status`, but `git clean -ffdx` deletes them along with any uncommitted work in them.
 

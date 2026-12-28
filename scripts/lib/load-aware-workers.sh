@@ -197,8 +197,10 @@ load_aware_cgroup_level_cores() {
 	fi
 	[ -r "$_law_dir/cpu.max" ] || { printf ''; return 0; }
 	# v2 keeps "<quota|max> <period>" on one line.
-	set -- $(cat "$_law_dir/cpu.max" 2>/dev/null)
-	load_aware_quota_cores "${1-}" "${2-}"
+	_law_quota=''
+	_law_period=''
+	read -r _law_quota _law_period < "$_law_dir/cpu.max" 2>/dev/null || :
+	load_aware_quota_cores "${_law_quota-}" "${_law_period-}"
 }
 
 # load_aware_join MOUNT RELPATH — join without doubling or dropping a slash.
@@ -210,6 +212,7 @@ load_aware_join() {
 	esac
 }
 
+# shellcheck disable=SC2120 # optional arguments default to this process's cgroup files
 load_aware_cgroup_cores() {
 	load_aware_cgroup_cores_from "${1-/proc/self/cgroup}" "${2-/proc/self/mountinfo}"
 }

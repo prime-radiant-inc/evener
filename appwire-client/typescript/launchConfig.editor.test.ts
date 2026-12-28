@@ -3,6 +3,8 @@
 import { expect, it } from "vitest";
 import { LAUNCH_CHANGED_ELSEWHERE, type LaunchConfigClient, LaunchSettings } from "./launchConfig";
 import type { LaunchConfigLayerName } from "./launchSchema";
+import { deferred } from "./testing/deferred";
+import { nextMacrotask } from "./testing/macrotask";
 import type { AnyNotification, LaunchConfigLayer, LaunchConfigResolved } from "./types.gen";
 
 function fixture(layerName: LaunchConfigLayerName = "global", cwd = "/") {
@@ -131,21 +133,18 @@ it("does not send a write after its preflight connection has been replaced", asy
   const f = fixture();
   await f.model.refresh();
   f.model.edit("maxRounds", 8);
-  let release!: () => void;
-  const pending = new Promise<void>((done) => {
-    release = done;
-  });
+  const pending = deferred<void>();
   const original = f.io.request;
   f.io.request = async (method, params) => {
     const value = await original(method, params);
-    await pending;
+    await pending.promise;
     return value;
   };
   const save = f.model.save();
   await f.model.setConnection(null);
   f.io.request = original;
   await f.model.setConnection(f.client);
-  release();
+  pending.resolve();
   expect(await save).toBe(false);
   expect(f.model.getSnapshot().draft?.maxRounds).toBe(8);
   expect(f.calls.filter((call) => call.method.endsWith("setLayer"))).toHaveLength(0);
@@ -154,31 +153,25 @@ it("reconciles a write applied before disconnect without replaying or accepting 
   const f = fixture();
   await f.model.refresh();
   f.model.edit("maxRounds", 8);
-  let release!: () => void;
-  let sent!: () => void;
-  const pending = new Promise<void>((done) => {
-    release = done;
-  });
-  const written = new Promise<void>((done) => {
-    sent = done;
-  });
+  const pending = deferred<void>();
+  const written = deferred<void>();
   const original = f.io.request;
   f.io.request = async (method, params) => {
     const value = await original(method, params);
     if (method.endsWith("setLayer")) {
-      sent();
-      await pending;
+      written.resolve();
+      await pending.promise;
     }
     return value;
   };
   const save = f.model.save();
-  await written;
+  await written.promise;
   await f.model.setConnection(null);
   f.io.request = original;
   await f.model.setConnection(f.client);
   expect(f.model.getSnapshot().dirty).toBe(false);
   f.model.edit("maxRounds", 10);
-  release();
+  pending.resolve();
   expect(await save).toBe(false);
   expect(f.model.getSnapshot().draft?.maxRounds).toBe(10);
   expect(f.model.getSnapshot().dirty).toBe(true);
@@ -214,7 +207,7 @@ it("marks externally updated dirty editors without replacing their drafts", asyn
       method: "evener/launch/updated",
       params: { cwd: "/", layer: "global" },
     });
-  await new Promise((done) => setTimeout(done, 0));
+  await nextMacrotask();
   expect(f.model.getSnapshot().draft?.maxRounds).toBe(8);
   expect(f.model.getSnapshot().changedElsewhere).toBe(true);
   expect(await f.model.save()).toBe(false);
@@ -248,18 +241,15 @@ it("keeps layer editing available if only effective-value resolution fails", asy
 });
 it("does not publish a load after disposal", async () => {
   const f = fixture();
-  let release!: () => void;
-  const pending = new Promise<void>((done) => {
-    release = done;
-  });
+  const pending = deferred<void>();
   const original = f.io.request;
   f.io.request = async (method, params) => {
-    await pending;
+    await pending.promise;
     return original(method, params);
   };
   const read = f.model.refresh();
   f.model.dispose();
-  release();
+  pending.resolve();
   await read;
   expect(f.model.getSnapshot().current).toBeNull();
 });
@@ -267,19 +257,16 @@ it("allows only one save and prevents edits during its preflight", async () => {
   const f = fixture();
   await f.model.refresh();
   f.model.edit("maxRounds", 5);
-  let release!: () => void;
-  const pending = new Promise<void>((done) => {
-    release = done;
-  });
+  const pending = deferred<void>();
   const original = f.io.request;
   f.io.request = async (method, params) => {
-    if (method.endsWith("getLayer")) await pending;
+    if (method.endsWith("getLayer")) await pending.promise;
     return original(method, params);
   };
   const save = f.model.save();
   expect(await f.model.save()).toBe(false);
   expect(() => f.model.edit("maxRounds", 9)).toThrow();
-  release();
+  pending.resolve();
   expect(await save).toBe(true);
   expect(f.calls.filter((call) => call.method.endsWith("setLayer"))).toHaveLength(1);
 });
@@ -299,21 +286,18 @@ it("keeps a failed preflight retryable without sending a write", async () => {
 });
 it("ignores an obsolete refresh after a newer baseline is loaded", async () => {
   const f = fixture();
-  let release!: () => void;
-  const pending = new Promise<void>((done) => {
-    release = done;
-  });
+  const pending = deferred<void>();
   const original = f.io.request;
   f.io.request = async (method, params) => {
     const value = await original(method, params);
-    await pending;
+    await pending.promise;
     return value;
   };
   const old = f.model.refresh();
   f.io.request = original;
   f.layer = { model: "new/model" };
   await f.model.refresh();
-  release();
+  pending.resolve();
   await old;
   expect(f.model.getSnapshot().current).toEqual({ model: "new/model" });
 });
@@ -410,7 +394,7 @@ it("leaves a project editor unflagged when only the global layer changed", async
   for (const listener of f.listeners)
     listener({ method: "evener/launch/updated", params: { cwd: "/", layer: "global" } });
   await Promise.resolve();
-  await new Promise((done) => setTimeout(done, 0));
+  await nextMacrotask();
   expect(f.model.getSnapshot().changedElsewhere).toBe(false);
   expect(f.model.getSnapshot().draft?.maxRounds).toBe(8);
   f.model.dispose();
@@ -425,11 +409,11 @@ it("flags an update to the edited layer only when its content changed", async ()
       listener({ method: "evener/launch/updated", params: { cwd: "/", layer: "global" } });
   };
   notify();
-  await new Promise((done) => setTimeout(done, 0));
+  await nextMacrotask();
   expect(f.model.getSnapshot().changedElsewhere).toBe(false);
   f.layer = { ...f.layer, model: "external/model" };
   notify();
-  await new Promise((done) => setTimeout(done, 0));
+  await nextMacrotask();
   expect(f.model.getSnapshot().changedElsewhere).toBe(true);
   expect(f.model.getSnapshot().draft?.maxRounds).toBe(8);
   f.model.dispose();
@@ -508,7 +492,7 @@ it("keeps a dirty editor editable while an update notification re-reads its laye
   for (const listener of f.listeners)
     listener({ method: "evener/launch/updated", params: { cwd: "/", layer: "global" } });
   expect(() => f.model.edit("maxRounds", 10)).not.toThrow();
-  await new Promise((done) => setTimeout(done, 0));
+  await nextMacrotask();
   expect(f.model.getSnapshot().draft?.maxRounds).toBe(10);
   f.model.dispose();
 });

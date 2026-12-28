@@ -1,19 +1,8 @@
-// TasksPanelBody: the shared task-list body for the activity viewer, mobile
-// Sheet, and desktop Tasks pane.
-//
-// Two independent signals:
-//   - The live aggregate model.tasks (pushed by evener/task/updated -
-//     protocol/reducer.ts's own case) drives the tab badge and this body's
-//     optional summary header.
-//   - The row list is fetched fresh via threadsStore.listTasks(ref) on mount
-//     and re-fetched automatically if model.tasks changes while the body stays
-//     mounted (a live update while the user is looking at the list - the
-//     aggregate object reference only changes when the reducer's own
-//     evener/task/updated case actually re-assigns it, so this never
-//     refires on an unrelated model update). The package's
-//     parseTaskListData (taskListData.ts, pinned wire-true against
-//     agent/task/task_store.go's real Task shape) owns interpreting the raw
-//     `unknown` response.
+// Overview and cascade peeks use the navigation task summary for their
+// counts. The standalone Tasks pane can show model.tasks above the rows.
+// TasksPanelBody asks tasksPanelStore for the full list on mount, on
+// changes to model.tasks, and on manual retry. The shared parser
+// parseTaskListData checks each response against the wire format.
 //
 // Failure handling: a source-backed thread may reject the wire call outright
 // (appwire.Unavailable, "actionUnavailable" - verified against
@@ -374,7 +363,7 @@ export interface TasksPanelBodyProps {
   showSummary?: boolean;
 }
 
-/** Shared task-list body for the activity viewer, mobile Sheet and desktop pane. */
+/** Overview and cascade peeks pass showSummary={false}. */
 export function TasksPanelBody({ sessionRef, model, showSummary = true }: TasksPanelBodyProps) {
   const toasts = useToasts();
   const entry = useTasksPanelStore((state) => state.entries.get(sessionRef)) ?? EMPTY_TASKS_PANEL_ENTRY;

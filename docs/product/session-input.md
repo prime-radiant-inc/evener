@@ -203,7 +203,11 @@ tell. One that has none yet shows none: nothing can name them to it before a
 daemon runs.
 
 Every client holds the same set of waiting inputs, whether it was open when they
-changed or opens later. The browser and the iPhone show all of them.
+changed or opens later. In the browser or on iPhone, click or tap a Manager's
+sender label to open the session that sent the message, even while it waits.
+For a Manager local to a remote hub, the controller uses that host's name in
+place of `local`. When a turn takes a queued message, it keeps the original
+sender and link.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
 among them, in the thread's `pendingMutations`. A read returns that set, and
 `thread/pending-mutations/changed` gives subscribers the whole new set after it
@@ -213,8 +217,9 @@ earlier read gave it for the same image; one that has none shows the image
 without a preview until its next read, which the iPhone asks for as soon as the
 queue names the message. An input a turn took leaves the set only after
 `history/updated` has shown it in the transcript, so it is never missing from
-both. The queue's own frame can arrive before the set moves. Until it does, a
-client keeps showing a message that left the queue, as on its way, unless the
+both. The queue's own frame can arrive first, so a queue that includes Manager
+input names the sender at each position. Until the set moves, a client keeps
+showing a message that left the queue, as on its way, unless the
 daemon has named its input as retired: someone removed it. A steer that takes
 waiting messages is then one message with every word it brings.
 
@@ -255,8 +260,11 @@ person run it as usual.
 ## Messages from other sessions
 
 With [peer tools](subsystems.md#capabilities-and-configuration), pass the
-recipient's session ref in `delegate_send`'s `to` field. With ACP delegation
-alone, `delegate_send` takes a `child_id` and only follows up with a delegate.
+recipient's session ref in `delegate_send`'s `to` field. To send an
+[ACP child](acp-harnesses.md#delegate-to-another-harness) its one
+follow-up, pass `child_id`, `after_run`, `brief`, and `request_id`.
+Use the latest settled run for `after_run`. Leave out `input_mode`,
+which can route a Full session's call to the hub.
 
 A native top-level session, including a Manager, can receive a message without
 peer tools. An ACP session needs a live full-mode host to receive messages.
@@ -281,8 +289,8 @@ the user's reply: it settles no question or approval and runs no command.
 | Stopped by the user | After the user's next message, steer or queue action |
 | Archived, crashed or stopping | Refused, and the sender is told why |
 
-Unread messages are left out of `pendingMutations`, which clients show as the
-user's own unsent input. Clear is refused while one is unread, because its
+Unread peer messages stay out of `pendingMutations`, which tracks input from
+the user and Managers. Clear is refused while one is unread, because its
 sender has been told it was delivered.
 
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,

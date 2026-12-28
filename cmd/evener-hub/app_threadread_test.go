@@ -30,7 +30,6 @@ import (
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
-	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
@@ -116,6 +115,18 @@ func TestAppThreadReadColdDelegateRosterCapsBriefStoredTwice(t *testing.T) {
 
 func TestPastThreadReadCarriesSkillCatalog(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
+	// A messages-only page still uses the saved working directory for
+	// attachment routes, but must not rediscover the saved skill catalog.
+	params := appwire.ThreadReadParams{
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true,
+		ThreadContentParams: appwire.MessageContent(),
+		TurnWindow:          &appwire.ThreadTurnWindow{Latest: 2}, ItemTypes: []string{"messages"},
+	}
+	live := appwire.Thread{ID: entry.Row().ID, SessionID: entry.Row().ID}
+	merged, err := mergePastThreadForRead(t.Context(), cfg, params, live, false)
+	if err != nil || merged.CWD != entry.Row().WorkingDir || merged.Evener.Diagnostics != nil {
+		t.Fatalf("message page merged cwd=%q diagnostics=%t: %v", merged.CWD, merged.Evener.Diagnostics != nil, err)
+	}
 	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadForRead = %v, %v", err, ok)
@@ -188,6 +199,45 @@ func TestPastThreadReadResponseCarriesSkillCatalog(t *testing.T) {
 	}
 	if response.Thread.Evener.Diagnostics == nil || !hasSkill(response.Thread.Evener.Diagnostics.Skills, "fixture-plugin:plugin-skill") {
 		t.Fatalf("bounded response diagnostics = %+v", response.Thread.Evener.Diagnostics)
+	}
+
+	previous := discoverPastThreadSkillCatalog
+	calls := 0
+	discoverPastThreadSkillCatalog = func(meta schema.SessionMeta) pastThreadSkillCatalog {
+		calls++
+		return previous(meta)
+	}
+	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
+
+	thread := appwire.Thread{ID: entry.Row().ID, SessionID: entry.Row().ID, Source: "local", Evener: appwire.EvenerThread{Ref: "local:" + entry.Row().ID}}
+	empty := &windowReadCapableManagerSource{&managerReadSource{scriptedAppSource: &scriptedAppSource{id: "local", thread: thread}}}
+	for _, test := range []struct {
+		name   string
+		source appsource.Source
+	}{
+		{"archived", nil},
+		{"empty live window", empty},
+		{"failed live read", &pastFallbackRelaySource{readErr: appwire.SessionUnavailable("unavailable")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			owner := newProjectReadOperations(t, cfg, test.source)
+			peer := messageWindowBridge(t, owner)
+			defer peer.Close()
+			before := calls
+			read, err := peer.ThreadRead(appwire.WithHistoryServingFacts(t.Context()), appwire.ThreadReadParams{
+				Ref: thread.Evener.Ref, IncludeTurns: true, ThreadContentParams: appwire.MessageContent(),
+				TurnWindow: &appwire.ThreadTurnWindow{Latest: 2}, ItemTypes: []string{"messages"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read.ServingFacts == nil || read.ServingFacts.ServedFrom != "saved-index" || read.Thread.CWD != entry.Row().WorkingDir {
+				t.Errorf("saved page facts=%+v cwd=%q", read.ServingFacts, read.Thread.CWD)
+			}
+			if calls != before || read.Thread.Evener.Diagnostics != nil {
+				t.Errorf("saved message page skill discoveries=%d diagnostics=%t", calls-before, read.Thread.Evener.Diagnostics != nil)
+			}
+		})
 	}
 }
 
@@ -2104,6 +2154,12 @@ func TestPastEntryTurns_KeepsRecordedRoundOnSettledCall(t *testing.T) {
 	}
 }
 
+// identityTurn stamps entry as a new-format identity entry for turnID.
+func identityTurn(turnID string, entry schema.Turn) schema.Turn {
+	entry.Format, entry.TurnID = schema.TurnFormatIdentity, turnID
+	return entry
+}
+
 // #6819: the whole-file replay and the index must list the same items for one
 // entry sequence — a command result with an explicit call id, then the
 // communicate delivery that answers the communicate call announced beside it.
@@ -2111,113 +2167,44 @@ func TestPastEntryTurns_KeepsRecordedRoundOnSettledCall(t *testing.T) {
 // renders in the turn it names, at its own entry, like the index's item,
 // instead of being flushed into whatever turn comes last.
 func TestPastEntryTurnsRendersACommunicateDeliveryLikeTheIndex(t *testing.T) {
-	cases := map[string]struct {
-		assistantText string
-		message       string
-		wantMessage   bool
-	}{
-		"delivered": {assistantText: "working", message: "hi", wantMessage: true},
+	delivery := identityTurn("turn_6819", schema.NewTurn(schema.TurnCommunicate, llm.User("")))
+	delivery.Communicate = &schema.CommunicateInfo{CallID: "com1", Message: "hi", EndTurn: true}
+	cfg, pastEntry, path := seedIndexedPastSession(t,
+		execution("turn_6819", schema.NewTurn(schema.TurnUserInput, llm.User("start"))),
+		identityTurn("turn_6819", schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "working"},
+			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "cmd1", Name: "read_file", Arguments: json.RawMessage(`{}`)}},
+			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "com1", Name: "communicate", Arguments: mustJSON(map[string]string{"content": "hi"})}},
+		}}}),
+		identityTurn("turn_6819", schema.Turn{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
+			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "cmd1", Name: "read_file", Content: "ok"}},
+		}}}),
+		delivery,
+		execution("turn_after", schema.NewTurn(schema.TurnUserInput, llm.User("next"))),
+	)
+	describe := func(turnID, itemType, callID, status, text string) string {
+		return turnID + "|" + itemType + "|" + callID + "|" + status + "|" + text
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			stateDir := filepath.Join(root, "projects", "project-repo-0000000000")
-			sessionID := "02wMz5Txv5aIxgf9yVdd0N"
-			if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			now := time.Unix(1700000000, 0).UTC()
-			if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-				ID:        sessionID,
-				ProfileID: "openai",
-				Model:     "gpt-5",
-				EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
-				CreatedAt: now,
-				UpdatedAt: now,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl")
-			w, err := transcript.NewWriter(path, transcript.Header{
-				SessionID: sessionID,
-				CreatedAt: now,
-				ProfileID: "openai",
-				Model:     "gpt-5",
-			})
-			if err != nil {
-				t.Fatalf("NewWriter: %v", err)
-			}
-			identity := func(turnID string, turn schema.Turn) schema.Turn {
-				turn.Format, turn.TurnID = schema.TurnFormatIdentity, turnID
-				return turn
-			}
-			opener := identity("turn_6819", schema.NewTurn(schema.TurnUserInput, llm.User("start")))
-			opener.TurnKind = schema.TurnSpanExecution
-			delivery := identity("turn_6819", schema.NewTurn(schema.TurnCommunicate, llm.User("")))
-			delivery.Communicate = &schema.CommunicateInfo{CallID: "com1", Message: tc.message, EndTurn: true}
-			next := identity("turn_after", schema.NewTurn(schema.TurnUserInput, llm.User("next")))
-			next.TurnKind = schema.TurnSpanExecution
-			entries := []schema.Turn{
-				opener,
-				identity("turn_6819", schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-					{Kind: llm.ContentText, Text: tc.assistantText},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "cmd1", Name: "read_file", Arguments: json.RawMessage(`{}`)}},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "com1", Name: "communicate", Arguments: mustJSON(map[string]string{"content": tc.message})}},
-				}}}),
-				identity("turn_6819", schema.Turn{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-					{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "cmd1", Name: "read_file", Content: "ok"}},
-				}}}),
-				delivery,
-				next,
-			}
-			for _, entry := range entries {
-				if _, err := w.Record(entry, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-					t.Fatalf("Record: %v", err)
-				}
-			}
-			if err := w.Close(); err != nil {
-				t.Fatalf("Close: %v", err)
-			}
-
-			idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-			pastEntry, ok := idx.Find(sessionID)
-			if !ok {
-				t.Fatal("past entry not found")
-			}
-			index, err := transcriptindex.Open(path, transcriptindex.DirFor(path))
-			if err != nil {
-				t.Fatalf("index open: %v", err)
-			}
-			t.Cleanup(func() { _ = index.Close() })
-			window, err := index.Latest(appwire.TranscriptItemPageLimit)
-			if err != nil {
-				t.Fatalf("index Latest: %v", err)
-			}
-			describe := func(turnID, itemType, callID, status, text string) string {
-				return turnID + "|" + itemType + "|" + callID + "|" + status + "|" + text
-			}
-			var indexed []string
-			for _, candidate := range window.Candidates {
-				indexed = append(indexed, describe(candidate.TurnID, candidate.Item.Type, candidate.Item.CallID, candidate.Item.Status, candidate.Item.Text))
-			}
-			var replayed []string
-			for _, turn := range requirePastEntryTurns(t, hubcore.WebConfig{Past: idx}, pastEntry) {
-				for _, item := range turn.Items {
-					replayed = append(replayed, describe(turn.ID, item.Type, item.CallID, item.Status, item.Text))
-				}
-			}
-			if !reflect.DeepEqual(replayed, indexed) {
-				t.Fatalf("replay items = %v, indexed = %v", replayed, indexed)
-			}
-			want := describe("turn_6819", "agentMessage", "com1", "completed", tc.message)
-			found := false
-			for _, got := range indexed {
-				found = found || got == want
-			}
-			if tc.wantMessage != found {
-				t.Fatalf("indexed items = %v, want the delivery message present=%v", indexed, tc.wantMessage)
-			}
-		})
+	var indexed []string
+	for _, candidate := range indexLatestWindow(t, path, appwire.TranscriptItemPageLimit).Candidates {
+		indexed = append(indexed, describe(candidate.TurnID, candidate.Item.Type, candidate.Item.CallID, candidate.Item.Status, candidate.Item.Text))
+	}
+	var replayed []string
+	for _, turn := range requirePastEntryTurns(t, cfg, pastEntry) {
+		for _, item := range turn.Items {
+			replayed = append(replayed, describe(turn.ID, item.Type, item.CallID, item.Status, item.Text))
+		}
+	}
+	if !reflect.DeepEqual(replayed, indexed) {
+		t.Fatalf("replay items = %v, indexed = %v", replayed, indexed)
+	}
+	want := describe("turn_6819", "agentMessage", "com1", "completed", "hi")
+	found := false
+	for _, got := range indexed {
+		found = found || got == want
+	}
+	if !found {
+		t.Fatalf("indexed items = %v, want the delivery message present", indexed)
 	}
 }
 
@@ -2226,21 +2213,17 @@ func TestPastEntryTurnsRendersACommunicateDeliveryLikeTheIndex(t *testing.T) {
 // standalone steering turn that happens to come last. The index uses the
 // recorded entry, so both readers must agree on its turn, item and row.
 func TestPastEntryTurnsKeepsARecordedCommunicateOutOfALaterSteeringTurn(t *testing.T) {
-	identity := func(turnID string, turn schema.Turn) schema.Turn {
-		turn.Format, turn.TurnID = schema.TurnFormatIdentity, turnID
-		return turn
-	}
 	// The assistant call carries inherited authorship: that is the shape whose
 	// raw communicate arguments reach the pending-call flush, so clearing them
 	// on the recorded delivery is what the test must exercise.
-	call := identity("turn_6906", schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+	call := identityTurn("turn_6906", schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 		{Kind: llm.ContentText, Text: "working"},
 		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "com1", Name: "communicate", Arguments: mustJSON(map[string]string{"content": "hi"})}},
 	}}})
 	call.Authorship = &schema.TranscriptAuthorship{Inherited: true}
-	delivery := identity("turn_6906", schema.NewTurn(schema.TurnCommunicate, llm.User("")))
+	delivery := identityTurn("turn_6906", schema.NewTurn(schema.TurnCommunicate, llm.User("")))
 	delivery.Communicate = &schema.CommunicateInfo{CallID: "com1", Message: "hi", EndTurn: true}
-	steering := identity("turn_steer", schema.NewTurn(schema.TurnSteering, llm.User("steer elsewhere")))
+	steering := identityTurn("turn_steer", schema.NewTurn(schema.TurnSteering, llm.User("steer elsewhere")))
 	steering.TurnKind, steering.SteeringSource = schema.TurnSpanDelivery, events.SteeringSourceUser
 	cfg, pastEntry, path := seedIndexedPastSession(t,
 		execution("turn_6906", schema.NewTurn(schema.TurnUserInput, llm.User("start"))),

@@ -113,31 +113,254 @@ func (r *wtRepo) delegateLane(t *testing.T, name, dlg, parentSID string) string 
 	return res.Path
 }
 
-// A stale parent that crashed without clean-closing is the residue the arm
-// exists for: its delegate is still resumable in its store, but the session
-// has been inactive past the threshold, so its disposal lifecycle will not
-// run before the operator judges it abandoned. An unchanged lane of that
-// parent is fully reclaimable: released and collected in one pass.
-func TestWorktreeSweep_OrphanArmCollectsUnchangedStaleParentLane(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const parentSID = "034foreignstale0000000000000"
-	const dlg = "dlg_034foreignstale000000"
-	lane := r.delegateLane(t, "orphan-unchanged", dlg, parentSID)
-	seedOrphanParent(t, r, parentSID, dlg, "", time.Now().Add(-30*24*time.Hour))
-
+// requireLaneSpared prunes with the orphan arm armed and asserts that laneName
+// stays out of the removed and unlocked buckets and remains locked with fixture's
+// delegate marker naming the parent session.
+func requireLaneSpared(t *testing.T, r *wtRepo, laneName, lanePath string, fixture coldDelegateFixture) map[string]any {
+	t.Helper()
 	out, err := r.sweepOrphanedOp(t, 7)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-unchanged") == nil {
-		t.Fatalf("stale parent's unchanged lane not collected: %+v", out)
+	if findSweepEntry(t, sweepEntries(t, out, "removed"), laneName) != nil {
+		t.Fatalf("active lane %q was reclaimed: %+v", laneName, out)
 	}
-	if _, locked, reason := r.laneLocked(t, lane); locked {
-		t.Errorf("lane still locked after collection: %q", reason)
+	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), laneName) != nil {
+		t.Fatalf("active lane %q was released by the orphan arm: %+v", laneName, out)
 	}
-	if _, statErr := os.Stat(lane); !os.IsNotExist(statErr) {
-		t.Errorf("lane worktree survived collection: err=%v", statErr)
+	_, locked, reason := r.laneLocked(t, lanePath)
+	if !locked {
+		t.Fatalf("active lane %q lost its lock: %q", laneName, reason)
+	}
+	m, ok := worktree.ParseMarker(reason)
+	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
+		t.Fatalf("active lane %q lock = %q, want the delegate marker naming its parent session", laneName, reason)
+	}
+	return out
+}
+
+// TestWorktreeSweep_OrphanArmEligibility covers which delegate lanes the
+// orphaned-delegate reclaim arm may release or collect. Each row prepares one
+// lane and parent evidence, runs the arm, and checks the reported bucket, the
+// lane's lock, and its worktree and branch.
+func TestWorktreeSweep_OrphanArmEligibility(t *testing.T) {
+	t.Parallel()
+	sweepArmed := func(t *testing.T, r *wtRepo) (map[string]any, error) {
+		return r.sweepOrphanedOp(t, 7)
+	}
+	sweepOff := func(t *testing.T, r *wtRepo) (map[string]any, error) {
+		return r.sweepOp(t)
+	}
+	tests := []struct {
+		name            string
+		lane            string
+		delegateID      string
+		parentSessionID func(*wtRepo) string
+		setup           func(t *testing.T, r *wtRepo, lanePath, parentSessionID, delegateID string)
+		sweep           func(*testing.T, *wtRepo) (map[string]any, error)
+		wantBucket      string
+		wantLocked      bool
+		wantWorktree    bool
+		wantBranch      bool
+	}{
+		{
+			// A stale parent that crashed without clean-closing is the residue
+			// the arm exists for: its delegate is still resumable in its store,
+			// but the session has been inactive past the threshold, so its
+			// disposal lifecycle will not run before the operator judges it
+			// abandoned. An unchanged lane of that parent is fully reclaimable:
+			// released and collected in one pass.
+			name:            "unchanged stale parent lane collected",
+			lane:            "orphan-unchanged",
+			delegateID:      "dlg_034foreignstale000000",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+			},
+			sweep:      sweepArmed,
+			wantBucket: "removed",
+		},
+		{
+			// The unlock is the deliverable for an orphan holding work: the
+			// branch stays, the worktree stays, but the lock goes, so the lane
+			// is visible to the merge and force paths that were the only
+			// cleanup before — and to a later prune once its work lands.
+			name:            "unmerged stale parent lane unlocked and kept",
+			lane:            "orphan-unmerged",
+			delegateID:      "dlg_034foreignstale000001",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000001" },
+			setup: func(t *testing.T, r *wtRepo, lanePath, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+				// Unmerged work: a commit only this branch carries.
+				commitInWorktree(t, lanePath, "unmerged.txt", "work the gates must keep", "unmerged work")
+			},
+			sweep:        sweepArmed,
+			wantBucket:   "unlocked",
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A parent active inside the threshold is not judged abandoned: its
+			// lane keeps its lock whatever the flag says.
+			name:            "active parent lane spared",
+			lane:            "orphan-active-parent",
+			delegateID:      "dlg_034foreignlive000000",
+			parentSessionID: func(*wtRepo) string { return "034foreignlive0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now())
+			},
+			sweep:        sweepArmed,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A delegate whose own store closed its resumability is dead
+			// regardless of activity: its disposal lifecycle already ran, and
+			// only the lane's lock lagged behind it.
+			name:            "store-dead delegate lane collected",
+			lane:            "orphan-store-dead",
+			delegateID:      "dlg_034foreigndead000000",
+			parentSessionID: func(*wtRepo) string { return "034foreigndead0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, stableWorktreeDisposalReason, time.Now())
+			},
+			sweep:      sweepArmed,
+			wantBucket: "removed",
+		},
+		{
+			// Without the flag the locked-lane rule stays absolute: today's
+			// behavior.
+			name:            "flag off lane skipped",
+			lane:            "orphan-flag-off",
+			delegateID:      "dlg_034foreignstale000002",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000002" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+			},
+			sweep:        sweepOff,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// This session's own delegates are not the arm's business: their
+			// disposer can still act, through the dispose operation that exists
+			// for exactly that.
+			name:            "own session delegate lane skipped",
+			lane:            "own-delegate-lane",
+			delegateID:      "dlg_034ownsdlginflagtest0",
+			parentSessionID: func(r *wtRepo) string { return r.s.id },
+			setup:           func(*testing.T, *wtRepo, string, string, string) {},
+			sweep:           sweepArmed,
+			wantBucket:      "skipped",
+			wantLocked:      true,
+			wantWorktree:    true,
+			wantBranch:      true,
+		},
+		{
+			// The marker and the sidecar must name the same delegate: a lane
+			// whose provenance disagrees with the lock the plan was made around
+			// stays locked.
+			name:            "sidecar mismatch lane skipped",
+			lane:            "orphan-mismatch",
+			delegateID:      "dlg_034foreignstale000003",
+			parentSessionID: func(*wtRepo) string { return "034foreignstale0000000000003" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now().Add(-30*24*time.Hour))
+				// Someone rewrote the sidecar to name a different delegate.
+				metaDir := r.metaDir(t, r.canonicalMain(t))
+				if err := worktree.UpdateSidecar(metaDir, "orphan-mismatch", func(sc *worktree.Sidecar) {
+					sc.DelegateID = "dlg_034somebodyelse00000"
+				}); err != nil {
+					t.Fatalf("rewrite sidecar: %v", err)
+				}
+			},
+			sweep:        sweepArmed,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A turn-budget-exhausted delegate is not disposal residue.
+			// Exhaustion also closes resumability, but without the
+			// quiescence-checked isolation disposal — the exhaustion path does
+			// not drain the lane's shells — so an active parent's lane keeps
+			// its lock even with the arm on: only the recorded isolation
+			// disposal proves the parent's disposal lifecycle ran.
+			name:            "turn-exhausted delegate lane skipped",
+			lane:            "orphan-turn-exhausted",
+			delegateID:      "dlg_034foreignlive000001",
+			parentSessionID: func(*wtRepo) string { return "034foreignlive0000000000001" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				seedOrphanParent(t, r, parentSessionID, delegateID, "turn_budget_exhausted", time.Now())
+			},
+			sweep:        sweepArmed,
+			wantBucket:   "skipped",
+			wantLocked:   true,
+			wantWorktree: true,
+			wantBranch:   true,
+		},
+		{
+			// A nested delegate's lifecycle authority is its tree root's
+			// journal, not its immediate parent's: the arm resolves the root
+			// before reading, so a root-disposed delegate's lane is reclaimable
+			// even while its immediate parent's transcript is fresh.
+			name:            "nested parent journal resolved and lane collected",
+			lane:            "orphan-nested",
+			delegateID:      "dlg_034foreignnest000000",
+			parentSessionID: func(*wtRepo) string { return "034foreignnest0000000000000" },
+			setup: func(t *testing.T, r *wtRepo, _, parentSessionID, delegateID string) {
+				const rootSessionID = "034foreignroot0000000000000"
+				// The immediate parent's meta names the tree root whose journal
+				// holds the delegate; the parent's own transcript stays fresh,
+				// so only the store can settle the lane.
+				if err := schema.SaveSessionMeta(r.stateDir, schema.SessionMeta{ID: parentSessionID, JobTreeRootSessionID: rootSessionID}); err != nil {
+					t.Fatalf("save parent meta: %v", err)
+				}
+				seedOrphanParent(t, r, parentSessionID, delegateID, "", time.Now())
+				seedOrphanParent(t, r, rootSessionID, delegateID, stableWorktreeDisposalReason, time.Now())
+			},
+			sweep:      sweepArmed,
+			wantBucket: "removed",
+		},
+	}
+
+	for _, row := range tests {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			parentSessionID := row.parentSessionID(r)
+			lanePath := r.delegateLane(t, row.lane, row.delegateID, parentSessionID)
+			row.setup(t, r, lanePath, parentSessionID, row.delegateID)
+
+			out, err := row.sweep(t, r)
+			if err != nil {
+				t.Fatalf("prune: %v", err)
+			}
+			for _, bucket := range []string{"removed", "unlocked", "skipped"} {
+				entry := findSweepEntry(t, sweepEntries(t, out, bucket), row.lane)
+				if got, want := entry != nil, bucket == row.wantBucket; got != want {
+					t.Errorf("lane in %s bucket = %v, want %v: %+v", bucket, got, want, out)
+				}
+			}
+			if _, locked, reason := r.laneLocked(t, lanePath); locked != row.wantLocked {
+				t.Errorf("lane locked = %v, want %v (marker %q)", locked, row.wantLocked, reason)
+			}
+			if _, statErr := os.Stat(lanePath); row.wantWorktree {
+				if statErr != nil {
+					t.Errorf("lane worktree missing: %v", statErr)
+				}
+			} else if !os.IsNotExist(statErr) {
+				t.Errorf("lane worktree survived collection: err=%v", statErr)
+			}
+			if got := branchExistsInRepo(t, r.mainRoot, row.lane); got != row.wantBranch {
+				t.Errorf("lane branch exists = %v, want %v", got, row.wantBranch)
+			}
+		})
 	}
 }
 
@@ -240,219 +463,6 @@ func TestWorktreeSweep_OrphanArmSparesNestedLaneWhileRootHoldsLivelock(t *testin
 	}
 }
 
-// The unlock is the deliverable for an orphan holding work: the branch
-// stays, the worktree stays, but the lock goes, so the lane is visible to
-// the merge and force paths that were the only cleanup before — and to a
-// later prune once its work lands.
-func TestWorktreeSweep_OrphanArmUnlocksButKeepsUnmergedLane(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const parentSID = "034foreignstale0000000000001"
-	const dlg = "dlg_034foreignstale000001"
-	lane := r.delegateLane(t, "orphan-unmerged", dlg, parentSID)
-	seedOrphanParent(t, r, parentSID, dlg, "", time.Now().Add(-30*24*time.Hour))
-	// Unmerged work: a commit only this branch carries.
-	commitInWorktree(t, lane, "unmerged.txt", "work the gates must keep", "unmerged work")
-
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-unmerged") != nil {
-		t.Fatalf("an unmerged lane was collected: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-unmerged") == nil {
-		t.Fatalf("the orphaned lane was not reported unlocked: %+v", out)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); locked {
-		t.Errorf("work-holding orphan still locked: %q", reason)
-	}
-	if _, statErr := os.Stat(lane); statErr != nil {
-		t.Errorf("work-holding orphan's worktree removed: %v", statErr)
-	}
-	if !branchExistsInRepo(t, r.mainRoot, "orphan-unmerged") {
-		t.Error("work-holding orphan's branch deleted")
-	}
-}
-
-// A parent active inside the threshold is not judged abandoned: its lane
-// keeps its lock whatever the flag says.
-func TestWorktreeSweep_OrphanArmSparesActiveParent(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const parentSID = "034foreignlive0000000000000"
-	const dlg = "dlg_034foreignlive000000"
-	lane := r.delegateLane(t, "orphan-active-parent", dlg, parentSID)
-	seedOrphanParent(t, r, parentSID, dlg, "", time.Now())
-
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-active-parent"); e != nil {
-		t.Fatalf("active parent's lane unlocked: %+v", e)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-active-parent"); e != nil {
-		t.Fatalf("active parent's lane collected: %+v", e)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); !locked {
-		t.Errorf("active parent's lock released: %q", reason)
-	}
-}
-
-// A delegate whose own store closed its resumability is dead regardless of
-// activity: its disposal lifecycle already ran, and only the lane's lock
-// lagged behind it.
-func TestWorktreeSweep_OrphanArmReleasesStoreDeadDelegate(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const parentSID = "034foreigndead0000000000000"
-	const dlg = "dlg_034foreigndead000000"
-	lane := r.delegateLane(t, "orphan-store-dead", dlg, parentSID)
-	seedOrphanParent(t, r, parentSID, dlg, stableWorktreeDisposalReason, time.Now())
-
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-store-dead") == nil {
-		t.Fatalf("store-dead delegate's unchanged lane not collected: %+v", out)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); locked {
-		t.Errorf("store-dead delegate's lane still locked: %q", reason)
-	}
-}
-
-// Without the flag the locked-lane rule stays absolute: today's behavior.
-func TestWorktreeSweep_OrphanArmOffByDefault(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const parentSID = "034foreignstale0000000000002"
-	const dlg = "dlg_034foreignstale000002"
-	lane := r.delegateLane(t, "orphan-flag-off", dlg, parentSID)
-	seedOrphanParent(t, r, parentSID, dlg, "", time.Now().Add(-30*24*time.Hour))
-
-	out, err := r.sweepOp(t)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "skipped"), "orphan-flag-off") == nil {
-		t.Fatalf("locked lane not skipped without the flag: %+v", out)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); !locked {
-		t.Errorf("lock released without the flag: %q", reason)
-	}
-}
-
-// This session's own delegates are not the arm's business: their disposer
-// can still act, through the dispose operation that exists for exactly that.
-func TestWorktreeSweep_OrphanArmSparesOwnSessionDelegates(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const dlg = "dlg_034ownsdlginflagtest0"
-	lane := r.delegateLane(t, "own-delegate-lane", dlg, r.s.id)
-
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "own-delegate-lane"); e == nil {
-		t.Fatalf("own session's delegate lane not skipped: %+v", out)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); !locked {
-		t.Errorf("own session's delegate lock released: %q", reason)
-	}
-}
-
-// The marker and the sidecar must name the same delegate: a lane whose
-// provenance disagrees with the lock the plan was made around stays locked.
-func TestWorktreeSweep_OrphanArmSparesSidecarMismatch(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const parentSID = "034foreignstale0000000000003"
-	const dlg = "dlg_034foreignstale000003"
-	lane := r.delegateLane(t, "orphan-mismatch", dlg, parentSID)
-	seedOrphanParent(t, r, parentSID, dlg, "", time.Now().Add(-30*24*time.Hour))
-	// Someone rewrote the sidecar to name a different delegate.
-	metaDir := r.metaDir(t, r.canonicalMain(t))
-	if err := worktree.UpdateSidecar(metaDir, "orphan-mismatch", func(sc *worktree.Sidecar) {
-		sc.DelegateID = "dlg_034somebodyelse00000"
-	}); err != nil {
-		t.Fatalf("rewrite sidecar: %v", err)
-	}
-
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "skipped"), "orphan-mismatch"); e == nil {
-		t.Fatalf("sidecar-mismatch lane not skipped: %+v", out)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); !locked {
-		t.Errorf("sidecar-mismatch lane's lock released: %q", reason)
-	}
-}
-
-// A turn-budget-exhausted delegate is not disposal residue. Exhaustion also
-// closes resumability, but without the quiescence-checked isolation disposal
-// — the exhaustion path does not drain the lane's shells — so an active
-// parent's lane keeps its lock even with the arm on: only the recorded
-// isolation disposal proves the parent's disposal lifecycle ran.
-func TestWorktreeSweep_OrphanArmSparesTurnExhaustedDelegate(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const parentSID = "034foreignlive0000000000001"
-	const dlg = "dlg_034foreignlive000001"
-	lane := r.delegateLane(t, "orphan-turn-exhausted", dlg, parentSID)
-	seedOrphanParent(t, r, parentSID, dlg, "turn_budget_exhausted", time.Now())
-
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "unlocked"), "orphan-turn-exhausted"); e != nil {
-		t.Fatalf("turn-exhausted delegate's lane unlocked: %+v", e)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-turn-exhausted"); e != nil {
-		t.Fatalf("turn-exhausted delegate's lane collected: %+v", e)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); !locked {
-		t.Errorf("turn-exhausted delegate's lock released: %q", reason)
-	}
-}
-
-// A nested delegate's lifecycle authority is its tree root's journal, not its
-// immediate parent's: the arm resolves the root before reading, so a
-// root-disposed delegate's lane is reclaimable even while its immediate
-// parent's transcript is fresh.
-func TestWorktreeSweep_OrphanArmResolvesNestedParentJournal(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	const rootSID = "034foreignroot0000000000000"
-	const parentSID = "034foreignnest0000000000000"
-	const dlg = "dlg_034foreignnest000000"
-	lane := r.delegateLane(t, "orphan-nested", dlg, parentSID)
-	// The immediate parent's meta names the tree root whose journal holds the
-	// delegate; the parent's own transcript stays fresh, so only the store can
-	// settle the lane.
-	if err := schema.SaveSessionMeta(r.stateDir, schema.SessionMeta{ID: parentSID, JobTreeRootSessionID: rootSID}); err != nil {
-		t.Fatalf("save parent meta: %v", err)
-	}
-	seedOrphanParent(t, r, parentSID, dlg, "", time.Now())
-	seedOrphanParent(t, r, rootSID, dlg, stableWorktreeDisposalReason, time.Now())
-
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "orphan-nested") == nil {
-		t.Fatalf("nested delegate's disposed lane not collected: %+v", out)
-	}
-	if _, locked, reason := r.laneLocked(t, lane); locked {
-		t.Errorf("nested delegate's lane still locked: %q", reason)
-	}
-}
-
 // A session without a state directory cannot judge any parent's activity:
 // the transcript stat would resolve against the process working directory
 // and answer "missing" even for a live, running parent — the arm would treat
@@ -472,97 +482,143 @@ func TestOrphanArmDisarmsWithoutStateDir(t *testing.T) {
 // and the documented manual unlock all leave a kept lane unlocked, so a
 // delegate_send that restarts the child must re-take the marker before the
 // child runs another turn in it.
-func TestDelegateReviveReLocksUnlockedLane(t *testing.T) {
+//
+// TestDelegateReviveLaneLockHandling covers how revival treats an isolation
+// lane: an unlocked lane is re-locked for the revived child, a lane held by a
+// foreign session is refused without touching that lock, and a collected lane
+// whose directory is gone is refused.
+func TestDelegateReviveLaneLockHandling(t *testing.T) {
 	t.Parallel()
-	r := newWorktreeRepo(t)
-	var lanePath string
-	fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
-		d.Isolation = "worktree"
-		lanePath = r.delegateLane(t, "revive-unlocked", "dlg_revivetest00000", "034placeholder000000000")
-		d.WorkingDir = lanePath
-	})
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	fixture.ownLane(t, r, lanePath)
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	sub, restored, err := (delegateRuntime{owner: root}).restoreIdle(started)
-	if err != nil {
-		t.Fatalf("revive an unlocked lane: %v", err)
-	}
-	if restored {
-		sub.sess.discardRestoredCandidate()
-	}
-	_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
-
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatal("revived delegate's lane left unlocked")
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != root.id {
-		t.Fatalf("revived lane's lock = %q, want this session's marker for %s", reason, fixture.delegateID)
-	}
-}
-
-// A lane the release exposed may have been adopted by another session since.
-// Revival refuses rather than run the child in a checkout someone else owns,
-// and never displaces the newer lock.
-func TestDelegateReviveRefusesForeignLockedLane(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	var lanePath string
-	fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
-		d.Isolation = "worktree"
-		lanePath = r.delegateLane(t, "revive-foreign", "dlg_revivetest00001", "034placeholder000000001")
-		d.WorkingDir = lanePath
-	})
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
 	const foreignSID = "034somebodyelse00000000000"
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-	// The way a real adoption locks: another session switches in and locks
-	// under its own session marker. (A delegate marker's identity is its
-	// delegate id — lockstate classifies the same dlg id as that delegate's
-	// own marker whatever session id it carries — so this is the shape that
-	// genuinely belongs to someone else.)
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(foreignSID), lanePath)
+	plainRestore := func(fixture coldDelegateFixture) (*Session, error) {
+		return restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	}
+	unsandboxedRestore := func(fixture coldDelegateFixture) (*Session, error) {
+		return restoreDelegateResourceBootstrapSessionWithTestConfig(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir, testConfig{sandboxProber: unsandboxedProber(fixture.workspace)})
+	}
+	tests := []struct {
+		name       string
+		lane       string
+		delegateID string
+		parentSID  string
+		restore    func(coldDelegateFixture) (*Session, error)
+		prepare    func(t *testing.T, r *wtRepo, fixture coldDelegateFixture, lanePath string)
+		wantErr    bool
+		wantMarker func(fixture coldDelegateFixture) (delegateID, sessionID string)
+	}{
+		{
+			// A released lane must be re-taken by revival before the child
+			// runs another turn in it.
+			name:       "unlocked lane re-locked for revived delegate",
+			lane:       "revive-unlocked",
+			delegateID: "dlg_revivetest00000",
+			parentSID:  "034placeholder000000000",
+			restore:    plainRestore,
+			prepare: func(t *testing.T, r *wtRepo, fixture coldDelegateFixture, lanePath string) {
+				fixture.ownLane(t, r, lanePath)
+				wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
+			},
+			wantMarker: func(fixture coldDelegateFixture) (string, string) {
+				return fixture.delegateID, fixture.meta.ID
+			},
+		},
+		{
+			// A lane the release exposed may have been adopted by another
+			// session since. Revival refuses rather than run the child in a
+			// checkout someone else owns, and never displaces the newer lock.
+			name:       "foreign locked lane refused and lock kept",
+			lane:       "revive-foreign",
+			delegateID: "dlg_revivetest00001",
+			parentSID:  "034placeholder000000001",
+			restore:    plainRestore,
+			prepare: func(t *testing.T, r *wtRepo, _ coldDelegateFixture, lanePath string) {
+				wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
+				// The way a real adoption locks: another session switches in
+				// and locks under its own session marker. (A delegate marker's
+				// identity is its delegate id — lockstate classifies the same
+				// dlg id as that delegate's own marker whatever session id it
+				// carries — so this is the shape that genuinely belongs to
+				// someone else.)
+				wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(foreignSID), lanePath)
+			},
+			wantErr: true,
+			wantMarker: func(coldDelegateFixture) (string, string) {
+				return "", foreignSID
+			},
+		},
+		{
+			// What a collection leaves: no checkout directory at all — removed
+			// while this parent stays resident, the shape an armed prune leaves
+			// behind. A removed lane must fail revival loudly: the arm (or
+			// dispose) removes only lanes the ordinary gates judged disposable,
+			// but a cold delegate's environment reconstruction does not validate
+			// that the recorded working directory still exists, so without this
+			// refusal a send could launch the provider into a checkout that is
+			// no longer there.
+			name:       "gone lane refused",
+			lane:       "revive-gone",
+			delegateID: "dlg_revivetest00003",
+			parentSID:  "034placeholder000000003",
+			restore:    unsandboxedRestore,
+			prepare: func(t *testing.T, _ *wtRepo, _ coldDelegateFixture, lanePath string) {
+				if err := os.RemoveAll(lanePath); err != nil {
+					t.Fatalf("remove the collected lane's directory: %v", err)
+				}
+			},
+			wantErr: true,
+			wantMarker: func(coldDelegateFixture) (string, string) {
+				return "dlg_revivetest00003", "034placeholder000000003"
+			},
+		},
+	}
 
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	if _, _, err := (delegateRuntime{owner: root}).restoreIdle(started); err == nil {
-		t.Fatal("revive proceeded into a lane held by another session")
-	}
-	// The refused revive leaves its committed start unlaunched: fail it as
-	// the send that owns it does, so the root's Close has no run to wait on.
-	_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
+	for _, row := range tests {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			var lanePath string
+			fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
+				d.Isolation = "worktree"
+				lanePath = r.delegateLane(t, row.lane, row.delegateID, row.parentSID)
+				d.WorkingDir = lanePath
+			})
+			root, err := row.restore(fixture)
+			if err != nil {
+				t.Fatalf("restore root: %v", err)
+			}
+			defer root.Close()
+			row.prepare(t, r, fixture, lanePath)
 
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatal("the foreign lock was displaced")
-	}
-	if m, ok := worktree.ParseMarker(reason); !ok || m.SessionID != foreignSID {
-		t.Fatalf("foreign lock = %q, want the other session's marker", reason)
+			reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
+			if err != nil {
+				t.Fatalf("ReserveStart: %v", err)
+			}
+			started, err := root.delegateController.CommitStart(reservation)
+			if err != nil {
+				t.Fatalf("CommitStart: %v", err)
+			}
+			sub, restored, restoreErr := (delegateRuntime{owner: root}).restoreIdle(started)
+			if (restoreErr != nil) != row.wantErr {
+				t.Fatalf("restoreIdle error = %v, want error %v", restoreErr, row.wantErr)
+			}
+			if restoreErr == nil && restored {
+				sub.sess.discardRestoredCandidate()
+			}
+			// The refused revive leaves its committed start unlaunched: fail it
+			// as the send that owns it does, so the root's Close has no run to
+			// wait on.
+			_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
+
+			_, locked, reason := r.laneLocked(t, lanePath)
+			if !locked {
+				t.Fatalf("lane lock missing after revive: %q", reason)
+			}
+			m, ok := worktree.ParseMarker(reason)
+			wantDelegateID, wantSessionID := row.wantMarker(fixture)
+			if !ok || m.DelegateID != wantDelegateID || m.SessionID != wantSessionID {
+				t.Fatalf("lane lock = %q, want marker delegate=%q session=%q", reason, wantDelegateID, wantSessionID)
+			}
+		})
 	}
 }
 
@@ -618,47 +674,6 @@ func TestDelegateSendReLocksUnlockedLaneForRetainedChild(t *testing.T) {
 	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != root.id {
 		t.Fatalf("re-locked lane's lock = %q, want this session's marker for %s", reason, fixture.delegateID)
 	}
-}
-
-// A removed lane must fail revival loudly. The arm (or dispose) removes only
-// lanes the ordinary gates judged disposable, but a cold delegate's environment
-// reconstruction does not validate that the recorded working directory still
-// exists, so without this refusal a send could launch the provider into a
-// checkout that is no longer there.
-func TestDelegateReviveRefusesGoneLane(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	var lanePath string
-	fixture := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
-		d.Isolation = "worktree"
-		lanePath = r.delegateLane(t, "revive-gone", "dlg_revivetest00003", "034placeholder000000003")
-		d.WorkingDir = lanePath
-	})
-	root, err := restoreDelegateResourceBootstrapSessionWithTestConfig(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir, testConfig{sandboxProber: unsandboxedProber(fixture.workspace)})
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	// What a collection leaves: no checkout directory at all — removed while
-	// this parent stays resident, the shape an armed prune leaves behind.
-	if err := os.RemoveAll(lanePath); err != nil {
-		t.Fatalf("remove the collected lane's directory: %v", err)
-	}
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	_, _, err = (delegateRuntime{owner: root}).restoreIdle(started)
-	if err == nil {
-		t.Fatal("revive proceeded into a removed lane")
-	}
-	// The refused revive leaves its committed start unlaunched: fail it as
-	// the send that owns it does, so the root's Close has no run to wait on.
-	_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
 }
 
 // The arm's residue can wake a retained child through the automatic paths
@@ -1233,20 +1248,17 @@ func TestDelegateLaunchAdoptsSiblingWonLaneAfterLockLoss(t *testing.T) {
 	wtGit(t, r.mainRoot, "worktree", "unlock", lane.lanePath)
 
 	var siblingWon atomic.Bool
-	lane.delegateSess.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
-		return func(args ...string) (string, error) {
-			if len(args) >= 2 && args[0] == "worktree" && args[1] == "lock" && siblingWon.CompareAndSwap(false, true) {
-				// The sibling launch takes the lane inside the loser's gap
-				// with the tree's own marker, so the loser's real lock
-				// following it refuses as already locked.
-				if _, err := inner("worktree", "lock", "--reason", worktree.FormatDelegateMarker(lane.fixture.delegateID, lane.fixture.meta.ID), lane.lanePath); err != nil {
-					return "", err
-				}
+	withWorktreeGitRunner(t, lane.delegateSess, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "lock" && siblingWon.CompareAndSwap(false, true) {
+			// The sibling launch takes the lane inside the loser's gap
+			// with the tree's own marker, so the loser's real lock
+			// following it refuses as already locked.
+			if _, err := inner("worktree", "lock", "--reason", worktree.FormatDelegateMarker(lane.fixture.delegateID, lane.fixture.meta.ID), lane.lanePath); err != nil {
+				return "", err, true
 			}
-			return inner(args...)
 		}
-	}
+		return "", nil, false
+	})
 
 	err := lane.delegateSess.revalidateLaneForLaunch(lane.sharedDelegateID)
 	if err != nil {
@@ -1384,8 +1396,8 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 	case <-entered:
 	case outcome := <-sendOutcome:
 		t.Fatalf("the long turn's send returned before it started: %+v", outcome.result)
-	// TRIPWIRE: the scripted wedge turn starts in-process in milliseconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the scripted wedge turn starts in-process in milliseconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		delegateSub := root.subagents.get(fixture.childID)
 		var running, driving, subClosed bool
 		present := delegateSub != nil
@@ -1428,24 +1440,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "active-delegate-lane") != nil {
-		t.Fatalf("an active delegate's lane was reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "active-delegate-lane") != nil {
-		t.Fatalf("an active delegate's lane was released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the active delegate's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the active delegate's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "active-delegate-lane", lanePath, fixture)
 
 	// The turn finishes cleanly once released.
 	close(release)
@@ -1454,17 +1449,9 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 		if outcome.result.Err != nil {
 			t.Fatalf("the long turn failed after the prune: %v", outcome.result.Err)
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the long turn: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the long turn's acknowledgment: %v", err)
-			}
-		}
-	// TRIPWIRE: the released wedge returns and the run settles within seconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+		settleSendDelivery(t, root, outcome)
+	// TRIPWIRE: the released wedge returns and the run settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the long turn never finished after release")
 	}
 }
@@ -1623,24 +1610,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.
 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "active-notify-lane") != nil {
-		t.Fatalf("an active notification turn's lane was reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "active-notify-lane") != nil {
-		t.Fatalf("an active notification turn's lane was released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lane.lanePath)
-	if !locked {
-		t.Fatalf("the active notification turn's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != lane.fixture.delegateID || m.SessionID != lane.fixture.meta.ID {
-		t.Fatalf("the active notification turn's lane lock = %q, want the lane-owning delegate's marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "active-notify-lane", lane.lanePath, lane.fixture)
 
 	// The wedged turn settles cleanly once released: the run flag clears at
 	// the settle, so waiting on it proves the turn finished, not just that a
@@ -1675,9 +1645,10 @@ func (l *sharedDescendantLane) releaseSeededAnnounceHold(t *testing.T) {
 	select {
 	case <-done:
 	// TRIPWIRE: the tail finishes within a couple of drain passes of the
-	// release; the bound only fires on a genuine hang, absorbing a loaded
-	// shard's stretched finalize tails and git retries.
-	case <-time.After(15 * time.Second):
+	// release; testwait.Budget is the shared hang ceiling and only fires on
+	// a genuine hang, absorbing a loaded shard's stretched finalize tails
+	// and git retries.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatalf("the delegate's finalize tail never finished after the seeded announce release")
 	}
 	// The delivery cannot land inside a fixture-window run, so the retained
@@ -2145,9 +2116,10 @@ func TestDelegateAttentionUserStopsRunWithoutReArmingTheReport(t *testing.T) {
 	select {
 	case <-delegateDone:
 	// TRIPWIRE: the tail finishes within a couple of drain passes of the
-	// release; 15s only fires on a genuine hang, absorbing a loaded shard's
-	// stretched finalize tails and git retries.
-	case <-time.After(15 * time.Second):
+	// release; testwait.Budget is the shared hang ceiling and only fires on
+	// a genuine hang, absorbing a loaded shard's stretched finalize tails
+	// and git retries.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatalf("the delegate's finalize tail never finished after the seeded announce release")
 	}
 	if pending, pendErr := lane.delegateSess.pendingDelegateAttentionIDs(); pendErr != nil || len(pending) == 0 {
@@ -2274,24 +2246,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane while
 	// the command is still running.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "silent-tool-lane") != nil {
-		t.Fatalf("a silent live tool call's lane was reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "silent-tool-lane") != nil {
-		t.Fatalf("a silent live tool call's lane was released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the silent tool call's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the silent tool call's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "silent-tool-lane", lanePath, fixture)
 
 	// The blocked command finishes and the turn settles cleanly.
 	if err := os.WriteFile(release, nil, 0o644); err != nil {
@@ -2302,17 +2257,9 @@ func TestWorktreeSweep_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 		if outcome.result.Err != nil {
 			t.Fatalf("the silent turn failed after the prune: %v", outcome.result.Err)
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the silent turn: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the silent turn's acknowledgment: %v", err)
-			}
-		}
-	// TRIPWIRE: the released silent turn settles within seconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+		settleSendDelivery(t, root, outcome)
+	// TRIPWIRE: the released silent turn settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the silent turn never finished after release")
 	}
 }
@@ -2432,24 +2379,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the lane while
 	// the generation still awaits the descendant.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "drain-wait-lane") != nil {
-		t.Fatalf("a coordinator awaiting its descendant had its lane reclaimed: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "drain-wait-lane") != nil {
-		t.Fatalf("a coordinator awaiting its descendant had its lane released: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the coordinator's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the coordinator's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "drain-wait-lane", lanePath, fixture)
 
 	// The descendant finishes, the drain completes, and the coordinator
 	// settles cleanly.
@@ -2461,17 +2391,9 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 		if outcome.result.Err != nil {
 			t.Fatalf("the coordinator failed after the prune: %v", outcome.result.Err)
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the coordinator: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the coordinator's acknowledgment: %v", err)
-			}
-		}
-	// TRIPWIRE: the drain completes within seconds of the descendant's release; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+		settleSendDelivery(t, root, outcome)
+	// TRIPWIRE: the drain completes within seconds of the descendant's release; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the coordinator never settled after the descendant finished")
 	}
 }
@@ -2581,15 +2503,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T
 		if outcome.result.Err != nil {
 			t.Fatalf("the coordinator's turn failed: %v; %s", outcome.result.Err, dumpState())
 		}
-		if outcome.commit != nil {
-			plans, err := outcome.commit.Complete(true)
-			if err != nil {
-				t.Fatalf("acknowledge the coordinator: %v", err)
-			}
-			if err := root.executeDelegateMutationPlans(plans); err != nil {
-				t.Fatalf("apply the coordinator's acknowledgment: %v", err)
-			}
-		}
+		settleSendDelivery(t, root, outcome)
 	// TRIPWIRE: the whole scripted sequence settles in seconds, and 70s sits above the send's own 60s budget so the send's error surfaces first; only a genuine hang reaches this arm.
 	case <-time.After(70 * time.Second):
 		t.Fatalf("the coordinator never settled; %s", dumpState())
@@ -2708,24 +2622,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T
 	// A foreign session's prune — armed with a threshold the backdate crosses
 	// but the refresh does not — must not release or collect the settled
 	// coordinator's lane while its descendant works.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "woken-descendant-lane") != nil {
-		t.Fatalf("a settled coordinator's lane was reclaimed while its descendant worked: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "woken-descendant-lane") != nil {
-		t.Fatalf("a settled coordinator's lane was released while its descendant worked: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the coordinator's lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the coordinator's lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "woken-descendant-lane", lanePath, fixture)
 
 	// The woken turn finishes cleanly once released.
 	if err := os.WriteFile(releaseB, nil, 0o644); err != nil {
@@ -2917,8 +2814,8 @@ func TestWorktreeSweep_OrphanArmSparesLiveOwnerWhileWakeRuns(t *testing.T) {
 		if !drove {
 			t.Fatal("the tree's own notification wake did not drive its turn")
 		}
-	// TRIPWIRE: the scripted drive launches in-process in milliseconds; 10s only fires on a genuine hang.
-	case <-time.After(10 * time.Second):
+	// TRIPWIRE: the scripted drive launches in-process in milliseconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the notification drive never reported its handoff")
 	}
 	testwait.Until(t, "the wake's drive turn to finish", func() bool {
@@ -2986,13 +2883,7 @@ func TestRefreshActivityEvidenceLeavesFreshTranscriptAlone(t *testing.T) {
 	if first.result.Err != nil || first.commit == nil {
 		t.Fatalf("first send: %+v", first.result)
 	}
-	plans, err := first.commit.Complete(true)
-	if err != nil {
-		t.Fatalf("acknowledge the first turn: %v", err)
-	}
-	if err := root.executeDelegateMutationPlans(plans); err != nil {
-		t.Fatalf("apply the first turn's acknowledgment: %v", err)
-	}
+	settleSendDelivery(t, root, first)
 
 	transcript := schema.SessionTranscriptPath(fixture.stateDir, fixture.meta.ID)
 	stale := time.Now().Add(-30 * 24 * time.Hour)
@@ -3065,24 +2956,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileSettledJobRuns(t *testing.T) {
 	// A foreign session's prune — armed with a threshold the backdate
 	// crosses but the refresh does not — must not release or collect the
 	// lane while the job is still running.
-	out, err := r.sweepOrphanedOp(t, 7)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "removed"), "settled-job-lane") != nil {
-		t.Fatalf("a settled child's running job had its lane reclaimed mid-activity: %+v", out)
-	}
-	if findSweepEntry(t, sweepEntries(t, out, "unlocked"), "settled-job-lane") != nil {
-		t.Fatalf("a settled child's running job had its lane released by the orphan arm: %+v", out)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked {
-		t.Fatalf("the settled child's job lane lost its lock: %q", reason)
-	}
-	m, ok := worktree.ParseMarker(reason)
-	if !ok || m.DelegateID != fixture.delegateID || m.SessionID != fixture.meta.ID {
-		t.Fatalf("the settled child's job lane lock = %q, want the delegate marker naming its parent session", reason)
-	}
+	requireLaneSpared(t, r, "settled-job-lane", lanePath, fixture)
 
 	// The last job ends and the hold is released with it — no ticker
 	// outlives the last running job.
@@ -3233,13 +3107,7 @@ func TestDiscardedShellResultReleasesEvidenceHold(t *testing.T) {
 	if second.result.Err != nil || second.commit == nil {
 		t.Fatalf("the small-command send: %+v", second.result)
 	}
-	plans, err := second.commit.Complete(true)
-	if err != nil {
-		t.Fatalf("acknowledge the small-command turn: %v", err)
-	}
-	if err := root.executeDelegateMutationPlans(plans); err != nil {
-		t.Fatalf("apply the small-command turn's acknowledgment: %v", err)
-	}
+	settleSendDelivery(t, root, second)
 	sub := root.subagents.get(fixture.childID)
 	if sub == nil || sub.sess == nil {
 		t.Fatalf("delegate %s is not retained", fixture.childID)

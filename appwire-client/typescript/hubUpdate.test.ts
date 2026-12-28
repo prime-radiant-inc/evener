@@ -1,7 +1,13 @@
 // @vitest-environment node
 
 import { describe, expect, test } from "vitest";
-import { ConnectionClosedError, friendlyErrorMessage, GENERIC_ERROR_MESSAGE, WireError } from "./errors";
+import {
+  ConnectionClosedError,
+  friendlyErrorMessage,
+  GENERIC_ERROR_MESSAGE,
+  HUB_UNREACHABLE_MESSAGE,
+  WireError,
+} from "./errors";
 import { createFrameworkFreeStore } from "./frameworkFreeStore";
 import {
   APPLY_TIMEOUT_MS,
@@ -12,6 +18,7 @@ import {
   RESTART_REQUEST_TIMEOUT_MS,
   type RestartBaseline,
 } from "./hubUpdate";
+import { nextMacrotask } from "./testing/macrotask";
 import type { UpdateCheckResponse } from "./types.gen";
 
 const UP_TO_DATE: UpdateCheckResponse = {
@@ -46,7 +53,7 @@ interface Pending {
 
 /** A hub whose every request waits for the test to settle it, and a restart
  * wait the test settles too. */
-function scripted(options: { noClient?: boolean } = {}) {
+function scripted(options: { noClient?: boolean; initial?: Partial<HubUpdateState> } = {}) {
   const pending: Pending[] = [];
   const restarts: { previous: RestartBaseline; resolve(back: boolean): void }[] = [];
   const ports: HubUpdatePorts = {
@@ -63,7 +70,12 @@ function scripted(options: { noClient?: boolean } = {}) {
         restarts.push({ previous, resolve });
       }),
   };
-  const controller = createHubUpdateController(ports);
+  const controller = createHubUpdateController(
+    ports,
+    options.initial
+      ? createFrameworkFreeStore<HubUpdateState>(() => ({ ...INITIAL_HUB_UPDATE_STATE, ...options.initial }))
+      : undefined,
+  );
   const take = (method: string): Pending => {
     const index = pending.findIndex((request) => request.method === method);
     const found = pending[index];
@@ -73,8 +85,6 @@ function scripted(options: { noClient?: boolean } = {}) {
   };
   return { controller, pending, restarts, take };
 }
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 async function checked(check: UpdateCheckResponse) {
   const hub = scripted();
@@ -88,15 +98,19 @@ describe("runCheck", () => {
   test("asks for the selected channel, or the hub's own with none, and keeps the answer", async () => {
     const hub = scripted();
     const first = hub.controller.runCheck();
+    expect(hub.pending.map(({ method, params }) => ({ method, params }))).toEqual([
+      { method: "evener/update/check", params: { channel: "" } },
+    ]);
     const plain = hub.take("evener/update/check");
     expect(plain.params).toEqual({ channel: "" });
     plain.resolve(UP_TO_DATE);
     await first;
+    expect(hub.controller.getState().check).toEqual(UP_TO_DATE);
     expect(hub.controller.getState()).toMatchObject({ check: UP_TO_DATE, checking: false, checkError: null });
     hub.controller.setChannel("release");
     const second = hub.controller.runCheck();
     expect(hub.take("evener/update/check").params).toEqual({ channel: "release" });
-    await Promise.race([second, settle()]);
+    await Promise.race([second, nextMacrotask()]);
   });
 
   test("lets only the newest of two overlapping checks write, and a late failure from the older writes nothing", async () => {
@@ -108,13 +122,25 @@ describe("runCheck", () => {
     await newer;
     olderRequest.reject(new WireError("stale", -32000));
     await older;
-    expect(hub.controller.getState()).toMatchObject({ check: WAITING, checkError: null });
+    expect(hub.controller.getState()).toMatchObject({ check: WAITING, checkError: null, checking: false });
+  });
+
+  test("keeps the newest result when an older check succeeds after it", async () => {
+    const hub = scripted();
+    const older = hub.controller.runCheck();
+    const olderRequest = hub.take("evener/update/check");
+    const newer = hub.controller.runCheck();
+    hub.take("evener/update/check").resolve(WAITING);
+    await newer;
+    olderRequest.resolve(UP_TO_DATE);
+    await older;
+    expect(hub.controller.getState()).toMatchObject({ check: WAITING, checking: false, checkError: null });
   });
 
   test("keeps a WireError's own message, shows the generic message for anything else, and clears the old result", async () => {
     const hub = await checked(UP_TO_DATE);
     const refused = hub.controller.runCheck();
-    expect(hub.controller.getState().check).toBeNull();
+    expect(hub.controller.getState()).toMatchObject({ checking: true, check: null });
     hub.take("evener/update/check").reject(new WireError("update checks are disabled", -32000));
     await refused;
     expect(hub.controller.getState()).toMatchObject({
@@ -137,15 +163,22 @@ describe("runCheck", () => {
 });
 
 describe("setChannel", () => {
+  test("changing the channel clears a stored check result", async () => {
+    const hub = await checked(UP_TO_DATE);
+    hub.controller.setChannel("release");
+    expect(hub.controller.getState()).toMatchObject({ channel: "release", check: null });
+  });
+
   test("clears the result and a stale timed-out restart, and retires a check in flight", async () => {
     const hub = await checked(WAITING);
     const applying = hub.controller.apply();
     hub.take("evener/update/apply").resolve({ restarting: true });
-    await settle();
+    await nextMacrotask();
     hub.restarts[0]?.resolve(false);
     await applying;
     expect(hub.controller.getState().restartTimedOut).toBe(true);
     const inFlight = hub.controller.runCheck();
+    expect(hub.controller.getState()).toMatchObject({ checking: true, check: null, restartTimedOut: false });
     const request = hub.take("evener/update/check");
     hub.controller.setChannel("release");
     expect(hub.controller.getState()).toMatchObject({
@@ -158,7 +191,13 @@ describe("setChannel", () => {
     });
     request.resolve(WAITING);
     await inFlight;
-    expect(hub.controller.getState().check).toBeNull();
+    expect(hub.controller.getState()).toMatchObject({ check: null, checkError: null });
+  });
+
+  test("clears a stale timed-out restart without a check in flight", () => {
+    const hub = scripted({ initial: { restartTimedOut: true } });
+    hub.controller.setChannel("release");
+    expect(hub.controller.getState()).toMatchObject({ channel: "release", restartTimedOut: false });
   });
 });
 
@@ -166,10 +205,19 @@ describe("apply", () => {
   test("sends nothing without a check, or when nothing is waiting", async () => {
     const hub = scripted();
     await hub.controller.apply();
-    expect(hub.controller.getState().applyError).toBe("Check for updates first");
+    expect(hub.controller.getState()).toMatchObject({
+      applying: false,
+      restarting: false,
+      applyError: "Check for updates first",
+    });
+    expect(hub.pending).toHaveLength(0);
     const upToDate = await checked(UP_TO_DATE);
     await upToDate.controller.apply();
-    expect(upToDate.controller.getState().applyError).toBe("Already up to date");
+    expect(upToDate.controller.getState()).toMatchObject({
+      applying: false,
+      restarting: false,
+      applyError: "Already up to date",
+    });
     expect([...hub.pending, ...upToDate.pending].some((request) => request.method === "evener/update/apply")).toBe(
       false,
     );
@@ -201,7 +249,7 @@ describe("apply", () => {
     expect(request.opts).toEqual({ timeoutMs: APPLY_TIMEOUT_MS });
     expect(hub.controller.getState().applying).toBe(true);
     request.resolve({ restarting: true });
-    await settle();
+    await nextMacrotask();
     expect(hub.controller.getState()).toMatchObject({ applying: false, restarting: true });
     expect(hub.restarts.map((restart) => restart.previous)).toEqual([{ version: "be70029", incarnation: null }]);
     hub.restarts[0]?.resolve(true);
@@ -213,7 +261,7 @@ describe("apply", () => {
     const hub = await checked(WAITING);
     const applying = hub.controller.apply();
     hub.take("evener/update/apply").resolve({ restarting: true });
-    await settle();
+    await nextMacrotask();
     hub.restarts[0]?.resolve(false);
     await applying;
     expect(hub.controller.getState()).toMatchObject({ restarting: false, restartTimedOut: true });
@@ -224,7 +272,12 @@ describe("apply", () => {
     const applying = hub.controller.apply();
     hub.take("evener/update/apply").resolve({ restarting: false });
     await applying;
-    expect(hub.controller.getState()).toMatchObject({ applying: false, applyError: "Already up to date" });
+    expect(hub.controller.getState()).toMatchObject({
+      applying: false,
+      restarting: false,
+      restartTimedOut: false,
+      applyError: "Already up to date",
+    });
     // The hub re-checked and found nothing to install, so the kept check no
     // longer offers an update.
     expect(hub.controller.getState().check?.updateAvailable).toBe(false);
@@ -287,11 +340,29 @@ describe("apply", () => {
     expect(hub.restarts).toHaveLength(0);
   });
 
+  test("keeps the hub's own refusal text when apply is refused by the hub", async () => {
+    const hub = await checked(WAITING);
+    const applying = hub.controller.apply();
+    hub.take("evener/update/apply").reject(new WireError("this hub is a dev build", -1));
+    await applying;
+    expect(hub.controller.getState().applyError).toContain("dev build");
+  });
+
+  test("shows the hub-unreachable message when apply fails on the transport", async () => {
+    const hub = await checked(WAITING);
+    const applying = hub.controller.apply();
+    hub
+      .take("evener/update/apply")
+      .reject(new Error('AppwireClient: cannot call "evener/update/apply" while state is "closed"'));
+    await applying;
+    expect(hub.controller.getState().applyError).toBe(HUB_UNREACHABLE_MESSAGE);
+  });
+
   test("waits for the restart when the answer was lost on the way", async () => {
     const hub = await checked(WAITING);
     const applying = hub.controller.apply();
     hub.take("evener/update/apply").reject(new Error("socket hung up"));
-    await settle();
+    await nextMacrotask();
     expect(hub.controller.getState()).toMatchObject({ applying: false, restarting: true, applyError: null });
     hub.restarts[0]?.resolve(true);
     await applying;
@@ -342,7 +413,7 @@ describe("install", () => {
     expect(request.opts).toEqual({ timeoutMs: APPLY_TIMEOUT_MS });
     expect(hub.controller.getState().installing).toBe(true);
     request.resolve({});
-    await settle();
+    await nextMacrotask();
     const recheck = hub.take("evener/update/check");
     recheck.resolve({ ...WAITING, onDiskCommit: "c0ffee", installAvailable: false, restartPending: true });
     await installing;
@@ -395,7 +466,7 @@ describe("install", () => {
     await hub.controller.install();
     expect(hub.pending.filter((r) => r.method === "evener/upgrade")).toHaveLength(1);
     hub.take("evener/upgrade").resolve({});
-    await settle();
+    await nextMacrotask();
     hub.take("evener/update/check").resolve({ ...WAITING, installAvailable: false });
     await first;
   });
@@ -426,13 +497,13 @@ describe("restart", () => {
   test("sends evener/hub/restart and waits for a new incarnation, even at the same version", async () => {
     const hub = await checked(WAITING);
     const restarting = hub.controller.restart();
-    await settle();
+    await nextMacrotask();
     const request = hub.take("evener/hub/restart");
     expect(request.params).toEqual({});
     expect(request.opts).toEqual({ timeoutMs: RESTART_REQUEST_TIMEOUT_MS });
     expect(hub.controller.getState().restarting).toBe(true);
     request.resolve({ restarting: true, incarnation: "2026-10-21T11:00:00Z" });
-    await settle();
+    await nextMacrotask();
     expect(hub.controller.getState().restarting).toBe(true);
     expect(hub.restarts.map((r) => r.previous)).toEqual([{ version: "be70029", incarnation: "2026-10-21T11:00:00Z" }]);
     hub.restarts[0]?.resolve(true);
@@ -444,11 +515,11 @@ describe("restart", () => {
     const hub = scripted();
     const restarting = hub.controller.restart();
     hub.take("evener/update/check").resolve({ ...WAITING, restartSupported: true });
-    await settle();
-    await settle();
+    await nextMacrotask();
+    await nextMacrotask();
     const request = hub.take("evener/hub/restart");
     request.resolve({ restarting: true });
-    await settle();
+    await nextMacrotask();
     hub.restarts[0]?.resolve(true);
     await restarting;
     expect(hub.controller.getState().restarting).toBe(false);
@@ -463,13 +534,13 @@ describe("restart", () => {
     expect(hub.pending.filter((r) => r.method === "evener/update/check")).toHaveLength(1);
 
     hub.take("evener/update/check").resolve({ ...WAITING, restartSupported: true });
-    await settle();
-    await settle();
+    await nextMacrotask();
+    await nextMacrotask();
     const request = hub.take("evener/hub/restart");
     expect(hub.pending.some((r) => r.method === "evener/hub/restart")).toBe(false);
 
     request.resolve({ restarting: true });
-    await settle();
+    await nextMacrotask();
     hub.restarts[0]?.resolve(true);
     await Promise.all([first, second]);
     expect(hub.controller.getState()).toMatchObject({ restarting: false, restartError: null });
@@ -485,7 +556,7 @@ describe("restart", () => {
   test("keeps a server refusal an error and waits for nothing", async () => {
     const hub = await checked(WAITING);
     const restarting = hub.controller.restart();
-    await settle();
+    await nextMacrotask();
     hub.take("evener/hub/restart").reject(new WireError("no launch path", -32000));
     await restarting;
     expect(hub.controller.getState()).toMatchObject({ restarting: false, restartError: "no launch path" });
@@ -495,9 +566,9 @@ describe("restart", () => {
   test("waits when the response was lost, and times out when the hub does not return", async () => {
     const hub = await checked(WAITING);
     const restarting = hub.controller.restart();
-    await settle();
+    await nextMacrotask();
     hub.take("evener/hub/restart").reject(new Error("socket hung up"));
-    await settle();
+    await nextMacrotask();
     expect(hub.controller.getState()).toMatchObject({ restarting: true, restartError: null });
     expect(hub.restarts[0]?.previous.incarnation).toBe("2026-10-21T10:00:00Z");
     hub.restarts[0]?.resolve(false);
@@ -520,14 +591,14 @@ describe("installAndRestart", () => {
     expect(hub.controller.getState()).toMatchObject({ installing: true, restarting: false });
 
     upgrade.resolve({});
-    await settle();
-    await settle();
+    await nextMacrotask();
+    await nextMacrotask();
     expect(hub.controller.getState()).toMatchObject({ installing: false, restarting: true });
     const restartReq = hub.take("evener/hub/restart");
     expect(restartReq.params).toEqual({});
     expect(restartReq.opts).toEqual({ timeoutMs: RESTART_REQUEST_TIMEOUT_MS });
     restartReq.resolve({ restarting: true, incarnation: "2026-10-21T11:00:00Z" });
-    await settle();
+    await nextMacrotask();
     expect(hub.restarts.map((r) => r.previous)).toEqual([{ version: "be70029", incarnation: "2026-10-21T11:00:00Z" }]);
     hub.restarts[0]?.resolve(true);
     await updating;
@@ -544,7 +615,7 @@ describe("installAndRestart", () => {
     const hub = await checked({ ...WAITING, restartSupported: false });
     const updating = hub.controller.installAndRestart();
     hub.take("evener/upgrade").resolve({});
-    await settle();
+    await nextMacrotask();
     const recheck = hub.take("evener/update/check");
     recheck.resolve({ ...WAITING, restartSupported: false, installAvailable: false, restartPending: true });
     await updating;
@@ -574,10 +645,10 @@ describe("installAndRestart", () => {
     const hub = await checked(WAITING);
     const updating = hub.controller.installAndRestart();
     hub.take("evener/upgrade").resolve({});
-    await settle();
-    await settle();
+    await nextMacrotask();
+    await nextMacrotask();
     hub.take("evener/hub/restart").reject(new WireError("launch path missing", -32000));
-    await settle();
+    await nextMacrotask();
     hub.take("evener/update/check").resolve({ ...WAITING, installAvailable: false, restartPending: true });
     await updating;
     expect(hub.controller.getState()).toMatchObject({

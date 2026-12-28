@@ -3680,6 +3680,25 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: A delegate's transcript
 
+    func testManagerSendersOpenTheirOwnConversations() {
+        launch("-demo", "manager-messages", "-session", "local:worker")
+        let dock = waitFor("dock.waiting")
+        let queued = waitFor(dock.buttons["message.manager.studio:release"])
+        let pending = waitFor(element("transcript.pending").buttons["message.manager.local:review"])
+        let recorded = visibleTranscriptAction(element("transcript").buttons["message.manager.studio:release"],
+                                               named: "message.manager.studio:release", searchEarlier: true)
+        shot("manager-messages", wholeScreen: true)
+
+        for (sender, target) in [(queued, "task:2"), (pending, "task:1"), (recorded, "task:2")] {
+            XCTAssertGreaterThanOrEqual(sender.frame.height.rounded(), 44)
+            sender.tap()
+            waitFor(app.links[target])
+            XCTAssertFalse(first("message.manager.").exists)
+            tap("BackButton")
+            waitFor(queued)
+        }
+    }
+
     func testAuthoredMarkdownLinksOpenTheTaskAndConversation() {
         launch("-demo", "idle", "-session", "working")
         let task = waitFor(app.links["task:4"])

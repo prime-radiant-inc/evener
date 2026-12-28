@@ -13,7 +13,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
@@ -142,11 +141,7 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 		_, _ = sess.ProcessInput(ctx, "keep turn active", nil)
 		close(turnDone)
 	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("session did not enter active turn")
-	}
+	testwait.Receive(t, "the session to enter an active turn", started)
 
 	for _, msg := range []string{"alpha", "bravo"} {
 		if err := enqueueText(sess, msg); err != nil {
@@ -239,11 +234,7 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 	}
 	cancel()
 	close(release)
-	select {
-	case <-turnDone:
-	case <-time.After(time.Second):
-		t.Fatal("active turn did not stop after cancellation")
-	}
+	testwait.Receive(t, "the active turn to stop", turnDone)
 }
 
 // waitForQueueDepth blocks until the session's DURABLE queue holds exactly want

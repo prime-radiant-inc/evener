@@ -45,13 +45,8 @@ func TestHubRPCKeybindingsPatchBroadcastsCanonicalValue(t *testing.T) {
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{KeybindingsStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
@@ -69,7 +64,7 @@ func TestHubRPCKeybindingsPatchBroadcastsCanonicalValue(t *testing.T) {
 		t.Fatalf("PATCH result = %#v, want revision 1 and canonical rules", result)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveKeybindingsChanged(t, client)
+		notification := receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings")
 		if notification.Revision != result.Revision || notification.Version != result.Version || !equalKeybindingsRules(notification.Rules, result.Rules) {
 			t.Fatalf("notification = %#v, result = %#v", notification, result)
 		}
@@ -89,13 +84,8 @@ func TestHubRPCKeybindingsPatchPostRenameErrorStillBroadcasts(t *testing.T) {
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{KeybindingsStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
@@ -124,7 +114,7 @@ func TestHubRPCKeybindingsPatchPostRenameErrorStillBroadcasts(t *testing.T) {
 		t.Fatalf("applied = %#v, want revision 1 and the canonical rules", data.Applied)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		notification := receiveKeybindingsChanged(t, client)
+		notification := receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings")
 		if notification.Revision != 1 || notification.Version != 1 || !equalKeybindingsRules(notification.Rules, config.Rules) {
 			t.Fatalf("notification = %#v, want revision 1 and the canonical rules", notification)
 		}
@@ -149,7 +139,7 @@ func TestHubRPCKeybindingsPatchRawUnknownFieldRejectedWithoutNotification(t *tes
 	}
 	var result appwire.KeybindingsPatchResponse
 	err = client.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsPatch, json.RawMessage(raw), &result)
-	assertKeybindingsWireCode(t, err, appwire.CodeInvalidParams)
+	requireWireError(t, err, appwire.CodeInvalidParams)
 	requireNothingDelivered(t, web.appRPC, client)
 }
 
@@ -161,13 +151,8 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 	}
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{KeybindingsStore: store})
 	defer hub.Close()
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	defaults := appwire.KeybindingsShippedDefaults()
 	var noOp appwire.KeybindingsPatchResponse
@@ -195,7 +180,7 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 	}
 	var invalidResult appwire.KeybindingsPatchResponse
 	err = clientA.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsPatch, json.RawMessage(invalidRaw), &invalidResult)
-	assertKeybindingsWireCode(t, err, appwire.CodeInvalidParams)
+	requireWireError(t, err, appwire.CodeInvalidParams)
 	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 
 	changed := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
@@ -210,7 +195,7 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 		t.Fatalf("first PATCH: %v", err)
 	}
 	for _, client := range []*appwire.Client{clientA, clientB} {
-		if got := receiveKeybindingsChanged(t, client); got.Revision != 1 || !equalKeybindingsRules(got.Rules, changed.Rules) {
+		if got := receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings"); got.Revision != 1 || !equalKeybindingsRules(got.Rules, changed.Rules) {
 			t.Fatalf("notification = %#v, want revision 1 and the saved rules", got)
 		}
 	}
@@ -253,15 +238,14 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 			ExpectedRevision: 1,
 			Config:           failedConfig,
 		}, &failedResult)
-	assertKeybindingsWireCode(t, err, appwire.CodeInternalError)
+	requireWireError(t, err, appwire.CodeInternalError)
 	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 }
 
 func TestHubRPCKeybindingsPatchPersistsAcrossRestart(t *testing.T) {
 	root := t.TempDir()
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
-	client := dialHubRPC(t, hub)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
 		{Action: "thread.close", Chord: nil},
@@ -271,15 +255,13 @@ func TestHubRPCKeybindingsPatchPersistsAcrossRestart(t *testing.T) {
 		appwire.KeybindingsPatchParams{Config: config}, &result); err != nil {
 		t.Fatalf("PATCH: %v", err)
 	}
-	_ = receiveKeybindingsChanged(t, client)
+	_ = receiveNotification[appwire.KeybindingsChangedParams](t, client, appwire.NotifyEvenerSettingsKeybindingsChanged, "keybindings")
 	client.Close()
 	hub.Close()
 
 	hub = newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
 	defer hub.Close()
-	client = dialHubRPC(t, hub)
-	defer client.Close()
-	mustInitializeHubClient(t, client)
+	client = dialHubRPCInitialized(t, hub)
 	var got appwire.KeybindingsOverrides
 	if err := client.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET after restart: %v", err)
@@ -305,13 +287,8 @@ func TestHubRPCKeybindingsMalformedStateUsesFallbackAndRemainsReadOnly(t *testin
 	if web.cfg.KeybindingsStore == nil || web.keybindingsStoreErr == nil {
 		t.Fatalf("malformed startup store=%p loadErr=%v, want non-nil fallback and diagnostic", web.cfg.KeybindingsStore, web.keybindingsStoreErr)
 	}
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 	var got appwire.KeybindingsOverrides
 	if err := clientA.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET malformed state: %v", err)
@@ -330,7 +307,7 @@ func TestHubRPCKeybindingsMalformedStateUsesFallbackAndRemainsReadOnly(t *testin
 		appwire.KeybindingsPatchParams{Config: appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 			{Action: "thread.new", Chord: new("ctrl+n")},
 		}}}, &result)
-	assertKeybindingsWireCode(t, err, appwire.CodeInternalError)
+	requireWireError(t, err, appwire.CodeInternalError)
 	requireNothingDelivered(t, web.appRPC, clientA, clientB)
 	unchanged, err := os.ReadFile(statePath)
 	if err != nil {
@@ -341,27 +318,23 @@ func TestHubRPCKeybindingsMalformedStateUsesFallbackAndRemainsReadOnly(t *testin
 	}
 }
 
-func receiveKeybindingsChanged(t *testing.T, client *appwire.Client) appwire.KeybindingsChangedParams {
+func receiveNotification[T any](t *testing.T, client *appwire.Client, method, waitingFor string) T {
 	t.Helper()
 	select {
 	case notification := <-client.Notifications():
-		if notification.Method != appwire.NotifyEvenerSettingsKeybindingsChanged {
-			t.Fatalf("notification method = %q, want %q", notification.Method, appwire.NotifyEvenerSettingsKeybindingsChanged)
+		if notification.Method != method {
+			t.Fatalf("notification method = %q, want %q", notification.Method, method)
 		}
-		var params appwire.KeybindingsChangedParams
+		var params T
 		if err := json.Unmarshal(notification.Params, &params); err != nil {
 			t.Fatalf("decode notification: %v", err)
 		}
 		return params
 	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for keybindings notification")
-		return appwire.KeybindingsChangedParams{}
+		t.Fatal("timed out waiting for " + waitingFor + " notification")
+		var zero T
+		return zero
 	}
-}
-
-func assertKeybindingsWireCode(t *testing.T, err error, code int) {
-	t.Helper()
-	requireWireError(t, err, code)
 }
 
 func equalKeybindingsOverrides(a, b appwire.KeybindingsOverrides) bool {

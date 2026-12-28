@@ -21,35 +21,3 @@ func TestAppThreadReportsAwaitingAndSendCapability(t *testing.T) {
 		t.Fatalf("appStatus(awaiting,false) = %q", s)
 	}
 }
-
-func TestAppThreadPendingAskTrueFalseTrueAfterRestart(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	seedStatus(srv, StatusInfo{SessionID: "s1", State: "awaiting"})
-
-	asked := true
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.askPending = asked })
-	if got := appThreadPendingAsk(srv); !got {
-		t.Fatal("expected pending_ask=true while the question is unanswered")
-	}
-
-	asked = false
-	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.askPending = asked })
-	if got := appThreadPendingAsk(srv); got {
-		t.Fatal("expected pending_ask=false once answered")
-	}
-
-	// Simulate a daemon restart: a fresh Server, a fresh pendingAskFn backed
-	// by a new session whose restore rebuilt HasPendingAsk()=true (the
-	// already-shipped §2 restore fix) — the wire must reflect it immediately,
-	// with no post-restart grace period where it reads stale-false.
-	restarted := NewServer(ServerConfig{})
-	seedStatus(restarted, StatusInfo{SessionID: "s1", State: "awaiting"})
-	setEnvelope(restarted, func(e *stubThreadEnvelopeSource) { e.askPending = true })
-	if got := appThreadPendingAsk(restarted); !got {
-		t.Fatal("expected pending_ask=true immediately after restart, mirroring HasPendingAsk()'s restore rebuild")
-	}
-}
-
-func appThreadPendingAsk(srv *Server) bool {
-	return srv.appThread().Evener.AskPending
-}

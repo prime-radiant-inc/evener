@@ -142,9 +142,8 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 // per-Session work. It returns the owner blockers, the live sessions for members
 // with a resident runtime, the exact runtime pointer per member (the full read
 // revalidates these after dropping mu), the durable descriptors, and the sorted
-// member ids. Noted wakes are not part of this scan: the full read decides
-// attention from each member's transcript fold, and the non-blocking read adds
-// retirementWakeBlockersLocked as its in-memory proxy.
+// member ids. The full check also snapshots unheld queue rows for every
+// member. The nonblocking check uses retirementWakeBlockersLocked instead.
 func (c *delegateTreeController) retirementOwnerScanLocked(members map[string]struct{}) (
 	blockers []RetirementBlocker,
 	sessions []*Session,
@@ -238,10 +237,9 @@ func (c *delegateTreeController) delegateOwesUnheldAttentionLocked(delegateID st
 	return len(c.delegateAttentionUnheldIDsLocked(delegateID)) != 0
 }
 
-// retirementWakeBlockersLocked is the non-blocking read's in-memory proxy for
-// noted attention. That read deliberately skips the transcript folds the full
-// read performs, so a resumable delegate's wake stays a cautious blocker even
-// when its transcript already resolved the item. The full read never uses this.
+// retirementWakeBlockersLocked reports unheld queue rows on resumable
+// delegates for the nonblocking diagnostic. The full retirement check also
+// checks closed delegates for rows and verifies cold transcripts are readable.
 // Resumable alone excludes a closed delegate: every fold transition into
 // PhaseClosed requires !Resumable. Callers must hold c.mu.
 func (c *delegateTreeController) retirementWakeBlockersLocked() []RetirementBlocker {

@@ -574,11 +574,9 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		registerCompactTool(reg, deps)
 	}
 	registerWebTools(reg, deps)
-	// ask_user is root-only and interactive-only (spec §7 point 1): invisible,
-	// not merely disabled, when nobody can answer and in every subagent
-	// (including ToolsOnlyChild delegated ACP sessions). Interactive ToolsOnly
-	// roots register ask_user over MCP so external harnesses can ask structured
-	// questions surfaced through Evener's pending-ask wire state.
+	// Interactive roots can ask through the native registry or ACP's
+	// full-mode MCP bridge. A one-shot root can attach a responder.
+	// Keep the tool out of every child's registry.
 	if s.hasHumanPartnerToAsk() {
 		registerAskTool(reg, s, deps)
 	}

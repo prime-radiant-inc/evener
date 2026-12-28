@@ -407,15 +407,9 @@ func isRootOnlySubagentTool(name string) bool {
 	return hasString(rootOnlySubagentTools(), name)
 }
 
-// protectedGrantTools lists tools that grant_tools may never add to a
-// subagent, independent of rootOnlySubagentTools. That list's removal is
-// allowance-gated (a coordinator with delegation_allowance keeps its
-// members), but these exclusions are unconditional: ask_user cannot be asked
-// by a subagent (spec §7 point 1), only the coordinator writes the session
-// URL list (#6080), and starting sessions is a root-only grant. The grant
-// loop otherwise consults the PARENT's own registry, where ask_user and the
-// URL tools are legitimately registered on an interactive root session.
-// Without this check the loop has no reason to reject them.
+// A coordinator may keep delegation tools. No child may inherit the
+// parent's ability to ask the user, edit the session URL list, or start
+// sessions, even through an explicit grant.
 func protectedGrantTools() []string {
 	return []string{"ask_user", "urls_add", "urls_remove", startSessionToolName}
 }

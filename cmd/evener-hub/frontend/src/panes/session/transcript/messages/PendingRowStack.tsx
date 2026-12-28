@@ -227,16 +227,16 @@ const GLYPH_EDIT = <span aria-hidden="true">✎</span>;
 const GLYPH_REMOVE = <span aria-hidden="true">✕</span>;
 const GLYPH_STEER = <span aria-hidden="true">⇧</span>;
 
-// Each family chooses the bubble's id and text. The merged row owns its
-// sender and attachments.
+// The merged message owns the sender and attachments even when a queue entry
+// or durable record supplies the row's id and preview.
 function pendingItem(id: string, text: string, { actor, images, files }: PendingMessage): ItemModel {
   const itemFiles = itemFilesOf(files);
   return {
     id,
     turnId: "",
     type: "userMessage",
+    actor,
     text,
-    ...(actor ? { actor } : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(itemFiles.length > 0 ? { files: itemFiles } : {}),
   };

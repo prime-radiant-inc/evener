@@ -16,11 +16,9 @@ var pluginLoad = agentplugin.Load
 // gate can key its cached answer on what validation read.
 type ReadStamp = agentplugin.ReadStamp
 
-// validatePluginDir returns nil iff the plugin at dir loads cleanly — manifest
-// plus every component (agents, commands, hooks, mcp, skills) parses. It reuses
-// the exact loader the session uses, so "installs" and "loads" agree. A session
-// runs a plugin around a component file it skips, but installing or upgrading
-// to a revision with one is refused, which keeps the working revision in place.
+// validatePluginDir requires a successful load with no skipped component
+// files. A session can still use the rest of a plugin with a skipped
+// command or agent. Install and upgrade reject that revision.
 func validatePluginDir(dir string) error {
 	instance, err := pluginLoad(dir)
 	if err != nil {

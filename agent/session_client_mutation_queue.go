@@ -95,6 +95,7 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 	queue := appwire.QueueState{
 		Depth:    len(snapshot.InputQueue),
 		Revision: snapshot.QueueRevision,
+		Actors:   clientMutationQueueActors(snapshot.InputQueue),
 	}
 	if len(snapshot.InputQueue) > 0 {
 		queue.Preview = make([]string, len(snapshot.InputQueue))
@@ -797,6 +798,7 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 	data.Revision = snapshot.QueueRevision
 	data.ClientMutationIDs = clientMutationQueueClientMutationIDs(snapshot.InputQueue)
 	s.mu.Unlock()
+	data.Actors = clientMutationQueueActors(snapshot.InputQueue)
 	data.ConsumedClientMutationIDs = consumedClientMutationIDs
 	s.emit(data)
 }
@@ -1528,6 +1530,17 @@ func clientMutationQueueClientMutationIDs(entries []clientMutationQueueEntry) []
 		ids[i] = entry.ClientMutationID
 	}
 	return ids
+}
+
+func clientMutationQueueActors(entries []clientMutationQueueEntry) []appwire.SessionActor {
+	if !slices.ContainsFunc(entries, func(entry clientMutationQueueEntry) bool { return entry.Actor.Kind == "manager" }) {
+		return nil
+	}
+	actors := make([]appwire.SessionActor, len(entries))
+	for i, entry := range entries {
+		actors[i] = wireSessionActor(entry.Actor)
+	}
+	return actors
 }
 
 func removeQueuedMutationSource(snapshot *clientMutationSnapshot, entry clientMutationQueueEntry, executionState string) {

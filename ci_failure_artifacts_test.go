@@ -7,37 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-type ciDiagnosticStep struct {
-	Uses string `yaml:"uses"`
-	If   string `yaml:"if"`
-	Run  string `yaml:"run"`
-	With struct {
-		Name           string `yaml:"name"`
-		Path           string `yaml:"path"`
-		RetentionDays  int    `yaml:"retention-days"`
-		IfNoFilesFound string `yaml:"if-no-files-found"`
-	} `yaml:"with"`
-}
-
-func ciDiagnosticUploads(t *testing.T) map[string]ciDiagnosticStep {
+func ciDiagnosticUploads(t *testing.T) map[string]githubActionStep {
 	t.Helper()
-	data, err := os.ReadFile(".github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Steps []ciDiagnosticStep `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	uploads := make(map[string]ciDiagnosticStep)
+	workflow := readWorkflow(t, ".github/workflows/ci.yml")
+	uploads := make(map[string]githubActionStep)
 	for _, job := range []string{"tests-parts", "race-root-parts", "race-module-shards"} {
 		testIndex := -1
 		for i, step := range workflow.Jobs[job].Steps {
@@ -83,14 +58,15 @@ func TestCIFailureArtifactsWorkflowPolicy(t *testing.T) {
 			if step.If != tc.guard {
 				t.Errorf("if = %q, want %q", step.If, tc.guard)
 			}
-			if step.With.RetentionDays != 3 || step.With.IfNoFilesFound != "warn" {
-				t.Errorf("retention-days = %d, if-no-files-found = %q", step.With.RetentionDays, step.With.IfNoFilesFound)
+			retentionDays, _ := step.With["retention-days"].(int)
+			if retentionDays != 3 || stepWithString(step, "if-no-files-found") != "warn" {
+				t.Errorf("retention-days = %d, if-no-files-found = %q", retentionDays, stepWithString(step, "if-no-files-found"))
 			}
-			if !strings.Contains(step.With.Name, "${{ github.run_id }}") || !strings.Contains(step.With.Name, "${{ github.run_attempt }}") {
-				t.Errorf("artifact name lacks run/attempt identity: %q", step.With.Name)
+			if !strings.Contains(stepWithString(step, "name"), "${{ github.run_id }}") || !strings.Contains(stepWithString(step, "name"), "${{ github.run_attempt }}") {
+				t.Errorf("artifact name lacks run/attempt identity: %q", stepWithString(step, "name"))
 			}
 			for _, value := range tc.matrixValues {
-				name := strings.NewReplacer("${{ matrix."+tc.matrixKey+" }}", value, "${{ github.run_id }}", "42", "${{ github.run_attempt }}", "2").Replace(step.With.Name)
+				name := strings.NewReplacer("${{ matrix."+tc.matrixKey+" }}", value, "${{ github.run_id }}", "42", "${{ github.run_attempt }}", "2").Replace(stepWithString(step, "name"))
 				if name == "" || strings.Contains(name, "${{") || names[name] {
 					t.Errorf("empty, unresolved or colliding artifact name: %q", name)
 				}
@@ -111,25 +87,25 @@ func TestCIFailureArtifactsSelectOnlyDiagnosticLogs(t *testing.T) {
 			path string
 			job  string
 		}{
-			{"tmp/_/hub-test-shards.101/survey.log", "tests-parts"},
-			{"tmp/agent/agent-test-shards.102/survey.log", "tests-parts"},
+			{"tmp-_/hub-test-shards.101/survey.log", "tests-parts"},
+			{"tmp-agent/agent-test-shards.102/survey.log", "tests-parts"},
 			{"json/shards/hub/hub-shard0.v", "tests-parts"},
 			{"json/shards/hub/hub-shard11.v", "tests-parts"},
 			{"json/shards/agent/agent-shard0.v", "tests-parts"},
 			{"json/shards/agent/agent-shard11.v", "tests-parts"},
-			{"tmp/_/hub-test-shards.103/shard0.log", "race-root-parts"},
-			{"tmp/_/hub-test-shards.103/shard11.log", "race-root-parts"},
+			{"tmp-_/hub-test-shards.103/shard0.log", "race-root-parts"},
+			{"tmp-_/hub-test-shards.103/shard11.log", "race-root-parts"},
 			{"agent.log", "race-module-shards"},
-			{"tmp/agent/agent-test-shards.105/shard0.log", "race-module-shards"},
-			{"tmp/agent/agent-test-shards.105/shard7.log", "race-module-shards"},
-			{"tmp/_/home/.config/evener/credentials.toml", ""},
-			{"tmp/agent/home/daemon.log", ""},
-			{"tmp/_/hub-test-shards.101/hub.test", ""},
-			{"tmp/_/hub-test-shards.101/build.log", ""},
-			{"tmp/_/hub-test-shards.103/shard-credentials.log", ""},
-			{"tmp/agent/agent-test-shards.102/agent.test", ""},
-			{"tmp/llm/agent-test-shards.102/survey.log", ""},
-			{"tmp/_/cli-test-shards.104/survey.log", ""},
+			{"tmp-agent/agent-test-shards.105/shard0.log", "race-module-shards"},
+			{"tmp-agent/agent-test-shards.105/shard7.log", "race-module-shards"},
+			{"tmp-_/home/.config/evener/credentials.toml", ""},
+			{"tmp-agent/home/daemon.log", ""},
+			{"tmp-_/hub-test-shards.101/hub.test", ""},
+			{"tmp-_/hub-test-shards.101/build.log", ""},
+			{"tmp-_/hub-test-shards.103/shard-credentials.log", ""},
+			{"tmp-agent/agent-test-shards.102/agent.test", ""},
+			{"tmp-llm/agent-test-shards.102/survey.log", ""},
+			{"tmp-_/cli-test-shards.104/survey.log", ""},
 			{"json/shards/hub/hub-shard-secret.v", ""},
 			{"json/root.jsonl", ""},
 			{"agent-shards.bin", ""},
@@ -159,7 +135,7 @@ func TestCIFailureArtifactsSelectOnlyDiagnosticLogs(t *testing.T) {
 			selected := make(map[string]bool)
 			// These allowlisted patterns use only single-component glob syntax
 			// shared by filepath.Glob and upload-artifact, not recursive ** rules.
-			for pattern := range strings.Lines(step.With.Path) {
+			for pattern := range strings.Lines(stepWithString(step, "path")) {
 				pattern = strings.TrimSpace(pattern)
 				if pattern == "" {
 					continue

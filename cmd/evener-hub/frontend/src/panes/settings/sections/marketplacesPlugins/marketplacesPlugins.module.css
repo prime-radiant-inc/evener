@@ -16,7 +16,7 @@
   composes: helpUi from "../../../../styles/help.module.css";
 }
 
-/* The layout inside a row's outlined Card. */
+/* Actions in a marketplace editor or conflict notice. */
 .rowActions {
   display: flex;
   flex: none;
@@ -69,8 +69,7 @@
   font-size: var(--font-size-caption);
 }
 
-/* The segment page is a stretched column, so the Add control sits in its
-   own row instead of spanning the page. */
+/* Keep an isolated action compact in a stretched column. */
 .addActionRow {
   align-self: flex-start;
 }
@@ -99,9 +98,8 @@
   composes: stack3 from "../../../../styles/surface.module.css";
 }
 
-/* The marketplace editor's body and actions (spec 2026-09-07 §3): the form
- * above the meta table, then Refresh, then the danger zone under a divider -
- * the same shape as the provider editor. */
+/* Metadata follows the edit form. A divider separates it from the
+   single row with Refresh and Remove. */
 .sheetForm {
   composes: stack3 from "../../../../styles/surface.module.css";
   margin-bottom: var(--space-4);

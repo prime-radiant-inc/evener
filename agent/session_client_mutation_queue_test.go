@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appprojector"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1418,6 +1419,36 @@ func TestClientMutation_QueueClaimAndTranscriptIncorporationRetainsRunnableIdent
 	assertUserInputEventIdentity(t, sess, params.ClientMutationID, queued.StableTurnID)
 }
 
+func TestClientMutation_QueuePushAndReadNameEachSender(t *testing.T) {
+	t.Parallel()
+	sess := newTestSession(t)
+	if err := sess.Enqueue(context.Background(), "human input"); err != nil {
+		t.Fatal(err)
+	}
+	manager := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
+	evs, stop := captureEvents(sess)
+	_, err := sess.AcceptClientMutationQueueAs(appwire.TurnQueueParams{
+		ClientMutationID: "manager-input",
+		Input:            []appwire.InputItem{{Type: "text", Text: "manager input"}},
+	}, manager)
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []appwire.SessionActor{{Kind: "human"}, wireSessionActor(manager)}
+	projector := appprojector.NewAppEventProjector(sess.ID(), "local:"+sess.ID())
+	var pushed appwire.QueueState
+	for _, ev := range *evs {
+		if ev.Kind == events.EventQueueChanged {
+			pushed = projector.Project(ev)[0].Params.(appwire.ThreadQueueChangedParams).Queue
+		}
+	}
+	queue, _ := sess.ClientMutationProjection()
+	if !slices.Equal(pushed.Actors, want) || !slices.Equal(queue.Actors, want) {
+		t.Fatalf("queue actors: push=%v read=%v, want %v", pushed.Actors, queue.Actors, want)
+	}
+}
+
 // TestClientMutation_QueueReplayStaysPendingWhileClaimed pins the contract for
 // the window between claim and transcript incorporation: popQueueHead makes
 // the input durable and claimed, but no transcript item exists for it yet, so
@@ -1435,12 +1466,17 @@ func TestClientMutation_QueueReplayStaysPendingWhileClaimed(t *testing.T) {
 		ClientMutationID: "queue-claimed-reflection",
 		Input:            []appwire.InputItem{{Type: "text", Text: "run me"}},
 	}
-	if _, err := sess.AcceptClientMutationQueue(params); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	author := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
+	if _, err := sess.AcceptClientMutationQueueAs(params, author); err != nil {
+		t.Fatalf("AcceptClientMutationQueueAs: %v", err)
 	}
 	claimed := sess.popQueueHead()
 	if claimed.ClientMutationID != params.ClientMutationID {
 		t.Fatalf("claimed mutation ID = %q, want %q", claimed.ClientMutationID, params.ClientMutationID)
+	}
+	_, pending := sess.ClientMutationProjection()
+	if len(pending) != 1 || pending[0].Actor != wireSessionActor(author) {
+		t.Fatalf("claimed pending input = %+v, want author %+v", pending, author)
 	}
 
 	replayed, err := sess.AcceptClientMutationQueue(params)

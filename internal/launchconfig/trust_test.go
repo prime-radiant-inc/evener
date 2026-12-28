@@ -1,6 +1,8 @@
 package launchconfig
 
 import (
+	"errors"
+	"io"
 	"testing"
 )
 
@@ -91,5 +93,22 @@ func TestComputeTrustState(t *testing.T) {
 	// Hash not in the set → changed (prompt again).
 	if got := ComputeTrustState("hash-3", multiTrusted.Trust); got != TrustChanged {
 		t.Errorf("multi changed hash-3: got %q, want %q", got, TrustChanged)
+	}
+}
+
+func TestCanonicalHashEncodeError(t *testing.T) {
+	sentinel := errors.New("encode failed")
+	_, err := canonicalHashTOML([]byte("model = \"x\""), func(io.Writer, Layer) error {
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("canonicalHashTOML error = %v, want the encode failure", err)
+	}
+}
+
+func TestComputeTrustStateUnknownDecision(t *testing.T) {
+	meta := Meta{Trust: MetaTrust{Hashes: []string{"hash"}, Decision: "pending"}}
+	if got := ComputeTrustState("hash", meta.Trust); got != TrustUntrusted {
+		t.Fatalf("ComputeTrustState = %q, want %q", got, TrustUntrusted)
 	}
 }

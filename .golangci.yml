@@ -49,8 +49,15 @@ linters:
     # once the finding it silenced is gone.
     - nolintlint
     - noctx
+    # A host:port built with Sprintf lands a bracketed IPv6 literal wrong.
+    - nosprintfhostport
     - perfsprint
     - predeclared
+    # Reassigning a package-level variable hides which call mutated it.
+    - reassign
+    # A rows.Next loop that never checks rows.Err lets a truncated read pass
+    # as complete.
+    - rowserrcheck
     - revive
     - tagliatelle
     - unconvert

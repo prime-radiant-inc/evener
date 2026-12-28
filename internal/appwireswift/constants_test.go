@@ -114,6 +114,16 @@ func TestEmitConstantGroupDeclaresTypedStatics(t *testing.T) {
 	}
 }
 
+// A standalone shared constant in WireConstants.swift carries Go's own value,
+// so the Swift client enforces the wire's bound rather than a copy of it.
+func TestWireConstantsEmitMaxIntentRunesWithGoValue(t *testing.T) {
+	source := generate().sources["WireConstants.swift"]
+	want := "public let maxIntentRunes: Int = " + strconv.Itoa(appwire.MaxIntentRunes) + "\n"
+	if !strings.Contains(source, want) {
+		t.Fatalf("WireConstants.swift lacks %q", want)
+	}
+}
+
 // declaresNone finds a declaration named none in Swift source: a static
 // member, an enum case, or a property, backticked or not.
 var declaresNone = regexp.MustCompile("(?m)\\b(case|let|var)\\s+`?none`?\\b")

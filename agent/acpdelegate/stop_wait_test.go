@@ -105,6 +105,7 @@ func startSlowCancelChild(t *testing.T, c *Controller, d *slowCancelDriver, requ
 
 // TestStopWaitsForCancelledPromptBeforeSettling: the run waits for its cancel.
 func TestStopWaitsForCancelledPromptBeforeSettling(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, requestID, turn string
 		interrupt, captured   bool
@@ -370,6 +371,7 @@ func assertFollowupStopClosed(t *testing.T, c *Controller, childID, run string) 
 
 // TestStopFollowupRunClosesResumability: a stopped last generation closes.
 func TestStopFollowupRunClosesResumability(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		answerCancel bool

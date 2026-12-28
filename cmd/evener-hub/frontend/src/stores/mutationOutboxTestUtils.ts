@@ -1,3 +1,20 @@
+import type { MutationIntent } from "./mutationOutbox";
+
+export function idSequence(prefix = "mutation"): () => string {
+  let next = 0;
+  return () => `${prefix}-${++next}`;
+}
+
+export function interruptIntent(targetRef: string): MutationIntent {
+  return {
+    targetRef,
+    method: "turn/interrupt",
+    payload: { ref: targetRef },
+    attachments: [],
+    optimisticDisplay: { method: "turn/interrupt" },
+  };
+}
+
 /** Deletes the production mutation-outbox database from the global
  * `indexedDB`, failing when another open connection blocks the deletion. */
 export async function deleteMutationDatabase(): Promise<void> {

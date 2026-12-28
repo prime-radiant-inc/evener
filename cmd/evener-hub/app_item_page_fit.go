@@ -1757,8 +1757,12 @@ func transcriptWindowUTF8Prefix(value string, limit int) string {
 	return prefix
 }
 
+func transcriptWindowInlineBytes(item *appwire.ThreadItem) int {
+	return len(item.Text) + len(item.Delta) + len(item.ArgumentsJSON) + len(item.Description) + len(item.Output) + len(item.Error) + len(item.Raw)
+}
+
 func transcriptWindowItemBodyBytes(item appwire.ThreadItem) int {
-	size := len(item.Text) + len(item.Delta) + len(item.ArgumentsJSON) + len(item.Description) + len(item.Output) + len(item.Error) + len(item.Raw)
+	size := transcriptWindowInlineBytes(&item)
 	if encoded, err := json.Marshal(item.Images); err == nil && len(item.Images) > 0 {
 		size += len(encoded)
 	}

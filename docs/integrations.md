@@ -72,7 +72,39 @@ The SDK reconnects a dropped connection with backoff, but it doesn't replay your
 
 History reads are paged. Pass cursors back unchanged with the same selection, and start from a fresh latest read when the selection changes. `thread/list` returns `data` and `nextCursor`; no cursor means the end. Other collections have their own completeness fields, so an empty page alone proves nothing.
 
-`evener/jobs/output` returns its page in `response.data`: `offsetBytes`, `bytesReturned`, `totalBytes`, `retainedStartBytes`, `encoding` and `data`. Offsets are bytes. Decode with `parseJobOutputPage(response.data)` and join pages before decoding UTF-8. Omit `beforeBytes` for the latest page; zero is a value. Pages default to 4 KiB and cap at 64 KiB. `jobOutputPruned` means those bytes are gone.
+### Page through a shell log
+
+Call `evener/jobs/output` with the job row's `ownerRef` unchanged
+as `ref` and its raw `jobId`. A forwarded row can name the original
+session in `ownerSessionId` while `ownerRef` routes the request
+to an ancestor with a forwarded job record. Evener still reads
+the log from the session that ran the job.
+
+Omit `beforeBytes` to read the latest output. Evener
+returns up to `maxBytes` of source data, 4 KiB by default and
+64 KiB at most.
+
+1. Pass `response.data` to `parseJobOutputPage`. Treat `null` as a
+   failed read. Keep the returned `bytes`. A character can straddle
+   two pages, so join adjacent bytes before calling `decodeJobOutputText`.
+2. For the preceding page, set `beforeBytes` to `offsetBytes`.
+   Stop when that offset reaches `retainedStartBytes`. An explicit
+   zero asks to end at byte zero.
+3. Add `bytesReturned` to `offsetBytes` for the page's exclusive
+   end. The log ends at `totalBytes` in this snapshot. A running job
+   can append more even if the two ends match. Check
+   `response.data.job` when present or call `evener/jobs/get` with
+   the same `ref` and `jobId`.
+4. After the job finishes, read the latest page again. If its
+   `offsetBytes` exceeds your last cached end, page backward until
+   the ranges meet or you reach `retainedStartBytes`. Merge pages
+   by byte offset, counting overlaps once. Mark any gap that remains
+   below the retention floor.
+
+If `jobOutputPrunedBounds(error)` returns bounds, the requested
+end has fallen below the retention floor. Keep useful cached output,
+mark missing bytes, and resume within the new bounds. A failed
+connection alone tells you nothing about retention.
 
 ## Cancel and recover
 

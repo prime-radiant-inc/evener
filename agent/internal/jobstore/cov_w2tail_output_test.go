@@ -175,6 +175,8 @@ func TestW2Tail_outputFileHasPrefixSuffixSHA256_OpenError(t *testing.T) {
 }
 
 func TestW2Tail_writeOutputMetaFileFs_EmptyPathAndError(t *testing.T) {
+	// The empty-path fast return of the metadata writer: no path means no
+	// metadata to persist.
 	if err := writeOutputMetaFileFs(afero.NewMemMapFs(), "", outputMeta{}); err != nil {
 		t.Errorf("empty path should be no-op, got %v", err)
 	}

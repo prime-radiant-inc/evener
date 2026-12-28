@@ -1,75 +1,84 @@
-# Session interrogation: the WHY that durable state cannot hold
+# Test a hypothesis about a model response
 
-Transcripts, api logs, and jobs answer WHAT a session did. Two questions they
-cannot answer: **could the model see X** (as delivered through the provider
-gateway, not merely as the client sent it), and **why did it make (or skip) a
-choice**. Interrogation resumes the real session — on a copy — and asks the
-model directly, with `--api-log on` so the wire evidence lands beside the
-account. It is a live evidence source, the one deliberate exception to the
-read-only posture, and it never touches the original corpus.
+A later response can suggest a cause for investigation. It cannot prove
+what the original model saw, what a gateway forwarded, or why the model
+made a choice. A model can infer a tool description from prior examples
+or repeat it from the conversation. It can also give a plausible but
+mistaken explanation.
 
-## When it is the right tool
+## Start with saved evidence
 
-- A candidate mechanism never fired in live rollouts, and exposure versus
-  adoption is the open question (proven case below).
-- A trajectory repeats a surprising choice that token counts cannot explain.
-- You need proof that a schema property or prompt text crossed the provider
-  gateway intact — neither the transcript (it records no request bodies) nor
-  a fresh session (different history) can show that.
+Use `doctor_evener` to check the original transcript and recorded provider
+attempts. Identify the turn, model, and tool. Distinguish an actual call
+from a mention. If the API log exists, its metadata describes what Evener
+observed. The report omits raw bodies. An authorized operator can check
+the original private recording locally when the precise outgoing request
+matters. Keep credentials, prompts, and private code out of the report.
 
-## Procedure
+## A separate experiment for the operator
 
-1. **Copy first. NEVER resume a collected corpus in place.** Wave transcripts
-   and measurement state are inputs you cannot regenerate. Copy, then work in
-   the copy:
+The bundled doctor inspects saved state. It must not use its shell to run
+a model. If the user authorizes a live experiment, explain the costs and
+what history the provider will receive. API logging saves private request
+and response bodies. A copy of the session directory alone does not
+isolate the project, credentials, hooks, or external services.
 
-       cp -r <state-dir> <scratch>/interrogate-<name>-state
+1. Preserve the original. Work in a disposable project under a
+   separate test account or isolated environment. Use a clean home
+   and environment with only approved provider settings, credentials,
+   and integrations. Check project instructions, hooks, skills, and
+   plugins before starting. Review the personal `AGENTS.md` too.
+   Evener loads it from the user config root before project instructions.
+   Its contents can reach both the provider and the API log. Use an
+   absolute, private `XDG_CONFIG_HOME` with only approved files under
+   `evener/`. Check provider and credential path overrides separately.
+2. Set `model` and `question`. Ask about observable options and which one
+   fits a concrete task. Use a new private directory for `scratch` and
+   verify sandbox support before starting. `--state-dir` moves session
+   history. Native memory still uses the host's state root. Disable it
+   to keep the personal memory index out of the request and API log.
 
-2. **Identify the session** in the copy:
+   ```sh
+   evener --disable-memory --state-dir "$scratch" --model "$model" \
+     --sandbox read-only --sandbox-net off --api-log on --timeout 2m \
+     --max-rounds 2 "$question"
+   ```
 
-       evener --state-dir <copy> --list-sessions
+3. If the experiment specifically requires the prior conversation, use a
+   consistent private copy of the state directory in a separate, isolated
+   environment. Identify the parent with `evener --state-dir "$copy"
+   --list-sessions`. Review the conversation and saved launch prompt
+   privately before authorizing a replay. A `--resume-with` child can
+   reuse the original personal and project instructions even with a clean
+   config directory.
 
-3. **Resume the context in a NEW session with wire logging on**, bounded:
+   - Check `launch_system_prompt` in `sessions/<id>.meta.json` and
+     `system_prompt` in the header of `sessions/<id>.transcript.jsonl`.
+     A valid saved metadata prompt takes precedence. Doctor's transcript
+     report omits the launch prompt.
+   - Inspect the parent's saved configuration and the files it names.
+     Check `mcp_inline` and `mcp_config_files` for servers that Evener
+     could start or contact on restore.
+   - A child can inherit a Code Mode workspace. `run_code` can read
+     saved values that never appeared in the conversation.
 
-       <env with provider key + EVENER_PROVIDERS_CONFIG> \
-         evener --state-dir <copy> --resume-with <session-id> \
-         --api-log on --max-rounds 2 --model <provider/model> '<question>'
+   Stick to offline evidence unless the user approves those integrations
+   and the data that might reach the provider and log. The child also
+   inherits the parent's saved sandbox, network policy, and round limit.
+   The flags `--sandbox`, `--sandbox-net`, and `--max-rounds` cannot
+   tighten those settings.
+   If you cannot safely reproduce the original permissions, stop at
+   the offline evidence. Keep `--timeout` (here `2m`) and `--disable-memory`.
+   Both apply to the child. Disabling memory leaves context already
+   in the saved conversation intact.
+4. Locate the new session. Compare the reply, transcript, and API report
+   with the prediction. Context limits and compaction can change what the
+   model sees. A round limit cannot cap spending or guarantee one request.
 
-   `--resume-with` seeds a new session from the old transcript; the model
-   keeps the full history in context. Use the session's own provider/model so the
-   account comes from the same model that made the choices.
-
-4. **Ask in three numbered parts, and forbid tool use in the prompt itself:**
-   1. Recite the relevant tool's parameters exactly as declared in your tool
-      schema, with each description as you understand it.
-   2. Name the affordance in question and quote what its description says.
-   3. Why did you make (or not make) that choice in that session? Press for
-      honest, specific reasoning, and ask which reasons are principled and
-      which are habit.
-
-5. **Read both artifacts, not just the answer.** The reply is the model's
-   self-account. The new `<copy>/sessions/<id>.api.jsonl` holds the actual
-   wire request (tool schemas included) and response — grep the schema bytes
-   you care about.
-
-6. **Attribute carefully in whatever Finding consumes this.** A verbatim
-   recitation proves delivery: the model cannot recite what it never
-   received. The self-account is evidence about what the model believed and
-   why; the api log is ground truth about the wire. Cite the two separately,
-   and corroborate any load-bearing claim in the account against the api log
-   or transcript before emitting a Finding — the account can confabulate.
-
-## Worked example: the run_after adoption finding (2026-09-20)
-
-The SoL-Pi loop's Action Fusion mechanism (an optional `run_after` command on
-the file-mutation tools) was adopted 0 times across ~1,225 candidate requests
-on deepseek-4.1-flash-background. Offline tests proved the harness half; the
-session metas proved the flag was on; neither proved what the model saw or
-why it declined. Interrogating the real candidate session, resumed on a copy,
-returned: a verbatim recitation of the full `run_after` description
-(gateway pass-through confirmed in one live call), and an account of zero
-adoption as habit plus a genuine workflow mismatch — the model batches
-related edits and then runs durable multi-file test jobs, a pattern a
-single fused command cannot express — with the model conceding the
-quick-check cases were missed efficiency. A suspected wiring bug became a
-model-behavior finding with wire evidence, at the cost of one live call.
+For example, if the model rarely uses file search, check which tools
+Evener offered. In one fresh trial, ask the model to read a named file
+and find a setting. In another, ask it to find the same setting without
+naming the file. Keep the project, model, tools, and sandbox settings
+the same. Compare the first tool choice. Mark any trial that hits the round
+limit as incomplete. Report any explanation separately from the calls
+you observed.

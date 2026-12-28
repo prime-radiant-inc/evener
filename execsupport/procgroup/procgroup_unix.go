@@ -35,7 +35,9 @@ func Kill(pid int) {
 
 // GroupProbe reports whether a process group the caller may signal still has
 // members: nil means yes; ESRCH means the group is gone; EPERM means a group
-// exists that the caller may not touch, so it is not the caller's to end.
+// exists that the caller may not touch, so it is not the caller's to end. macOS
+// also answers EPERM for a group whose processes are all dead but not yet
+// collected by their parent.
 func GroupProbe(pgid int) error {
 	if pgid <= 0 {
 		return syscall.EINVAL

@@ -7,9 +7,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 )
 
-// acceptTerminalCommunicate records that the model has explicitly ended the
-// turn that ends the process: a communicate with end_turn=true was accepted
-// while TurnEndsProcess. It is sticky for the life of the session.
+// acceptTerminalCommunicate remembers a delivered reply in a one-shot run,
+// including accepted tool-free prose. Later turns leave the flag set.
 func (s *Session) acceptTerminalCommunicate() {
 	s.mu.Lock()
 	s.terminalCommunicateAccepted = true
@@ -67,9 +66,8 @@ func describeWatchLeftover(n jobNotification) string {
 	return subject + " (" + n.Reason + ")"
 }
 
-// hasAcceptedTerminalCommunicate reports whether the model has explicitly
-// ended the turn that ends the process. It does not mean no further model
-// turn can run: a completion the model was never shown — one that landed
+// hasAcceptedTerminalCommunicate reports whether a one-shot run has
+// delivered a reply. A completion the model was never shown — one that landed
 // while its answer was being generated, or later during the drain — is still
 // delivered on a notification turn, and that turn's reply becomes the run's
 // answer (#865). What it does settle is residue (pending watch sends, stale

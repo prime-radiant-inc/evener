@@ -3,13 +3,12 @@
 package skill
 
 import (
-	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
 // TestDiscoverSkipsAFIFOSkillSourceWithoutBlocking pins the live discovery
@@ -21,27 +20,12 @@ import (
 func TestDiscoverSkipsAFIFOSkillSourceWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	extra := t.TempDir()
-	dir := filepath.Join(extra, "probe")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	source := filepath.Join(dir, "SKILL.md")
-	if err := syscall.Mkfifo(source, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
+	source := filepath.Join(extra, "probe", "SKILL.md")
+	agenttest.MkfifoAt(t, source)
 
-	type result struct{ catalog Catalog }
-	done := make(chan result, 1)
-	go func() {
-		done <- result{Discover(execenv.NewLocalExecutionEnvironment(t.TempDir()), DiscoverOptions{ExtraDirs: []string{extra}})}
-	}()
-	var catalog Catalog
-	select {
-	case res := <-done:
-		catalog = res.catalog
-	case <-time.After(5 * time.Second):
-		t.Fatalf("Discover did not return (a FIFO source was opened without O_NONBLOCK)")
-	}
+	catalog := agenttest.WithinFIFODeadline(t, 5*time.Second, "Discover", func() Catalog {
+		return Discover(execenv.NewLocalExecutionEnvironment(t.TempDir()), DiscoverOptions{ExtraDirs: []string{extra}})
+	})
 	if _, ok := catalog.Entries["probe"]; ok {
 		t.Fatalf("Discover admitted a FIFO source at %s", source)
 	}

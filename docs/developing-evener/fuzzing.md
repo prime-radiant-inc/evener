@@ -134,6 +134,8 @@ make fuzz-bisect FUZZ_ARGS="--target llm:FuzzParseSSE \
 
 `--crasher` must be the Go fuzz corpus file (it begins `go test fuzz v1`) — the
 file the toolchain saved when it found the crash. `--bad` defaults to `HEAD`.
+The script copies the input to a temporary directory before switching commits,
+so you can use a tracked file even if it does not exist at `--good`.
 
 ## When the gap gate fails on your PR
 
@@ -262,19 +264,26 @@ flagging a real behavior change.
 
 ## Secret scanning & corpus harvesting
 
-The seed corpora include shape-scrubbed real traffic (`cmd/evener-fuzz-harvest`
-sanitizes recorded sessions into seeds), so two gitleaks scans guard against a
-real secret slipping in:
+`make lint` includes the fuzz seeds in its repository scan. Run the
+second command for a quicker check of just the `testdata/fuzz` and
+`fuzz/corpus` directories. Both commands use `.gitleaks.toml`, which
+allows known test values and keeps seed directories in scope.
 
 ```sh
-make secret-scan        # gitleaks over the repo, the fuzz seed corpora included
+EVENER_GITLEAKS_REQUIRED=1 make secret-scan
+EVENER_GITLEAKS_REQUIRED=1 scripts/ops/gitleaks-scan.sh corpus
 ```
 
-Deliberately-fake test keys and a few non-secret false positives are allowlisted
-in `.gitleaks.toml` (regexes + a `docs/superpowers/` path entry); the corpora are
-*not* path-allowlisted, so the corpus scan genuinely inspects the seeds. gitleaks
-must be installed for these to run (they warn-skip if absent; CI installs it).
-See [`fuzz/README.md`](../../fuzz/README.md) for harvesting and the recorders.
+CI requires gitleaks for the repository scan. Without the exact value
+`1`, a missing tool only produces a warning and a successful exit.
+
+`./evener-dev fuzz-harvest` runs a separate check after writing seeds.
+It calls gitleaks on the output root without passing `--config`.
+It skips this check if gitleaks is missing, even with
+`EVENER_GITLEAKS_REQUIRED=1`. Dry runs, pruning alone, and
+`--no-gitleaks` also skip it. Review the files before committing.
+See [the harvesting guide](../../fuzz/README.md#harvesting-real-traffic-into-the-corpus)
+for the recorders and seed format.
 
 ## The seqfuzz/schemafuzz Family Lives Only in `make test-fuzz`
 

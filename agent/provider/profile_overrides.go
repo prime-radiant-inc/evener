@@ -14,35 +14,18 @@ var (
 	profileJSONUnmarshal = json.Unmarshal
 )
 
-// WithCommunicateOutputSchema returns a cloned profile whose `communicate`
-// tool has its `output` property schema replaced wholesale by the given
-// schema. The top-level `required` list is left alone: `message`, `end_turn`,
-// stays required while `next` and `output` stay optional, so a progress update
-// (`next="send_and_continue"`) and a quiet wait (`next="log_quietly_and_end_turn"`)
-// validate without a fabricated output object. Whenever `output` is supplied,
-// its own schema (the caller's here) validates it, and the handler requires it
-// on a final reply (`next="send_and_end_turn"`).
+// WithCommunicateOutputSchema replaces the canonical communicate tool's
+// output schema on a clone. Only content is required at the top level.
+// An update or a quiet wait can omit output. The schema checks a supplied
+// value, and the handler requires output on a final reply.
 //
-// The schema is validated against the draft 2020-12 meta-schema first: a
-// caller-supplied schema spliced into tool parameters verbatim ships on the
-// child's first model call, and every provider that validates tool schemas
-// (lunaroute's draft-2020-12 check, issue #6298) then rejects the request
-// before the delegate does any work. An invalid schema returns an error
-// instead of binding.
+// Check the schema against draft 2020-12 before a provider can reject
+// the child's first request. Validation and copy failures return errors.
+// A nil or empty schema leaves the profile alone. A definition without
+// a properties map stays unchanged.
 //
-// A communicate tool definition whose parameters cannot be deep-copied
-// through JSON also returns an error instead of leaving the `output` schema
-// unspliced: the profile would advertise a result contract the child cannot
-// satisfy. A definition with no parameters or no properties map is returned
-// unchanged, since there is nowhere to splice the schema.
-//
-// Passing nil or an empty map returns p unchanged.
-//
-// Stacking with WithAllowedDecisions: apply this first, then WithAllowedDecisions.
-// WithAllowedDecisions mutates output.properties to inject a `decision` field,
-// so the caller-supplied schema must have (or be compatible with) a properties
-// map. Applying WithCommunicateOutputSchema twice silently replaces the prior
-// schema each time.
+// Apply this before WithAllowedDecisions. Each replacement discards
+// all previous output fields, including any injected decision.
 func WithCommunicateOutputSchema(p *Profile, outputSchema map[string]any) (*Profile, error) {
 	if p == nil || len(outputSchema) == 0 {
 		return p, nil
@@ -67,14 +50,10 @@ func WithCommunicateOutputSchema(p *Profile, outputSchema map[string]any) (*Prof
 	return &clone, nil
 }
 
-// WithAllowedDecisions returns a cloned profile where the `communicate` tool
-// schema requires a `decision` field constrained to the given values, and
-// `decision` is required whenever output is present.
-// `output` itself stays optional at the top level, so progress updates and
-// quiet yields validate; the handler requires it on a final reply.
-//
-// This is intended for orchestration systems (like Toil) that route workflow
-// DAGs based on the agent's decision.
+// WithAllowedDecisions adds a required string enum at output.decision
+// on a cloned profile. A final reply must supply output. Updates and
+// quiet waits can omit it. An empty list, a missing output properties
+// map, or a parameter copy failure leaves the definition unchanged.
 func WithAllowedDecisions(p *Profile, decisions []string) *Profile {
 	if p == nil || len(decisions) == 0 {
 		return p

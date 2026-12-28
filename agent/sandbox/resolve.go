@@ -597,13 +597,18 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		}
 	}
 
+	// The judgments of this resolution share one reader, so a path's existing
+	// prefix is resolved once however many masks, roots and records name it.
+	// The reader ends with this call: the checks at access and spawn time read
+	// the filesystem live.
+	reads := &pathReads{}
 	// Extra roots are canonicalized once, here: include-link protection uses
 	// them, the backends bind them, and the file tools open them by this path
 	// without following links.
 	extraRootsAt := make(map[string]string)
 	chosen := policy
-	chosen.ExtraWritableRoots = canonicalRoots(policy.ExtraWritableRoots, extraRootsAt)
-	chosen.ExtraReadRoots = canonicalRoots(policy.ExtraReadRoots, extraRootsAt)
+	chosen.ExtraWritableRoots = canonicalRoots(policy.ExtraWritableRoots, extraRootsAt, reads)
+	chosen.ExtraReadRoots = canonicalRoots(policy.ExtraReadRoots, extraRootsAt, reads)
 	var extraWritable []string
 	if (policy.Mode == ModeWorkspaceWrite || policy.Mode == ModeRestricted) && !policy.WriteBlocked {
 		extraWritable = chosen.ExtraWritableRoots
@@ -635,7 +640,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		backend = chosen
 	}
 
-	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy, reads)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	masked = withResolvedMasks(withEvenerSecretMasks(masked, host, layout.WorktreeRoot, backend == BackendBwrap))
 	worktree := layout.WorktreeRoot
@@ -646,7 +651,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		Network:             netOn,
 		Backend:             backend,
 		CacheStrategy:       cacheStrategyFor(policy.Mode, backend, host),
-		CacheRoots:          cacheRootsForSession(policy.Mode, host, layout.WorktreeRoot, cwd),
+		CacheRoots:          cacheRootsForSession(policy.Mode, host, layout.WorktreeRoot, cwd, reads),
 		SessionDir:          identifier.ResolveClean(cwd),
 		MaskedPaths:         masked,
 		Git:                 layout,
@@ -667,14 +672,14 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	rp.maskResolvedAt = make(map[string]string, len(masked))
 	rp.maskExistedAt = make(map[string]bool, len(masked))
 	for _, m := range masked {
-		rp.maskResolvedAt[m] = resolveExistingPrefix(m)
+		rp.maskResolvedAt[m] = reads.existingPrefix(m)
 		_, err := os.Lstat(m)
 		rp.maskExistedAt[m] = err == nil
 	}
 	rp.UnmaskedRoots, rp.carveOutAt, rp.carveOutMissing = unmaskedContentRoots(host.EvenerContentRoots, masked, configMasks,
-		slices.Concat(rp.FileTool.WriteRoots, rp.Spawned.WriteRoots), host.Home, worktree, host.OS == "darwin")
-	rp.managedContentRootsResolved = resolveRootSpellings(rp.ManagedContentRoots)
-	rp.managedContentRootsOnDisk = onDiskRootSpellings(rp.ManagedContentRoots)
+		slices.Concat(rp.FileTool.WriteRoots, rp.Spawned.WriteRoots), host.Home, worktree, host.OS == "darwin", reads)
+	rp.managedContentRootsResolved = resolveRootSpellings(rp.ManagedContentRoots, reads)
+	rp.managedContentRootsOnDisk = onDiskRootSpellings(rp.ManagedContentRoots, reads)
 
 	// Fail-closed invariant: never grant a root that is at or under a masked path.
 	// Read roots are filtered against the whole mask, carve-outs included: a
@@ -720,7 +725,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	if rp.Backend == BackendBwrap && layout.CommonDir != "" {
 		rp.registries = []string{worktreeRegistry(layout.CommonDir)}
 	}
-	rp.spawnedReadRootsAt = recordRoots(nil, rp.Spawned.ReadRoots...)
+	rp.spawnedReadRootsAt = recordRoots(nil, reads, rp.Spawned.ReadRoots...)
 	writeRoots := slices.Concat(rp.FileTool.WriteRoots, bwrapWriteRoots(rp))
 	rp.Git.ProtectedPaths = appendTempTreeProtections(rp.Git.ProtectedPaths, host.TempBases, writeRoots)
 	if err := refuseWritableState(rp, host); err != nil {
@@ -728,20 +733,21 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	}
 
 	rp.ToolchainBinDir = toolchainBinDir(host, rp, worktree)
-	rp.fileToolRootsAt = recordRoots(nil, slices.Concat(rp.FileTool.ReadRoots, rp.FileTool.WriteRoots)...)
+	rp.fileToolRootsAt = recordRoots(nil, reads, slices.Concat(rp.FileTool.ReadRoots, rp.FileTool.WriteRoots)...)
 	return rp, nil
 }
 
 // recordRoots returns a copy of at with the canonical path of each of roots
 // added: the root resolved through its links, or for a root that does not exist
-// yet, its longest existing prefix resolved and the rest as spelled.
-func recordRoots(at map[string]string, roots ...string) map[string]string {
+// yet, its longest existing prefix resolved and the rest as spelled. reads
+// holds what the judgments of one resolution have read.
+func recordRoots(at map[string]string, reads *pathReads, roots ...string) map[string]string {
 	out := maps.Clone(at)
 	if out == nil {
 		out = make(map[string]string, len(roots))
 	}
 	for _, r := range roots {
-		out[r] = resolveExistingPrefix(r)
+		out[r] = reads.existingPrefix(r)
 	}
 	return out
 }
@@ -977,11 +983,12 @@ func (rp ResolvedPolicy) relinkedReadRoots() []string {
 
 // canonicalRoots resolves each root through the symlinks of its longest
 // existing prefix, recording each configured spelling's canonical path in at.
-func canonicalRoots(roots []string, at map[string]string) []string {
+// reads holds what the judgments of one resolution have read.
+func canonicalRoots(roots []string, at map[string]string, reads *pathReads) []string {
 	out := make([]string, 0, len(roots))
 	for _, r := range roots {
 		if strings.TrimSpace(r) != "" {
-			canon := resolveExistingPrefix(filepath.Clean(r))
+			canon := reads.existingPrefix(filepath.Clean(r))
 			at[filepath.Clean(r)] = canon
 			r = canon
 		}
@@ -1024,10 +1031,11 @@ func (rp ResolvedPolicy) ManagedWalkExempt(path string) bool {
 
 // onDiskRootSpellings returns each managed root's filesystem spelling through
 // its existing ancestors, which is the spelling unmaskedContentRoots also
-// admits for a carve-out on APFS.
-func onDiskRootSpellings(roots []string) []string {
+// admits for a carve-out on APFS. reads holds what the judgments of one
+// resolution have read.
+func onDiskRootSpellings(roots []string, reads *pathReads) []string {
 	return rootSpellings(roots, func(root string) string {
-		return onDiskSpelling(resolveExistingPrefix(root))
+		return onDiskSpelling(reads.existingPrefix(root))
 	})
 }
 
@@ -1047,10 +1055,11 @@ func rootSpellings(roots []string, transform func(string) string) []string {
 // resolveRootSpellings returns each root's resolved spelling through whatever
 // ancestors exist, so a root created after resolution is still matched by the
 // path a backend will bind. It is what lets a symlinked config/store directory
-// use the walk exemption.
-func resolveRootSpellings(roots []string) []string {
+// use the walk exemption. reads holds what the judgments of one resolution
+// have read.
+func resolveRootSpellings(roots []string, reads *pathReads) []string {
 	return rootSpellings(roots, func(root string) string {
-		if resolved := resolveExistingPrefix(root); resolved != root {
+		if resolved := reads.existingPrefix(root); resolved != root {
 			return resolved
 		}
 		return ""
@@ -1190,7 +1199,8 @@ var defaultCacheRoots = []string{".npm", ".cargo"}
 //
 // sessionDir is the session's own directory, which locates an independent nested
 // package's npm config. Callers that only know the worktree pass it here too.
-func cacheRootsForSession(mode Mode, host HostFacts, worktree, sessionDir string) []string {
+// reads holds what the judgments of one resolution have read.
+func cacheRootsForSession(mode Mode, host HostFacts, worktree, sessionDir string, reads *pathReads) []string {
 	switch mode {
 	case ModeWorkspaceWrite, ModeRestricted:
 		// ~/.cache stays served alongside $XDG_CACHE_HOME, for tools that
@@ -1207,7 +1217,7 @@ func cacheRootsForSession(mode Mode, host HostFacts, worktree, sessionDir string
 		// unmounted drive) stays: each spawn decides whether it is overlaid
 		// (liveCacheRoots), so one that becomes available is served.
 		roots = slices.DeleteFunc(roots, func(r string) bool {
-			rr := resolveExistingPrefix(r)
+			rr := reads.existingPrefix(r)
 			// bwrap mounts a private /tmp and /dev before the overlays, so a
 			// root whose resolution follows a link in or into those would be
 			// overlaid where the sandbox cannot see that link, not at the
@@ -1550,8 +1560,19 @@ func dedupeRoots(roots []string) []string {
 // through symlinks and the missing rest appended, so a path that does not exist
 // yet is still placed where creating it would land.
 func resolveExistingPrefix(p string) string {
-	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, filepath.EvalSymlinks))
+	return resolvePrefixWith(p, evalSymlinksSharingParents(prefixLstat))
 }
+
+// resolvePrefixWith is resolveExistingPrefix over eval, so the paths of one
+// judgment can share eval and read each ancestor once between them.
+func resolvePrefixWith(p string, eval func(string) (string, error)) string {
+	return StripDataVolumeAlias(canonicalizeLongestPrefix(p, eval))
+}
+
+// prefixLstat reads a path without following it, to find where the path's
+// existing prefix resolves through symlinks. A test swaps it to count how
+// often one resolution rereads a path.
+var prefixLstat = os.Lstat
 
 // withResolvedMasks adds the symlink-resolved location of each masked path that
 // is reached through a symlink (for one not created yet, where creating it
@@ -1637,8 +1658,9 @@ func withEvenerSecretMasks(masked []string, host HostFacts, worktree string, pre
 // denylist holds it, and the host's configured root (HostFacts.EvenerConfigRoot)
 // when XDG_CONFIG_HOME moved it, since the credentials live wherever the root
 // is. A user who removed ~/.config/evener from the denylist removed both, and one
-// who removed the relocated root itself removed that.
-func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy) (all, configMasks []string) {
+// who removed the relocated root itself removed that. reads holds what the
+// judgments of one resolution have read.
+func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy, reads *pathReads) (all, configMasks []string) {
 	def := filepath.Join(host.Home, ".config", "evener")
 	if !slices.Contains(masked, def) {
 		return masked, nil
@@ -1648,7 +1670,7 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 	// A config root the user denylisted themselves stays theirs: it is masked,
 	// and nothing is carved from it, since their own entries win.
 	for _, a := range policy.DenylistAdd {
-		if added := resolveHomePath(a, host.Home); sameDir(added, def) || sameDir(added, cr) {
+		if added := resolveHomePath(a, host.Home); sameDir(added, def, reads) || sameDir(added, cr, reads) {
 			configMasks = nil
 		}
 	}
@@ -1671,23 +1693,71 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 // (~/.CONFIG/EVENER is ~/.config/evener), or, for one not created yet, by
 // where creating each would land, in the filesystem's own spelling of the
 // existing part.
-func sameDir(a, b string) bool {
-	return a == b || sameFile(a, b) || resolveExistingPrefix(a) == resolveExistingPrefix(b) ||
-		onDiskSpelling(resolveExistingPrefix(a)) == onDiskSpelling(resolveExistingPrefix(b))
+func sameDir(a, b string, reads *pathReads) bool {
+	return a == b || reads.sameFile(a, b) || reads.existingPrefix(a) == reads.existingPrefix(b) ||
+		onDiskSpelling(reads.existingPrefix(a)) == onDiskSpelling(reads.existingPrefix(b))
 }
+
+// identityStat reads a path's identity for the checks that compare
+// directories by file. A test swaps it to count how often one resolution
+// rereads a directory.
+var identityStat = os.Stat
 
 // sameFile reports whether a and b both exist and are the same file.
 func sameFile(a, b string) bool {
-	fa, aerr := os.Stat(a)
-	fb, berr := os.Stat(b)
+	fa, aerr := identityStat(a)
+	fb, berr := identityStat(b)
 	return aerr == nil && berr == nil && os.SameFile(fa, fb)
 }
 
 // underByIdentity reports whether p, or a directory above it, is the existing
 // directory dir (sameFile), so containment holds under any spelling of either.
 func underByIdentity(p, dir string) bool {
+	var reads pathReads
+	return reads.underByIdentity(p, dir)
+}
+
+// pathReads holds what one judgment read: each path's file identity and where
+// its existing prefix resolves. The same ancestors are compared with every
+// mask, so a path is read once here, not once per mask, and a path's first
+// answer stands for the whole judgment.
+type pathReads struct {
+	identities map[string]os.FileInfo // a nil entry: the path does not exist
+	prefixes   map[string]string
+	// one walk for the whole judgment, so the ancestors of the paths it
+	// resolves are each read once between them
+	eval func(string) (string, error)
+}
+
+// sameFile reports whether a and b both exist and are the same file.
+func (reads *pathReads) sameFile(a, b string) bool {
+	fa, aOK := reads.identity(a)
+	fb, bOK := reads.identity(b)
+	return aOK && bOK && os.SameFile(fa, fb)
+}
+
+// identity returns the stat of p as identityStat gives it, reading it once.
+// A path that cannot be read, whether missing or refused, is remembered as
+// not read for the whole judgment, so one failed read is not repeated by
+// every judgment that names the path. A mask that cannot be compared by
+// identity is still held by the spelling checks.
+func (reads *pathReads) identity(p string) (os.FileInfo, bool) {
+	if info, read := reads.identities[p]; read {
+		return info, info != nil
+	}
+	info, err := identityStat(p)
+	if reads.identities == nil {
+		reads.identities = map[string]os.FileInfo{}
+	}
+	reads.identities[p] = info
+	return info, err == nil
+}
+
+// underByIdentity reports whether p, or a directory above it, is the existing
+// directory dir by file identity.
+func (reads *pathReads) underByIdentity(p, dir string) bool {
 	for {
-		if p == dir || sameFile(p, dir) {
+		if p == dir || reads.sameFile(p, dir) {
 			return true
 		}
 		parent := filepath.Dir(p)
@@ -1698,12 +1768,29 @@ func underByIdentity(p, dir string) bool {
 	}
 }
 
+// existingPrefix is resolveExistingPrefix, read once for the judgment.
+func (reads *pathReads) existingPrefix(p string) string {
+	if prefix, read := reads.prefixes[p]; read {
+		return prefix
+	}
+	if reads.eval == nil {
+		reads.eval = evalSymlinksSharingParents(prefixLstat)
+	}
+	prefix := resolvePrefixWith(p, reads.eval)
+	if reads.prefixes == nil {
+		reads.prefixes = map[string]string{}
+	}
+	reads.prefixes[p] = prefix
+	return prefix
+}
+
 // overlapsMaskByIdentity reports whether any of masked, other than the entries
 // standing for Evener's config mask (configMasks, as resolution listed them),
 // is by file identity at, above or inside the directory at. Only those exact
 // entries are exempt: a user's entry naming the same directory in another
-// case is theirs, and wins.
-func overlapsMaskByIdentity(masked, configMasks []string, at string) bool {
+// case is theirs, and wins. reads holds what the judgments of one resolution
+// have read.
+func overlapsMaskByIdentity(masked, configMasks []string, at string, reads *pathReads) bool {
 	return slices.ContainsFunc(masked, func(m string) bool {
 		if slices.Contains(configMasks, m) {
 			return false
@@ -1711,7 +1798,7 @@ func overlapsMaskByIdentity(masked, configMasks []string, at string) bool {
 		// The mask (through any symlink: os.Stat follows it) at or above the
 		// directory, the mask's spelling inside it, or where it now resolves
 		// inside it.
-		return underByIdentity(at, m) || underByIdentity(m, at) || underByIdentity(resolveExistingPrefix(m), at)
+		return reads.underByIdentity(at, m) || reads.underByIdentity(m, at) || reads.underByIdentity(reads.existingPrefix(m), at)
 	})
 }
 
@@ -1752,7 +1839,8 @@ func onDiskSpelling(p string) string {
 // through it, the same documented residual as a hard link in the worktree
 // (docs/internals/sandbox-internals.md, "Known residuals"); the sandboxed session cannot create
 // one, since it can neither write the carve-out nor see the masked file.
-func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, home, worktree string, darwin bool) ([]string, map[string]string, map[string]bool) {
+// reads holds what the judgments of one resolution have read.
+func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, home, worktree string, darwin bool, reads *pathReads) ([]string, map[string]string, map[string]bool) {
 	// A writable root can alias a content root through a symlink, so overlap is
 	// judged by resolved location as well as by spelling.
 	for _, w := range slices.Clone(writeRoots) {
@@ -1763,6 +1851,15 @@ func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, 
 	var out []string
 	at := map[string]string{}
 	missing := map[string]bool{}
+	// A mask that is itself a symlink into a content root (~/.ssh pointing
+	// under the skills dir) would make its secrets readable through the
+	// carve-out. Where a mask resolves does not depend on the root.
+	maskTargets := map[string]string{}
+	for _, m := range masked {
+		if target, err := filepath.EvalSymlinks(m); err == nil {
+			maskTargets[m] = target
+		}
+	}
 	for _, root := range guardedHostRoots(candidates, home, worktree) {
 		switch {
 		case isUnderAnyRoot(root, defaultPseudoFSPaths),
@@ -1775,23 +1872,21 @@ func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, 
 		// resolved spelling all use this same answer, so a swap in between
 		// cannot slip a different location in.
 		// One not created yet resolves to where creating it would land.
-		resolved := resolveExistingPrefix(root)
+		resolved := reads.existingPrefix(root)
 		if slices.ContainsFunc(writeRoots, func(w string) bool { return identifier.PathUnder(w, resolved) || identifier.PathUnder(resolved, w) }) ||
-			carveOutEscapes(resolved, root, masked) {
+			carveOutEscapes(resolved, root, masked, reads) {
 			continue
 		}
 		// The checks above compare spellings; on a case-insensitive volume a
 		// mask spelled in another case (~/.config/evener/SKILLS) is the same
 		// directory, so overlap with any mask but Evener's config mask is also
 		// judged by file identity.
-		if overlapsMaskByIdentity(masked, configMasks, resolved) {
+		if overlapsMaskByIdentity(masked, configMasks, resolved, reads) {
 			continue
 		}
-		// A mask that is itself a symlink into this root (~/.ssh pointing under
-		// the skills dir) would make its secrets readable through the carve-out.
 		if slices.ContainsFunc(masked, func(m string) bool {
-			rm, merr := filepath.EvalSymlinks(m)
-			return merr == nil && (identifier.PathUnder(rm, root) || identifier.PathUnder(rm, resolved))
+			target, isLink := maskTargets[m]
+			return isLink && (identifier.PathUnder(target, root) || identifier.PathUnder(target, resolved))
 		}) {
 			continue
 		}
@@ -1910,7 +2005,7 @@ func (rp ResolvedPolicy) maskOverlapsCarveOut(root string) bool {
 		_, err := os.Lstat(m)
 		return err == nil == rp.maskExistedAt[m] && resolveExistingPrefix(m) == rp.maskResolvedAt[m]
 	})
-	return overlapsMaskByIdentity(candidates, rp.configMasks, at)
+	return overlapsMaskByIdentity(candidates, rp.configMasks, at, &pathReads{})
 }
 
 // carveOutEscapes reports whether resolved, the symlink-resolved location of the
@@ -1919,7 +2014,8 @@ func (rp ResolvedPolicy) maskOverlapsCarveOut(root string) bool {
 // its own mask through a symlink at or below that mask.
 // The backends re-grant a carve-out at its real path, so such a root would
 // re-expose that other mask. Masks are compared both as written and resolved.
-func carveOutEscapes(resolved, root string, masked []string) bool {
+// reads holds what the judgments of one resolution have read.
+func carveOutEscapes(resolved, root string, masked []string, reads *pathReads) bool {
 	if isUnderAnyRoot(resolved, defaultPseudoFSPaths) {
 		return true
 	}
@@ -1934,14 +2030,14 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 	var own []string
 	for _, m := range masked {
 		if identifier.PathUnder(root, m) {
-			own = append(own, resolveExistingPrefix(m))
+			own = append(own, reads.existingPrefix(m))
 		}
 	}
 	isOwn := func(m string) bool {
 		if slices.Contains(own, m) {
 			return true
 		}
-		return slices.Contains(own, resolveExistingPrefix(m))
+		return slices.Contains(own, reads.existingPrefix(m))
 	}
 	for _, m := range masked {
 		if !identifier.PathUnder(root, m) && isOwn(m) {
@@ -1952,7 +2048,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 			// place inside it, so a symlink at or below the mask cannot redirect
 			// the re-grant to the config root or the store's metadata.
 			rel, err := filepath.Rel(m, root)
-			if err != nil || resolved != filepath.Join(resolveExistingPrefix(m), rel) {
+			if err != nil || resolved != filepath.Join(reads.existingPrefix(m), rel) {
 				return true
 			}
 			continue
@@ -1960,7 +2056,7 @@ func carveOutEscapes(resolved, root string, masked []string) bool {
 		if identifier.PathUnder(resolved, m) {
 			return true
 		}
-		if identifier.PathUnder(resolved, resolveExistingPrefix(m)) {
+		if identifier.PathUnder(resolved, reads.existingPrefix(m)) {
 			return true
 		}
 	}

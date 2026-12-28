@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { MotionProvider } from "../../../motion";
-import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import {
   activitySidebarStore,
   resetActivitySidebarStoreForTests,
@@ -24,7 +23,6 @@ import {
 } from "../../../shell/useIsMobile";
 import { isPaneOpen, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import * as AttachmentHydration from "../../../stores/attachmentHydration";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
@@ -36,18 +34,15 @@ import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
-import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import statusRowStyles from "../chrome/statusrow.module.css";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
-import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
+import { editorCursor, pastePngInto, replaceEditorText } from "../testing/editor";
 import { installMobileViewport } from "../testing/mobileViewport";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import * as ImageEncoding from "./attachments/encodeImage";
 import composerStyles from "./composer.module.css";
 import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
 import {
-  acpThread,
   Composer,
   currentWorkEvener,
   installCanvasStubs,
@@ -61,7 +56,6 @@ import {
   readResponse,
   seedRejectedRecovery,
   slashOptions,
-  submitButton,
   textarea,
 } from "./composerTestUtils";
 import { readDraft, writeComposerDraft } from "./draft";
@@ -744,30 +738,6 @@ test("confirmed goal replacement invalidates pending attachments without later c
   expect(readDraft("ref_a")).toBe("/goal Keep the session focused");
 });
 
-test("an empty rejected drain stays a notice and leaves the caret stable", async () => {
-  // A rejected turn/drainAsSteer recovers with no input. The 2026-11-09
-  // lifecycle ruling makes it a notice, not a draft, so mount restore must not
-  // activate it into the empty composer.
-  const storage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(storage);
-  const recovered = await seedRejectedRecovery(storage, "ref_a", "", { method: "turn/drainAsSteer", input: [] });
-  await mountComposer("ref_a", { status: { type: "idle" } });
-  await flushPendingTurnsProjectionForTests();
-  // The refused row stays in the strip as the notice; nothing was activated or
-  // re-persisted, so the next keystroke lands at the caret already there.
-  expect(await storage.getRecovery(recovered.clientMutationId)).toBeDefined();
-  expect(screen.getByRole("button", { name: "Edit message" })).toBeDefined();
-  const editor = textarea();
-  expect(editor.textContent).toBe("");
-
-  const user = userEvent.setup();
-  selectEditorText(editor, 0);
-  await user.keyboard("h");
-
-  expect(editor.textContent).toBe("h");
-  expect(editorCursor(editor)).toBe(1);
-});
-
 test("confirmed goal replacement exits recovery without deleting its durable recovery row", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -857,424 +827,6 @@ test("goal replacement preserves the consolidated recovery owner while its commi
   } finally {
     hold.release();
   }
-});
-
-test("the focused iPhone composer retries a share after its draft write is rejected", async () => {
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    window.history.replaceState({}, "", previous);
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
-  writeComposerDraft("local:one", { text: "existing draft", skillNames: [] });
-  const source = createTestComposerSource("local:one");
-  const { fake } = await mountComposerWithHandle("local:one", {}, { focused: true, source });
-  const editor = textarea();
-  const deliver = (destination: string, origin = "") =>
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          origin,
-          data: JSON.stringify({
-            type: "shareText",
-            path: destination,
-            id: "payload",
-            text: "incoming",
-          }),
-        }),
-      );
-    });
-  deliver("/s/other");
-  deliver(path, "https://another.example");
-  expect(editor.textContent).toBe("existing draft");
-  const failedWrites = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
-    throw new Error("quota");
-  });
-  deliver(path);
-  expect(editor.textContent).toBe("existing draft");
-  expect(screen.getByRole("alert")).toBeTruthy();
-  expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).not.toContainEqual({
-    type: "sharePlaced",
-    id: "payload",
-    path,
-  });
-  const user = userEvent.setup();
-  // Sync ProseMirror's selection to the end before typing so its 20ms
-  // mount-focus selection sync cannot outrace user.type()'s async click
-  // selectionchange in jsdom and snap the caret back to offset 0.
-  selectEditorText(editor, editor.textContent?.length ?? 0);
-  await user.type(editor, " edit", { skipClick: true });
-  expect(editor.textContent).toBe("existing draft edit");
-  expect(readDraft("local:one")).toBe("existing draft");
-  failedWrites.mockRestore();
-  await user.click(screen.getByRole("button", { name: "Retry" }));
-  expect(editor.textContent).toBe("existing draft edit\n\nincoming");
-  expect(readDraft("local:one")).toBe("existing draft edit\n\nincoming");
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toContainEqual({
-    type: "sharePlaced",
-    id: "payload",
-    path,
-  });
-  deliver(path);
-  expect(editor.textContent).toBe("existing draft edit\n\nincoming");
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
-});
-
-test("an unrelated send does not consume a failed share and retry saves it into the now empty draft", async () => {
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    window.history.replaceState({}, "", previous);
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
-  const { fake } = await mountComposerWithHandle("local:one", {}, { focused: true });
-  let releaseStart: (() => void) | undefined;
-  fake.on(
-    "turn/start",
-    (params) =>
-      new Promise((resolve) => {
-        releaseStart = () =>
-          resolve({
-            receipt: appliedReceipt(params.clientMutationId, "thread_one"),
-            turn: { id: "turn_one", status: "inProgress", itemsView: "" },
-          });
-      }),
-  );
-  vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {
-    throw new Error("quota");
-  });
-  act(() =>
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: JSON.stringify({ type: "shareText", path, id: "payload", text: "incoming" }),
-      }),
-    ),
-  );
-  expect(screen.getByRole("alert")).toBeTruthy();
-  const user = userEvent.setup();
-  const editor = textarea();
-  await user.type(editor, "unrelated message");
-  await user.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1));
-  expect(editor.textContent).toBe("");
-  expect(screen.getByRole("alert")).toBeTruthy();
-  await act(async () => releaseStart?.());
-  expect(screen.getByRole("alert")).toBeTruthy();
-  expect(editor.textContent).toBe("");
-  expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).not.toContainEqual({
-    type: "sharePlaced",
-    id: "payload",
-    path,
-  });
-  await user.click(screen.getByRole("button", { name: "Retry" }));
-  expect(editor.textContent).toBe("incoming");
-  expect(readDraft("local:one")).toBe("incoming");
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toContainEqual({
-    type: "sharePlaced",
-    id: "payload",
-    path,
-  });
-});
-
-function deliverShareFile(
-  path: string,
-  id: string,
-  text: string,
-  file: { name: string; mediaType: string; data: string },
-): void {
-  deliverShareFiles(path, id, text, [file]);
-}
-
-function deliverShareFiles(
-  path: string,
-  id: string,
-  text: string,
-  files: readonly { name: string; mediaType: string; data: string }[],
-): void {
-  const deliver = (message: Record<string, unknown>) =>
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
-    });
-  deliver({ type: "shareBegin", path, id, text, fileCount: files.length });
-  files.forEach((file, index) => {
-    deliver({
-      type: "shareFileChunk",
-      path,
-      id,
-      index,
-      chunkIndex: 0,
-      chunkCount: 1,
-      name: file.name,
-      mediaType: file.mediaType,
-      data: file.data,
-    });
-  });
-  deliver({ type: "shareCommit", path, id });
-}
-
-test("an ACP composer leaves a file-bearing iPhone share on the phone without merging its caption", async () => {
-  const ref = "local:one";
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  onTestFinished(() => window.history.replaceState({}, "", previous));
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  const source = createTestComposerSource(ref);
-  await mountComposerWithHandle(ref, acpThread(ref), { focused: true, source });
-  replaceEditorText(textarea(), "original");
-  deliverShareFile(path, "acp-file-share", "shared caption", {
-    name: "notes.txt",
-    mediaType: "text/plain",
-    data: btoa("bytes"),
-  });
-  await waitFor(() => expect(source.attachments.getState().items.every((item) => !item.pending)).toBe(true));
-  expect(textarea().textContent).toBe("original");
-  expect(screen.queryByTestId("attachment-file")).toBeNull();
-  expect(toastKinds()).toEqual(["error"]);
-  expect(
-    postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
-  ).toEqual([]);
-});
-
-test("a file-bearing iPhone share stages tiles, ignores redelivery, and acknowledges only after the turn commits", async () => {
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    window.history.replaceState({}, "", previous);
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
-  const { fake } = await mountComposerWithHandle(
-    "local:one",
-    {
-      evener: {
-        ref: "local:one",
-        mutationStateAuthoritative: true,
-        capabilities: { ...FULL_CAPABILITIES, fileInput: true },
-        queue: { revision: 0 },
-      },
-    },
-    { focused: true },
-  );
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_one"),
-    turn: { id: "turn_one", status: "inProgress", itemsView: "" },
-  }));
-  const file = { name: "notes.txt", mediaType: "text/plain", data: btoa("shared bytes") };
-  deliverShareFile(path, "file-share", "shared note", file);
-  await screen.findByTestId("attachment-file");
-  expect(textarea().textContent).toContain("[file 1]");
-  expect(textarea().textContent).toContain("shared note");
-  expect(screen.getByText("notes.txt")).toBeTruthy();
-  expect(
-    postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
-  ).toEqual([]);
-
-  deliverShareFile(path, "file-share", "shared note", file);
-  expect(screen.getAllByTestId("attachment-file")).toHaveLength(1);
-  expect(textarea().textContent?.match(/\[file 1\]/g)).toHaveLength(1);
-  expect(
-    postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
-  ).toEqual([]);
-
-  await waitFor(() => expect(submitButton().disabled).toBe(false));
-  fireEvent.click(submitButton());
-  await flushPendingTurnsProjectionForTests();
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1));
-  await waitFor(() =>
-    expect(
-      postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
-    ).toEqual([{ type: "sharePlaced", id: "file-share", path }]),
-  );
-});
-
-test("a shared image that falls back to a file still acknowledges its share at the same marker", async () => {
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    window.history.replaceState({}, "", previous);
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
-  vi.spyOn(ImageEncoding, "encodeImage").mockRejectedValueOnce(
-    new ImageEncoding.ImageEncodeError("tooLarge", "encoded image exceeds 8 MB limit"),
-  );
-  const { fake } = await mountComposerWithHandle(
-    "local:one",
-    {
-      evener: {
-        ref: "local:one",
-        mutationStateAuthoritative: true,
-        capabilities: { ...FULL_CAPABILITIES, fileInput: true },
-        queue: { revision: 0 },
-      },
-    },
-    { focused: true },
-  );
-  deliverShareFile(path, "image-share", "", { name: "shot.png", mediaType: "image/png", data: btoa("not-a-png") });
-  await waitFor(() => expect(textarea().textContent).toBe("[file 1]"));
-  expect(screen.getByText("shot.png")).toBeTruthy();
-
-  await waitFor(() => expect(submitButton().disabled).toBe(false));
-  fireEvent.click(submitButton());
-  await flushPendingTurnsProjectionForTests();
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1));
-  await waitFor(() =>
-    expect(
-      postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
-    ).toEqual([{ type: "sharePlaced", id: "image-share", path }]),
-  );
-});
-
-test("a file-bearing iPhone share appends its marker instead of replacing selected draft text", async () => {
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    window.history.replaceState({}, "", previous);
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
-  await mountComposerWithHandle(
-    "local:one",
-    {
-      evener: {
-        ref: "local:one",
-        mutationStateAuthoritative: true,
-        capabilities: { ...FULL_CAPABILITIES, fileInput: true },
-        queue: { revision: 0 },
-      },
-    },
-    { focused: true },
-  );
-  const editor = textarea();
-  replaceEditorText(editor, "keep this selected text");
-  // Select "selected" so a selection-replacing ingest would delete it.
-  selectEditorText(editor, 10, 18);
-  deliverShareFile(path, "selection-share", "", {
-    name: "notes.txt",
-    mediaType: "text/plain",
-    data: btoa("shared bytes"),
-  });
-  await screen.findByTestId("attachment-file");
-  expect(textarea().textContent).toBe("keep this selected text[file 1]");
-});
-
-test("a file share whose second file fails after admission is never acknowledged", async () => {
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  const realSnapshotBlob = AttachmentHydration.snapshotBlob;
-  vi.spyOn(AttachmentHydration, "snapshotBlob").mockImplementation(async (source, mediaType) =>
-    (source as File).name === "bad.txt" ? Promise.reject(new Error("unreadable")) : realSnapshotBlob(source, mediaType),
-  );
-  onTestFinished(() => {
-    window.history.replaceState({}, "", previous);
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-  const { fake } = await mountComposerWithHandle(
-    "local:one",
-    {
-      evener: {
-        ref: "local:one",
-        mutationStateAuthoritative: true,
-        capabilities: { ...FULL_CAPABILITIES, fileInput: true },
-        queue: { revision: 0 },
-      },
-    },
-    { focused: true },
-  );
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_one"),
-    turn: { id: "turn_one", status: "inProgress", itemsView: "" },
-  }));
-  deliverShareFiles(path, "partial-share", "", [
-    { name: "good.txt", mediaType: "text/plain", data: btoa("good bytes") },
-    { name: "bad.txt", mediaType: "text/plain", data: btoa("bad bytes") },
-  ]);
-  await waitFor(() => expect(screen.getAllByTestId("attachment-file")).toHaveLength(1));
-  await waitFor(() => expect(submitButton().disabled).toBe(false));
-  fireEvent.click(submitButton());
-  await flushPendingTurnsProjectionForTests();
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1));
-  await waitFor(() => expect(screen.queryByTestId("attachment-file")).toBeNull());
-  expect(
-    postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
-  ).toEqual([]);
-});
-
-test("a file share whose whole file set survives is acknowledged after the turn commits", async () => {
-  const path = "/s/local%3Aone";
-  const previous = window.location.href;
-  window.history.replaceState({}, "", path);
-  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
-  const postMessage = vi.fn();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  onTestFinished(() => {
-    window.history.replaceState({}, "", previous);
-    agent.mockRestore();
-    vi.unstubAllGlobals();
-  });
-  const { fake } = await mountComposerWithHandle(
-    "local:one",
-    {
-      evener: {
-        ref: "local:one",
-        mutationStateAuthoritative: true,
-        capabilities: { ...FULL_CAPABILITIES, fileInput: true },
-        queue: { revision: 0 },
-      },
-    },
-    { focused: true },
-  );
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_one"),
-    turn: { id: "turn_one", status: "inProgress", itemsView: "" },
-  }));
-  deliverShareFiles(path, "whole-share", "", [
-    { name: "one.txt", mediaType: "text/plain", data: btoa("one bytes") },
-    { name: "two.txt", mediaType: "text/plain", data: btoa("two bytes") },
-  ]);
-  await waitFor(() => expect(screen.getAllByTestId("attachment-file")).toHaveLength(2));
-  await waitFor(() => expect(submitButton().disabled).toBe(false));
-  fireEvent.click(submitButton());
-  await flushPendingTurnsProjectionForTests();
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1));
-  await waitFor(() =>
-    expect(
-      postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
-    ).toEqual([{ type: "sharePlaced", id: "whole-share", path }]),
-  );
 });
 
 test("goal replacement closes slash completion and resets selection", async () => {

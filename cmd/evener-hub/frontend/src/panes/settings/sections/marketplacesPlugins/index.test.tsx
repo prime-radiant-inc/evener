@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { extensionsStore, resetExtensionsStoreForTests } from "../../../../stores/extensions";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
+import { useTestDrivenFakeTimers } from "../../../../testing/fakeTimers";
 import { getToasts, resetToastStoreForTests } from "../../../../widgets/toast/store";
 import { alertReasons, statusReasons } from "../reasonTestUtils";
 import { MarketplacesPluginsSection } from "./index";
@@ -87,6 +88,42 @@ function sheetRemoveControl(): HTMLButtonElement {
     .find((button) => !(confirm?.contains(button) ?? false));
   if (!(control instanceof HTMLButtonElement)) throw new Error("no sheet Remove control renders");
   return control;
+}
+
+// Opens acme's sheet from the Plugins segment and confirms its removal.
+// The sheet is read from the store, so this works on a first mount and a remount.
+async function openMarketplaceSheetAndConfirmRemoval(): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
+  await user.click(sheetRemoveControl());
+  await user.click(
+    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
+  );
+}
+
+// Confirms a removal that never settles, returning the reject handle its typed
+// outcome lands through. The extra microtask lets the store-bound request reach
+// the fake before the caller unmounts the page.
+async function beginPendingRemoval(fake: FakeClient): Promise<(reason: unknown) => void> {
+  let rejectRemoval: ((reason: unknown) => void) | undefined;
+  fake.on(
+    "evener/marketplace/remove",
+    () =>
+      new Promise<never>((_resolve, reject) => {
+        rejectRemoval = reject;
+      }),
+  );
+  await openMarketplaceSheetAndConfirmRemoval();
+  await Promise.resolve();
+  return (reason) => rejectRemoval?.(reason);
+}
+
+// Lands a typed outcome and flushes the store update its continuation makes.
+async function settleLateOutcome(rejectRemoval: (reason: unknown) => void, reason: unknown): Promise<void> {
+  await act(async () => {
+    rejectRemoval(reason);
+    await Promise.resolve();
+  });
 }
 
 beforeEach(() => {
@@ -721,12 +758,7 @@ test("keeps an applied removal guard across failed reconciliation and sheet remo
     throw cloneLitterError(null);
   });
   render(<MarketplacesPluginsSection />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Manage/ }));
-  await user.click(sheetRemoveControl());
-  await user.click(
-    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
-  );
+  await openMarketplaceSheetAndConfirmRemoval();
 
   await waitFor(() => expect(statusReasons()).toEqual(["unavailable"]));
   act(() => extensionsStore.setState({ marketplacesError: null }));
@@ -735,8 +767,6 @@ test("keeps an applied removal guard across failed reconciliation and sheet remo
 });
 
 test("a later accepted notification publication clears a same-name applied removal guard", async () => {
-  // The notification's re-list waits out the store's 250ms refetch debounce;
-  // real timers with a bounded wait keep RTL's polling act-aware.
   const fake = connectReadyFakeClient((fake) => fake.on("evener/launch/getLayer", () => ({ pluginDirs: [] })));
   let listCalls = 0;
   fake.on("evener/marketplace/list", () => {
@@ -749,16 +779,17 @@ test("a later accepted notification publication clears a same-name applied remov
     throw cloneLitterError(null);
   });
   render(<MarketplacesPluginsSection />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Manage/ }));
-  await user.click(sheetRemoveControl());
-  await user.click(
-    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
-  );
+  await openMarketplaceSheetAndConfirmRemoval();
 
   await waitFor(() => expect(statusReasons()).toEqual(["unavailable"]));
+  useTestDrivenFakeTimers();
+  // The notification's re-list waits out the store's 250ms refetch debounce.
   act(() => fake.emitNotification({ method: "evener/marketplace/updated", params: {} }));
-  await waitFor(() => expect(listCalls).toBe(3), { timeout: 2000 });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(250);
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(listCalls).toBe(3));
   await act(async () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy());
   });
@@ -773,38 +804,22 @@ test("a delayed applied outcome after authoritative absence cannot leave a remov
     return { marketplaces: listCalls === 1 ? [ACME] : [] };
   });
   fake.on("evener/plugin/list", () => ({ plugins: [] }));
-  let rejectRemoval: ((reason: unknown) => void) | undefined;
-  fake.on(
-    "evener/marketplace/remove",
-    () =>
-      new Promise<never>((_resolve, reject) => {
-        rejectRemoval = reject;
-      }),
-  );
   render(<MarketplacesPluginsSection />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Manage/ }));
-  await user.click(sheetRemoveControl());
-  await user.click(
-    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
-  );
-  await Promise.resolve();
+  const rejectRemoval = await beginPendingRemoval(fake);
 
   await act(async () => {
     await extensionsStore.getState().fetchMarketplaces();
   });
   // The authoritative absence closes the sheet on its own.
   await waitFor(() => expect(screen.queryByRole("dialog", { name: ACME.name })).toBeNull());
-  await act(async () => {
-    rejectRemoval?.(cloneLitterError([ACME]));
-    await Promise.resolve();
-  });
+  await settleLateOutcome(rejectRemoval, cloneLitterError([ACME]));
   await waitFor(() => expect(getToasts().some((toast) => toast.kind === "warning")).toBe(true));
 
   fake.on("evener/marketplace/list", () => ({ marketplaces: [ACME] }));
   await act(async () => {
     await extensionsStore.getState().fetchMarketplaces();
   });
+  const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /Manage/ }));
   expect(await screen.findByRole("dialog", { name: ACME.name })).toBeTruthy();
   expect(sheetRemoveControl().disabled).toBe(false);
@@ -823,12 +838,7 @@ test("clears an applied removal guard when the connection client changes", async
     throw cloneLitterError(null);
   });
   render(<MarketplacesPluginsSection />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Manage/ }));
-  await user.click(sheetRemoveControl());
-  await user.click(
-    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
-  );
+  await openMarketplaceSheetAndConfirmRemoval();
   await waitFor(() => expect(statusReasons()).toEqual(["unavailable"]));
 
   const second = new FakeClient("ready");
@@ -843,22 +853,8 @@ test("a fenced outcome from the replaced client cannot leave a removal guard", a
   const first = connectReadyFakeClient((fake) => fake.on("evener/launch/getLayer", () => ({ pluginDirs: [] })));
   first.on("evener/marketplace/list", () => ({ marketplaces: [ACME] }));
   first.on("evener/plugin/list", () => ({ plugins: [] }));
-  let rejectRemoval: ((reason: unknown) => void) | undefined;
-  first.on(
-    "evener/marketplace/remove",
-    () =>
-      new Promise<never>((_resolve, reject) => {
-        rejectRemoval = reject;
-      }),
-  );
   render(<MarketplacesPluginsSection />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Manage/ }));
-  await user.click(sheetRemoveControl());
-  await user.click(
-    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
-  );
-  await Promise.resolve();
+  const rejectRemoval = await beginPendingRemoval(first);
 
   const second = new FakeClient("ready");
   second.on("evener/marketplace/list", () => ({ marketplaces: [ACME] }));
@@ -866,7 +862,7 @@ test("a fenced outcome from the replaced client cannot leave a removal guard", a
   act(() => connectionStore.getState().connect(second));
   await waitFor(() => expect(second.calls.some((call) => call.method === "evener/marketplace/list")).toBe(true));
   const secondListCallsBeforeOutcome = second.calls.filter((call) => call.method === "evener/marketplace/list").length;
-  rejectRemoval?.(cloneLitterError(null));
+  rejectRemoval(cloneLitterError(null));
   // The reconnect resets the store, so the sheet comes back with its read -
   // and the replaced client's late outcome writes no guard onto it.
   await waitFor(() => expect(screen.getByRole("dialog", { name: ACME.name })).toBeTruthy());
@@ -954,12 +950,7 @@ test("clears an applied removal guard when the selected host changes (same conne
   });
 
   const view = render(<MarketplacesPluginsSection host="beta" />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Manage/ }));
-  await user.click(sheetRemoveControl());
-  await user.click(
-    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
-  );
+  await openMarketplaceSheetAndConfirmRemoval();
   await waitFor(() => expect(statusReasons()).toEqual(["unavailable"]));
 
   // Same connection, different host: the guard belongs to beta's catalog and
@@ -984,42 +975,6 @@ function cloneCleanupWarnings() {
 // snapshots it to show whether a late outcome started a re-fetch.
 function marketplaceListCalls(fake: FakeClient): number {
   return fake.calls.filter((call) => call.method === "evener/marketplace/list").length;
-}
-
-// Opens acme's sheet from the Plugins segment and confirms its removal.
-// The sheet is read from the store, so this works on a first mount and a remount.
-async function openMarketplaceSheetAndConfirmRemoval(): Promise<void> {
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Manage/ }));
-  await user.click(sheetRemoveControl());
-  await user.click(
-    within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
-  );
-}
-
-// Confirms a removal that never settles, returning the reject handle its typed
-// outcome lands through. The extra microtask lets the store-bound request reach
-// the fake before the caller unmounts the page.
-async function beginPendingRemoval(fake: FakeClient): Promise<(reason: unknown) => void> {
-  let rejectRemoval: ((reason: unknown) => void) | undefined;
-  fake.on(
-    "evener/marketplace/remove",
-    () =>
-      new Promise<never>((_resolve, reject) => {
-        rejectRemoval = reject;
-      }),
-  );
-  await openMarketplaceSheetAndConfirmRemoval();
-  await Promise.resolve();
-  return (reason) => rejectRemoval?.(reason);
-}
-
-// Lands a typed outcome and flushes the store update its continuation makes.
-async function settleLateOutcome(rejectRemoval: (reason: unknown) => void, reason: unknown): Promise<void> {
-  await act(async () => {
-    rejectRemoval(reason);
-    await Promise.resolve();
-  });
 }
 
 // A list read that answers only when `release` is called. Holding reads pending

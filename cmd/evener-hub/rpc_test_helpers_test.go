@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -15,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
 )
 
@@ -49,10 +54,150 @@ func mustInitializeHubClient(t *testing.T, client *appwire.Client) {
 // dialHubRPC.
 func dialHubRPCInitialized(t *testing.T, hub *httptest.Server) *appwire.Client {
 	t.Helper()
+	return dialHubRPCInitializedContext(context.Background(), t, hub)
+}
+
+// dialHubRPCInitializedContext is dialHubRPCInitialized with the caller's
+// context for the initialize handshake, for tests whose context carries a
+// timeout.
+func dialHubRPCInitializedContext(ctx context.Context, t *testing.T, hub *httptest.Server) *appwire.Client {
+	t.Helper()
 	client := dialHubRPC(t, hub)
 	t.Cleanup(func() { _ = client.Close() })
-	mustInitializeHubClient(t, client)
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
 	return client
+}
+
+// setRelayIdleInterval overrides the relay idle backstop for the rest of the
+// test and restores the previous interval when the test ends.
+func setRelayIdleInterval(t testing.TB, interval time.Duration) {
+	t.Helper()
+	previous := hubRelayIdleInterval
+	hubRelayIdleInterval = interval
+	t.Cleanup(func() { hubRelayIdleInterval = previous })
+}
+
+// captureHubRelay routes the package's relay observer into the returned getter
+// for the rest of the test and restores any observer installed before it. The
+// getter reports the relay built by the next newHubAppServer call.
+func captureHubRelay(t testing.TB) func() *hubRelay {
+	t.Helper()
+	var relays *hubRelay
+	previous := observeHubRelay
+	observeHubRelay = func(got *hubRelay) { relays = got }
+	t.Cleanup(func() { observeHubRelay = previous })
+	return func() *hubRelay { return relays }
+}
+
+// newRelayTestServerWithConfig serves a hub app server for source with cfg on
+// a fresh httptest WebSocket server closed at test end. Any setup callbacks
+// run before the server accepts connections.
+func newRelayTestServerWithConfig(t testing.TB, cfg hubcore.WebConfig, source appsource.Source, setup ...func(*appserver.Server)) (*httptest.Server, *appserver.Server) {
+	t.Helper()
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	appServer := newHubAppServer(testWebConfig(t, cfg), sources)
+	for _, fn := range setup {
+		fn(appServer)
+	}
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	t.Cleanup(hub.Close)
+	return hub, appServer
+}
+
+// echoRelayRead answers a relay session read for params.Ref with a thread
+// carrying that ref and a handoff that may prepare and commit.
+func echoRelayRead(params appwire.ThreadReadParams) (appsource.RelayReadResult, error) {
+	ref, err := appwire.ParseRef(params.Ref)
+	if err != nil {
+		return appsource.RelayReadResult{}, err
+	}
+	return appsource.RelayReadResult{
+		Response: appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID: ref.ThreadID, Source: ref.SourceID,
+			Evener: appwire.EvenerThread{Ref: params.Ref},
+		}},
+		Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true},
+	}, nil
+}
+
+// echoRelayLease is a RelaySession lease whose Read echoes params.Ref as a
+// thread with a committable handoff. A test that gates a read wraps readFunc
+// around echoRelayRead or sets the lease's readHook.
+func echoRelayLease(deliveries chan appsource.RelayDelivery) *scriptedRelaySessionLease {
+	return &scriptedRelaySessionLease{
+		readFunc:   echoRelayRead,
+		deliveries: deliveries,
+	}
+}
+
+// subscribeRelayRoute dials an initialized hub client, subscribes it to ref,
+// closes it at test end, and fails the test on any handshake error.
+func subscribeRelayRoute(ctx context.Context, t *testing.T, hub *httptest.Server, ref string) *appwire.Client {
+	t.Helper()
+	client := dialHubRPCInitializedContext(ctx, t, hub)
+	if _, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+		t.Fatalf("ThreadRead %s: %v", ref, err)
+	}
+	return client
+}
+
+// subscribeRelayRootAndChild opens and subscribes one initialized client to
+// each route: rootRef and childRef.
+func subscribeRelayRootAndChild(ctx context.Context, t *testing.T, hub *httptest.Server, rootRef, childRef string) (root, child *appwire.Client) {
+	t.Helper()
+	return subscribeRelayRoute(ctx, t, hub, rootRef), subscribeRelayRoute(ctx, t, hub, childRef)
+}
+
+// relayRemapFixture owns the two generations of a relay target: the canonical
+// ref and lease the first read resolves to, and the replacement the test
+// switches to mid-flight.
+type relayRemapFixture struct {
+	oldCanonical appwire.Ref
+	newCanonical appwire.Ref
+	oldLease     *scriptedRelaySessionLease
+	newLease     *scriptedRelaySessionLease
+
+	mu       sync.Mutex
+	resolved appwire.Ref
+}
+
+func newRelayRemapFixture(oldCanonical, newCanonical appwire.Ref, oldLease, newLease *scriptedRelaySessionLease) *relayRemapFixture {
+	return &relayRemapFixture{
+		oldCanonical: oldCanonical,
+		newCanonical: newCanonical,
+		oldLease:     oldLease,
+		newLease:     newLease,
+		resolved:     oldCanonical,
+	}
+}
+
+// switchToNew makes later reads resolve to the replacement canonical ref.
+func (f *relayRemapFixture) switchToNew() {
+	f.mu.Lock()
+	f.resolved = f.newCanonical
+	f.mu.Unlock()
+}
+
+// source builds the switchable relay source: the resolver follows switchToNew
+// and acquireRelay hands out the old lease for oldCanonical and the new lease
+// for any other ref.
+func (f *relayRemapFixture) source() *relaySessionTestSource {
+	return &relaySessionTestSource{
+		resolveRelay: func(appwire.ThreadReadParams) (appwire.Ref, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.resolved, nil
+		},
+		acquireRelay: func(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
+			if ref == f.oldCanonical {
+				return routeAwareTestLease(f.oldLease), nil
+			}
+			return routeAwareTestLease(f.newLease), nil
+		},
+	}
 }
 
 // requireWireError asserts err carries an appwire wire error of the wanted
@@ -109,20 +254,25 @@ func seedPastProjectState(t testing.TB, slug, sessionID string, meta schema.Sess
 	return idx, sessionID, stateDir
 }
 
-// newWebSourceTestServer starts a hub web server over the given sources on a
-// fresh httptest listener and returns the running server. The server closes
-// when the test ends. Tests that need the *WebServer itself (to wire an
-// onChange hook or add sources after startup) build it inline instead.
-func newWebSourceTestServer(t *testing.T, sources ...appsource.Source) *httptest.Server {
+// startRelayTestHub starts cfg with sources registered and closes the server
+// when the test ends.
+func startRelayTestHub(t *testing.T, cfg hubcore.WebConfig, sources ...appsource.Source) (*httptest.Server, *WebServer) {
 	t.Helper()
-	srv := httptest.NewUnstartedServer(nil)
-	web := NewWebServer(hubcore.WebConfig{HubAddr: srv.Listener.Addr().String(), Past: hubcore.NewPastIndex("")})
+	srv, web := startHubRPCTestServer(t, cfg)
 	for _, source := range sources {
 		web.sources.Add(source)
 	}
-	srv.Config.Handler = web.Handler()
-	srv.Start()
 	t.Cleanup(srv.Close)
+	return srv, web
+}
+
+// newWebSourceTestServer starts a hub web server over the given sources on a
+// fresh httptest listener and returns the running server. The server closes
+// when the test ends. Tests that need the *WebServer itself (to wire an
+// onChange hook or add sources after startup) call startHubRPCTestServer.
+func newWebSourceTestServer(t *testing.T, sources ...appsource.Source) *httptest.Server {
+	t.Helper()
+	srv, _ := startRelayTestHub(t, hubcore.WebConfig{Past: hubcore.NewPastIndex("")}, sources...)
 	return srv
 }
 
@@ -147,4 +297,53 @@ func dispatchAppwire[T any](ctx context.Context, t *testing.T, router *appserver
 		t.Fatalf("%s response type = %T, want %T", method, result, zero)
 	}
 	return response, nil
+}
+
+// newTestSessionOperations builds hub session operations over the test's
+// baseline config and sources.
+func newTestSessionOperations(t *testing.T, cfg hubcore.WebConfig, sources ...appsource.Source) *sessionOperations {
+	t.Helper()
+	cfg = testWebConfig(t, cfg)
+	registry := appsource.NewRegistry()
+	for _, source := range sources {
+		registry.Add(source)
+	}
+	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
+	return &sessionOperations{cfg: cfg, sources: registry, server: server, relays: newHubRelay(server, cfg, registry)}
+}
+
+// daemonWindowSource serves daemon over a fresh httptest WebSocket server and
+// returns a one-entry local daemon source for threadID whose capabilities are
+// caps.
+func daemonWindowSource(t *testing.T, daemon *appserver.Server, threadID string, caps appwire.ThreadCapabilities) appsource.Source {
+	t.Helper()
+	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	t.Cleanup(daemonHTTP.Close)
+	return appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{
+			Entry: rendezvous.Entry{
+				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
+				ThreadID: threadID, SessionID: threadID, WorkspaceRef: "local:" + threadID,
+			},
+			Capabilities: caps, CapabilitiesKnown: true,
+		}}
+	}, http.DefaultClient)
+}
+
+// remoteWindowHub scripts a remote hub whose roster lists threadID with caps
+// and answers every other method through handle.
+func remoteWindowHub(t *testing.T, threadID string, caps appwire.ThreadCapabilities, handle func(method string, raw json.RawMessage) any) (*appwire.Client, func() []remoteHubCall) {
+	t.Helper()
+	return newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadList:
+			return appwire.ThreadListResponse{Data: []appwire.Thread{{
+				ID: threadID, Source: "local", Evener: appwire.EvenerThread{Ref: "local:" + threadID, Capabilities: caps},
+			}}}
+		default:
+			return handle(method, raw)
+		}
+	})
 }

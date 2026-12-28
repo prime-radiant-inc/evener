@@ -71,11 +71,14 @@ States: `idle`, `active`, `awaiting`, `closed`. `closed` is terminal.
 `active` returns to `idle` or `awaiting`; `awaiting` returns to `active` when
 the human answers, or to `idle` when autonomous work takes over.
 
-The daemon enters `awaiting` when an `ask_user` question is pending or when a
-`communicate` call used `next="send_and_await_answer"` to stop for a free-form
-answer or partner action. A final reply clears either pause and rests `idle`; a
-quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
-keeps an awaiting-answer pause. `WireState` may raise a resting state to
+At the end of a turn, a pending `ask_user` question or an accepted
+`send_and_await_answer` request can leave the session `awaiting`.
+Answer a question through its form. Reply to a free-form request in
+the conversation. A quiet wait preserves an outstanding request for a
+reply. An accepted final reply can clear it. See [session replies](session-replies.md)
+for the rules when calls share a round or work outlives a turn.
+
+`WireState` may raise a resting state to
 `active` when the session owns work that can start its next turn without user
 input, or owes an idle delegate news it can pass on now. What a Stop holds back
 does not count, nor does a delegate that already works: its own state shows
@@ -86,12 +89,10 @@ waiting work starts only once the stop ends.
 
 Observed states, no owner transitions: `idle`, `active`, `awaiting`,
 `warning`, `closed`, `notLoaded`, `systemError`, `restartRequired`. On navigation
-surfaces, a pending question, an awaited answer (`awaitingAnswer`), or a pending
-approval keeps its attention state; an `ask_user` question and a `communicate`
-call with `next="send_and_await_answer"` are the producers of an `awaiting`
-turn. Legacy or remote wire frames that report `awaiting` without a pending
-question, an awaited answer, or an approval normalize to Idle rather than Needs
-you. Clients normalize `closed` to `ended` and `systemError` to `errored`.
+surfaces, an `awaiting` turn with a pending question or requested answer
+needs a person. A pending approval can do the same even mid-turn. A
+bare `awaiting` without any of the three rests in Waiting with a wake
+source or Idle without one. Clients normalize `closed` to `ended` and `systemError` to `errored`.
 `idle` and `systemError` are resting; `systemError` is a failed rest, which is
 why resting is a declared fact rather than a class comparison.
 
@@ -229,17 +230,34 @@ to finish into `idle` or `closed`.
 A delegate row on the wire carries several facts from this machine:
 
 - `phase` is the durable aggregate phase above.
-- `lifecycle` and `status` are the run-active projection: `running` while a
-  run is open, otherwise `idle`.
+- `lifecycle` and `status` read `idle` for phases `idle` and `closed`.
+  They read `running` for `running`, `settling`, and `stopping`.
+  During stop cleanup a row can still read `running` with `terminal`
+  set for the finished run.
 - `outcome` is the last run's `delegateOutcome`.
 - `terminal` means an outcome exists and no run is open.
 - `resumable` means a new run may start.
 
-A terminal row is read by its outcome, not by a stale phase. A delegate with
-delivered input it has not consumed yet carries `needsAttention`; that means
-the delegate owes itself a turn, not that a person is blocked. The shared
-subagent dot still accepts the legacy phase-valued attention vocabulary from
-older producers.
+Use the outcome of a terminal row even if an older phase lingers.
+[`needsAttention`](../subagent-management/11-delegate-resource-model.md#attention-drives)
+means the delegate can handle queued input. It can be true between runs.
+A row held by a turn stop stays queued without raising the flag. A
+subtree stop clears even held rows for the delegates it covers. The web
+[delegate dot](../../appwire-client/typescript/delegateDetails.ts) accepts
+older phases such as `awaiting_input`. It never turns `needsAttention`
+into a request for a person.
+
+### Delegate attention after a failed restore
+
+During live operation the [root](../../agent/delegate_attention_escalation.go)
+takes over pending messages immediately if settings drop the account
+or disable the model. A signed-out account can still exist. For other
+counted failures the limit is 64 attempts. A busy delegate, a retirement
+fence, and an occupied isolation lane do not count. If the root cannot
+take over either, Evener warns and pauses restore attempts until the
+delegate receives new attention or the daemon restarts. See
+[restart repair](../subagent-management/11-delegate-resource-model.md#restart-and-lazy-restore)
+for how a closed delegate's parent can receive messages at startup.
 
 ### Delegate run and outcome
 
@@ -346,7 +364,7 @@ owner; a presentation classifier is not another transaction owner.
 | Session deletion | `deleting`, `deleted` | [`hubcore/deletion_store.go`](../../cmd/evener-hub/internal/hubcore/deletion_store.go) |
 | Favorite authority classification | `complete`, `incomplete`, `ambiguous`; decision `valid`, `confirmed-invalid`, `dormant` | [`hubcore/favorite_authority.go`](../../cmd/evener-hub/internal/hubcore/favorite_authority.go), a pure read-time classifier that leaves stored decisions intact |
 | Model availability | `success`, `empty-success`, `failure`, `timeout`, `limited` | [`agent/internal/modelavailability`](../../agent/internal/modelavailability) |
-| API log settlement | `settled`, `unsettled`, `unknown_outside_range` | [`agent/apilog_read.go`](../../agent/apilog_read.go) |
+| API log settlement | `settled`, `unsettled`, `unknown_outside_range` | [`agent/doctor/apilog.go`](../../agent/doctor/apilog.go) |
 | Thread clear journal | `reserved`, `applied` | [`server/thread_clear_journal.go`](../../server/thread_clear_journal.go) |
 | Client connection | `idle`, `connecting`, `ready`, `reconnecting`, `closed` | [`appwire-client`](../../appwire-client/typescript/client.ts) |
 | Provider sign-in (phone) | `device`, `redirect`, `authorized`, `expired` | [`ProviderSignIn.swift`](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/ProviderSignIn.swift) |
@@ -492,7 +510,7 @@ not pay for this.
 | Delegate metadata — [metadata file](../../agent/schema/snapshot.go) of a settled delegate | A settled delegate whose own file is missing or damaged can still be read, when its transcript is whole and the [delegate journal](../../agent/delegate_saved_meta.go) of its root names it: the hub then serves its history from memory, together with the rest of a truncated item, the images and the HTML displays recorded in that history, writes nothing, and does not run, resume or change the delegate. Lists and search leave it out, and the metadata file answers again as soon as it is back. | [Reading a delegate without its file](../../cmd/evener-hub/app_threadread_metaless_test.go), [what its history names](../../cmd/evener-hub/derived_entry_followup_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
 | Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts and puts each on disk, with its directory entry, before it answers; where the disk refuses to confirm the entry the receipt stands, and the next save confirms it; a command that ends without its effect holds no queued message: taking a message back stands, any other command lets go of its messages, and they run without waiting for its retry; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Power loss](../../agent/session_client_mutation_persist_test.go), [response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
-| Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. Once the daemon is shutting down, news starts no run of a delegate; the close that follows settles it as it does for any session that ends. Attention a fork or aside copied with its source's history stays the source's to answer: restore never starts a turn for it in the copy, whose model reads it with the next turn the copy runs. Attention for a delegate that cannot be restored [goes to the root conversation](../../agent/delegate_attention_escalation.go) under the same identity: at once when the settings no longer hold the delegate's account or switch its model off, since only a person can change that, and after repeated tries for any other failure. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [attention in a copy](../../agent/fork_attention_test.go), [news for an idle delegate](../../agent/delegate_owed_news_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go), [news during a shutdown](../../agent/delegate_attention_drive_test.go), [removed account](../../agent/delegate_removed_account_test.go) |
+| Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. Once the daemon is shutting down, news starts no run of a delegate; the close that follows settles it as it does for any session that ends. Attention a fork or aside copied with its source's history stays the source's to answer: restore never starts a turn for it in the copy, whose model reads it with the next turn the copy runs. See [failed restores](#delegate-attention-after-a-failed-restore) for when work moves to the root. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript remains the source of those lines, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [attention in a copy](../../agent/fork_attention_test.go), [news for an idle delegate](../../agent/delegate_owed_news_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go), [news during a shutdown](../../agent/delegate_attention_drive_test.go), [removed account](../../agent/delegate_removed_account_test.go) |
 | Job and delegate journals — [`jobstore.Store`](../../agent/internal/jobstore/store.go) and [`delegatestore.Store`](../../agent/internal/delegatestore/store.go) | An append the disk refuses is taken back out of the file. When the disk refuses that too, the store remembers where the durable records end, and the next append or retirement check takes the append back before it goes on, so work resumes as soon as the disk does, without a restart. Until then each of these fails with the disk's error, and job reads answer from the durable records alone. The store cuts only the bytes its own append left, never another writer's records. | [Job journal](../../agent/internal/jobstore/store_refused_rollback_test.go), [delegate journal](../../agent/internal/delegatestore/store_refused_rollback_test.go) |
 | Watches — [durable sends and settlement retries](../../agent/watch_send_settlement.go) | The job manager retains unsettled delivery obligations independently of `armed`/`ended`. Failed clear persistence leaves the watch live and retryable; partial teardown retains unapplied frames. | [Teardown persistence failures](../../agent/watch_teardown_persist_failure_test.go) |
 | Residency — [`RetirementController`](../../agent/retirement.go) | Preparation may abort before commit. Committed retirement does not reopen admission on release failure and does not append terminal session evidence. | [Transcript preservation and release failure](../../agent/session_retirement_preservation_test.go) |
@@ -504,7 +522,7 @@ not pay for this.
 | Composer work — [web source state](../../cmd/evener-hub/frontend/src/panes/session/composer/sourceState.ts) | Captured submissions do not clear newer edits. Automatic browser recovery restores only eligible work owned by that pane's seat; the transcript pending rows' explicit actions can reach other-owned rows. See [message recovery](message-recovery.md). | [Web submit preservation](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.submit.test.tsx), [own-seat restore](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.recovery.test.tsx) |
 | Host configuration publication — [host record store](../../cmd/evener-hub/app_host_record_store.go) | Staged records coordinate configuration publication and runtime replacement. Recovery keeps rollback evidence until the compensating file write is durable; operation completion is not connection readiness. | [Host mutation crash boundaries](../../cmd/evener-hub/app_host_crash_matrix_test.go) |
 | Voice intake — [hub voice journal](../../cmd/evener-hub/internal/hubcore/voice_journal.go) | Intent is durable before an attempt; uncertain delivery requires original-instance reconciliation. Valid late receipts survive binding retirement. Generated or queued audio is not played evidence; [voice](voice.md) names the separate native playback owner. | [Lost acknowledgment, reopen and late receipt](../../cmd/evener-hub/internal/hubcore/voice_journal_intake_test.go) |
-| MCP OAuth — [credential store and authenticator](../../agent/mcpauth) | Refresh serializes per credential record with a context-aware lock; expired `ok` records refresh instead of being reused, a durable `refresh_pending` precedes dispatch, and an ambiguous, rejected, interrupted, or missing-secret rotation requires sign-in rather than reusing the old refresh token. Only 401 and step-up 403 insufficient-scope challenges enter the auth state machine; plain/non-step-up 403 responses pass through unchanged. Call outcomes and scope updates are fenced to the active credential's token, generation, and fingerprint so logout or account switches cannot be poisoned by late responses. A live refusal preserves registered tools, is not replayed, and replaces the transport on credential change. Logout removes corrupt or loose-permission records individually while continuing cleanup. Round-boundary redial bypasses backoff when the endpoint credential store changes. | [Refresh, concurrency and pending scopes](../../agent/mcpauth/refresh_test.go), [transport session isolation and 403/anonymous HTTP rules](../../agent/mcpauth/transport_session_test.go), [cold-connect refresh and session auth recovery](../../agent/internal/mcp/manager_test.go), [in-flight switches, standalone GET bounds and background refusal recovery](../../agent/internal/mcp/oauth_session_test.go), [hub overview and resolver scope](../../cmd/evener-hub/mcp_overview_test.go), [OAuth RPCs, stale-fingerprint logout and remote forwarding](../../cmd/evener-hub/app_mcp_oauth_test.go) |
+| MCP OAuth — [credential store and authenticator](../../agent/mcpauth) | Refresh serializes per credential record with a context-aware lock; expired `ok` records refresh instead of being reused, a durable `refresh_pending` precedes dispatch, and an ambiguous, rejected, interrupted, or missing-secret rotation requires sign-in rather than reusing the old refresh token. Only 401 and step-up 403 insufficient-scope challenges enter the auth state machine; plain/non-step-up 403 responses pass through unchanged. Call outcomes and scope updates are fenced to the active credential's token, generation, and fingerprint so logout or account switches cannot be poisoned by late responses. A live refusal preserves registered tools, is not replayed, and replaces the transport on credential change. Logout removes corrupt or loose-permission records individually while continuing cleanup. Round-boundary redial bypasses backoff when the endpoint credential store changes. | [Refresh, concurrency and pending scopes](../../agent/mcpauth/refresh_test.go), [transport session isolation and 403/anonymous HTTP rules](../../agent/mcpauth/transport_session_test.go), [cold-connect refresh and session auth recovery](../../agent/internal/mcp/manager_test.go), [in-flight switches](../../agent/internal/mcp/oauth_session_in_flight_test.go), [standalone GET bounds](../../agent/internal/mcp/oauth_session_standalone_get_test.go) and [background refusal recovery](../../agent/internal/mcp/oauth_session_background_refusal_test.go), [hub overview and resolver scope](../../cmd/evener-hub/mcp_overview_test.go), [OAuth RPCs, stale-fingerprint logout and remote forwarding](../../cmd/evener-hub/app_mcp_oauth_test.go) |
 | OAuth refresh — [OpenAI credential service](../../auth/openai/service.go) | Refresh serializes by stored record and rereads under the lock. Transient failure retains the record for retry but returns no usable credentials and does not fall back to environment access. Permanent refusal requires sign-in rather than silently changing credential source. | [Refresh, concurrency and refusal behavior](../../auth/openai/service_test.go) |
 
 ## Known implicit relationships

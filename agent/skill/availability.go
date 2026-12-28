@@ -26,8 +26,8 @@ const (
 
 // SessionAvailability is the session capability a skill advertisement needs
 // beyond the source's own controls. The owning Session computes it for a live
-// catalog; a cold hub catalog reads the same answer from persisted session
-// metadata.
+// catalog. For saved sessions the hub derives the HTML and memory flags
+// from metadata and leaves the other capabilities unset.
 type SessionAvailability struct {
 	DisplayHTMLAvailable bool
 	// MemorySaveAvailable reports that the session serves memory_write,

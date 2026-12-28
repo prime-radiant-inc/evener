@@ -206,6 +206,7 @@ struct DebugLaunch {
         case "approval-testing": .approvalTesting
         case "steady-bands": .steadyBands
         case "queued-approval": .queuedApproval
+        case "manager-messages": .managerMessages
         case "paged-activity": .pagedActivity
         case "partial-delete": .partialDelete
         case "transcript-rows": .transcriptRows

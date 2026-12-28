@@ -21,12 +21,10 @@ import (
 )
 
 const (
-	// askUserUnavailableErr is the exec-time guard's error (spec §7 point 4):
-	// config drift and future registration refactors both land here instead of
-	// a panic or a silent no-op.
+	// The execution guard catches eligibility changes after registration.
 	askUserUnavailableErr = "ask_user unavailable: no interactive user in this session; decide with your best judgment"
 
-	// askUserAckText is returned on a successful ask_user call (spec §5.1).
+	// askUserAckText confirms posting. The answer arrives as separate input.
 	askUserAckText = "questions posted; answers arrive in the user's reply after your turn ends"
 
 	// askUserToolName is the question tool's name. Ask behavior is keyed on this
@@ -37,13 +35,9 @@ const (
 	askUserToolName = "ask_user"
 )
 
-// askQuestion is one question posted by an ask_user call, recorded in the
-// session's per-turn pending set (spec §5.1) so a round-boundary check can
-// tell whether the round just posted question(s), and so the session's row can
-// name its first pending question (PendingQuestion, S1b). The transcript
-// remains the durable, renderable record of the questions and their options
-// (spec §5.1, §6); this struct carries the question and its option labels,
-// never the options' details.
+// askQuestion holds the text and labels needed for the pending set
+// and the first-question preview. The result's versioned tool state
+// retains the full options. See docs/product/session-questions.md.
 type askQuestion struct {
 	TurnID   string
 	CallID   string
@@ -56,15 +50,9 @@ type askQuestion struct {
 	Truncated *bool
 }
 
-// isSubagentSession reports whether this session is a subagent, for the
-// ask_user root-only gate (spec §7.1): a live spawn (cfg.spawn.parentSessionID,
-// covering delegate spawns and job restores) OR a session restored from a
-// persisted meta whose IsSubagent flag was set. The flag alone catches a bare
-// `serve --resume <delegate-id>`: spawn is never persisted (json:"-"), so that
-// restore path leaves cfg.spawn.parentSessionID empty. A forked root is NOT a
-// subagent — fork lineage lives in meta.ParentSessionID with IsSubagent==false
-// (Session.Meta already keeps the two concepts apart when writing the flag),
-// a distinct concept from cfg.spawn.parentSessionID.
+// A live parent, a restored delegate flag, or a tools-only child
+// identifies a subagent. A bare resume loses the live spawn record.
+// A forked root has ancestry but can still ask its own user.
 func (s *Session) isSubagentSession() bool {
 	return s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent || s.cfg.ToolsOnlyChild
 }
@@ -82,8 +70,8 @@ func (s *Session) isInteractiveRoot() bool {
 	return interactiveRootSession(&s.cfg, s.isSubagentSession())
 }
 
-// hasHumanPartnerToAsk reports whether someone can answer this session: an
-// interactive root. It gates ask_user.
+// hasHumanPartnerToAsk enables ask_user for an interactive root or a
+// root with an attached responder.
 func (s *Session) hasHumanPartnerToAsk() bool {
 	return !s.cfg.noOneToAsk() && !s.isSubagentSession()
 }
@@ -105,21 +93,16 @@ func (s *Session) reportsToParent() bool {
 	return s.isSubagentSession()
 }
 
-// askPendingCount returns the number of questions currently pending this turn
-// (spec §5.1's per-turn pending set) — a later round-boundary check uses this
-// to decide whether the round just posted question(s).
+// askPendingCount counts questions across all pending calls.
 func (s *Session) askPendingCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.askPending)
 }
 
-// HasPendingAsk reports whether the session has an unresolved ask_user
-// question. Exported so a cross-module gate can mirror the entry gate's
-// refusal predicate (session_lifecycle.go's processInputKindWithProvenance,
-// spec §5.3) exactly: cmd/evener/serve.go must skip marking processing for
-// precisely the wakes the entry gate will refuse. The raw state is not the
-// predicate: legacy ask acknowledgements can restore without parsed questions.
+// HasPendingAsk lets the daemon avoid marking the session as processing
+// for a wake the session will refuse. An old acknowledgment can restore
+// the awaiting state without any questions the session can parse.
 func (s *Session) HasPendingAsk() bool {
 	return s.askPendingCount() > 0
 }
@@ -365,14 +348,11 @@ func (s *Session) clearAskPendingResolutionLocked(resolution *schema.AskResoluti
 	s.askPendingCallIDs, s.askPendingCallArgs = ids, args
 }
 
-// PendingAskArguments returns each pending ask_user call's own arguments —
-// already normalized, one entry per call, in call order — for an external
-// ask-responder that needs the full question detail (options and their
-// description text) a live call carried. Session.Events() drops on a full buffer
-// (session_events.go); this reads durable session state instead, so a
-// caller for whom missing a call would leave state permanently wrong (a
-// real pending question it never answers) cannot miss one. Each entry
-// parses with ParseAskUserCallArguments. Empty while nothing is pending.
+// PendingAskArguments copies the normalized arguments of live pending
+// ask_user calls in call order. Parse each with ParseAskUserCallArguments.
+// The responder can poll here even if the event stream drops a call.
+// Rebuilding the pending set from history clears these arguments, so
+// an empty slice alone doesn't mean the session has no questions.
 func (s *Session) PendingAskArguments() [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -599,9 +579,8 @@ func projectAskUserQuestions(normalized map[string]any, parsed []askQuestion) []
 	return out
 }
 
-// registerAskTool registers ask_user. registerCoreTools calls this only when
-// the session is interactive and root (spec §7 point 1); the exec-time guard
-// below is defense in depth for config drift (spec §7 point 4).
+// registerAskTool runs only when the root can receive answers.
+// Check again at execution in case the configuration has changed.
 func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
 	def := tool.DefAskUserNamed(s.resultToolName())
 	if s.cfg.ToolsOnly {
@@ -631,11 +610,9 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
 			if err != nil {
 				return nil, err
 			}
-			// Recorded here, in the tool itself, rather than read back off the
-			// event stream: this is the one place this call's own arguments are
-			// in hand, and it is durable session state an external
-			// ask-responder can poll (PendingAskArguments) with no risk of the
-			// best-effort event channel dropping the call it needs.
+			// Cache the arguments the call actually used. A responder can
+			// miss an event, and history preserves only the public questions
+			// as canonical state.
 			argsJSON, err := json.Marshal(args)
 			if err != nil {
 				return nil, fmt.Errorf("ask_user: marshal arguments: %w", err)

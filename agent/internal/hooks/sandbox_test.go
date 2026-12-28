@@ -44,13 +44,7 @@ func TestHookCommandEnvScrubsSecrets(t *testing.T) {
 
 func realBwrapWrapper(t *testing.T, home, cwd, sessionTmp string) *sandbox.Wrapper {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("real-bwrap integration test skipped under -short")
-	}
-	facts := sandbox.RealProber{}.Probe()
-	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
-		t.Skip("bwrap not capable on this host")
-	}
+	facts := sandboxtest.RealBwrap(t)
 	facts.Home = home
 	net := true
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite, Network: &net}, facts, cwd)

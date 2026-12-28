@@ -41,6 +41,8 @@ function readyClient() {
   return client;
 }
 
+// The shared connection binding reads navigation on every surface, even
+// without notification election or a mounted workspace rail.
 test("initializes navigation on ready without starting notifications", async () => {
   const client = readyClient();
   const unsubscribe = bindNavigationConnection();

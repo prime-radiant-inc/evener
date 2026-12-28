@@ -393,7 +393,7 @@ func TestRecoverClientMutationFailuresRetriesADurabilityDebtOnTheRecoveredComple
 	if refusal := sess.failedClosedRefusal(); refusal == nil {
 		t.Fatal("the recovered turn's undurable completion never failed the served session closed")
 	}
-	served.settle(sess)
+	served.settle(t, sess)
 }
 
 // A crash can land after a failed client start's USER_INPUT entry is recorded

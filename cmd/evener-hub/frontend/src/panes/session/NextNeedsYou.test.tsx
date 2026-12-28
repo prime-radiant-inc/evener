@@ -503,37 +503,35 @@ test("the control hides when the known queue holds no other eligible session", (
 // exist. Only a row the controller can actually offer may put it on screen;
 // waiting on a read, a failed read and an unread manifest are all states where
 // nothing is known to need the reader.
-test("a manifest whose advertised queue returns no rows leaves the control unmounted", () => {
-  installNeedsYouPage(0, []);
-  navigationStore.setState({ mode: "v3", manifest: manifestEntry({ count: 3, loading: false }) });
-  seedSource();
-
-  render(controlTree());
-
-  expect(screen.queryByTestId("next-needs-you")).toBeNull();
-});
-
-test("a manifest still loading over no loaded queue leaves the control unmounted", () => {
-  navigationStore.setState({ mode: "v3", manifest: manifestEntry({ loading: true }) });
-  seedSource();
-
-  render(controlTree());
-
-  expect(screen.queryByTestId("next-needs-you")).toBeNull();
-});
-
-test("a failed needs-you read over no rows leaves the control unmounted", () => {
-  installNeedsYouPage(0, [], { data: null, error: new Error("read failed") });
-  navigationStore.setState({ mode: "v3", manifest: manifestEntry({ count: 0, loading: false }) });
-  seedSource();
-
-  render(controlTree());
-
-  expect(screen.queryByTestId("next-needs-you")).toBeNull();
-});
-
-test("an unavailable navigation surface leaves the control unmounted", () => {
-  navigationStore.setState({ mode: "error", manifest: null });
+test.each([
+  [
+    "a manifest whose advertised queue returns no rows",
+    () => {
+      installNeedsYouPage(0, []);
+      navigationStore.setState({ mode: "v3", manifest: manifestEntry({ count: 3, loading: false }) });
+    },
+  ],
+  [
+    "a manifest still loading over no loaded queue",
+    () => {
+      navigationStore.setState({ mode: "v3", manifest: manifestEntry({ loading: true }) });
+    },
+  ],
+  [
+    "a failed needs-you read over no rows",
+    () => {
+      installNeedsYouPage(0, [], { data: null, error: new Error("read failed") });
+      navigationStore.setState({ mode: "v3", manifest: manifestEntry({ count: 0, loading: false }) });
+    },
+  ],
+  [
+    "an unavailable navigation surface",
+    () => {
+      navigationStore.setState({ mode: "error", manifest: null });
+    },
+  ],
+])("%s leaves the control unmounted", (_case, seedNavigation) => {
+  seedNavigation();
   seedSource();
 
   render(controlTree());

@@ -5,16 +5,30 @@ Controls follow that ownership, not the preview text or connection status.
 
 ## Browser controls
 
-- A local, unattempted message offers **Edit message** and **Remove from queue**,
-  including while offline. Stop-canceled messages keep **Retry** as well.
-- Edit moves the exact durable identity into recovery before opening it in the
-  composer. Remove deletes only that identity. Identical previews remain distinct.
-- Accepted daemon queue actions and delivery-uncertain Retry keep their existing
-  rules. A local message stays editable and removable while it remains in the
-  outbox. The exceptions are a submitting row the client has already attempted
-  and is waiting on, whose edit would race that send; a legacy row with no
-  attempt metadata at all; and the non-composer verbs (interrupt, clear, note
-  saves), which keep their own controls.
+The session pane has one message editor. The pending rows and the
+editor share the same saved work. Keep a user's draft in place when
+a refusal arrives. Only an empty composer with no active recovery can
+automatically restore a message. It takes the newest eligible rejection
+from [its own pane](#browser-seat-and-selection-ownership).
+
+- For local messages, use `canEditQueuedMessage` and
+  `canRemoveQueuedMessage` in [queuedMessages.ts](../../appwire-client/typescript/state/mutation/queuedMessages.ts).
+  Each tests the record it receives. The [IndexedDB transactions](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
+  `editQueuedMessage` and `removeQueuedMessage` read the stored row
+  again, compare it with the expected snapshot, and recheck eligibility
+  and the Stop epoch before writing. An unattempted submission
+  (`attempted === false`), a canceled message, and a message of uncertain
+  delivery qualify. An attempted submission still awaiting its response
+  and a submitting row missing the attempt flag do not.
+- Users can edit or remove eligible messages while offline if local
+  storage works. A Stop can cancel a submission before dispatch.
+  That row also offers **Retry**. A session under another agent's
+  control can suppress Edit.
+- Edit moves the chosen local message into recovery before opening it
+  in the composer. Remove retires that message, including any retained
+  attempts for the same request. Two messages with identical previews
+  remain distinct. A local action that loses a race must refresh its
+  view. A storage failure must leave the original recoverable.
 - A daemon queue row that also has a local display copy routes Edit and Remove
   through the queue entry id, then retires the display copy. It never deletes
   only the local copy and leaves the daemon message queued. A refused queue
@@ -33,25 +47,29 @@ Controls follow that ownership, not the preview text or connection status.
   changes only the records of the ref it serves, under a file lock.
 - Once a Clear has settled, the iPhone offers a message that a Stop held before it
   with Edit instead of **Send now**, because its conversation is gone.
-- A delivery-uncertain message is otherwise one local message like any other:
-  **Edit message** and **Remove from queue** reach it, and its row carries
-  "Delivery uncertain" as a subtitle. That row is the browser's own
-  `blockedUnknown` record in its IndexedDB mutation outbox — the browser's
-  durable recovery copy of the composition. The daemon never acknowledged the
-  send on a connection the browser could see, but a send that was accepted
-  durably by the daemon can lose its response and land here too, so the row
-  means acceptance is unknown, not that the daemon never received it;
-  reconciliation with authority is what settles the question, and until then no
-  server-side state the browser can read describes the message. Editing it
-  carries the row's inherited wire identity into the recovery: an unchanged
-  resend replays the existing mutation under that identity - the daemon's
-  journal deduplicates it, so work that already delivered cannot apply twice -
-  while changed content sends as a new message under a fresh identity. The row
-  still closes its ref's FIFO - the daemon may already hold it, so nothing
-  behind it may go - and when the hub cannot answer, Remove is the exit that
-  lets later messages move: it ends the wire, retiring the row's remaining
-  durable siblings in the same write, though an attempt already in flight may
-  still land and appear in the conversation.
+- For ordinary messages still in the outbox, **Delivery uncertain**
+  marks a `blockedUnknown` record. The daemon may have accepted the
+  request and lost the reply. The record normally blocks later
+  messages to its destination. If Stop crossed an earlier attempt,
+  `stopFenced: true` parks that record but lets the interrupt and
+  later requests through. See `holdsDispatchPosition` in
+  [the IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts).
+  Wait for proof, retry when available, or explicitly edit or remove
+  the message. Removal cannot recall an attempt already on its way.
+- Two controls can show the same warning in recovery without holding
+  up later messages. An unanswered Clear set aside there offers Retry
+  and Dismiss. A queue edit left unanswered when the conversation was
+  replaced offers Copy and Dismiss.
+- A refusal can return the message to the editor. That alone cannot
+  rule out another attempt arriving. For `notAccepted`,
+  [the dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
+  treats only `cause: "journaledRejection"` as proof that the daemon
+  rejected the whole request. A refusal before the journal can leave
+  a `rejected` recovery with `wireDeliveryUncertain` set. It can
+  restore automatically. Changing it and sending again can repeat work.
+- **Destination deleted** offers Copy for the text and selection
+  markers. Copy leaves out attachment bytes and cannot send to the
+  deleted destination.
 - Local promotion and input-empty drain commands offer **Remove from queue**
   instead of Edit. Canceled or delivery-uncertain commands also keep **Retry**.
   Removing a local promotion leaves its original daemon queue entry intact.
@@ -79,19 +97,46 @@ place among the messages of its session. The messages behind it wait, however
 often the check repeats. A **Retry** that a person presses moves the message to
 the end.
 
-On connection or reconnect, the browser runs at most two offscreen history
-recovery reads at once. Open panes and independent watches read immediately.
-Opening a retained conversation starts its queued read or reuses the read
-already in flight. Once the pane reconciles with the current connection,
-its durable queue can drain even if messages arrived during that read or
-another session is still recovering. Recovery of previously accepted copies
-still waits for the connection-wide check. An accepted copy's check that fails
-while the connection stays up is asked again on the next recovery scan or
-resync, at first at once and then up to a minute apart, also after the session
-has ended. A saved session's copy is only asked about, never sent again; a hub
-that cannot answer such a question leaves the check to be repeated. For a live
-session the first resync after each reconnect repeats an answered check, and
-later resyncs do not.
+### How the browser schedules recovery
+
+Keep two decisions separate in [threads.ts](../../cmd/evener-hub/frontend/src/stores/threads.ts).
+`paced` controls when the read starts. `intent` controls what the
+client can publish and reconcile. A session with work in the outbox
+can need foreground authority even with no open pane. Changing its
+intent to background to throttle it could leave a send stranded.
+
+- At connection, reconnect, or discovery, use
+  [transcriptResidency](../../cmd/evener-hub/frontend/src/stores/transcriptResidency.ts)
+  for offscreen canonical reads. It allows two paced network reads
+  at once and gives queued foreground reads priority. Background
+  reads always go through it, including targeted refreshes and retries.
+- Open panes can read immediately. Independent watches have different
+  subscriptions and publication rules. Keep their reads separate,
+  even for the same ref. Explicit foreground retries and targeted
+  checks for uncertain delivery can bypass pacing.
+- A pane can adopt a queued or running read. A queued task promoted
+  to foreground runs with its new intent. A replacement that needs
+  fresh history waits for the prior request to settle. One slow
+  session must leave the other slot usable.
+- Once a pane reconciles with the current connection, its durable
+  queue can drain even if messages arrived during that read or
+  another session is still recovering. A cached preview alone cannot
+  release a send.
+
+Recovery of previously accepted copies waits for the connection-wide
+check. On failure the browser checks again on a recovery scan or
+resync, initially at once and then up to a minute apart, even after
+the session ends. For a saved session, keep asking about the copy
+without resending it. For a live session, the first resync after each
+reconnect repeats an answered check. Later resyncs skip it.
+
+Run `threads.backgroundScheduling.test.ts` and `threads.entryAuthority.test.ts`
+in the frontend's `src/stores/`. Hold two offscreen reads, open a
+third session, and verify immediate access to the open pane or
+adoption of its pending read. Check independent watches, reconnect,
+cancellation and actual request occupancy.
+
+### How the browser matches pending messages
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -136,8 +181,8 @@ in `cmd/evener-hub/frontend/src/stores/threads.ts` is the only production
 arrives while a drive is running parks its row and joins the drive instead of
 issuing a second resume.
 
-The Swift iPhone composer persists an explicit-resume send in the hub's
-mutation journal. The runtime reconnects, reads the session, resumes it if
+The iPhone records a send that needs an explicit resume in the phone's
+outbox for that hub. The runtime reconnects, reads the session, resumes it if
 still required, and reconciles its receipts before sending. A replacement
 ref inherits the message ID and unsent draft, including attachment anchors
 and catalog selections. A Stop at the destination during the resume holds
@@ -498,33 +543,56 @@ refusal keeps the hub's own text.
 
 ### Browser seat and selection ownership
 
-A conversation seat exists as pane identity: placement mints a fresh seat for
-every new pane, and a pane keeps its seat for its whole lifetime - through
-parking, retyping to a transcript and back, and resume round trips on the
-live pane. The seat is stored per tab under the pane id only, and a restored
-layout validates a saved pane's seat against the conversation it names before
-reusing it, so a restarted id cannot lend another conversation's seat; every
-other restored pane mints fresh. There is no maintained conversation
-mapping: a mobile route reconstruction after a reload mints a fresh seat as
-well, so restoring the previous pane's work there takes one tap. Seats do
-not scope user selections; they keep pane identity stable and scope automatic
-restoration: a recovery row records the composer seat that last wrote it as
-its composition owner, and an empty composer at mount restores only the
-newest rejected row its own seat owns - the pane's own bounced work, one tap
-back. Every row stays reachable through the pending rows' explicit Edit, Remove, and Retry
-regardless of owner. A pane's own send carries its seat, so the row
-a refusal bounces from it restores to that pane's next mount under the same
-seat. A resumed nested session carries the authoring pane's seat to its
-replacement pane, so the resumed composer can restore its own work again.
-Rows written before composition owners existed carry no seat and are never
-restored automatically; the explicit actions reach them. A fresh pane holds a
-fresh seat, so it never injects another (or a closed) pane's row at mount.
+A seat identifies a pane in a tab. A new pane gets a fresh seat.
+Parking a pane, changing it to a transcript and back, or resuming
+the conversation preserves its seat. A restored layout reuses the
+saved seat for a pane ID only after checking the conversation.
+Rebuilding a mobile route after reload can create a new seat.
+A seat identifies who can restore work automatically. It does not
+restrict who can choose an available action on the row.
 
-Sending recovery consumes its durable source and creates one fresh outbox
-identity atomically. It never falls back to an ordinary enqueue when the source
-is missing. The Send press captures its Stop barrier before asynchronous draft
-persistence, so a newer Stop leaves the fresh row canceled rather than dispatching
-it. Storage failure retains recoverable content and reports the failure.
+[useComposerActions.ts](../../cmd/evener-hub/frontend/src/panes/session/composer/useComposerActions.ts)
+waits for a fresh projection. Among nonempty `rejected` rows with a
+matching `compositionOwnerId` it chooses the highest `intentSequence`.
+It skips interrupts and rows marked `preserveComposer`. An empty
+rejected drain stays a notice. Rows already claimed for editing,
+older rows without an owner, and other panes' rejections never load
+through this automatic path.
+
+[The composer](../../cmd/evener-hub/frontend/src/panes/session/composer/sourceState.ts)
+updates the recovery as the user edits. Removing the last content
+discards the recovery once the empty composition persists. Send
+captures the Stop barrier before saving the draft. Its transaction
+checks the source and revision, consumes the recovery, and creates
+one outbox row. If another tab won, never fall back to a fresh send.
+If Stop won, keep the new row canceled. Storage failure leaves work
+recoverable.
+
+Distinguish a new local row from a new request to the daemon. In
+[resendRecovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts),
+an unchanged uncertain submission can replay under the original
+method and wire ID, even if the composer would route Send as Queue
+now. The consumed records must name one uncertain wire ID, agree on
+method, and match the frozen original payloads after stripping the
+mutation ID. Compare against `originalWirePayload`. Autosave may
+already have overwritten the editable copy. Changed content, a
+merge of separate requests, missing originals, or a definite
+rejection call for a fresh ID.
+
+Use `Composer.recovery.test.tsx` and `Composer.queuedMessages.test.tsx`
+in the frontend's `src/panes/session/composer/` to check these rules.
+
+1. Reject a send with the composer empty and again with a newer
+   draft. Remount with the same and a new seat. Check explicit Edit,
+   attachment removal, a saved empty edit, and two competing resends.
+2. Stage identical local messages offline. Edit one into an occupied
+   composer and remove the other. Repeat after Stop. Reopen storage,
+   reconnect, and verify only the explicitly submitted revision goes
+   out. Check both the retained bytes and the selection positions.
+3. Race an edit with dispatch, Remove, Retry, a second tab, and Stop.
+   Fail a write and reopen the store. Check durable IDs, the number
+   of requests, and the final payload. Include an image with no text,
+   a selection alone, an input-free drain, and a drain with new text.
 
 One rule settles a receipt in the outboxes of the browser and the iPhone
 (`retainsAcceptedCopy` and `settlementRetiresRecovery` in the AppWire package).
@@ -569,13 +637,61 @@ offers it again, in order with the messages behind it, until the session starts.
   and only what comes after the answer counts as sent since.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser
-  keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
+  keeps Edit and Remove. On iPhone, look for Discard on the waiting card
+  or touch and hold the message if it appears in the transcript.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
   of such a session, or the session it moved to was stopped.
 
 ## iPhone workspace
+
+### Waiting messages on the phone
+
+[WaitingMessages.swift](../../ios/Packages/EvenerUI/Sources/EvenerUI/Composer/WaitingMessages.swift)
+renders the actions that [ComposerStore](../../ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift)
+allows. Check the origin again at the press. The browser's local
+Edit rules do not describe the Swift client.
+
+| Owner | Available actions |
+| --- | --- |
+| Connected session with an identifiable queue entry | Remove, Steer now or Send now when allowed, and Edit for restorable input |
+| Phone, unsent or uncertain | Discard when eligible. While history is unreadable, a restorable waiting message also offers Edit |
+| Phone, held by Stop | Discard or Send now. A drain whose queue revision changed cannot be released this way |
+| Phone, refused message | Discard and, for a restorable draft, Edit. A Clear without an answer has a separate Send now action |
+
+[PendingRows](../../ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift)
+shows at most three queue entries across the dock and transcript.
+It counts the rest. The bulk action drains the observed queue by
+revision, including entries beyond that display limit.
+
+The phone finds a queued entry by ID at its current index. Edit
+requires complete text or selections, valid mention ranges, and
+enough input facts to rule out attachments. It saves the combined
+draft **before** asking the daemon to remove the message. On a
+failed cancellation, the draft stays and the row warns that the
+message may still be queued. The browser [asks for confirmation
+first](#editing-a-message-in-the-daemons-queue).
+
+For a local refusal, restore the saved text, attachment bytes,
+catalog selections and inline positions before discarding the
+recovery. Assign fresh attachment numbers and rebase recorded
+anchors when joining an existing draft. Older Swift records without
+anchors use `ComposerInput.remapMarkers`, which can also rewrite
+literal marker text. Inspect those references before sending.
+The previous WebKit client's stores stay separate. Wire prose alone
+cannot reconstruct the original marker locations.
+
+**Send** can replay an uncertain message restored alone and left
+unchanged under its original identity via `EarlierCopy`. Changing
+the message, merging it into other text, or pressing **Steer** even
+with the same text creates new work. Check
+`WaitingMessageTests.swift` and `ComposerStoreTests.swift` in
+`ios/Packages/EvenerKit/Tests/EvenerCoreTests/Composer/`. Cover an
+entry that moved, failed removal, Stop with a changed queue,
+selection offsets, and unchanged versus edited replay.
+
+### Persistence and reconnection
 
 The Swift client persists the draft for each hub and conversation on the phone.
 Its mutation outbox records the identity of submitted input. On reconnect,
@@ -616,8 +732,8 @@ When the hub cannot read the session's history, the app reads again by itself
 and the messages keep waiting. The first read that lands sends what was unsent
 and settles what had gone out. Until then the row of an unsent message says that
 the conversation couldn't load, and one that had gone out keeps its uncertain
-delivery. Each offers Edit and Discard the whole time, so a history that stays
-damaged holds nobody's text. A message in the session's own queue remains the
+delivery. Each offers Discard. Restorable messages also offer Edit while history
+remains unreadable. A message in the session's own queue remains the
 daemon's.
 
 The share extension saves text, links, photos and files to the App Group.
@@ -763,7 +879,7 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   `cmd/evener-hub/frontend/src/stores/threads.ts`.
 - Projection and presentation membership:
   `appwire-client/typescript/state/mutation/pendingMessages.ts` and
-  `panes/session/pending/PendingMessageStack.tsx`. Presentation filtering does
+  `composer/queue/pendingTurnsStore.ts`. Presentation filtering does
   not change submission routing.
 - Input a stopped session holds: `ReadPersistedClientMutationProjection` in
   [`agent/session_client_mutation_persist.go`](../../agent/session_client_mutation_persist.go),
@@ -780,9 +896,93 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   the real composer, stores and IndexedDB adapter with external transport and
   browser-platform seams.
 
-Paths beginning with `composer/` are under
-`cmd/evener-hub/frontend/src/panes/session/`. Browser recovery consolidates one
-durable owner.
+Paths beginning with `composer/` or `transcript/` are under
+`cmd/evener-hub/frontend/src/panes/session/`.
+
+### When to read the browser queue
+
+Keep the thread subscription in `composer/queue/pendingTurnsStore.ts`
+alive even when the pane closes. A remote queue change or a lifted
+resume restriction can require work before anyone opens the pane.
+Refresh the local view on first acquisition and when any of these
+inputs change for the session.
+
+- The thread ID or instance ID changes.
+- The queue revision changes.
+- `resumeOnlyFoldable` changes or the ref gains or loses mutation
+  authority in `mutationAuthorityRefs`.
+
+The persistence feed handles durable changes, including receipts and
+other tabs' writes. A change to recorded turns can prove delivery.
+Remember the IDs before history can trim them. A streamed reply
+changes only the displayed text. It gives no reason to read IndexedDB,
+scan history, visit unrelated sessions, or refresh pending rows.
+Keep this distinction in the observer. Polling would delay real
+updates and keep reading unchanged data.
+
+Run `composer/queue/pendingTurnsStore.readCount.test.ts` with the real
+adapter. After setup settles, replay zero, one, and ten `overlay/delta`
+chunks with and without a pending message. Advance the fake clock
+65 ms per chunk so batching can't hide reads. Check that the store's
+display text grows from zero characters to one, then eleven. Expect
+zero mutation transactions in all three samples. Check that a real queue change still reaches the
+store and a recorded message retires its pending copy. Exercise
+`stores/threads.resumeFences.test.ts` under the frontend's `src/` too.
+A parked message must go out once when the session resumes. These
+counts measure database access. Measure typing latency or browser CPU
+separately.
+
+### Test an edit while storage is busy
+
+The two-offline-edits case in `composer/Composer.queuedMessages.test.tsx`
+holds the completion of the second edit's IndexedDB transaction. Keep
+the real stores, editor, and adapter. Script the transport. A click
+can return before the async handler publishes the pending rows and
+activates the edit. Seeing the text alone proves too little.
+
+1. Activate the first edit, settle the projection, arm the write hold,
+   and click **Edit message** on the second row. Wait for `hold.reached`
+   inside `await act(async () => { ... })` so React owns the intervening
+   updates. Flushing the projection here would wait on the very
+   transaction the test still holds.
+2. Type ` newer` during the hold. Release it inside a separate `act`.
+   Wait for the merged text and flush the projection outside both
+   scopes with `flushPendingTurnsProjectionForTests()`.
+3. Check the stored text (`first newer\n\nsecond`), the first recovery
+   as the sole owner, and an empty outbox. Reconnect, send once, and
+   verify one matching payload and removal of the first recovery.
+4. Before teardown, call `outlastEmptyFlushRoundForTests()` and then
+   `flushPendingTurnsProjectionForTests()`. A delayed IndexedDB
+   notification can start a final refresh after the last assertion.
+
+Keep the strict console and `act` guards. A sleep, a longer timeout,
+or a console mock can hide an escaping update. To reproduce the race
+from issues #4942 and #4998, run the named case under load from
+`cmd/evener-hub/frontend`. This Bash loop reports failure if any
+worker fails.
+
+```bash
+file=src/panes/session/composer/Composer.queuedMessages.test.tsx
+name='^two offline edits consolidate one durable owner and preserve typing during commit$'
+pids=()
+for worker in 1 2 3; do
+  (
+    for run in {1..20}; do
+      ./node_modules/.bin/vitest run "$file" -t "$name" || exit 1
+    done
+  ) &
+  pids+=("$!")
+done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+test "$failed" -eq 0
+```
+
+When changing the test, first reproduce the unexpected React update
+on the affected version. Keep the output of each run and check that
+the case actually ran. A setup failure tells you nothing about the
+race. Even sixty passes can miss an intermittent failure. Run the
+whole file and the frontend checks as well.
 
 See [S03 and S11](subsystems.md), the [iPhone app guide](../../ios/README.md),
 the [web guide](../web-ui/README.md) and the historical

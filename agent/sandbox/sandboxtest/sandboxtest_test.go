@@ -76,8 +76,8 @@ func TestRedirectHostTempContainsEverySessionTempAndIsRemoved(t *testing.T) {
 	if !within(outerTemp, root) {
 		t.Fatalf("root %q is not under the temp dir it was created in %q", root, outerTemp)
 	}
-	if !within(root, os.TempDir()) {
-		t.Fatalf("os.TempDir() = %q, want it under the redirect root %q", os.TempDir(), root)
+	if os.TempDir() != root {
+		t.Fatalf("os.TempDir() = %q, want the redirect root %q", os.TempDir(), root)
 	}
 	// Exported, not only set in this process: the evener binaries a test starts
 	// read it, and their startup sweep must walk this root instead of /tmp.

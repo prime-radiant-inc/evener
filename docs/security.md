@@ -37,7 +37,10 @@ The sandbox doesn't stop model requests. `EVENER_OFFLINE=1` stops catalog refres
 
 ## Storage and backups
 
-By default, settings live in `${XDG_CONFIG_HOME:-$HOME/.config}/evener` and data in `${XDG_STATE_HOME:-$HOME/.local/state}/evener`. Overrides can move individual stores, so check your actual paths before copying.
+Settings default to `~/.config/evener` and data to `~/.local/state/evener`.
+With absolute XDG paths, check `$XDG_CONFIG_HOME/evener` for settings
+and `$XDG_STATE_HOME/evener` for data. Evener ignores relative XDG paths.
+Check individual store overrides before copying.
 
 | Data | Location | When backing up |
 | --- | --- | --- |
@@ -45,11 +48,12 @@ By default, settings live in `${XDG_CONFIG_HOME:-$HOME/.config}/evener` and data
 | API keys | `credentials.toml` in the config directory | encrypt, restrict readers |
 | Sign-in records | `auth/` and `mcp-oauth/` in the state directory | treat as secrets; you may need to sign in again after a restore |
 | External harness lists | `acp-harnesses.toml`, `acp-harnesses-managed.toml` in the state directory | |
-| Hub token | `auth-token` in the state directory | a copy grants access |
-| Signed-in browsers and paired devices | `browser-sessions.json` in the state directory | holds no secrets; without it, browsers sign in again, devices pair again and apps installed from them must be added again |
+| Hub token | `auth-token` under `hub_state_root` | a copy grants access |
+| Signed-in browsers and paired devices | `browser-sessions.json` under `hub_state_root` | protect the saved hashes and keep this file with the token to preserve sign-ins and pairings |
 | Sessions and project state | `projects/` in the state directory | copy whole project folders |
 | Memory | the state directory | needed if restored sessions should remember |
-| Search index | `index.db` in the state directory | it doesn't replace transcripts |
+| Hub identity, archive decisions, favorites, pins, and seen markers | `past_index_db`, normally `index.db` in the state directory | keep the database and its SQLite companions together |
+| Search indexes | `<past_index_db>.session-search.db` beside that database and `search.db` under the hub state root | contain private text, can be rebuilt from saved sessions |
 | Running-process records and daemon logs | `run/` in the state directory | can hold tokens; can't restore a running session |
 | Your code and worktrees | the repository and worktree paths | back up separately |
 
@@ -71,8 +75,25 @@ Restoring old state over newer state can lose work or bring back old tokens. Kee
 
 ## Share diagnostics safely
 
-API logging is off by default. Turning it on (`api_log` or `--api-log on`) records full provider requests and responses in session `.api.jsonl` files, which can include private source, prompts and tool results. Turning it off doesn't delete existing logs.
+Leave API logging off unless you need to investigate a provider call.
+The log can include whole prompts, source files, tool results, images, and
+responses. Evener filters known provider credentials, but a password in a
+prompt or an ordinary header can still reach disk. Protect the log and
+its backups as you would the original material. Delegates can write
+their own `.api.jsonl` files. An early model listing can also leave a
+record in `unattributed.api.jsonl`. Protect these files too.
+
+In **New session**, open **Advanced**, select the Evener harness,
+and set **Log API requests** to **On**. The browser can reuse this
+choice for the directory. To limit recording to one launch, reopen
+the form for the same directory and choose **Off** before starting
+another session. Changing `api_log` in `hub.toml` can affect other
+launches. For a single CLI run, pass `--api-log on`. Find the session with
+`evener doctor sessions --json` on the session host. Replace `SESSION`
+in `evener doctor apilog SESSION --summary` with its ID or full selector.
+A failed connection can leave a partial recording. Turning logging off
+preserves earlier records and the conversation transcript.
 
 Start with timestamps, version numbers and the smallest failing command, and read the output yourself before you share it. Redacted credential fields don't mean every error, URL, header, transcript or third-party error message is safe. Hub startup output can include an authorization link; keep it private.
 
-See [Troubleshooting](troubleshooting.md) for checks that change nothing, and [hub upgrades](evener-hub.md#upgrading-and-migrating-safely) for maintenance.
+See [Troubleshooting](troubleshooting.md) for diagnostic steps, and [hub upgrades](evener-hub.md#upgrade-the-hub) for maintenance.

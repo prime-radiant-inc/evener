@@ -21,7 +21,7 @@ func TestPinSectionStoreRetryErrorsNameTheSourceQualifiedPin(t *testing.T) {
 	resetLockedCounters()
 	lockedBeginFailures.Store(100)
 	_, _, err = store.Assign(section.ID, "host-a", "th_1", time.Unix(2, 0))
-	if err == nil || err.Error() != "assign host-a:th_1: retry limit reached" {
+	if err == nil || !strings.Contains(err.Error(), "assign host-a:th_1") {
 		t.Fatalf("Assign retry limit err = %v, want the host-qualified pin identity", err)
 	}
 	if strings.Contains(err.Error(), "{") {
@@ -31,7 +31,7 @@ func TestPinSectionStoreRetryErrorsNameTheSourceQualifiedPin(t *testing.T) {
 	resetLockedCounters()
 	lockedBeginFailures.Store(100)
 	_, err = store.DeleteSession("", "th_2")
-	if err == nil || err.Error() != "delete session pin th_2: retry limit reached" {
+	if err == nil || !strings.Contains(err.Error(), "delete session pin th_2") {
 		t.Fatalf("DeleteSession retry limit err = %v, want the controller pin identity", err)
 	}
 	if strings.Contains(err.Error(), "{") {

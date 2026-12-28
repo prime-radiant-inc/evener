@@ -61,7 +61,7 @@ func TestMCPBreaker_IsErrorFailuresParkAtThird(t *testing.T) {
 	if !first.IsError {
 		t.Fatalf("call 1: IsError=false, output=%q", first.Output)
 	}
-	if strings.Contains(first.Output, "same failure") {
+	if _, nudge, ok := strings.Cut(first.Output, "\n\n"); ok && tool.IsBreakerNudge(nudge) {
 		t.Errorf("call 1 carried a nudge: %q", first.Output)
 	}
 
@@ -69,7 +69,7 @@ func TestMCPBreaker_IsErrorFailuresParkAtThird(t *testing.T) {
 	if !second.IsError {
 		t.Fatalf("call 2: IsError=false, output=%q", second.Output)
 	}
-	if !strings.HasSuffix(second.Output, "You just ran the same tool twice with the same arguments and got the same failure. Consider an alternate approach") {
+	if _, nudge, ok := strings.Cut(second.Output, "\n\n"); !ok || !tool.IsBreakerNudge(nudge) {
 		t.Errorf("call 2 missing the failure nudge: %q", second.Output)
 	}
 	if got := requests.Load(); got != 2 {
@@ -79,6 +79,9 @@ func TestMCPBreaker_IsErrorFailuresParkAtThird(t *testing.T) {
 	third := reg.ExecuteCall(ctx, env, call)
 	if !third.IsError {
 		t.Fatalf("call 3: IsError=false, output=%q", third.Output)
+	}
+	if !third.BreakerParked {
+		t.Errorf("call 3: BreakerParked = false, want true")
 	}
 	want := "evener did not execute this call: s__probe with equivalent arguments has now failed 3 times with the same error; it will not be executed again until you change the arguments or the approach."
 	if !strings.HasPrefix(third.Output, want) {

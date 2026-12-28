@@ -3,9 +3,9 @@ package appserver
 import (
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type blockingSendTransport struct {
@@ -49,24 +49,12 @@ func TestWebSocketSendLoopCancelsBlockedWriteWithConnectionContext(t *testing.T)
 	}()
 	send <- appwire.NotificationMessage("thread/status/changed", map[string]any{"threadId": "th_1"})
 
-	select {
-	case <-transport.sendStarted:
-	case <-time.After(time.Second):
-		t.Fatal("send did not start")
-	}
+	testwait.Receive(t, "the send to start", transport.sendStarted)
 
 	cancel()
 
-	select {
-	case <-transport.sendDone:
-	case <-time.After(time.Second):
-		t.Fatal("blocked send did not observe connection context cancellation")
-	}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("send loop did not exit after blocked write was canceled")
-	}
+	testwait.Receive(t, "the blocked send to observe connection context cancellation", transport.sendDone)
+	testwait.Receive(t, "the send loop to exit after the blocked write was canceled", done)
 }
 
 func TestWebSocketSendLoopBoundsEachWrite(t *testing.T) {
@@ -82,21 +70,13 @@ func TestWebSocketSendLoopBoundsEachWrite(t *testing.T) {
 	}()
 	send <- appwire.NotificationMessage("thread/status/changed", map[string]any{"threadId": "th_1"})
 
-	select {
-	case ok := <-transport.deadline:
-		if !ok {
-			t.Fatal("send context did not include a deadline")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("send did not start")
+	ok := testwait.Receive(t, "the send to start", transport.deadline)
+	if !ok {
+		t.Fatal("send context did not include a deadline")
 	}
 
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("send loop did not exit after context cancellation")
-	}
+	testwait.Receive(t, "the send loop to exit after context cancellation", done)
 }
 
 // The send loop ends when its context is canceled with nothing queued, and when
@@ -116,10 +96,6 @@ func TestWebSocketSendLoopEndsWithContextAndWithClosedChannel(t *testing.T) {
 			defer close(done)
 			run()
 		}()
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatalf("send loop kept running after %s", name)
-		}
+		testwait.Receive(t, "the send loop to stop after "+name, done)
 	}
 }

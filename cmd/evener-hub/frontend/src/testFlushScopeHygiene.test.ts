@@ -18,8 +18,8 @@
 // dropped work lands inside the still-open act at its exit, so no "not wrapped
 // in act" warning fires. A caller of such a helper must flush after the outer
 // act itself; the HeldSteer tests follow their seed with waitFor for that.
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type CallExpression,
@@ -36,27 +36,12 @@ import {
   ScriptTarget,
 } from "typescript";
 import { expect, test } from "vitest";
+import { testFilesUnder } from "./testing/sourceTree";
 
 const SELF = fileURLToPath(import.meta.url);
 const SRC = dirname(SELF); // cmd/evener-hub/frontend/src
-const SKIPPED_DIRS = new Set(["node_modules", "dist"]);
-const TEST_FILE = /\.(?:test|spec)\.(?:c|m)?[jt]sx?$/;
 const FLUSH = "flushPendingTurnsProjectionForTests";
 const ACT = "act";
-
-function testFilesUnder(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name)) continue;
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...testFilesUnder(path));
-    } else if (TEST_FILE.test(entry.name)) {
-      files.push(path);
-    }
-  }
-  return files.sort();
-}
 
 function calleeName(node: Node): string | undefined {
   if (isIdentifier(node)) return node.text;

@@ -19,9 +19,10 @@ import { activityDetailsThread, answerActivityRead } from "../stores/sessionActi
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { resetThreadsStoreForTests } from "../stores/threads";
+import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import { resetActivitySidebarStoreForTests } from "./activitybar/activitySidebarStore";
-import { installLocationForRoute, navClient, navigationRead, warmRoute } from "./appShellTestUtils";
+import { findShellLandmark, installLocationForRoute, navClient, navigationRead, warmRoute } from "./appShellTestUtils";
 import { ClientProvider } from "./clientContext";
 import { DockHost } from "./DockHost";
 import { resetDockChunkForTests } from "./DockRegion";
@@ -71,7 +72,7 @@ beforeAll(async () => {
   // Then render each pane once, for the React.lazy half of the cost - see
   // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => screen.findByText("No session open", undefined, wait));
+  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
   await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
   await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
   await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
@@ -412,7 +413,7 @@ test("a real session URL wins over an Activity-only saved layout", async () => {
     ]),
   );
   expect(document.querySelector('[data-pane-scaffold="session:local:routed"]')).toBeTruthy();
-  expect(screen.queryByText("No session open")).toBeNull();
+  expect(emptyStateReasons(document.body)).not.toContain("no-session");
   expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
   const methods = client.calls.map((call) => call.method);
   for (const mutation of [

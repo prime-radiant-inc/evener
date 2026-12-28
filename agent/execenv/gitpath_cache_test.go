@@ -17,6 +17,7 @@ import (
 // than racing an instantly-finished command; Terminate releases it the way a
 // SIGTERM'd git would end.
 type gitRootProbeRuntime struct {
+	inertCommandRuntime
 	stdout     string
 	waitErr    error
 	config     commandRuntimeConfig
@@ -24,10 +25,7 @@ type gitRootProbeRuntime struct {
 	once       sync.Once
 }
 
-func (c *gitRootProbeRuntime) Args() []string                     { return nil }
 func (c *gitRootProbeRuntime) Configure(cfg commandRuntimeConfig) { c.config = cfg }
-func (c *gitRootProbeRuntime) Start() error                       { return nil }
-func (c *gitRootProbeRuntime) PID() int                           { return 0 }
 func (c *gitRootProbeRuntime) ExitCode(err error) (int, bool) {
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exitErr.ExitCode(), true

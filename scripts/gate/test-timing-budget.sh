@@ -89,12 +89,10 @@
 # fail in every mode through the same path, naming the file, the entry or the
 # field.
 #
-# A broken measurement also fails in EVERY mode, --check or not: `go list` or
-# `go test` exiting nonzero, or a package go list reported that the go test
-# -json stream never mentions (issue #172 — a package that fails to build used
-# to contribute no rows, so --bless quietly wrote a budget without it). A failed
-# measurement exits before the comparison and before any --bless: there is no
-# honest baseline to write from a stream nobody vouches for.
+# A failed measurement stops the run before comparison or rebaseline.
+# After filtering the go list results, require a package-level pass, fail
+# or skip event for every selected package. A start alone is insufficient.
+# Replaying rows with --measured skips these producer checks.
 #
 # Usage:
 #   scripts/gate/test-timing-budget.sh                # measure + print (fails
@@ -138,12 +136,8 @@
 # budget legitimately gets SMALLER as the suite gets faster, so blessing resets
 # every measured package to the fresh number rather than keeping the max.
 #
-# A bless writes every package it measured and leaves the rest of the file
-# alone: a narrowed run (--modules, --no-web, or a frontend that is not checked
-# out) refreshes the packages it measured instead of deleting the ones it did
-# not, so a narrowed rebaseline can never drop a budget nobody measured this
-# time. A full rebaseline is the exception: it drops entries go list no longer
-# reports, and records the metric marker the ratio check reads.
+# A narrowed rebaseline preserves entries it did not measure. A full
+# rebaseline drops obsolete entries and records the metric marker.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -200,6 +194,7 @@ cleanup() { [ "$run_failed" -eq 0 ] && scratch_rm; }
 trap cleanup EXIT
 scratch_dir work evener-testbudget
 
+# shellcheck disable=SC2154 # work is assigned by scratch_dir
 measured="$work/measured.tsv"
 : >"$measured"
 
@@ -211,7 +206,7 @@ ensure_evener_dev() {
 		return 0
 	fi
 	EVENER_DEV_BIN="$work/evener-dev"
-	if ! ( cd "$repo_root" && GOWORK= GOFLAGS= go build -o "$EVENER_DEV_BIN" ./cmd/evener-dev/gatebin ) >"$work/evener-dev-build.log" 2>&1; then
+	if ! ( cd "$repo_root" && GOWORK='' GOFLAGS='' go build -o "$EVENER_DEV_BIN" ./cmd/evener-dev/gatebin ) >"$work/evener-dev-build.log" 2>&1; then
 		echo "test-timing-budget: could not build evener-dev (see $work/evener-dev-build.log)" >&2
 		run_failed=1; exit 1
 	fi

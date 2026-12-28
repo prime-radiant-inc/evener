@@ -424,15 +424,11 @@ func TestServeWebSocketForceStopClearsBeforeSlowAfterResponseWrittenCallback(t *
 	}
 
 	sendRaw(t, transport, rawRequest(t, 3, appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: "local:owner"}))
-	select {
-	case msg := <-conn.send:
-		if msg.Error != nil && msg.Error.ID.Int64() == 3 {
-			t.Fatalf("second force stop was refused while only an unrelated after-write callback was blocked: %+v", msg.Error)
-		}
-		if msg.Response == nil || msg.Response.ID.Int64() != 3 {
-			t.Fatalf("unexpected message enqueued for the second force stop: %+v", msg)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the second force stop's response to be enqueued")
+	msg := testwait.Receive(t, "the second force stop's response to be enqueued", conn.send)
+	if msg.Error != nil && msg.Error.ID.Int64() == 3 {
+		t.Fatalf("second force stop was refused while only an unrelated after-write callback was blocked: %+v", msg.Error)
+	}
+	if msg.Response == nil || msg.Response.ID.Int64() != 3 {
+		t.Fatalf("unexpected message enqueued for the second force stop: %+v", msg)
 	}
 }

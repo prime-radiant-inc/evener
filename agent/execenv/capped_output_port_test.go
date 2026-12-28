@@ -60,6 +60,7 @@ func TestOutputCaptureCapSeamDefaultsAndRidesWorkingDirectory(t *testing.T) {
 // blocks until the runtime is signalled, the way a real endless writer runs
 // until the timeout kills it.
 type endlessWriterRuntime struct {
+	inertCommandRuntime
 	config     commandRuntimeConfig
 	terminated chan struct{}
 	stop       sync.Once
@@ -79,8 +80,6 @@ func (c *endlessWriterRuntime) Wait() error {
 	<-c.terminated
 	return nil
 }
-func (c *endlessWriterRuntime) PID() int                   { return 0 }
-func (c *endlessWriterRuntime) ExitCode(error) (int, bool) { return 0, false }
 func (c *endlessWriterRuntime) Terminate() {
 	c.stop.Do(func() { close(c.terminated) })
 }

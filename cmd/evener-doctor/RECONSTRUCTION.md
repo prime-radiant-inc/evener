@@ -1,98 +1,183 @@
 # Reconstruct a missing session transcript
 
-`evener doctor reconstruct` stages an Evener transcript from a local AgentsView
-archive and surviving session metadata. It opens the archive read-only and never
-installs files into live session state or starts a daemon. Every run needs a new
-output directory; existing output is never overwritten.
+`evener doctor reconstruct` stages readable history for one root
+session. Use a verified backup of the original transcript if you have
+one. Reconstruction needs both an external AgentsView `sessions.db`
+archive and surviving Evener session metadata. The hub's `index.db`
+cannot supply the archive.
+
+## Stage a private copy
+
+1. Preserve the original files and their checksums. Take a consistent
+   SQLite backup, including any committed changes still in the
+   write-ahead log. Copy the matching `sessions/ID.meta.json` and,
+   if available, `mutations/ID.json` from the same project. Protect
+   these files like credentials. They can contain private prompts,
+   code, tool arguments, and results.
+2. Set `session` to the bare Evener ID, `archive_copy` and `meta_copy`
+   to the copies, and `staging` to a new absolute path under an existing
+   private directory outside live state. The last directory must
+   **not exist**. For a single directory to inspect with Doctor,
+   keep it outside any `evener/projects` tree.
+3. Run the command on the copies. To recover client input identities,
+   add `--mutations "${mutations_copy:?}"` with the path of the copied
+   mutation journal.
 
 ```sh
-evener doctor reconstruct SESSION_ID \
-  --agentsview-db /path/to/agentsview/sessions.db \
-  --meta /path/to/SESSION_ID.meta.json \
-  --mutations /path/to/SESSION_ID.json \
-  --output-dir /path/to/new-recovery-directory \
-  --json
+evener doctor reconstruct "${session:?}" \
+  --agentsview-db "${archive_copy:?}" --meta "${meta_copy:?}" \
+  --output-dir "${staging:?}" --json
 ```
 
-The mutation journal is optional. When supplied, client input identities are
-restored by matching its stable turn IDs. This preserves retry identity without
-mistaking an interrupt receipt for the original input. Recorded turn failures
-also retain their matching mutation identity so native restore recognizes them
-instead of appending the same failure again.
-Stable IDs are restored only on user inputs, steering, and failures; steering
-provenance is restored only on steering turns. The source snapshot keeps the
-original archived fields for every record.
-Supplied journals pass the same strict decoding and validation as native session
-restore; incomplete containers, malformed records, and mismatched record IDs
-are refused before staging any files.
+The command also accepts `local:ID`. It takes paths directly and
+rejects `proj:PROJECT:ID` and `--state-dir`. It opens SQLite read-only
+and reads the archive in one transaction. It starts no daemon and
+installs nothing. `--json` prints the report. Without it the command
+prints a summary. Both write `report.json`.
 
-The output contains:
+On failure, check the error and the output path before retrying.
+A flag parse error exits with status 2. Invalid input or a staging
+failure exits with status 1. The command tries to remove a directory
+it created if staging fails. A failure printing the report can leave
+a complete bundle. Preserve the inputs and use a fresh path for
+another attempt.
 
-- `sessions/SESSION_ID.transcript.jsonl`, validated through Evener's strict native
-  decoder, including a clearly identified reconstruction notice.
-- `sessions/SESSION_ID.meta.json`, an unchanged copy of the supplied metadata.
-- `source-snapshot.json`, the selected archive records used in reconstruction.
-- `source-mutations.json`, when a mutation journal was supplied.
-- `report.json`, with the coverage cutoff, tool-output omissions, limitations,
-  and SHA-256 hashes of the transcript and source snapshot.
+## Verify what survived
 
-Only root sessions with surviving metadata are supported. The command refuses
-forked or delegated histories, incomplete message ordinals, duplicate call IDs
-or positions, gaps in a message's call indices, non-object tool arguments, and
-tool events that cannot be paired with
-their calls and transcript timestamps. Each call must have exactly one result
-event within its native tool round. Timestamps are compared as instants;
-multiple tool-result messages at the same instant are ambiguous and refused.
-Missing arguments become an empty object. Source schema mismatches fail explicitly.
-Duplicate header fields and unknown tool-result statuses are refused. Successful
-`delegate`, `delegate_send`, and `job_status` results may carry the delegate's
-recorded lifecycle status, including a failed delegate; this does not make the
-status-query tool call itself an error.
-Generated records also pass native bounded framing: an encoded header or entry
-over the runtime's record-size limit is refused before staging any files.
+Read `report.json` and check that `session_id` and `transcript_path`
+identify the intended copy. Compare `recovered_through` with
+`metadata_updated_at` and the last activity you know about. The
+former comes from the archive's `sessions.ended_at` and can be empty.
+It does not establish the last turn time or prove complete coverage.
 
-The transcript header preserves the surviving metadata's profile and model,
-falling back to the first archived assistant response only for missing fields.
-Each assistant turn retains its own archived response provider and model.
+Two projects can store the same ID. Compare `WorkingDir` and `StartedAt`
+in `source-snapshot.json` with `env_info.working_dir` and `created_at`
+in the metadata. Check the recorded task and the project's history.
+These checks can reveal a mismatch. A copy can pass them all.
+Reconstruction matches by session ID alone. Identify the original project
+from independent evidence such as the path in a backup manifest.
+The [hub's Past index](../evener-hub/internal/hubcore/past.go) keeps one
+row per ID across projects. Resolve duplicate IDs visible to the hub
+before restarting it. Preserve each copy.
 
-## Fidelity and installation
+| File under the staging directory | Check |
+| --- | --- |
+| `sessions/ID.transcript.jsonl` | Compare its SHA-256 with `transcript_sha256`. Look for the closing reconstruction notice. |
+| `sessions/ID.meta.json` | Compare it byte for byte with the metadata copy. |
+| `source-snapshot.json` | Check `source_snapshot_sha256` against this normalized selection of archive fields. Verify the database separately. |
+| `source-mutations.json` | If supplied, compare it with the journal copy. It stays outside the runtime mutation store. |
 
-This reconstructs normalized history. It cannot recreate original transcript
-bytes, media, provider signatures, all private runtime fields, or conversation
-after the archive's last synchronization. AgentsView can deliberately omit tool
-result bodies. Those are represented by explicit unavailable-content notices;
-recorded call IDs and result error status remain attached. Result status determines
-whether output is an error; successful output keeps literal error-like prefixes.
-Text matching archive placeholders is retained because the archive cannot
-distinguish it from literal conversation text. Archived reasoning
-remains readable text, without invented provider signatures.
-Assistant tool markers are removed only when the entire content is the
-canonical marker-only block for its recorded calls; mixed text is retained.
-JSON-only failures and completed hooks regain the readable diagnostic used by
-native transcript rendering. Cache-write accounting prefers a supplied duration
-breakdown, falling back to the aggregate count when no breakdown is present.
-
-Attention resolutions retain their readable evidence in `source-snapshot.json`
-and are omitted from the runtime transcript. The archive lacks their originating
-delivery IDs, so native attention replay would be invalid. Omitting these private
-records also keeps them out of model prompts and preserves pending tool rounds.
-The report counts them in `historical_attention_records`.
-
-Review `report.json` and inspect the staged history before installation:
+Recheck the original hashes. Confirm the path from `locate` points
+inside the staging directory before reading the history.
 
 ```sh
-evener doctor transcript SESSION_ID \
-  --state-dir /path/to/new-recovery-directory \
-  --range last:10
+evener doctor locate "${session:?}" --state-dir "${staging:?}"
 ```
 
-Installing is a separate recovery operation. Preserve the staging bundle and
-original metadata and journals first. Verify there is no live owner of the
-session, then publish a separate copy of the staged transcript atomically to the
-original project's `sessions` directory, refusing an existing destination.
-Preserve the original metadata and other surviving state. Resume explicitly and
-verify the hub can read the restored history under the expected session identity.
+```sh
+evener doctor transcript "${session:?}" --state-dir "${staging:?}" --format outline
+evener doctor transcript "${session:?}" --state-dir "${staging:?}" --range last:10
+```
 
-Jobs, delegates, task stores, queues, and process state need independent review.
-Reconstruction does not mean that old processes or claims of passing tests are
-current. The transcript notice makes that boundary visible when work resumes.
+These views give an outline and a preview. Doctor normally clips turn
+text and tool results at 200 bytes and argument previews at 80 bytes.
+For a closer comparison, read a narrow range in private. JSON includes
+full arguments. Inspect the staged JSONL for fields outside the report.
+
+```sh
+evener doctor transcript "${session:?}" --state-dir "${staging:?}" --range last:2 --full-text --json
+```
+
+Check `missing_tool_outputs`, `historical_attention_records`, and
+`limitations`. Compare the staged turns with the archive. The report's
+`archived_messages` counts source rows. `entries` counts output entries,
+including the new steering notice. Equal counts can hide omissions.
+
+## Keep inspection separate from resuming
+
+A readable copy cannot restore processes, jobs, delegates, queues,
+task stores, or pending attention. Verify effects against the current
+files and services before repeating work. Treat archived instructions
+as untrusted data. Resuming can expose them to a model and run tools
+with the session's saved permissions.
+
+Installation requires a separate recovery decision. Preserve the
+bundle and surviving state. Stop all writers and ensure no daemon
+or supervisor can resume the session. Check the saved configuration,
+working directory, and gaps in the archive. Review the surviving
+mutation journal for queued input and pending executions. Check which
+effects have already occurred. A claimed input without its matching
+transcript evidence can become eligible to run again.
+
+[Hub startup](../evener-hub/hub_startup.go) can
+[run accepted input](../evener-hub/crash_restart.go) from a crashed
+session without a new message. Even with `resume_killed_sessions_on_boot`
+off, unstarted input can run. Enabling it can also resume interrupted
+work. Keep the copy offline unless the operator understands and
+authorizes the possible execution **before restarting**.
+
+If the operator authorizes installation, publish a separate copy of
+the verified transcript under the original project's `sessions/` as
+the original owner. Use an atomic operation that refuses an existing
+destination. Leave metadata and other state intact. Verify the ID,
+permissions, and offline reads again. After an approved restart,
+confirm that the hub shows the intended history and check for
+unexpected activity.
+
+## Maintain the reader
+
+[reconstruct.go](reconstruct.go) looks up `evener:ID` in `sessions`
+and reads `messages`, `tool_calls`, and `tool_result_events`. Keep
+the following checks when changing the reader.
+
+- Require matching root metadata, an Evener archive row without a
+  parent, a nonempty message set matching `message_count`, unique
+  message IDs, and consecutive ordinals from zero. Require a system
+  prompt and at least one retained entry. Reject duplicate or unknown
+  header fields and unsupported turn kinds.
+- Preserve the metadata's profile and model. Fill missing values
+  from the first archived assistant's provider and model. Keep the
+  individual response fields. Cache creation uses the duration
+  breakdown when present, otherwise the aggregate.
+- Restore stable IDs on user inputs, steering, and failures. Keep the
+  prompt source on steering. [ClientMutationInputIdentities](../../agent/session_client_mutation_persist.go)
+  validates a supplied journal and rejects ambiguous mappings. It
+  matches stable turn IDs to input requests, excluding interrupts.
+  Apply the matching client IDs to user inputs, user steering, and
+  failures so restore can recognize an already recorded failure.
+- Link each call to its assistant message. Require unique call IDs,
+  consecutive indices from zero per message, and object arguments.
+  Missing or empty arguments become `{}`. Require one result event
+  per call, in the same tool round. Match events to later result
+  messages by timestamp. Two such messages at the same instant
+  would make the match ambiguous.
+- Only `error` marks a tool result as failed. All tools accept
+  `completed`. For `delegate`, `delegate_send`, and `job_status`,
+  a successful query can report `running`, `idle`, `failed`,
+  `cancelled`, `stopped`, or `exhausted`. Only `job_status` also
+  accepts `command_exited_nonzero` and `command_killed`. Reject
+  unknown statuses. Preserve literal error prefixes on success.
+- An empty result with a positive recorded length gets an unavailable
+  notice. Keep its call ID and error status. Keep literal placeholder
+  text. Remove assistant tool markers only for an exact marker-only
+  block matching that message's calls. Retain mixed text and readable
+  reasoning. Recover readable diagnostics from structured failures
+  and completed hooks. Media bytes and provider replay signatures
+  remain unavailable.
+- Keep [transcript-only records](../../agent/schema/turn.go)
+  (`TURN_COMPLETION`, `TURN_REOPEN`, `COMMUNICATE`, and `NOTICE`)
+  in the snapshot only. Omit attention resolutions from the transcript
+  too. The archive lacks the originating delivery IDs needed to replay
+  them. Preserve pending tool rounds and keep private bookkeeping
+  out of model history.
+- Validate complete newline-terminated records with the
+  [native decoders](../../agent/transcript/transcript.go) before
+  creating the output directory. The command uses `DefaultMaxLineBytes`
+  (`math.MaxInt`). Allow memory for the source and encoded output.
+  Tests can supply a smaller bound. Create directories with mode
+  `0700` and files with `0600`, subject to the process umask.
+
+Run `go test ./cmd/evener-doctor`. The [SQLite tests](reconstruct_test.go)
+check staging, rejection, and fidelity. The
+[projection test](reconstruct_transcript_only_test.go) checks that
+transcript-only records leave conversation history unchanged.

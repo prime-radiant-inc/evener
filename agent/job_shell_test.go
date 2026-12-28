@@ -846,9 +846,19 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 	}
 }
 
+// immediateSleepClock is a fake clock whose sleeps return at once, so retry
+// backoff needs no advancing while timers still wait for the test.
+type immediateSleepClock struct{ *agenttest.FakeClock }
+
+func (immediateSleepClock) Sleep(time.Duration) {}
+
 func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testing.T) {
 	t.Parallel()
-	jm, se := newShellTestRig(t)
+	jm, se, clk := newFakeClockShellTestRig(t)
+	// Nothing advances the clock after a failure, so closing must not wait on it.
+	jm.closeGrace = 0
+	t.Cleanup(func() { _ = jm.close() })
+	jm.clock = immediateSleepClock{clk}
 	appendErr := errors.New("temporary append failure")
 	var finishAttempts atomic.Int32
 	var pendingAttempts atomic.Int32
@@ -868,11 +878,20 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 		return origAppend(e)
 	}
 
-	res := runShell(context.Background(), jm, se, shellArgs{
-		Command:        "printf timeout-retry; sleep 30",
-		BlockTimeoutMS: 5000,
-		MaxRuntimeMS:   100,
+	results := make(chan shellResult, 1)
+	go func() {
+		results <- runShell(context.Background(), jm, se, shellArgs{
+			Command:        "printf timeout-retry; touch ready; sleep 30",
+			BlockTimeoutMS: 5000,
+			MaxRuntimeMS:   100,
+		})
+	}()
+	awaitShellReady(t, se)
+	testwait.Until(t, "the runtime limit and the foreground wait to be armed", func() bool {
+		return clk.BlockedCount() >= 2
 	})
+	clk.Advance(100 * time.Millisecond)
+	res := receiveShellResult(t, results)
 	if res.JobID == "" {
 		t.Fatal("max runtime finalize failure must still return the durable job_id")
 	}

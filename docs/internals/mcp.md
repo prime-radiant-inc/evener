@@ -1,6 +1,6 @@
 # MCP internals
 
-OAuth discovery, sign-in, token storage, and connection behaviour. [MCP servers](../mcp.md) describes the behaviour for users.
+See [the runtime contract](#tool-names-failures-and-teardown) for discovery, registration, recovery, and transcript rendering. [MCP servers](../mcp.md) describes the behaviour for users.
 
 ## Sign-in surfaces and commands
 Settings covers servers resolved from the selected host's directory and launch
@@ -10,10 +10,16 @@ selection.
 Per-session CLI flags are launch inputs rather than directory state, so a server
 configured only through `--mcp`, `--mcp-config`, `--plugin-dir`, `--plugin-root`,
 or `--enabled-plugins` is managed with `evener mcp`. The CLI accepts those same
-flags, plus `--dir` (default the current directory) and `--state-dir`. Plugin MCP
-configuration expands under the same launch-environment and trust rules as a
-session; overview, status, login, and logout preview the plugin selection
-without materializing or mutating the plugin store.
+flags, plus `--dir` (default the current directory) and `--state-dir`.
+Overview, status, login, and logout use the launch overlay to expand
+variables in plugin MCP files. A root session uses the process
+environment. The CLI puts explicit plugin directories before the directories
+in launch settings. When overview, status, login, or logout needs plugins, it uses the
+[plugin preview path](evener-hub-operations.md#session-plugin-selection).
+Preview can create a bundled store, take a lock, and stage a temporary
+copy. It does not publish the bundle. Named logout can skip plugin
+discovery when a higher layer supplies the server and no plugin
+names need validating. `logout --all` can proceed if discovery fails.
 
 When sign-in starts with no live challenge record for the endpoint, Evener sends
 one anonymous transport-appropriate probe without `Authorization` (`GET` with
@@ -110,7 +116,8 @@ servers.
 
 ## Session behavior and states
 
-A session tries its initial MCP handshake without an `Authorization` header. If
+For an OAuth-eligible server, the initial handshake omits the
+`Authorization` header. Static headers follow the configured values. If
 the server answers anonymously, no token or metadata lookup is needed; existing
 anonymous `http` and `sse` servers on non-loopback HTTP endpoints complete their
 anonymous handshake normally. The HTTPS-or-loopback requirement applies when
@@ -149,6 +156,13 @@ only when it is unexpired (refreshing an expired newer record instead). A reused
 record that still gets a 401 falls through to one bounded refresh attempt rather
 than immediately marking `reauth_required`. A presented-token 403 step-up
 challenge is never retried.
+
+Before sending a tool call, `prepareCallSession` can wait for a dial
+already in progress. Calls that need an OAuth session replacement can
+share that attempt through `replaceSession`. Each caller can stop
+waiting without canceling another caller's wait. This happens before
+dispatch. See [lazy reconnect](#reading-status-and-recovering) for a
+call that already hit a transport error.
 
 A server needing sign-in at connect registers no tools and is redialed at the
 session's round boundaries like another failed server; a connection that already
@@ -289,35 +303,159 @@ requests, and in-flight flows or continuations on it expire on their normal TTL.
 
 ## Tool names, failures, and teardown
 
-Tools are registered as `<server>__<tool>`, sanitized for provider-compatible
-names. For this example the name is `example__echo`, not
-`mcp__example__echo`. Hook matchers see the registered name unchanged.
+### Discovery and porting
 
-Each server's startup transport setup, connection, and tool listing share one
-10-second deadline. On streamable HTTP (`http`) servers, that setup deadline
-also bounds waiting for the optional standalone SSE `GET` response headers so a
-headerless stream cannot hang startup, then disarms once headers arrive so
-healthy open streams keep their full lifetime without a total timeout. A
-non-transient typed OAuth refusal on a standalone SSE `GET` terminates after one
-attempt instead of triggering reconnect backoff retries, while transient
-transport errors keep normal stream reconnection. Servers start independently,
-so a bad server does not prevent other servers from connecting. Diagnostics
-distinguish
-`connected`, `degraded`, `failed`, and `needs_auth` (see
-[OAuth sign-in](#session-behavior-and-states)). A server can be connected yet report an
-application error. Transport reconnects and failure handling are not a guarantee
-that a failed call had no external effect; check the service before repeating a
-side-effecting operation.
+Trace [session startup](../../agent/session_init.go) through
+`initMCP`. The [loader](../../agent/mcpconfig/config.go) returns
+the resolved servers, evidence for delegates, and warnings from one
+read. A second read could authorize different content. The
+[operator reference](../../internal/bundled/skills/operating-evener/references/mcp.md)
+lists the file and flag order.
 
-A server that fails to connect while the session starts registers no tools, so
-it cannot recover through the lazy reconnect that an already-registered tool
-performs. The session redials it at the start of each round instead: a server
-that now answers is registered and its tools are available from that round on,
-and a server still down is retried once per backoff window rather than on every
-round. Recovery applies the same tool-name policy as startup and emits an
-informational notice naming the server. Pressing Stop, or the turn's own
-deadline, cancels a retry in progress and abandons the rest of that batch.
+- `Merge` replaces a whole entry by name, retaining its first position.
+  The [plugin loader](../../agent/plugin/plugin.go) reads `.mcp.json`
+  and then the manifest map. It prefixes the winning names before
+  session config overrides them. A shadowed entry need never connect.
+- Distinguish an unreadable file from an invalid entry. An invalid
+  global server in a readable map leaves its siblings intact.
+  Ordinary project discovery skips a bad layer with a warning.
+  Each plugin source can fail independently. A malformed explicit
+  user file or inline spec stops startup before manager construction.
+- `serverJSONToConfig` trims `type` and defaults it to `stdio`.
+  `transportForConfigWithEnvAuth` accepts `http` for streamable HTTP
+  and `sse` for the older transport. An otherwise valid entry with
+  `type: "streamable-http"` can parse but fails transport setup.
+- `expandPluginRootExpr` substitutes `${CLAUDE_PLUGIN_ROOT}` and
+  `${PLUGIN_ROOT}` in plugin MCP text before JSON decoding, escaping
+  dollars in the path for the expression parser. Ordinary variable
+  expansion then works on values, leaving map keys alone. Replacement
+  values don't undergo a second expression pass. `${user_config.KEY}`
+  fails variable-name validation, even with a default.
+- A server's `env` overlays the inherited environment for the
+  child. MCP doesn't derive `CLAUDE_PROJECT_DIR` from a workspace
+  or assign `CLAUDE_PLUGIN_DATA`. Pass required paths explicitly.
+  The client supplies no workspace roots and installs no tool-list
+  change handler. Keep the desired tools in the first `ListTools`
+  response. The manager doesn't follow pagination or refresh
+  definitions on a lazy reconnect.
+- [Launch resolution](../../internal/launchconfig/resolver.go)
+  tracks files named only by the project. [Content approval](../../internal/launchconfig/mcp_trust.go)
+  covers all listed paths with the selected hash. [Restore](../../agent/session_config.go)
+  distinguishes a missing record from an empty list. For files inside
+  the project, it preserves recorded ownership and treats unrecorded
+  paths as the project's. For saved paths outside the project, it can
+  apply project ownership from the current launch settings. It doesn't
+  add new paths. Current user selections take precedence.
+- [Delegation](../../agent/delegate_create.go) clears explicit MCP
+  paths and inline specs. For the automatic project layer, a
+  sandboxed delegate checks the checkout and each entry's digest
+  against the original launch evidence. Unmatched entries lose
+  access to process variables during expansion. A default can
+  still work. Nested delegates carry the original evidence forward.
+  [Sandbox roots](../../agent/sandbox_infra.go) exclude automatic
+  project declarations. They can't widen file access. Launch-authorized
+  local servers keep network access. An unmatched project entry in
+  a sandboxed delegate loses this exception. With networking off,
+  Evener also skips unmatched HTTP and SSE entries. With networking
+  on, it disables host OAuth for them.
 
-Evener owns the stdio transport lifetime and closes connections at session
-teardown. Removing a configuration entry does not cancel a call already in
-progress or undo work the remote service performed.
+### Connecting and registering
+
+The [manager](../../agent/internal/mcp/manager.go) connects servers
+in parallel. Each gets 10 seconds for transport setup, initialization,
+and listing tools under the session's 30-second startup context.
+A successful connection keeps its own lifetime. For `http` the setup
+deadline also bounds the wait for standalone SSE `GET` headers. Once
+headers arrive, the stream can outlive setup. A terminal typed OAuth
+refusal ends that attempt without transient stream retries.
+
+`RegisterTools` processes results in config order. It joins
+`<server>__<tool>`, [replaces hyphens with underscores](../../agent/internal/toolname/toolname.go),
+and keeps the original tool name for the server call. Hook matchers
+see the registered name. If `foo-bar` and `foo_bar` both supply
+`read`, the first successful registration owns `foo_bar__read`.
+`failRegister` removes only the names the losing server already
+added, closes its connection, and excludes its definitions. Retrying a
+connection won't resolve a registration conflict.
+
+A session can start with zero working servers.
+`initMCP` buffers config warnings and server outcomes as `SourceMCP`
+diagnostics. [Session events](../../agent/session_events.go) flush
+them after `SESSION_START` without firing the Notification hook.
+Restoring a session can produce fresh startup warnings.
+
+### Reading status and recovering
+
+The [probe](../../agent/mcpprobe/mcpprobe.go) checks servers in
+parallel with a default three-second budget per server. It looks up
+local commands and attempts remote initialization. It never proves
+that a tool works. [Settings and CLI resolution](../../internal/mcpresolve/resolve.go)
+use the launch overlay alone for project and plugin expressions.
+A root session can see process variables missing from that overlay.
+
+`Manager.Servers` reads live connection state under lock. Check the
+error as well as the status. An OAuth configuration error during a
+call can also mark the server `degraded`.
+
+| Event | Effect |
+| --- | --- |
+| First connection failed | No tool can trigger a retry. `retryFailedMCP` checks at round boundaries. |
+| Tool result sets `IsError` | Preserve output and structured content. Report a failed tool call to the model and record the body as the last error. The connection can stay `connected`. |
+| Ordinary JSON-RPC error or canceled call | Report the error without initiating transport recovery. Cancellation or deadline expiry takes precedence even when joined with EOF. |
+| Transport dropped on the current session | Mark it `degraded` and try a lazy reconnect if eligible. |
+| Typed auth refusal | Follow [the sign-in path](#session-behavior-and-states). A latched refusal takes precedence over a drop. |
+
+`RetryFailed` attempts eligible servers concurrently under the turn
+context. Stop or expiry can interrupt this work. A first connection
+that now succeeds installs the client, lists and registers the tools,
+and reapplies the session's allowed names, denials, and delegate
+ceiling. The session refreshes its definitions and prompt. It announces
+a recovered server and emits a tool inventory update only when tools
+survive the filter.
+
+A registered tool reads the current session for each call.
+`isDroppedConn` recognizes SDK connection closure, a closed pipe,
+file or network connection, EOF, and unexpected EOF. A lazy redial
+has its own ten-second budget independent of the triggering call.
+A successful lazy reconnect closes the displaced session and retries
+only the triggering call, once. A second call that hit the same drop
+can fail while the first redials. Its `reconnect` returns without
+joining the attempt. Ordinary reconnects observe a 30-second backoff
+after success or failure. A lost reply can mean duplicate effects.
+Check the service before any manual retry.
+
+`Close` and the swap serialize under the connection lock. They don't
+hold it across a dial. A late connection loses to teardown and closes.
+Removing a configuration entry doesn't stop work already in progress.
+
+### Inspecting arguments in the browser
+
+[Tool renderers](../../cmd/evener-hub/frontend/src/panes/session/transcript/toolRenderers.ts)
+prefer an exact name, then a matching predicate. The fallback body
+shows arguments before raw output, so a new MCP tool needs no entry
+in the renderer table. A prefix can select a specialized body even
+for an MCP call. For example, [the `job_` matcher](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/jobTools.tsx)
+shows output alone for `job__echo`. [ToolCallItem](../../cmd/evener-hub/frontend/src/panes/session/transcript/ToolCallItem.tsx)
+owns disclosure, errors, and output images. Whether the body starts
+open depends on display settings and disclosure state.
+
+[MCPToolArguments](../../cmd/evener-hub/frontend/src/panes/session/transcript/MCPToolArguments.tsx)
+omits blank input. It gives the **Tool call arguments** region the
+[formatted text](../../appwire-client/typescript/toolEvidence.ts)
+(two spaces for JSON objects and arrays, raw text for scalars and
+malformed input). **Copy arguments** uses the original `argumentsJSON`
+string. Formatting can lose whitespace and round large integers.
+Find uses string values from arguments, so a visible key alone
+needn't produce a match.
+
+### Regression checks
+
+Use [manager tests](../../agent/internal/mcp) with a transport
+factory per server. Exercise a good server beside a failed handshake
+and an application error. Verify the surviving registrations and
+last error separately. Drop the good connection, verify one replay,
+then race a delayed replacement with teardown. Include the
+`foo-bar` collision and check both the registry and advertised
+definitions. In the browser, pair a nested argument containing a
+large integer with an error response and compare the clipboard to
+the original string.

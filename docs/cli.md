@@ -42,7 +42,7 @@ Bare `evener` in a terminal lists the commands and exits 1. An empty piped promp
 
 | Channel or status | Meaning |
 | --- | --- |
-| stdout | The final answer and a newline, after background jobs finish and the session closes. Subcommands have their own output. |
+| stdout | The final answer and a newline, after Evener finishes waiting and closes the session. Subcommands have their own output. |
 | stderr | Progress, warnings and errors. With `--verbose`, events as NDJSON, mixed with some plain-text notices. |
 | 0 | No error. This doesn't mean the result is correct. |
 | 1 | Runtime or setup failure, empty input, or a failed subcommand. |
@@ -51,11 +51,34 @@ Bare `evener` in a terminal lists the commands and exits 1. An empty piped promp
 
 `hub`, `doctor`, `migrate` and `harness` return their own nonzero codes. A failed one-shot run prints no final result; keep stderr and inspect the saved session before you retry.
 
-`--output-schema` takes inline JSON Schema, not a filename. It replaces the schema of the result tool's `output` field, so validate stdout yourself.
+`--output-schema` takes a self-contained JSON Schema object inline.
+A nonempty schema replaces the result tool's `output` schema. Define
+each field inline. External references can fail, and even `#/$defs/…`
+can resolve against the enclosing tool schema. A compile failure
+can leave the tool with its default fields and lose a decision
+requirement. Check the returned fields before acting. To keep custom
+fields on stdout, put them inside `data`. See
+[Get structured output](automation.md#get-structured-output).
+
+`--result-tool-name respond` names a new session's result tool
+`respond`. Choose an unused name of up to 64 ASCII letters, digits,
+and underscores, starting with a letter. Avoid the `memory_` prefix
+and provider or built-in tool names, even for disabled tools. For
+example, `run_code` can hide the result tool or give it the wrong
+schema. A resumed session keeps its saved tool name.
 
 ### Deadlines and background work
 
-`--timeout` covers the whole run, including background jobs; `0` disables it. It can't force-kill a stuck process. A supervisor can do that with SIGTERM, a pause for cleanup, then a second SIGTERM. A forced exit can lose saved state and exports.
+Wait for Evener to exit before you use the result. A job can
+finish after the agent answers. Evener can give the agent another
+turn and print the updated answer. To make a test result part of
+the answer, ask the agent to watch the job through completion and
+report its exit code. Exit stops remaining managed jobs.
+
+`--timeout` covers the whole run, including that wait. Set it to
+`0` to disable it. It can't force-kill a stuck process. A supervisor
+can send SIGTERM, allow time for cleanup, then send a second SIGTERM
+to force exit. A forced exit can lose saved state and exports.
 
 `--provider-idle-timeout` limits silence from the provider, not total time. `--max-rounds` limits tool rounds per input, not time or spend. Detached processes aren't waited for. A one-shot run doesn't wait out a provider usage limit; it fails.
 
@@ -70,6 +93,11 @@ evener --resume-with SESSION_ID --timeout 2m 'Review the earlier findings indepe
 - `--resume` continues that session with its saved model unless you pass `--model`.
 - `--resume-with` starts a new session with the old one as context.
 - `--resume-last` continues the most recent session. Use IDs in scripts.
+
+A `--resume-with` child inherits the saved sandbox, network policy, and
+round limit. The flags `--sandbox`, `--sandbox-net`, and `--max-rounds`
+cannot tighten those settings on restore. Start a fresh session if you
+need different limits. Copying a transcript does not isolate the project.
 
 Without a prompt, a resumed session is told to continue where it left off. `--enabled-plugins` can't be combined with `--resume` or `--resume-last`, and `--ask-responder` can't be combined with any resume flag.
 
@@ -89,9 +117,9 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 | `openai` | `login`, `logout`, `status`: OpenAI sign-in. |
 | `github-copilot` | `login`, `logout`, `status`: GitHub Copilot sign-in. |
 | `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. `trust`: review and approve this project's `.evener/mcp.json` and the MCP config files its launch settings name. |
-| `harness` | `check <id> [--json]`: test that an ACP harness opens a session. Exits 1 if the check fails, 2 for a usage error. See [External harnesses](external-harnesses.md). |
+| `harness` | `check <id> [--json]` opens and closes a live ACP session. Exits 1 if the check fails and 2 for a usage error. See [External harnesses](external-harnesses.md). |
 | `plugin` | Manage marketplaces and plugins. See [Plugins](plugins.md). |
-| `doctor` | Read-only inspection of sessions, jobs, watches, schedules and harnesses. |
+| `doctor` | Inspect saved work and host settings, or reconstruct history in a new directory. |
 | `migrate` | Migrate stored user data. Back up state first. |
 | `upgrade` | Upgrade installed binaries. |
 | `install` | Install on a remote macOS or Linux host over SSH. |
@@ -127,7 +155,10 @@ evener doctor locate SESSION_ID
 evener doctor transcript SESSION_ID --range last:10
 ```
 
-`--since 120h` limits `sessions` to recent activity and skips reading older transcripts, so a corrupt transcript outside the window isn't reported.
+Doctor discovers sessions from `.meta.json` files. It can list a damaged
+metadata file under `unreadable`, but a transcript without metadata
+won't appear. `--since 120h` skips reading older transcripts, so it can
+also miss corruption outside the window.
 
 A selector takes one of these forms:
 
@@ -137,29 +168,69 @@ A selector takes one of these forms:
 | `local:SESSION_ID` | The same. It doesn't mean the current directory. |
 | `proj:PROJECT_ID:SESSION_ID` | One project, for an ID saved in several. |
 
-Copy `PROJECT_ID` from the `sessions` output; it isn't a repository path. Quote `proj:` selectors in the shell. An empty selector and `current` are rejected.
+In `sessions --json`, check both `sessions` and `unreadable`.
+For a standalone `--state-dir DIR` with its own `sessions/`, use
+the returned `local:SESSION_ID` or the bare ID. Pass the same
+`--state-dir DIR` to every command. This root has no project ID.
 
-`--state-dir PATH` selects another state root. The default is `EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`; use the same one for listing and reading. `sessions`, `turnids`, `audit`, `plugins`, `schedules`, `lifecycle` and `harnesses` take no session selector. Run `evener doctor SUBCOMMAND -h` for flags. Transcripts and API logs can contain secrets; review them before you share.
+For a project under `evener/projects/`, prefer `proj:PROJECT_ID:SESSION_ID`.
+Copy the qualified `transcript_ref` when available. A legacy project
+name can leave that field empty. A readable row supplies the project
+ID in `bucket`. Unreadable rows omit it.
+Inspect `error`. For each candidate, set `project_id` to its exact
+directory name and run `evener doctor sessions --bucket "$project_id" --json`.
+If neither array lists the session but you know the ID and the transcript
+exists, use that ID or a qualified selector directly.
+
+Set `session` to the selector and run `evener doctor locate "$session"`.
+Check the project directory in the transcript path before reading.
+The listing follows metadata. A bare ID finds the surviving transcript,
+which can belong to a different project even when only one row lists
+that ID. Quote the selector in the shell. An empty selector and `current` are rejected.
+If the project directory name contains a backslash, even a quoted `proj:`
+selector fails. Use a private copy of that project directory outside
+`evener/projects/` with `--state-dir` and the bare session ID.
+
+For session inspection, `--state-dir PATH` selects another state root. A project
+folder under `evener/projects/` still includes its siblings in the search.
+Use `sessions --bucket "$project_id"` to list one project. A scratch directory
+outside that layout with its own `sessions/` works as a single project.
+
+Use the same root for listing and reading. The default is `EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`. `sessions`, `turnids`, `audit`, `plugins`, `schedules`, `lifecycle` and `harnesses` take no session selector. Run `evener doctor SUBCOMMAND -h` for flags. Transcripts and API logs can contain secrets; review them before you share.
 
 ### Doctor subcommands
 
-| Subcommand | Reads |
+| Subcommand | What it does |
 | --- | --- |
-| `locate` | The transcript, API log, metadata, jobs and mutation files a selector resolves to. |
-| `transcript` | Turns; `--format outline`, `--count TOOL` counts calls, `--health` prints session metrics. |
-| `apilog` | Provider attempts: tokens, latency, errors, cache spikes; `--summary`, `--health`, `--validate`. |
+| `locate` | Lists expected file paths. Check each file separately for availability. |
+| `transcript` | Use `--format outline` for turns, `--count TOOL` for recorded requests, and `--health` for session metrics. Check results to confirm execution. |
+| `apilog` | Summarizes [recorded provider attempts](troubleshooting.md#check-provider-attempts) with `--summary`, `--health` or `--validate`. |
 | `jobs` | Every job the session ran, with status, exit code, output size and timings. |
-| `mutations` | The journal of client requests and the queued input. |
+| `mutations` | Shows [recorded requests and queued input](troubleshooting.md#check-a-missing-reply). |
 | `watches` | Watch deliveries and their limits; `--self-loops` shows runaways only. |
 | `tree` | Parent, delegate and observer sessions; `--observers`, `--depth N`. |
-| `reconstruct` | Rebuilds a lost transcript to a staging copy from an archive; live state is unchanged. |
+| `reconstruct` | [Stages history from an AgentsView archive](troubleshooting.md#a-transcript-is-gone). Takes a bare ID or `local:ID`, `--agentsview-db`, `--meta`, and `--output-dir`. Optional `--mutations` and `--json`. No `--state-dir`. |
 | `sessions` | Sessions by last activity. |
 | `turnids` | Every session, for turn IDs that collide with transcript entry numbers. |
 | `audit` | A named runbook's checks over `--sessions` or `--since`. |
-| `plugins` | Plugin store health: registry drift, marketplaces, component validity, auto-upgrade. |
+| `plugins` | Checks plugin health. Tests write access with a temporary file in the store. Use `--store-root` to select a store. |
 | `schedules` | Scheduled jobs: next run, stuck runs, missing sessions, file errors. `--hub-config` or `--schedules-dir` picks the store, `--state-dir` where to find sessions; ignores `EVENER_STATE_DIR`; `--json`. |
 | `lifecycle` | Evener's runtime states and legal transitions; `--json`. |
-| `harnesses` | Harness launch readiness and last failure; `--harness`, `--json`; no `--state-dir`; exits 1 if any profile can't launch. |
+| `harnesses` | Shows launch readiness and the last failure. Use `--harness ID` and `--json`. Takes no `--state-dir`. Exits 1 if a registered profile cannot launch. |
+
+For Pi in full MCP mode, `evener doctor harnesses` can run `pi --version`
+in a temporary directory that Evener removes afterward. It leaves saved
+sessions alone. Doctor checks the selected profiles under the host
+account's state root. It can show a past failure even when the
+harness is ready now. Review the report for private data before
+sharing it.
+
+`evener harness check ID` runs the harness in a temporary directory
+using your shell's environment. It skips hub sandbox admission,
+sends no prompt, and leaves the last failure record alone. With
+`--json` a successful check prints `{"opened": true}`. On failure
+look for a diagnostic on stdout and check stderr too. Configuration
+or setup errors can leave stdout empty.
 
 For recovery steps, see [Troubleshooting](troubleshooting.md#inspect-a-saved-session).
 
@@ -195,8 +266,8 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--mcp` | unset | MCP server, `name:command args...` (repeatable) |
 | `--mcp-config` | unset | `.mcp.json` file (repeatable) |
 | `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json`, and in the MCP config files its launch settings name, for this run without approving them |
-| `--plugin-dir` | unset | plugin directory (repeatable) |
-| `--enabled-plugins` | unset | comma-separated plugins to enable; empty selects none |
+| `--plugin-dir` | unset | Add a plugin root (repeatable). Use absolute paths so resume finds the same folders. |
+| `--enabled-plugins` | unset | [Load only these manifest names](extensions.md#choose-plugins-for-one-session), separated by commas. An empty list selects none. |
 | `--no-default-marketplaces` | off | don't add the default plugin marketplaces on first run |
 | `--preload-tool` | unset | extra tool to load in full at start (repeatable) |
 | `--code-mode` | off | [Code Mode](code-mode.md) |
@@ -212,12 +283,41 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--provider-idle-timeout` | `10m` | longest silence from the provider; no total limit |
 | `--openai-responses-continuation` | `off` | `off` or `auto` |
 | `--commit-provenance` | `coauthor` | record session details in commit messages the model writes: `coauthor` or `off` |
-| `--api-log` | `off` | `on` records every provider request and response to `<state-dir>/sessions/<id>.api.jsonl` |
+| `--api-log` | `off` | `on` saves provider attempts in `<state-dir>/sessions/<id>.api.jsonl`. [Keep the log private](security.md#share-diagnostics-safely). |
 | `--export-atif` | unset | write an ATIF v1.7 trajectory here when the session closes. OpenAI's per-item `usage.attribution` is exported only for turns recorded with this flag on |
 | `--export-atif-provider-handles` | `redacted` | `redacted` or `raw-local` |
 | `--cpu-profile` | unset | write a CPU profile to this file |
 | `--trace` | unset | write an execution trace to this file |
 
-`--ask-responder` runs through `sh -c`, gets the questions as JSON on stdin and replies on stdout, up to three times per input. It sees your questions and can leak them: validate its input, protect secrets and make it fail when it can't answer. Don't use a script that approves everything.
-
 The agent is reminded to compact its own context at 75%, or 5 points below a lower `--compact-at-percent`. A model-written summary is the fallback at 95%, or at a higher trigger.
+
+### Answer questions in a script
+
+For a new one-shot run, `--ask-responder` gives the agent a way to ask
+multiple-choice questions. It doesn't enable free-form waits. You can't
+combine it with `--resume`, `--resume-last`, or `--resume-with`.
+
+After the initial input, Evener runs your command through `sh -c`
+when questions are pending. The command runs on the host outside
+the agent's sandbox. Use a trusted command. Treat questions as
+untrusted data and keep secrets out of the reply and diagnostics.
+If the script can't answer, have it exit nonzero.
+
+The command reads one JSON object on stdin. Its `questions` array
+contains the pending questions, including option labels. Evener omits
+empty option descriptions from this JSON. Print one plain-text
+answer covering the set. Evener trims stdout and submits it as
+the next user input. It allows up to three calls, each with a
+two-minute timeout subject to the run's own deadline.
+
+Evener runs this loop before it waits for outstanding jobs to finish.
+A completion can prompt the agent to ask another question during that
+wait. The responder won't see it, and you can miss it even if you
+check stderr.
+
+**Check the result even after exit 0.** If the command fails, prints
+only whitespace, or times out on its own, Evener can leave the question
+unanswered and still exit successfully. The same applies if another
+question remains after three calls. Look for `[ask-responder]` on
+stderr and verify the final output before continuing. Expiry of the
+run's own timeout fails the run.

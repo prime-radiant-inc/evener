@@ -14,11 +14,61 @@ Managers also have the `schedule` tool: see `use_skill(skill_name="operating-eve
 
 `job_watch` with `{"operation":"create","hub":{"scope":"top_level"}}` registers one watch over all top-level sessions, excluding your own. The first notification is the full roster. Later ones report `new`, `needs_you`, `error` and `disappeared`, with source-qualified refs. The watch takes a `note`, delivered with every notification.
 
-Decide what needs action from `level`, `askPending`, `approvalPending` and `needsResponse`. `level: waiting` means that session ended its turn with something set to wake it (its own job, a live child or a watch), so it needs nothing. Waiting entries appear as `idle` in the snapshot, and starting or stopping to wait raises no event; read a fresh snapshot or discovery for the current level. A per-target watch can report the same change too.
+Read `level` and the reason flags before acting. On the initial
+snapshot both `working` and `waiting` travel under `kind:"idle"`.
+A waiting session has a job, child, or watch that can wake it. A
+change between idle and waiting alone raises no event. Refresh
+discovery or the roster for the current level.
+
+- `askPending` calls for answers to the pending questions.
+- `awaitingAnswer` means the agent requested a free-form reply.
+- `approvalPending` calls for a separate authorization decision.
+- `needsResponse` alone is a legacy resting state. It calls for no action.
+
+A change in the reason flags can raise another `needs_you` notice.
+A per-target watch can report the same change.
 
 A disappearance is reported one attention tick late. A Clear keeping the same workspace is not reported as an end; a changed session instance is reported as `new`. After an interrupted stream or a `roster_resync` notice, register again with the same `hub` and `note` for a fresh snapshot.
 
 A large roster can drop whole entries from a notification. `roster_dropped`, the dropped refs and `roster_recovery` say which; read them with `job_status` and `read_transcript`.
+
+## Answer a free-form request
+
+Read `job_status` with `hub:{ref}`. Look under `read.thread.evener`.
+If `askPending` is also set, follow the question steps below before
+you reply. A single message can resolve both waits.
+
+If `awaitingAnswerTurnId` is present, use it to find the request with
+`read_transcript`.
+
+```json
+{"hub":{"ref":"local:WORKSPACE_ID","turnWindow":{"turn":"PAUSED_TURN_ID"}}}
+```
+
+Without the ID, page back through history. More than one request
+can appear in the same turn. Look for the item whose `observation`
+has `endReason:"await_answer"`, `endTurn:true` and `terminalAccepted:true`.
+If the evidence is incomplete, verify the request before answering.
+Check later messages too. A job can wake the session and the agent
+can finish or ask for something else.
+
+If the worker rests in `awaiting` with `awaitingAnswer` still set
+and you have authority to answer, use `delegate_send`. Copy
+the canonical ref into `to` and `instanceId` into `expected_instance_id`.
+Choose a new mutation ID for a new answer.
+
+```json
+{"to":"local:WORKSPACE_ID","expected_instance_id":"INSTANCE_ID","client_mutation_id":"NEW_ID","input_mode":"start","content":"The test build opened the dashboard after sign-in."}
+```
+
+The instance check guards against a replacement session. It leaves
+the content of the request unchecked. A free-form wait alone needs
+no ask revision. If the worker has resumed work, read its status
+again before acting.
+
+To ask for a free-form answer yourself, use your result tool with
+`next="send_and_await_answer"` when offered. Put the request in
+`content` and omit `output`. Use `ask_user` for a choice of options.
 
 ## Answer a question
 
@@ -80,13 +130,16 @@ Call `delegate` with `prompt` and `hub:{cwd,model,watch:{events,completion}}`, p
 
 Workers are not your delegates. They keep running when your turn ends, and their notices are not delegate reports.
 
-To answer a worker: read the question with `job_status`, then `delegate_send` with its ref, `input_mode:"start"`, `content`, a new `client_mutation_id` and the returned `expected_instance_id`.
+Check whether a worker needs a form answer or a free-form reply
+before you send input. Use the steps above.
 
 ## Watch one session
 
-`job_watch(operation="create", hub={ref:"HOST:WORKSPACE_ID",events:["question"],completion:true})` watches an existing local or remote session. Create it before sending input. `note` rides every delivery; `every` works only when `events` has exactly one kind. Job-output triggers, timers and tool filters are refused.
+`job_watch(operation="create", hub={ref:"HOST:WORKSPACE_ID",events:["question","communicate"],completion:true})` watches an existing local or remote session. Create it before sending input. `note` rides every delivery; `every` works only when `events` has exactly one kind. Job-output triggers, timers and tool filters are refused.
 
-Completion follows the question-and-answer chain, so unrelated work can't complete it. If catch-up reads keep failing (five in a row) or the request is invalid, the watch ends with a notice. Clear, replacing the session, or a restart of your own session ends it too; register again. Stopping your watch leaves people's subscriptions alone.
+Watch `question` for forms and `communicate` for messages, including
+free-form requests. An `await_answer` pause leaves the completion watch
+open. Completion follows the answer chain. If catch-up reads keep failing (five in a row) or the request is invalid, the watch ends with a notice. Clear, replacing the session, or a restart of your own session ends it too; register again. Stopping your watch leaves people's subscriptions alone.
 
 You can also watch your own session's child by its ref. Its `instanceId` is the root session's, so replacing the root invalidates it. Completion means the child's accepted final report, not a quiet yield. Watching doesn't let you approve its sandbox requests.
 
@@ -96,9 +149,55 @@ You can also watch your own session's child by its ref. Its `instanceId` is the 
 
 - `archive` needs `kind:"session"`; its `archived` boolean also unarchives.
 - `seen` takes 1 to 500 marks, each with exactly one of `seenThrough` and `unread`.
-- `cancel_queued` is how you edit a queued message: cancel it, then send again with `delegate_send`.
 - Pinning to a new section name creates the section.
 - `delete` works only on ended or confirmed-crashed local sessions. Deleting, clearing and archiving change the user's work, so do them when asked.
+
+### Change a worker's queue
+
+Call `job_status` with `{"hub":{"ref":"local:WORKSPACE_ID"}}` using
+the worker's actual ref. Read `read.thread.evener.instanceId` and
+`read.thread.evener.queue`. If the read is stale or omits the details
+you need, refresh it. Never identify a row by preview text.
+
+Check held work first. A new queue, steer, start, drain, or promotion
+that runs work can release both queued messages and pending corrections
+after a Stop.
+
+Use `delegate_send` with `to` set to the ref, `content`, a new
+`client_mutation_id`, and the observed `expected_instance_id`.
+For updates to work in progress, prefer `input_mode: "steer"`.
+A steer can start work if the turn has ended. Use `queue` only when
+the message should wait until the current turn ends.
+Save `queue.receipt.queueEntryIds` for a queued message.
+
+For `session_control`, put `ref`, `expectedInstanceId`, and a new
+`clientMutationId` inside `arguments`. Choose the action by scope.
+
+| Action | Add to `arguments` | Effect |
+| --- | --- | --- |
+| `promote_queued` | Zero-based `index` and `expectedEntryId` from `queue.ids[index]` | Steer with that message |
+| `cancel_queued` | The same index and ID fields | Remove that message if it's still queued |
+| `drain_queue` | `expectedQueueRevision` from `queue.revision` and optional `input` items | Combine the available queue and any new input as one steer |
+
+Check `read.thread.evener.pendingMutations` before a drain. Even with
+a matching revision, the drain can take accepted `turn/start` messages
+waiting for a turn, in acceptance order. These can be absent from
+`queue.ids`. The daemon attributes the combined message to the draining
+actor. Compare `control.drain_queue.receipt.consumedClientMutationIds`
+with the work you intended to send.
+
+To select one entry use `promote_queued`. If the entry already left the
+queue, `control.promote_queued.receipt` can report `applied` with
+`projectionState` of `removed` and no `turnId`. That promotion sent
+nothing. Check history before considering a resend.
+
+Check the receipt and read the queue again. A message may have run
+before a cancellation arrived. To replace a message, first confirm
+you have its full contents and can supply any attachments. Wait for
+confirmed cancellation before sending the replacement. It takes a
+new place in line. If the answer is lost, retry the same request
+under its original ID. If a drain reports a revision conflict, inspect
+the new queue before deciding whether to steer with it.
 
 ### Stop work
 

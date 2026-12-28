@@ -267,6 +267,54 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 	}
 }
 
+// A Stop finalizes only from rows its durability probe can vouch for: the
+// probe runs after the cancel and before the fence retires the pending
+// execution, so a refusal leaves the fence pending with the recovery
+// payload intact -- the state an owner that died mid-Stop leaves, which the
+// recovery pass finalizes once the rows are durable.
+func TestHeadlessInterruptKeepsTheFenceWhenDurabilityRefuses(t *testing.T) {
+	t.Parallel()
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	acceptHeadlessStart(t, store, "start-unsynced", "held text", false)
+	active, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok {
+		t.Fatalf("claim start = %+v ok=%t err=%v", active, ok, err)
+	}
+	if err := store.IncorporateClaim(active); err != nil {
+		t.Fatalf("IncorporateClaim start: %v", err)
+	}
+	cancelled := false
+	_, err = store.InterruptTurn(appwire.TurnInterruptParams{
+		ClientMutationID:   "stop-unsynced",
+		ExpectedInstanceID: headlessSessionID,
+	}, HeadlessInterruptSample{
+		Running:           true,
+		SessionProcessing: true,
+		ExecutionRunning:  true,
+		ExecutionTurnID:   active.TurnID,
+		CancelAndWait: func() {
+			cancelled = true
+		},
+		DurabilityProbe: func() error { return errors.New("injected durability refusal") },
+	})
+	if err == nil {
+		t.Fatal("InterruptTurn finalized a Stop whose rows the probe refused")
+	}
+	if !cancelled {
+		t.Fatal("the refusal skipped the cancellation")
+	}
+	snapshot := store.store.committed()
+	if snapshot.InterruptFence == nil || snapshot.InterruptFence.ExpectedTurnID != active.TurnID {
+		t.Fatalf("fence after the refusal = %+v, want it pending on %s", snapshot.InterruptFence, active.TurnID)
+	}
+	if _, ok := snapshot.PendingExecutions["start-unsynced"]; !ok {
+		t.Fatal("the refusal deleted the pending execution")
+	}
+	if snapshot.Journal["start-unsynced"].Payload == nil {
+		t.Fatal("the refusal dropped the recovery payload")
+	}
+}
+
 func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	t.Parallel()
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})

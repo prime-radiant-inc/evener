@@ -227,34 +227,19 @@ The phase names map onto the files in `package agent` that the turn loop was spl
 `session_tool_round.go` + `session_tools_*.go` (tool execution), and the
 `ManageContext` compaction step backed by `agent/internal/contextmgr`.
 
-A round that posts `ask_user` questions ends the turn at the same `AA --> DL` boundary a
-delivered `communicate` does, but leaves the session resting in `SessionAwaiting` ("awaiting")
-instead of idle — the session waits, visibly, until the user's next message answers the
-questions. `ask_user` and `communicate` compose rather than collide: a `communicate` in the
-same round still delivers its message, and the boundary state is awaiting whenever the round
-posted questions, regardless of the communicate's own end-turn value. `ask_user` is
-interactive-root-only — invisible in non-interactive sessions and in every subagent — so this
-branch never applies to a delegate.
+The [result tool](../product/session-replies.md) takes `content`,
+`next`, and optional `output`. An update lets the agent continue. A
+quiet wait ends the turn with a muted transcript note. A final reply
+offers a result to the caller. A root that can take answers and will
+outlive the turn can also request a free-form reply. The session can
+then rest in `SessionAwaiting`, as it can for a pending `ask_user`
+question. A new question takes precedence even when the same round
+delivers a message. See [session questions](../product/session-questions.md).
 
-`communicate` shares one uniform schema across interactive roots, one-shot CLI runs, and
-subagents: `(content: string, next?: enum = "send_and_end_turn", output?)` with `content` always
-required (`{}` and legacy `end_turn` are rejected). `next="send_and_end_turn"` (default) delivers
-user- or parent-visible text, enforces any configured `result_schema` on `output`, fires
-`EventCommunicate`, and ends the turn; `next="send_and_continue"` sends a progress update and
-continues working in the next round; `next="log_quietly_and_end_turn"` records `content` as an
-untruncated muted transcript note (`communicate_quiet_note` in `ToolState`, no `output`
-allowed) and ends the current turn without emitting `EventCommunicate`, recording a
-`TurnCommunicate`, or waking a parent: on an unanswered user turn it requires wakeable work (and
-in one-shot `TurnEndsProcess` runs, drainable work rather than an unfired self-timer alone), while
-on an admitted notification or attention-only wake it acknowledges the wake silently. Untyped
-roots and untyped idle subagents with no drainable owned work accept a clean tool-free `stop`
-response on `EntryUserInput` as the final reply when `communicate` was not called. Bare-text `stop`
-responses park quietly automatically (`Turn.QuietYield`) on subagents with live owned work,
-attention-only delegate wakes (`canQuietlyYield == nil`), and one-shot `TurnEndsProcess`
-shutdown-drain notifications after an accepted terminal reply; interactive
-notification wakes and structured-schema sessions steer via `no-tool-calls` so the model calls
-`communicate` explicitly. `SessionAwaiting` belongs solely to pending `ask_user` questions; every other clean turn boundary rests `SessionIdle`, and restore derives the same
-state from the transcript.
+The runtime checks for a possible wake before allowing an unanswered
+turn to yield. The check differs for a served root, a one-shot run, and
+a delegate. Keep [that check](../product/session-replies.md#check-what-can-wake-the-session)
+separate from goal scheduling and the hub's display of waiting sessions.
 
 ### The repeated-call breaker
 
@@ -439,17 +424,17 @@ an agent is never interrupted about a *subagent's* children: attention escalates
 level (the `child unreachable:` fallback when a child cannot be driven,
 `renderUnreachableChildPendings`, `agent/session_watch_drain.go`).
 
-**Shell forwarding is single-hop.** A shell job's events forward exactly one level: a child's `jm.forward`
-is its direct parent's `forwardEvent`, which appends the event to the parent's store and
-returns **without** re-forwarding to its own parent (`agent/jobs_nested.go`). So a descendant's
-forwarded copy lives only in its **direct parent's** store — it is not propagated up to
-grandparents or the root. Two consequences that are easy to get wrong: an ancestor sees deeper
-descendants only by walking the live tree (`job_list(include_descendants=true)`), not from
-forwarded copies sitting at the root; and a depth-≥2 job output read
-(`read_transcript(transcript_ref="job:<job_id>")`) whose owner store closes mid-read falls back
-to the **owner's parent** store (where the single-hop copy lives), not the root caller's store.
-Stable delegates are never forwarded JobRecords: their `dlg_...` hierarchy and
-projection come from the root delegate journal/controller.
+**Shell events travel one hop.** A child's `jm.forward` calls its direct
+parent's `forwardEvent` in [jobs_nested.go](../../agent/jobs_nested.go).
+The parent keeps a journal copy. It does not forward that event to the
+grandparent. For deeper discovery `job_list(include_descendants=true)`
+walks live sessions. Stable delegate identities and state come from
+the root delegate journal and controller.
+
+A [shell output read](job-control.md#reading-job-output) takes a different
+path. Given the full job ID, `read_transcript` looks up the owner's
+journal and retained bytes even after the process exits. A forwarded
+record alone cannot recover missing output.
 
 ## Keeping architecture current
 

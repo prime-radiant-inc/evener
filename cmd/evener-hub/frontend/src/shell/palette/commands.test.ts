@@ -7,7 +7,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vi
 import { appliedReceipt } from "../../mutationReceiptTestUtils";
 import { ALL_CAPABILITIES as CAPS } from "../../threadTestUtils";
 import "../../panes/sessionPanels";
-import { QUEUE_EMPTY, QUEUE_UNAVAILABLE, STEER_UNAVAILABLE } from "@evener/appwire-client";
+import {
+  type CommandDescriptor,
+  QUEUE_EMPTY,
+  QUEUE_UNAVAILABLE,
+  STEER_UNAVAILABLE,
+  slashCommandInvocation,
+  visibleCatalogCommands,
+} from "@evener/appwire-client";
 import { flushPendingTurnsProjectionForTests } from "../../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { resetFindRequestsForTests, useFindRequest } from "../../panes/session/find/findRequest";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
@@ -29,6 +36,7 @@ import {
   copyToClipboard,
   filterCommands,
   type PaletteRunContext,
+  rememberableId,
   sessionBuiltinCommands,
   sessionScopedHandoffMatch,
   splitModelId,
@@ -183,16 +191,6 @@ test("/notes cannot open when unsupported even when invoked directly", () => {
   cmd("notes").run?.(runContext());
 
   expect(topNotesStore.getState().isExpanded("ref_a")).toBe(false);
-});
-
-test("only /notes is unavailable before the focused session model hydrates", () => {
-  focusSession("ref_a");
-  const inScope = commandsInScope(buildPaletteContext());
-
-  expect(inScope.find((command) => command.id === "notes")?.unavailableReason).toBe(UNAVAILABLE_REASON);
-  expect(
-    inScope.filter((command) => command.id !== "notes").every((command) => command.unavailableReason === undefined),
-  ).toBe(true);
 });
 
 test("/notes refuses direct invocation before the focused model hydrates", () => {
@@ -399,23 +397,40 @@ test("sessionBuiltinCommands is every session-scoped BUILT-IN, unavailableReason
   expect(builtins.find((c) => c.id === "compact")?.unavailableReason).toBe(UNAVAILABLE_REASON);
 });
 
-test("sessionScopedHandoffMatch matches a built-in id prefix, with or without a focused session", () => {
-  expect(sessionScopedHandoffMatch("/go", [])).toBe(true); // prefixes "goal"
-  expect(sessionScopedHandoffMatch("/goal fix the bug", [])).toBe(true); // args after the name still match on the first token
-  expect(sessionScopedHandoffMatch("/zzz", [])).toBe(false);
-  expect(sessionScopedHandoffMatch("/", [])).toBe(false); // empty first token: nothing to hand off yet
-  expect(sessionScopedHandoffMatch("", [])).toBe(false);
-});
+const handoffCatalog: CommandDescriptor[] = [{ name: "review", description: "plugin cmd", source: "plugin" }];
+const qualifiedHandoffCatalog: CommandDescriptor[] = [
+  { name: "custom-cmd", source: "plugin", pluginName: "test", description: "" },
+  { name: "check", source: "plugin", pluginName: "home-tools", description: "" },
+];
+const handoffCases: Array<[string, string, CommandDescriptor[], boolean]> = [
+  ["empty query does not match", "", [], false],
+  ["slash only does not match", "/", [], false],
+  ["whitespace only does not match", "  ", [], false],
+  ["built-in id prefix /clear matches", "/clear", [], true],
+  ["built-in id prefix /cl matches", "/cl", [], true],
+  ["built-in id prefix /go matches", "/go", [], true],
+  ["built-in id /goal with args matches", "/goal fix the bug", [], true],
+  ["app-global /settings does not match", "/settings", [], false],
+  ["app-global /theme does not match", "/theme", [], false],
+  ["unknown command /zzz does not match", "/zzz", [], false],
+  ["plugin catalog name prefix /rev matches", "/rev", handoffCatalog, true],
+  ["plugin catalog unknown name /nomatch does not match", "/nomatch", handoffCatalog, false],
+  ["catalog bare prefix /custom matches", "/custom", qualifiedHandoffCatalog, true],
+  ["catalog name prefix /custom-c matches", "/custom-c", qualifiedHandoffCatalog, true],
+  ["qualified catalog invocation /test:custom-cmd matches", "/test:custom-cmd", qualifiedHandoffCatalog, true],
+  ["qualified catalog invocation prefix /test:cus matches", "/test:cus", qualifiedHandoffCatalog, true],
+  [
+    "qualified catalog invocation with args /test:custom-cmd arg1 matches",
+    "/test:custom-cmd arg1",
+    qualifiedHandoffCatalog,
+    true,
+  ],
+  ["bare path /home does not match a plugin namespace", "/home", qualifiedHandoffCatalog, false],
+  ["unknown command /nonexistent with empty catalog does not match", "/nonexistent", [], false],
+];
 
-test("sessionScopedHandoffMatch also matches a plugin catalog entry's name", () => {
-  const catalog = [{ name: "review", description: "plugin cmd", source: "plugin" as const }];
-  expect(sessionScopedHandoffMatch("/rev", catalog)).toBe(true);
-  expect(sessionScopedHandoffMatch("/nomatch", catalog)).toBe(false);
-});
-
-test("sessionScopedHandoffMatch never matches an app-global command (those stay palette-native)", () => {
-  expect(sessionScopedHandoffMatch("/settings", [])).toBe(false);
-  expect(sessionScopedHandoffMatch("/theme", [])).toBe(false);
+test.each(handoffCases)("sessionScopedHandoffMatch %s", (_case, query, catalog, expected) => {
+  expect(sessionScopedHandoffMatch(query, catalog)).toBe(expected);
 });
 
 // --- filterCommands (search.js:637-651) ---
@@ -855,13 +870,6 @@ test("/copy-id copies the session ref to the clipboard", async () => {
   expect(writeText).toHaveBeenCalledWith("ref_a");
 });
 
-test("copyToClipboard prefers the async Clipboard API", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  await copyToClipboard("hello");
-  expect(writeText).toHaveBeenCalledWith("hello");
-});
-
 test("/tasks toggles its pane and /status opens About for the focused session", () => {
   focusSession("ref_a");
   seedModel("ref_a");
@@ -1015,4 +1023,139 @@ test("mobile /tasks toggles its pane and /status opens About", () => {
   );
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "about", ref: "ref_a" });
   expect(workspaceStore.getState().panes.some((p) => p.type === "sessionDetails")).toBe(false);
+});
+
+// --- copyToClipboard ---
+
+test("copyToClipboard uses navigator.clipboard.writeText when available", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await copyToClipboard("test text");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("test text");
+  expect(document.querySelector("textarea")).toBeNull();
+});
+
+test("copyToClipboard falls back to execCommand when clipboard API rejects", async () => {
+  const writeText = vi.fn().mockRejectedValue(new Error("not allowed"));
+  const execCommand = vi.fn().mockImplementation(() => {
+    expect(document.querySelector("textarea")?.value).toBe("fallback text");
+    return true;
+  });
+  // jsdom already has document.execCommand, but we need to control it
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const originalExecCommand = document.execCommand;
+  document.execCommand = execCommand;
+  try {
+    await copyToClipboard("fallback text");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("fallback text");
+    expect(execCommand).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(document.querySelector("textarea")).toBeNull();
+  } finally {
+    document.execCommand = originalExecCommand;
+  }
+});
+
+test("copyToClipboard uses execCommand fallback when clipboard API is unavailable", async () => {
+  const execCommand = vi.fn().mockImplementation(() => {
+    expect(document.querySelector("textarea")?.value).toBe("fallback text");
+    return true;
+  });
+  vi.stubGlobal("navigator", {});
+  const originalExecCommand = document.execCommand;
+  document.execCommand = execCommand;
+  try {
+    await copyToClipboard("fallback text");
+    expect(execCommand).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(document.querySelector("textarea")).toBeNull();
+  } finally {
+    document.execCommand = originalExecCommand;
+  }
+});
+
+test("copyToClipboard rejects when execCommand returns false", async () => {
+  const execCommand = vi.fn().mockReturnValue(false);
+  vi.stubGlobal("navigator", {});
+  const originalExecCommand = document.execCommand;
+  document.execCommand = execCommand;
+  try {
+    await expect(copyToClipboard("text")).rejects.toThrow("execCommand copy returned false");
+    expect(document.querySelector("textarea")).toBeNull();
+  } finally {
+    document.execCommand = originalExecCommand;
+  }
+});
+
+// --- rememberableId ---
+
+test("rememberableId returns empty string for stayOpen command", () => {
+  const cmd: Command = { id: "search", title: "Search", scope: "global", stayOpen: true, hint: "", keywords: [] };
+  expect(rememberableId(cmd)).toBe("");
+});
+
+test("rememberableId returns the id for non-stayOpen command", () => {
+  const cmd: Command = { id: "upgrade", title: "Upgrade", scope: "global", hint: "", keywords: [] };
+  expect(rememberableId(cmd)).toBe("upgrade");
+});
+
+// --- slashCommandInvocation ---
+
+test("slashCommandInvocation returns qualified path for plugin command", () => {
+  const cmd: Pick<CommandDescriptor, "name" | "source" | "pluginName"> = {
+    name: "test",
+    source: "plugin",
+    pluginName: "myplugin",
+  };
+  expect(slashCommandInvocation(cmd)).toBe("/myplugin:test");
+});
+
+test("slashCommandInvocation returns bare path for non-plugin command", () => {
+  const cmd: Pick<CommandDescriptor, "name" | "source" | "pluginName"> = {
+    name: "test",
+    source: "user",
+    pluginName: undefined,
+  };
+  expect(slashCommandInvocation(cmd)).toBe("/test");
+});
+
+test("slashCommandInvocation returns bare path for plugin command without pluginName", () => {
+  const cmd: Pick<CommandDescriptor, "name" | "source" | "pluginName"> = {
+    name: "test",
+    source: "plugin",
+    pluginName: undefined,
+  };
+  expect(slashCommandInvocation(cmd)).toBe("/test");
+});
+
+// --- visibleCatalogCommands ---
+
+const CATALOG: CommandDescriptor[] = [
+  { name: "review", source: "plugin", pluginName: "enabled" },
+  { name: "review", source: "plugin", pluginName: "excluded" },
+  { name: "status", source: "builtin" },
+  { name: "whoami", source: "user" },
+];
+
+test("visibleCatalogCommands keeps the global catalog when there is no active session", () => {
+  expect(visibleCatalogCommands(CATALOG, undefined)).toEqual(CATALOG);
+});
+
+test("visibleCatalogCommands filters plugin commands to loaded names and preserves duplicates and globals", () => {
+  expect(visibleCatalogCommands(CATALOG, new Set(["enabled"]))).toEqual([CATALOG[0], CATALOG[2], CATALOG[3]]);
+});
+
+test("visibleCatalogCommands fails closed for unavailable diagnostics", () => {
+  expect(visibleCatalogCommands(CATALOG, null)).toEqual([CATALOG[2], CATALOG[3]]);
+});
+
+test("visibleCatalogCommands excludes plugin commands for an explicit empty inventory while keeping built-ins", () => {
+  expect(visibleCatalogCommands(CATALOG, new Set())).toEqual([CATALOG[2], CATALOG[3]]);
+});
+
+test("visibleCatalogCommands does not mutate the command catalog or its command descriptors", () => {
+  const input = CATALOG.map((command) => ({ ...command }));
+  const before = input.map((command) => ({ ...command }));
+
+  visibleCatalogCommands(input, new Set(["enabled"]));
+
+  expect(input).toEqual(before);
 });

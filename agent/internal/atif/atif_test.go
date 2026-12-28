@@ -57,6 +57,7 @@ func foldCopy(turn schema.Turn, ordinal uint64) schema.Turn {
 }
 
 func TestConvertToATIF_SimpleConversation(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 
 	header := transcript.Header{
@@ -201,6 +202,7 @@ func TestConvertToATIF_SimpleConversation(t *testing.T) {
 }
 
 func TestConvertToATIF_AttentionResolutionIsTransparentToToolRound(t *testing.T) {
+	t.Parallel()
 	const (
 		callID      = "call-through-private-marker"
 		attentionID = "private-attention-id"
@@ -236,6 +238,7 @@ func TestConvertToATIF_AttentionResolutionIsTransparentToToolRound(t *testing.T)
 }
 
 func TestConvertToATIF_OrphanedToolResults(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 
 	header := testHeader("sess-orphan", "gpt-5.3-codex", "v0.3.0", "openai")
@@ -302,6 +305,7 @@ func TestConvertToATIF_OrphanedToolResults(t *testing.T) {
 }
 
 func TestConvertToATIF_MultiRound(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	cacheRead := 20
 
@@ -432,6 +436,7 @@ func TestConvertToATIF_MultiRound(t *testing.T) {
 // cache-read subset. The cache-miss figure the exporter used to publish as
 // total_prompt_tokens stays available as final_metrics.extra.cache_miss_tokens.
 func TestConvertToATIF_FinalMetricsPromptWireVolume(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	cacheRead1, cacheRead2 := 500, 300
 	cacheWrite, cacheWrite1h := 40, 10
@@ -591,6 +596,7 @@ func TestConvertToATIF_FinalMetricsPromptWireVolume(t *testing.T) {
 // copies carry OriginalOrdinal. A trajectory has one step and one usage
 // contribution per real turn, so the copies are neither steps nor spend.
 func TestConvertToATIF_SkipsCompactionFoldCopies(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	cacheRead, cacheWrite := 300, 10
 
@@ -686,6 +692,7 @@ func TestConvertToATIF_SkipsCompactionFoldCopies(t *testing.T) {
 // results on the existing orphaned-tool-results path, which keeps the original
 // call id in extra; the copy's usage is not counted.
 func TestConvertToATIF_SkipsFoldCopyInSplitToolRound(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	assistant := schema.Turn{
 		Kind: schema.TurnAssistant,
@@ -740,6 +747,7 @@ func TestConvertToATIF_SkipsFoldCopyInSplitToolRound(t *testing.T) {
 }
 
 func TestConvertToATIF_RawUsage(t *testing.T) {
+	t.Parallel()
 	header := transcript.Header{SessionID: "sess-raw", Model: "gpt-5.3-codex"}
 	entries := testEntries(
 		schema.Turn{
@@ -781,6 +789,7 @@ func TestConvertToATIF_RawUsage(t *testing.T) {
 }
 
 func TestConvertToATIF_CountsToolResultsSubLMUsageAndCodeCalls(t *testing.T) {
+	t.Parallel()
 	header := transcript.Header{SessionID: "sess-sublm", Model: "gpt-5.5"}
 	cr := 10
 	cw := 5
@@ -868,6 +877,7 @@ func TestConvertToATIF_CountsToolResultsSubLMUsageAndCodeCalls(t *testing.T) {
 // TestConvertToATIF_TurnKindMapping checks the system step each mapped turn
 // kind produces.
 func TestConvertToATIF_TurnKindMapping(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	type mappedStep struct {
 		stepID     int
@@ -962,6 +972,7 @@ func TestConvertToATIF_TurnKindMapping(t *testing.T) {
 // exporter's default arm keep their typed diagnostic payload across
 // marshalling.
 func TestConvertToATIF_TurnDiagnostics(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name           string
@@ -1046,6 +1057,7 @@ func TestConvertToATIF_TurnDiagnostics(t *testing.T) {
 // TestConvertToATIF_ThinkingVariants checks how assistant thinking content
 // maps to reasoning content, signature, and the redacted marker.
 func TestConvertToATIF_ThinkingVariants(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	header := testHeader("sess-think", "claude-sonnet-4-20250514", "v0.3.0", "anthropic")
 	for _, tc := range []struct {
@@ -1118,6 +1130,7 @@ func TestConvertToATIF_ThinkingVariants(t *testing.T) {
 // TestConvertToATIF_ToolRounds checks the merged assistant and tool-result
 // step for both successful calls and calls that report errors.
 func TestConvertToATIF_ToolRounds(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name                string
@@ -1281,6 +1294,7 @@ func TestConvertToATIF_ToolRounds(t *testing.T) {
 // TestConvertToATIF_WebSearchEntries checks assistant web search content maps
 // to the step's web_searches extra with its query and optional raw payload.
 func TestConvertToATIF_WebSearchEntries(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name        string
@@ -1373,6 +1387,7 @@ func TestConvertToATIF_WebSearchEntries(t *testing.T) {
 // request attribution reach the assistant step extra for each provider handle
 // mode.
 func TestConvertToATIF_ProviderHandleMetadata(t *testing.T) {
+	t.Parallel()
 	ts := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
@@ -1445,6 +1460,7 @@ func TestConvertToATIF_ProviderHandleMetadata(t *testing.T) {
 // TestConvertToATIF_HeaderDefaults checks the root trajectory fields for an
 // empty transcript and for a header that recorded no build version.
 func TestConvertToATIF_HeaderDefaults(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		header      transcript.Header

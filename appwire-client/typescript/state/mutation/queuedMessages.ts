@@ -80,9 +80,9 @@ export function neverLeftClient(record: MutationOutboxRecord): boolean {
   return record.attempted === false && effectiveWireId(record) === record.clientMutationId;
 }
 
-// Editing an uncertain row is the user choosing to send it again: the edit
-// brings the text back to the composer, and the send that follows is a new
-// message. That is the user's call, not a duplicate the client should hide.
+// Edit opens the message without sending it. Browser recovery can replay an
+// unchanged uncertain request under the original ID. Changed content starts
+// a new request. The payload comparison belongs to resendRecovery.
 
 function recordInput(record: MutationOutboxRecord): InputItem[] {
   return Array.isArray(record.payload.input) ? (record.payload.input as InputItem[]) : [];

@@ -6,19 +6,7 @@ import {
   type DocumentReadDemand,
   type DocumentReadOutcome,
 } from "./docContent";
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve(value: T): void;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
+import { type Deferred, deferred } from "./testing/deferred";
 
 async function release(demand: DocumentReadDemand, operations: Deferred<DocumentReadOutcome>[]): Promise<void> {
   demand.dispose();

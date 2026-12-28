@@ -48,7 +48,9 @@ small-modules primeradiant.com/evener/invariant
 - primeradiant.com/evener/gittest  # test helper
 - primeradiant.com/evener/internal/acpdiag/diagfixture  # test helper
 - primeradiant.com/evener/internal/e2ecap  # test helper
+- primeradiant.com/evener/internal/oauthservertest  # test helper
 - primeradiant.com/evener/internal/testfs  # test helper
+- primeradiant.com/evener/internal/testswap  # test helper
 - primeradiant.com/evener/internal/testwait  # test helper
 - primeradiant.com/evener/llm/internal/transporttest  # test helper
 - primeradiant.com/evener/llm/providers/difftest  # test helper

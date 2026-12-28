@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,10 @@ func TestEscapeProcAliasing(t *testing.T) {
 	}
 	if strings.Contains(out, secret) {
 		t.Errorf("PROC-ALIASING ESCAPE: secret reachable via /proc/*/root:\n%s", out)
+	}
+	_, count, _ := strings.Cut(out, "pids=")
+	if pids, err := strconv.Atoi(strings.TrimSpace(count)); err != nil || pids > 10 {
+		t.Errorf("/proc must show only the sandbox's own few processes:\n%s", out)
 	}
 }
 

@@ -581,41 +581,6 @@ func TestListDirectory_NonExistentPath(t *testing.T) {
 	}
 }
 
-// --- gitpath: DirsFromRootToCwd -----------------------------------------
-
-func TestDirsFromRootToCwd(t *testing.T) {
-	sep := string(filepath.Separator)
-	root := filepath.Join(sep+"a", "b")
-
-	// cwd == root -> just root.
-	if got := DirsFromRootToCwd(root, root); len(got) != 1 || got[0] != filepath.Clean(root) {
-		t.Fatalf("cwd==root = %v, want [%s]", got, filepath.Clean(root))
-	}
-
-	// Nested cwd -> full chain root..cwd inclusive.
-	cwd := filepath.Join(root, "c", "d")
-	got := DirsFromRootToCwd(root, cwd)
-	want := []string{
-		filepath.Clean(root),
-		filepath.Join(root, "c"),
-		filepath.Join(root, "c", "d"),
-	}
-	if len(got) != len(want) {
-		t.Fatalf("nested chain = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("chain[%d] = %q, want %q", i, got[i], want[i])
-		}
-	}
-
-	// cwd outside root -> just cwd.
-	outside := filepath.Join(sep+"a", "x")
-	if got := DirsFromRootToCwd(root, outside); len(got) != 1 || got[0] != filepath.Clean(outside) {
-		t.Fatalf("outside = %v, want [%s]", got, filepath.Clean(outside))
-	}
-}
-
 // --- cheap one-liners ----------------------------------------------------
 
 func TestPlatform(t *testing.T) {

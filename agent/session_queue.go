@@ -696,6 +696,7 @@ func claimQueueHeadInput(snapshot *clientMutationSnapshot, opts queueHeadClaimOp
 	record.ProjectionState = acceptedClientMutationProjection(record.Method)
 	snapshot.Journal[entry.ClientMutationID] = record
 	snapshot.PendingExecutions[entry.ClientMutationID] = appwire.PendingMutation{
+		Actor:            wireSessionActor(record.Actor),
 		ClientMutationID: entry.ClientMutationID,
 		Method:           record.Method,
 		Input:            cloneClientMutationInput(entry.Input),

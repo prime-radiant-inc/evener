@@ -505,6 +505,10 @@ func EmitCatalog() string {
 	writeNameCatalog(&b, "STEERING_KINDS", "SteeringKind", events.AllSteeringKinds)
 	writeNameCatalog(&b, "RETRY_SAFE_MUTATION_METHODS", "RetrySafeMutationMethod", appwire.RetrySafeMutationMethods)
 	writeShippedTranscriptDisplayDefaults(&b)
+	b.WriteString("/**\n")
+	b.WriteString(" * The wire's bound on a session's latest tool intent, counted in Unicode code points.\n")
+	b.WriteString(" */\n")
+	fmt.Fprintf(&b, "export const MAX_INTENT_RUNES = %d;\n\n", appwire.MaxIntentRunes)
 	writeWireFieldKeys(&b, reg)
 
 	b.WriteString("export interface MethodTypes {\n")

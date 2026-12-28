@@ -58,8 +58,7 @@ separated unresolved RPC time from post-response notification time, but its
 post-response deadline still assigns semantic meaning to elapsed wall-clock
 time. The warning and its `PendingConfirmationTimeoutError` are removed.
 
-This design extends, rather than replaces,
-`2026-07-27-relay-recovery-thread-resync-design.md`. A relay recovery hint
+This design extends [relay recovery](../../internals/hub-relay.md#recover-a-broken-connection). A relay recovery hint
 remains useful because the Hub knows that notification continuity broke.
 Recovery now converges through the atomic rejoin contract defined here; it
 never ends in an accepted-but-stale warning.

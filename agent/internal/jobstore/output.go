@@ -1060,19 +1060,6 @@ func (o *OutputStore) outputMetaContentLocked() (outputMeta, error) {
 	return meta, nil
 }
 
-// writeOutputMetaFile atomically writes meta on the OS filesystem.
-// writeOutputMetaFileFs carries the injectable seam; this preserves the
-// os-backed signature the package's callers and tests already use.
-//
-//go:fix inline
-func writeOutputMetaFile(path string, meta outputMeta) error {
-	return writeOutputMetaFileFs(afero.NewOsFs(), path, meta)
-}
-
-func writeOutputMetaFileFs(fs afero.Fs, path string, meta outputMeta) error {
-	return writeOutputMetaFileFsSync(fs, path, meta, true)
-}
-
 func writeOutputMetaFileFsSync(fs afero.Fs, path string, meta outputMeta, syncWrites bool) error {
 	return writeOutputMetaFileFsSyncDir(fs, path, meta, syncWrites, syncWrites)
 }
@@ -1350,13 +1337,6 @@ func pendingOverOldFile(pending, final outputMeta, fileSize int64, hash string) 
 	// the visible start is always past the old file's first byte.
 	pending.VisibleStart, pending.VisibleStartPartial = new(visibleStart), new(visiblePartial)
 	return pending
-}
-
-// readValidOutputMeta validates final output metadata on the OS filesystem.
-// readValidOutputMetaFs carries the injectable seam; this preserves the
-// os-backed signature the package's tests already use.
-func readValidOutputMeta(path string, outputPath string, retained int64) (outputMeta, bool, error) {
-	return readValidOutputMetaFs(afero.NewOsFs(), path, outputPath, retained)
 }
 
 func readValidOutputMetaFs(fs afero.Fs, path string, outputPath string, retained int64) (outputMeta, bool, error) {

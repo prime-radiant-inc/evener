@@ -157,6 +157,21 @@ const OK_VALIDATE: (path: string, kind: string) => Promise<PathValidateResponse>
 
 const RESOLVED: LaunchConfigResolved = { effective: {}, layers: {}, provenance: {} };
 
+function renderForm(options: LaunchOption[], current: LaunchConfigLayer = {}) {
+  const onSave = vi.fn().mockResolvedValue(RESOLVED);
+  const view = render(
+    <LaunchConfigForm
+      options={options}
+      layer="global"
+      current={current}
+      successToast="Launch defaults saved"
+      validatePath={OK_VALIDATE}
+      onSave={onSave}
+    />,
+  );
+  return { ...view, onSave };
+}
+
 // handleSubmit's own validate -> save chain is all plain promises (no
 // timers), so under fake timers the only way to let it fully resolve
 // before advancing the clock is draining microtask turns directly -
@@ -530,5 +545,55 @@ describe("status self-clear", () => {
     });
     expect(saveStatus().getAttribute("data-state")).toBe("error");
     expect(saveStatus().textContent).toContain("boom");
+  });
+});
+
+const MODEL_LIST_OPT = OPTIONS.find((option) => option.field === "model_fallbacks")!;
+
+describe("list fields", () => {
+  const removeRows: {
+    kind: string;
+    option: LaunchOption;
+    current: LaunchConfigLayer;
+    remove: RegExp;
+  }[] = [
+    {
+      kind: "pathList",
+      option: OPTIONS.find((option) => option.field === "skills_dirs")!,
+      current: { skillsDirs: ["/opt/skills"] },
+      remove: /Remove \/opt\/skills/i,
+    },
+    {
+      kind: "envMap",
+      option: OPTIONS.find((option) => option.field === "env")!,
+      current: { env: { FOO: "bar" } },
+      remove: /Remove FOO/i,
+    },
+    {
+      kind: "mcpServerList",
+      option: OPTIONS.find((option) => option.field === "mcps")!,
+      current: { mcps: [{ name: "myserver", command: "npx", args: ["-y", "server"] }] },
+      remove: /Remove myserver/i,
+    },
+  ];
+
+  test.each(removeRows)("$kind field allows removing entries", async ({ option, current, remove }) => {
+    const user = userEvent.setup();
+    const { onSave } = renderForm([option], current);
+    const removeBtn = screen.getByRole("button", { name: remove });
+    await user.click(removeBtn);
+    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({}));
+  });
+
+  test("modelList explicit-empty switch serializes an intentional empty list", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderForm([MODEL_LIST_OPT]);
+
+    await user.click(screen.getByRole("switch", { name: "No model fallbacks" }));
+    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ modelFallbacks: [] }));
   });
 });

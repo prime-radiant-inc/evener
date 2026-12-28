@@ -296,9 +296,8 @@ final class DemoWorld {
     // MARK: Lookup
 
     func session(ref: String) throws -> DemoSession {
-        let prefix = "\(DemoValue.localSource):"
-        let id = ref.hasPrefix(prefix) ? String(ref.dropFirst(prefix.count)) : ref
-        guard let session = sessions[id] else { throw DemoWireError.threadNotFound(id) }
+        let id = ref.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ref
+        guard let session = sessions[id], ref == id || session.ref == ref else { throw DemoWireError.threadNotFound(id) }
         return session
     }
 

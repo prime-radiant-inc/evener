@@ -147,7 +147,7 @@ export function NotificationsSection() {
         label="Title bar count"
         checked={notifications.title}
         onChange={(value) => commitPlain("title", value)}
-        description="Show the count of awaiting sessions in the browser tab title."
+        description="Count sessions that need you, including failures, in the browser tab title."
       />
 
       <Switch

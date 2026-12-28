@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/execsupport/procgroup"
@@ -19,10 +20,10 @@ import (
 )
 
 // TestReapVendorGroupStrictReportsUnsignallableGroup pins the strict reap's
-// refusal to signal a group the caller may not touch, before and after the
-// signal. A non-root test cannot create a foreign-uid group, so the seam makes
-// the probe report EPERM; the real probe is restored at the end of each case as
-// a mutation witness (the same claim then reaps successfully).
+// refusal of a group whose probe keeps reporting EPERM after the signal. A
+// non-root test cannot create a foreign-uid group, so the seam makes the probe
+// report EPERM; the real probe is restored at the end as a mutation witness
+// (the same claim then reaps successfully).
 func TestReapVendorGroupStrictReportsUnsignallableGroup(t *testing.T) {
 	if !procgroup.ProcessGroupsSupported {
 		t.Skip("process groups are unsupported on this platform")
@@ -30,68 +31,46 @@ func TestReapVendorGroupStrictReportsUnsignallableGroup(t *testing.T) {
 	realProbe := vendorGroupProbe
 	t.Cleanup(func() { vendorGroupProbe = realProbe })
 
-	t.Run("before the signal", func(t *testing.T) {
-		dir := t.TempDir()
-		exited := exec.Command("true")
-		if err := exited.Run(); err != nil {
-			t.Fatal(err)
-		}
-		if err := SaveVendorGroup(dir, "thread", exited.Process.Pid, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		vendorGroupProbe = func(int) error { return syscall.EPERM }
-		err := ReapVendorGroupStrict(dir, "thread")
-		if !errors.Is(err, syscall.EPERM) {
-			t.Fatalf("strict reap of a group the caller may not signal: %v, want EPERM", err)
-		}
-		if _, statErr := os.Stat(filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")); statErr != nil {
-			t.Fatalf("refused strict reap spent the claim: %v", statErr)
-		}
-		// Mutation witness: the dead pid probes ESRCH, so the same claim is
-		// reaped by the real probe.
-		vendorGroupProbe = realProbe
-		if err := ReapVendorGroupStrict(dir, "thread"); err != nil {
-			t.Fatalf("strict reap with the real probe: %v", err)
-		}
-		if _, statErr := os.Stat(filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")); !os.IsNotExist(statErr) {
-			t.Fatalf("successful strict reap left the claim: %v", statErr)
-		}
+	dir := t.TempDir()
+	cmd := exec.Command("sleep", "300")
+	cmd.SysProcAttr = procgroup.SysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		procgroup.Kill(cmd.Process.Pid)
+		_ = cmd.Wait()
 	})
-
-	t.Run("after the signal", func(t *testing.T) {
-		dir := t.TempDir()
-		cmd := exec.Command("sleep", "300")
-		cmd.SysProcAttr = procgroup.SysProcAttr()
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			procgroup.Kill(cmd.Process.Pid)
-			_ = cmd.Wait()
-		})
-		started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
-		if !ok {
-			t.Fatal("no group identity")
-		}
-		if err := SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
-			t.Fatal(err)
-		}
-		vendorGroupProbe = func(int) error { return syscall.EPERM }
+	started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
+	if !ok {
+		t.Fatal("no group identity")
+	}
+	if err := SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
+		t.Fatal(err)
+	}
+	vendorGroupProbe = func(int) error { return syscall.EPERM }
+	// The refusal comes only after the whole exit bound, which passes on
+	// the bubble's clock.
+	synctest.Test(t, func(t *testing.T) {
+		begin := time.Now()
 		err := ReapVendorGroupStrict(dir, "thread")
 		if !errors.Is(err, syscall.EPERM) {
 			t.Fatalf("strict reap whose post-signal probe failed: %v, want EPERM", err)
 		}
-		if _, statErr := os.Stat(filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")); statErr != nil {
-			t.Fatalf("unconfirmed strict reap spent the claim: %v", statErr)
-		}
-		// Reap the killed leader, then let the real probe confirm the group is
-		// gone (mutation witness).
-		_ = cmd.Wait()
-		vendorGroupProbe = realProbe
-		if err := ReapVendorGroupStrict(dir, "thread"); err != nil {
-			t.Fatalf("strict reap with the real probe: %v", err)
+		if waited := time.Since(begin); waited < vendorGroupExitTimeout {
+			t.Fatalf("strict reap gave up after %v, want it to wait the %v exit bound: %v", waited, vendorGroupExitTimeout, err)
 		}
 	})
+	if _, statErr := os.Stat(filepath.Join(dir, "sessions", "thread", "acp-vendor-group.json")); statErr != nil {
+		t.Fatalf("unconfirmed strict reap spent the claim: %v", statErr)
+	}
+	// Reap the killed leader, then let the real probe confirm the group is
+	// gone (mutation witness).
+	_ = cmd.Wait()
+	vendorGroupProbe = realProbe
+	if err := ReapVendorGroupStrict(dir, "thread"); err != nil {
+		t.Fatalf("strict reap with the real probe: %v", err)
+	}
 }
 
 // linuxProcessState reads one /proc status letter for pid, or 0 when the

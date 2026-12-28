@@ -1,12 +1,12 @@
 # ACP general delegation (Deliverable 2): test-first implementation plan
 
-Implements Revision 6 of the Deliverable 2 design (`docs/superpowers/specs/2026-12-07-acp-general-delegation-design.md`, frozen at commit `87ebf1b933` on `feat/acp-mcp-tools-v1`, verified **CONVERGED** against the landed tree by independent Neon Max review `dlg_035Blsofi6c7wOaWM5Idml`). **Plan revision 2** folds all six findings and six controller notes from the first plan review (`ebe46ec831`): folding former Task 4's new helpers into their existing-boundary caller tasks (9 cleanly staged tasks, zero uncompiled REDs), moving `MethodEvenerDelegateStop`/`MethodEvenerJobsStop` registration and `delegate_stop` dispatch into Task 6, completing every `Own:` file list (`cmd/evener/serve_acp.go`, `serve_acp_worker.go`, `serve_acp_surfaces.go`, `serve_acp_delegates.go`, `server/appwire_read_handlers.go`, `agent/acpdelegate/{controller,fence,reconcile}.go`), fixing Task 1 and Task 2 RED boundaries, and pinning the six controller notes.
-
-**Hard pre-implementation gates (both required before the first test or product edit):**
-1. A fresh independent Neon Max must **APPROVE** this exact plan revision SHA.
-2. **Jesse's ceiling ruling:** five independent review rounds re-costed the specified scope at **4,850** net-new production Go lines (2,350 above the original 2,500 split estimate; all three named levers save only ~270–540). No implementation starts until Jesse either raises the ceiling (proposed: **5,100** ceiling = 4,850 target + 250 reserve) or directs which core surface to shed.
-
-**Pipeline roles (no substitute model).** Once both gates clear, a fresh GLM 5.3 controller (`lunaroute/glm-5.3`, REQUIRED SUB-SKILL: `superpowers:subagent-driven-development`) drives fresh DeepSeek 4.1 writers (`lunaroute/deepseek-4.1-flash`), one writer at a time, plus a separate fresh DeepSeek reviewer per completed task. The controller records actual resolved model IDs, session refs, and SHAs in the ledger. No controller-authored feature code: the controller coordinates, verifies, and rules; writers write. Writer briefs carry the exact in-scope behavior, owned paths, size budget, verification commands, and "report everything else rather than fix". No push, PR, merge, deployment, global install, or paid vendor qualification; a fresh independent Neon Max reviews the final integrated tip, and Jesse is presented with the result before any merge proposal.
+This historical plan records the original estimates, tests, and
+proposed interfaces. Its implementation gates have expired.
+Pi can now delegate. Full children can receive Evener tools, and
+a session deletion includes ACP children only when requested.
+Use [ACP child sessions](../../internals/acp-children.md) for the
+current contracts and [the harness guide](../../product/acp-harnesses.md#delegate-to-another-harness)
+for configuration.
 
 ## Global constraints
 

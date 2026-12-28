@@ -138,21 +138,30 @@ hub no longer has the change.
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
 
-**Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
-filters local commands and scans the session's latest messages, including
-resident bodies. Search Older pages through a private window. Editing the
-query starts again at the live tail without moving the pane. The debounced
-workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
-for live, past and indexed transcript matches. The palette lists the sessions
-that match by message text once each, after the live and past rows, each with
-a snippet of its newest matching message; a session already listed by title or
-prompt keeps that row and shows the snippet there. Words in double quotes match
-together and in order; each other word matches a whole word by prefix within one
-message. A query token rejects late results. Selecting a hit routes to its
-session. Roster updates and reads of
-saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
-without waiting for the search database. A search catches up on deferred
-changes and uses the resident index if the database is still out of date.
+**The palette searches the open session and the hub separately.**
+The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
+filters local commands and scans loaded text, including resident bodies.
+For this scan, double quotes become word boundaries. The palette looks for
+a case-insensitive substring after normalizing whitespace. **Search older
+messages in this session** pages through a private window. Editing the
+query starts again at the live tail without moving the pane.
+
+With a ready connection and nonblank search text, the palette waits
+150 ms before sending the trimmed query to
+[`evener/search`](../internals/session-search.md). A token and the query
+guard against late replies. A metadata match can come from a live title,
+ID, saved name, opening prompt, or working directory. Message search
+requires all word prefixes in one message. Quoted words must be whole,
+adjacent, and in order. Punctuation between words can produce a hub hit
+that the local scan misses.
+
+The palette groups Live and Past hits by family. It adds the newest
+matching message snippet to a listed session by qualified ref. It puts
+the remaining matches in **Found in messages**, preserving hub order.
+It skips a separate message row for the focused session when **In
+session** or Find offers a local match. Selecting a hub result opens
+the session. A local match opens Find if it can show the item in the
+active transcript. Otherwise selecting the row just closes the palette.
 
 In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches
@@ -196,6 +205,28 @@ Requests that need a relay another request is starting wait for it. When that
 request is withdrawn, its client leaves, or a deletion refuses it before it
 subscribes, they start the relay themselves; only a refusal by the source reaches
 all of them.
+
+### Targeted refresh
+
+The [hub relay](../internals/hub-relay.md#recover-a-broken-connection) can lose
+its upstream feed while the browser socket stays ready. Treat
+`evener/thread/resync` as a request to read the named ref again. The notice
+doesn't supply the missing events. Refreshing the sidebar alone can leave the
+session marked closed even as new events arrive.
+
+[handleNotification](../../cmd/evener-hub/frontend/src/stores/threads.ts)
+sends the hint straight to `handleReady`. It closes that ref's mutation
+dispatch gate and checks the ordinary reader and watch owners independently.
+An unowned ref gains no reader. A watch requests turns only if needed.
+A second hint can replace a pending read even on the same connection.
+
+Apply the [history response](#from-recorded-history-to-pixels) and replay
+eligible buffered events. Check the client, epoch, and current attempt before
+publishing. A superseded reply cannot restore an old daemon's state. On a
+failed refresh the previous model can stay visible while its owner retries.
+Don't infer permission to send from the cached view.
+
+### Saved and remote sessions
 
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
@@ -400,10 +431,11 @@ for the background queue.
   retry because it cannot reach the host while an earlier attempt's outcome is
   unknown. Success clears the saved form and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
-  A failed Start or Resume attaches the harness's full report to the request's
-  error. For Start the [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
-  draft keeps it scoped to host and harness; for Resume the [conversation view's Resume control](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
-  holds it. The [notice](../../cmd/evener-hub/frontend/src/panes/harness/HarnessDiagnosticNotice.tsx)
+  A Start or Resume error can include a full [harness report](../internals/acp-diagnostics.md).
+  The [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
+  draft shows it only for the host and harness that failed. A new attempt
+  clears it. The [conversation view's Resume control](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
+  holds a refused resume's report. The [notice](../../cmd/evener-hub/frontend/src/panes/harness/HarnessDiagnosticNotice.tsx)
   shows the report, in a bounded scrolling area, when its disclosure opens.
 - **Compose.** The [session draft](../../cmd/evener-hub/frontend/src/panes/session/composer/draft.ts)
   saves text, selections and marker positions by ref in local storage. Picked,
@@ -430,6 +462,12 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` tells every other open tab and device
   of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  The [pending-message projection](../../appwire-client/typescript/state/mutation/pendingMessages.ts)
+  matches the sender by mutation ID. If `thread/queueChanged` arrives first,
+  the queue's `actors` list gives the sender at each position. The browser
+  keeps that sender until the recorded item replaces the waiting message.
+  On both rows, the [sender link](../../cmd/evener-hub/frontend/src/shell/SessionRefLink.tsx)
+  opens the session named by the Manager's `actor.managerRef`, including the host.
   The store notes in memory which starts arrived with no parked message ahead
   of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending
@@ -507,7 +545,7 @@ for the background queue.
 
 | Consumer | Source, fanout and refresh |
 | --- | --- |
-| [Attention](attention-navigation.md) | `evener/attention/changed` supplies changes and a summary through navigation. [Notifications](../../cmd/evener-hub/frontend/src/notifications/index.ts) compare transitions, rebaseline on reconnect and update each tab's title and favicon. Web Locks select one tab for eligible sound and desktop alerts. Without locks each tab can alert. |
+| [Attention](attention-navigation.md) | Navigation carries the manifest summary and `evener/attention/changed`. [Browser alerts](session-status.md#browser-alerts) use the summary for tab counts and the changes for sound and desktop notifications. |
 | [Rail rows and hover cards](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx) | A card reuses a canonical or watched model or reads metadata once without turns or a subscription. Working rows and cards [share a pulse sample](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts) per ref. While visible and connected, the rail groups `evener/activity/read` by source, up to 500 refs per request, on first demand and every 10 seconds. It skips pending refs and falls back to row facts after 20 seconds without a fresh answer. Each local batch costs one [roster scan](../../cmd/evener-hub/app_activity.go). When Overview moves the rail offscreen, these reads pause while Live transcripts keep updating. |
 | [Seen marks](../../cmd/evener-hub/frontend/src/panes/session/markSeen.ts) | A session in front updates local read progress and sends the hub its seen mark for other devices. Opening or returning to the visible pane samples [motion](pulse-meter.md); a failed read leaves the turn end as evidence. New turn ends advance the mark. |
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
@@ -589,9 +627,9 @@ for the background queue.
   choice before the user retries.
 - **Operations.** Host pickers, provisioning, harness inventory and resident
   daemons use [visible-window polling](../../cmd/evener-hub/frontend/src/panes/settings/sections/useSettingsPoll.ts).
-  The harness inventory poll carries only each failure's Summary; expanding a
-  harness's output reads `evener/harness/diagnostic` from the selected host on
-  demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
+  The harness inventory poll carries failure summaries. Opening **Harness
+  output** requests `evener/harness/diagnostic` from the selected host.
+  Reopening can reuse the loaded report. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
   Clients section makes two links with `evener/mobile/pairing`, one to copy and
   one for the QR code, so each device has its own sign-in. It makes them once

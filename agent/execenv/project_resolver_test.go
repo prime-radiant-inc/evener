@@ -38,8 +38,8 @@ func TestProjectResolver_EmptyEnvironmentWorkingDirectoryRejectsRelative(t *test
 		return ExecResult{}, nil
 	}}
 	_, err := identifier.ResolveProjectWith("relative", NewProjectResolver(env))
-	if err == nil || !strings.Contains(err.Error(), "working directory") {
-		t.Fatalf("relative path with empty environment cwd error = %v, want contextual error", err)
+	if err == nil || !strings.Contains(err.Error(), "working directory is empty") {
+		t.Fatalf("relative path with empty environment cwd error = %v, want empty working directory error", err)
 	}
 }
 
@@ -207,6 +207,13 @@ func TestResolveMainRepoRootStrict_GenericSubmoduleCommonDirRequiresExistence(t 
 func TestProjectResolver_LocalRepository(t *testing.T) {
 	repo := t.TempDir()
 	gitInit(t, repo)
+	root, isGit, err := resolveMainRepoRoot(NewLocalExecutionEnvironment(repo), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isGit || root != evalSym(t, repo) {
+		t.Fatalf("main checkout = (%q, %v), want (%q, true)", root, isGit, evalSym(t, repo))
+	}
 	project, err := identifier.ResolveProjectWith(repo, NewProjectResolver(NewLocalExecutionEnvironment(repo)))
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +258,12 @@ func TestProjectResolver_SubmoduleUsesSubmoduleCheckout(t *testing.T) {
 
 func TestProjectResolver_NonGitDirectory(t *testing.T) {
 	dir := t.TempDir()
-	project, err := identifier.ResolveProjectWith(dir, NewProjectResolver(NewLocalExecutionEnvironment(dir)))
+	resolver := NewProjectResolver(NewLocalExecutionEnvironment(dir))
+	root, isGit, err := resolver.MainCheckout(dir)
+	if err != nil || isGit || root != "" {
+		t.Fatalf("MainCheckout(non-Git) = (%q, %v, %v), want (empty, false, nil)", root, isGit, err)
+	}
+	project, err := identifier.ResolveProjectWith(dir, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,8 +285,13 @@ func TestProjectResolver_LocalRegularFileRejected(t *testing.T) {
 	if err := os.WriteFile(file, []byte("not a directory\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identifier.ResolveProjectWith(file, NewProjectResolver(NewLocalExecutionEnvironment(filepath.Dir(file)))); err == nil {
-		t.Fatal("ResolveProjectWith(regular file) error = nil")
+	resolver := NewProjectResolver(NewLocalExecutionEnvironment(filepath.Dir(file)))
+	if _, err := resolver.EvalSymlinks(file); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("EvalSymlinks(regular file) error = %v, want not a directory", err)
+	}
+	_, err := identifier.ResolveProjectWith(file, resolver)
+	if err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("ResolveProjectWith(regular file) error = %v, want not a directory", err)
 	}
 }
 
@@ -304,8 +321,8 @@ func TestProjectResolver_GenericBlankDirectoryOutputIsStrict(t *testing.T) {
 		return ExecResult{Stdout: " \n", ExitCode: 0}, nil
 	}}
 	_, err := identifier.ResolveProjectWith(dir, NewProjectResolver(env))
-	if err == nil || !strings.Contains(err.Error(), "symlinks") {
-		t.Fatalf("blank pwd error = %v, want symlink error", err)
+	if err == nil || !strings.Contains(err.Error(), "symlinks") || !strings.Contains(err.Error(), "blank output") {
+		t.Fatalf("blank pwd error = %v, want symlink and blank output error", err)
 	}
 }
 

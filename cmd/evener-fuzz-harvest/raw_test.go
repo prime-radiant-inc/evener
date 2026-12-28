@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm/apilog"
 )
 
@@ -151,7 +152,7 @@ func TestHarvestGoogleInteractionsRoutingAndHistoricalExclusions(t *testing.T) {
 	// Blind provider="google" fallback without Interactions framing must not route to dirGeminiStream.
 	out := t.TempDir()
 	apiLog := filepath.Join(t.TempDir(), "google-blind.api.jsonl")
-	writeFile(t, apiLog, canonicalAPIAttemptLineFor(t, "google", "", apilog.AttemptSuccess, []byte("data: {}\n\n"))+"\n")
+	testfs.WriteFile(t, apiLog, canonicalAPIAttemptLineFor(t, "google", "", apilog.AttemptSuccess, []byte("data: {}\n\n"))+"\n")
 	r := newRunner(out, NewEmitter(false, 32<<10), nil)
 	harvestSSE(r, &Sanitizer{}, []string{apiLog})
 	if got := countFiles(t, filepath.Join(out, dirGeminiStream)); got != 0 {
@@ -165,7 +166,7 @@ func assertHarvestedProviderDirs(t *testing.T, endpointFamily string, body []byt
 	t.Helper()
 	out := t.TempDir()
 	apiLog := filepath.Join(t.TempDir(), "attempt.api.jsonl")
-	writeFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", endpointFamily, apilog.AttemptSuccess, body)+"\n")
+	testfs.WriteFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", endpointFamily, apilog.AttemptSuccess, body)+"\n")
 
 	r := newRunner(out, NewEmitter(false, 32<<10), nil)
 	harvestSSE(r, &Sanitizer{}, []string{apiLog})
@@ -197,7 +198,7 @@ func TestHarvestNonSSEProviderErrors(t *testing.T) {
 	errorBody := []byte(`{"error":{"type":"invalid_request_error","message":"invalid data: credential ` + plantedHarvestSecret + `"}}`)
 	out := t.TempDir()
 	apiLog := filepath.Join(t.TempDir(), "errors.api.jsonl")
-	writeFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", "anthropic_messages", apilog.AttemptProviderReject, errorBody)+"\n")
+	testfs.WriteFile(t, apiLog, canonicalAPIAttemptLineFor(t, "configured-alias", "anthropic_messages", apilog.AttemptProviderReject, errorBody)+"\n")
 
 	r := newRunner(out, NewEmitter(false, 32<<10), nil)
 	harvestSSE(r, &Sanitizer{}, []string{apiLog})

@@ -16,11 +16,42 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
+// realBwrapRequiredEnv makes a skipped real-bwrap test a failure. CI sets it in
+// the step that provisions bubblewrap, where a skip would report success for a
+// check that never ran. sandboxtest.RealBwrap reads the same variable for the
+// packages that build on this one.
+const realBwrapRequiredEnv = "EVENER_TEST_REAL_BWRAP_REQUIRED"
+
+// needsOverlayBwrap names the only tests that may skip where
+// realBwrapRequiredEnv is set. They check the overlay cache strategy, and the
+// bubblewrap that Ubuntu 24.04 packages for the CI runners has no overlay
+// support.
+var needsOverlayBwrap = map[string]bool{
+	"TestBwrapCacheHoldingAWritableRootIsNotOverlaid":                true,
+	"TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid": true,
+	"TestEscapeCachePoisonIsolationOverlay":                          true,
+}
+
+// failIfSkipped turns a skip of t, for any reason, into a failure where
+// realBwrapRequiredEnv is set.
+func failIfSkipped(t *testing.T) {
+	t.Helper()
+	if os.Getenv(realBwrapRequiredEnv) == "" || needsOverlayBwrap[t.Name()] {
+		return
+	}
+	t.Cleanup(func() {
+		if t.Skipped() {
+			t.Errorf("%s is set, so this test must run", realBwrapRequiredEnv)
+		}
+	})
+}
+
 // requireRealBwrap gates a test on a bwrap-capable host and skips under -short so
 // the fast unit gate never shells out to bubblewrap. It returns real host facts
 // (with the resolved bwrap path) for building a live wrapper.
 func requireRealBwrap(t *testing.T) HostFacts {
 	t.Helper()
+	failIfSkipped(t)
 	if testing.Short() {
 		t.Skip("real-bwrap integration test skipped under -short")
 	}
@@ -85,11 +116,7 @@ func TestBwrapLinkedWorktreeStarts(t *testing.T) {
 	// Keep the fixture outside /tmp, which the sandbox replaces with tmpfs.
 	// /var/tmp also remains traversable when the test runner has elevated host
 	// privileges that bubblewrap intentionally drops.
-	base, err := os.MkdirTemp("/var/tmp", "sbxlwt-")
-	if err != nil {
-		t.Skipf("create non-/tmp sandbox fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := overlayFixtureDir(t)
 
 	main := filepath.Join(base, "main")
 	if err := os.MkdirAll(main, 0o755); err != nil {
@@ -560,11 +587,7 @@ func TestBwrapCacheHoldingAWritableRootIsNotOverlaid(t *testing.T) {
 	if !facts.OverlaySupported {
 		t.Skip("this bwrap has no overlay support")
 	}
-	home, err := os.MkdirTemp("/var/tmp", "evener-overlay-home-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	home := overlayFixtureDir(t)
 	cache := filepath.Join(home, ".cache")
 	library := filepath.Join(cache, "library")
 	npm := filepath.Join(home, ".npm")
@@ -620,11 +643,7 @@ func TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid(t *testing.T
 	if !facts.OverlaySupported {
 		t.Skip("this bwrap has no overlay support")
 	}
-	base, err := os.MkdirTemp("/var/tmp", "evener-overlay-links-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := overlayFixtureDir(t)
 	storage := filepath.Join(base, "storage")
 	library := filepath.Join(storage, "cache", "library")
 	if err := os.MkdirAll(library, 0o755); err != nil {
@@ -664,11 +683,7 @@ func TestBwrapCacheSharingAWritableRootThroughASymlinkIsNotOverlaid(t *testing.T
 func TestBwrapShellReadsEvenerContentThroughTheCredentialMask(t *testing.T) {
 	facts := requireRealBwrap(t)
 	// Outside /tmp, so the private /tmp tmpfs is not what hides the secret.
-	home, err := os.MkdirTemp("/var/tmp", "evener-content-home-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	home := overlayFixtureDir(t)
 	cwd := materializeWorkspace(t, MainCheckout)
 	for layout, write := range evenerContentLayouts {
 		fx := write(t, filepath.Join(home, layout))
@@ -772,11 +787,7 @@ func TestBwrapRestrictedRunsGoWithAnExportedGOROOTThroughALink(t *testing.T) {
 	facts := requireRealBwrap(t)
 
 	// Outside /tmp, which the sandbox replaces with a tmpfs.
-	base, err := os.MkdirTemp("/var/tmp", "sbxgoenv-")
-	if err != nil {
-		t.Skipf("create non-/tmp sandbox fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := overlayFixtureDir(t)
 
 	toolchain := filepath.Join(base, "sdk", "go")
 	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {

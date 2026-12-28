@@ -26,46 +26,14 @@ func hasPluginManifest(dir string) bool {
 	return false
 }
 
-// ensureManifestFallback makes a manifest-less plugin installable by
-// honoring its marketplace entry as a fallback manifest — the fix for
-// evener's real root cause (a bare MCP/npm-package plugin with no
-// .claude-plugin/plugin.json, e.g. private-journal-mcp in
-// superpowers-marketplace, had its entry's manifest-shaped fields silently
-// dropped and could not install). See the plan's Global Constraints for why
-// this triggers on manifest-ABSENCE alone rather than gating on the entry's
-// Strict field.
+// ensureManifestFallback gives a staged plugin without either manifest
+// an ordinary .claude-plugin/plugin.json before validation. Later readers
+// can load that directory without a catalog. We never add a file to an
+// in-place source or merge entry fields into an existing manifest.
 //
-// If dir already has a plugin.json (either flavor), this is a no-op — an
-// existing manifest is always authoritative; the entry's fields are only
-// ever a fallback, never a merge (strict:false's
-// entry-supplements/conflicts-with-an-existing-plugin.json behavior is out
-// of scope for v1).
-//
-// If dir has no plugin.json:
-//   - and dir is a cache directory evener materialized (staged), it writes a
-//     synthesized .claude-plugin/plugin.json built from the entry's fields,
-//     so every later Load() of dir (this install's own validation, a future
-//     session's ResolveForLaunch(), `evener plugin list`'s Broken check,
-//     evener-doctor) finds an ordinary on-disk manifest and needs no
-//     special-casing. The entry may declare no components at all — Claude
-//     Code installs that shape fine (e.g. private-journal-mcp in
-//     superpowers-marketplace: a bare npm MCP-server repo with no plugin
-//     scaffolding and a components-free entry), with the plugin
-//     contributing only whatever conventional dirs Load() auto-discovers —
-//     so the synthesized manifest may carry just the entry's
-//     name/description.
-//   - and dir is NOT a cache directory (staged=false — a directory-source
-//     plugin referenced in place, a local-dev/test convenience), it returns
-//     a clear error: evener will not write a generated file into a directory
-//     it does not own.
-//
-// The synthesized manifest goes beyond Claude Code's zero-component parity in
-// one way: if the entry declares no mcpServers of its own, detectNPMBinServer
-// inspects the source's package.json bin map and, when it unambiguously names
-// an existing script, wires it as a stdio MCP server — see that function for
-// the rules. The returned note (empty when nothing noteworthy happened) is an
-// install-time message for the user explaining why an MCP-server-shaped
-// plugin was NOT auto-wired; it is never an error.
+// An entry with no components is valid. Conventional directories can
+// still supply them. If the entry omits mcpServers, detectNPMBinServer
+// checks for a packaged Node server and may explain why it skipped one.
 func ensureManifestFallback(dir string, staged bool, cp CatalogPlugin) (note string, err error) {
 	if hasPluginManifest(dir) {
 		return "", nil

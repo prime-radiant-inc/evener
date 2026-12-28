@@ -155,8 +155,8 @@ func TestRemoteManagerActorNamespace(t *testing.T) {
 	}
 }
 
-// Pending steering input carries its author on the mutation entry, not on a
-// transcript item. A remote-local Manager author must be projected into the
+// Pending input carries its author on the mutation and the queue. A
+// remote-local Manager author must be projected into the
 // controller namespace exactly like transcript actors, on the typed read path
 // and on the raw thread path; an author already qualified by another hub is
 // preserved and a saved actor value is never mutated.
@@ -186,15 +186,30 @@ func TestRemotePendingMutationActorNamespace(t *testing.T) {
 				}
 			}
 			saved := mutation()
+			thread := func() appwire.Thread {
+				return appwire.Thread{ID: "worker", Source: "local", Evener: appwire.EvenerThread{
+					Ref:              "local:worker",
+					PendingMutations: []appwire.PendingMutation{mutation()},
+					Queue:            appwire.QueueState{Depth: 1, Actors: []appwire.SessionActor{saved.Actor}},
+				}}
+			}
+			checkQueue := func(t *testing.T, queue appwire.QueueState) {
+				t.Helper()
+				want := appwire.SessionActor{Kind: actorCase.kind, ManagerRef: actorCase.want}
+				if len(queue.Actors) != 1 || queue.Actors[0] != want {
+					t.Errorf("queue authors = %+v, want %+v", queue.Actors, want)
+				}
+			}
 			t.Run("read", func(t *testing.T) {
-				response := appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "worker", Source: "local", Evener: appwire.EvenerThread{Ref: "local:worker", PendingMutations: []appwire.PendingMutation{mutation()}}}}
+				response := appwire.ThreadReadResponse{Thread: thread()}
 				if err := s.translateOut(nil, &response); err != nil {
 					t.Fatal(err)
 				}
 				check(t, response.Thread.Evener.PendingMutations[0])
+				checkQueue(t, response.Thread.Evener.Queue)
 			})
 			t.Run("raw_thread", func(t *testing.T) {
-				raw, err := json.Marshal(appwire.Thread{ID: "worker", Source: "local", Evener: appwire.EvenerThread{Ref: "local:worker", PendingMutations: []appwire.PendingMutation{mutation()}}})
+				raw, err := json.Marshal(thread())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -207,6 +222,22 @@ func TestRemotePendingMutationActorNamespace(t *testing.T) {
 					t.Fatal(err)
 				}
 				check(t, out.Evener.PendingMutations[0])
+				checkQueue(t, out.Evener.Queue)
+			})
+			t.Run("queue_notification", func(t *testing.T) {
+				raw, err := json.Marshal(appwire.ThreadQueueChangedParams{ThreadID: "worker", Ref: "local:worker", Queue: thread().Evener.Queue})
+				if err != nil {
+					t.Fatal(err)
+				}
+				translated, _, ok := s.translateNotification(appwire.Notification{Method: appwire.NotifyThreadQueueChanged, Params: raw}, nil)
+				if !ok {
+					t.Fatal("queue notification rejected")
+				}
+				var out appwire.ThreadQueueChangedParams
+				if err := json.Unmarshal(translated.Params, &out); err != nil {
+					t.Fatal(err)
+				}
+				checkQueue(t, out.Queue)
 			})
 			t.Run("notification", func(t *testing.T) {
 				raw, err := json.Marshal(appwire.PendingMutationsChangedParams{ThreadID: "worker", Ref: "local:worker", PendingMutations: []appwire.PendingMutation{mutation()}})

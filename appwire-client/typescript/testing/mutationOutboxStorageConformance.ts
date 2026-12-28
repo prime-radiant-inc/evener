@@ -225,6 +225,80 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
       expect(other.intentSequence).toBe(1);
     });
 
+    // #1957: the uniqueness invariant is cross-store, not table-local. The
+    // outbox's `add` rejects a collision within the outbox, but a record that has
+    // moved on to optimistic or recovery still owns its clientMutationId - a
+    // later enqueue that generates the same id must reject too, or a settlement
+    // keyed on the id would retire the older active record.
+    test("enqueueIntent rejects a clientMutationId already held by the optimistic store and rolls back its sequence allocation", async () => {
+      let nextId = "mutation-shared";
+      const store = await factory.createStorage({ createMutationId: () => nextId, now: () => 1234 });
+      const accepted = await store.enqueueIntent({
+        ...conformanceTextIntent("accepted elsewhere"),
+        optimisticDisplay: { input: [{ type: "text", text: "accepted elsewhere" }] },
+      });
+      await expect(store.settleReceipt(accepted.clientMutationId, "pending")).resolves.toBe(true);
+      await expect(store.getOptimistic("mutation-shared")).resolves.toBeDefined();
+
+      await expect(
+        store.enqueueIntent(conformanceTextIntent("collides with the accepted record", CONFORMANCE_OTHER_TARGET)),
+      ).rejects.toThrow();
+
+      // The older accepted record survives untouched, the colliding enqueue left
+      // nothing behind, and the sequence it allocated rolled back with it.
+      await expect(store.getOptimistic("mutation-shared")).resolves.toBeDefined();
+      await expect(store.nextDispatchable(CONFORMANCE_OTHER_TARGET)).resolves.toBeUndefined();
+      await expect(store.listTargetRefs()).resolves.not.toContain(CONFORMANCE_OTHER_TARGET);
+      nextId = "fresh-id";
+      await expect(
+        store.enqueueIntent(conformanceTextIntent("fresh", CONFORMANCE_OTHER_TARGET)),
+      ).resolves.toMatchObject({ intentSequence: 1 });
+    });
+
+    test("enqueueIntent rejects a clientMutationId already held by the recovery store and rolls back its sequence allocation", async () => {
+      let nextId = "mutation-shared";
+      const store = await factory.createStorage({ createMutationId: () => nextId, now: () => 1234 });
+      const refused = await store.enqueueIntent(conformanceTextIntent("refused elsewhere"));
+      await store.transferToRecovery(refused.clientMutationId, "rejected", "turn is not active");
+      await expect(store.getRecovery("mutation-shared")).resolves.toBeDefined();
+
+      await expect(
+        store.enqueueIntent(conformanceTextIntent("collides with the recovery record", CONFORMANCE_OTHER_TARGET)),
+      ).rejects.toThrow();
+
+      await expect(store.getRecovery("mutation-shared")).resolves.toMatchObject({ recoveryKind: "rejected" });
+      await expect(store.nextDispatchable(CONFORMANCE_OTHER_TARGET)).resolves.toBeUndefined();
+      await expect(store.listTargetRefs()).resolves.not.toContain(CONFORMANCE_OTHER_TARGET);
+      nextId = "fresh-id";
+      await expect(
+        store.enqueueIntent(conformanceTextIntent("fresh", CONFORMANCE_OTHER_TARGET)),
+      ).resolves.toMatchObject({ intentSequence: 1 });
+    });
+
+    test("enqueueInterruptAndCancel rejects a clientMutationId already active elsewhere and rolls back the whole Stop write", async () => {
+      let nextId = "mutation-waiting";
+      const store = await factory.createStorage({ createMutationId: () => nextId, now: () => 1234 });
+      const waiting = await store.enqueueIntent(conformanceTextIntent("still waiting"));
+      nextId = "mutation-shared";
+      const refused = await store.enqueueIntent(conformanceTextIntent("refused elsewhere", CONFORMANCE_OTHER_TARGET));
+      await store.transferToRecovery(refused.clientMutationId, "rejected");
+
+      // The Stop's interrupt would collide with the recovery record's id, so the
+      // whole transaction - the cancel scan, the stop-epoch bump and the sequence
+      // allocation - must roll back rather than half-apply.
+      await expect(store.enqueueInterruptAndCancel(conformanceInterruptIntent())).rejects.toThrow();
+
+      await expect(store.getOutbox(waiting.clientMutationId)).resolves.toMatchObject({ state: "submitting" });
+      await expect(store.nextDispatchable(CONFORMANCE_TARGET)).resolves.toMatchObject({
+        clientMutationId: waiting.clientMutationId,
+      });
+      await expect(store.listTargetRefs()).resolves.toEqual([CONFORMANCE_TARGET]);
+      nextId = "fresh-id";
+      await expect(store.enqueueIntent(conformanceTextIntent("after the failed stop"))).resolves.toMatchObject({
+        intentSequence: 2,
+      });
+    });
+
     test("markAttempted flips a submitting record's flag and refuses a non-submitting one", async () => {
       const record = await storage.enqueueIntent(conformanceTextIntent("attempt me"));
       await expect(storage.markAttempted(record.clientMutationId)).resolves.toBe(true);
@@ -483,15 +557,34 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
 
     test("enqueueInterruptAndCancel cancels non-attempted rows and commits the interrupt with them", async () => {
       const queued = await storage.enqueueIntent(conformanceTextIntent("queued", CONFORMANCE_TARGET));
+      const blocked = await storage.enqueueIntent(conformanceTextIntent("blocked", CONFORMANCE_TARGET));
+      await storage.markUnknown(blocked.clientMutationId, "blockedUnknown");
       const inFlight = await storage.enqueueIntent(conformanceTextIntent("in flight", CONFORMANCE_TARGET));
       await storage.markAttempted(inFlight.clientMutationId);
+      const attemptedBlocked = await storage.enqueueIntent(
+        conformanceTextIntent("attempted blocked", CONFORMANCE_TARGET),
+      );
+      await storage.markAttempted(attemptedBlocked.clientMutationId);
+      await storage.markUnknown(attemptedBlocked.clientMutationId, "blockedUnknown");
       const other = await storage.enqueueIntent(conformanceTextIntent("other ref", CONFORMANCE_OTHER_TARGET));
 
       const interrupt = await storage.enqueueInterruptAndCancel(conformanceInterruptIntent(CONFORMANCE_TARGET));
-      expect(interrupt).toMatchObject({ method: "turn/interrupt", state: "submitting", attempted: false });
+      expect(interrupt).toMatchObject({
+        method: "turn/interrupt",
+        state: "submitting",
+        attempted: false,
+        // The ref's sequence continues: the interrupt is the ref's fifth intent.
+        intentSequence: 5,
+      });
       await expect(storage.getOutbox(queued.clientMutationId)).resolves.toMatchObject({ state: "canceled" });
+      await expect(storage.getOutbox(blocked.clientMutationId)).resolves.toMatchObject({ state: "canceled" });
+      // Attempted rows may be on the wire; cancellation cannot unsend them.
       await expect(storage.getOutbox(inFlight.clientMutationId)).resolves.toMatchObject({
         state: "submitting",
+        attempted: true,
+      });
+      await expect(storage.getOutbox(attemptedBlocked.clientMutationId)).resolves.toMatchObject({
+        state: "blockedUnknown",
         attempted: true,
       });
       await expect(storage.getOutbox(other.clientMutationId)).resolves.toMatchObject({ state: "submitting" });
@@ -500,6 +593,8 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
     test("a canceled record cannot be marked attempted or reclassified", async () => {
       const queued = await storage.enqueueIntent(conformanceTextIntent("queued", CONFORMANCE_TARGET));
       await storage.enqueueInterruptAndCancel(conformanceInterruptIntent(CONFORMANCE_TARGET));
+      // Cancellation is terminal: only an explicit Retry releases the row, and a
+      // late uncertain-outcome write must not make it reopenable again.
       await expect(storage.markAttempted(queued.clientMutationId)).resolves.toBe(false);
       await expect(storage.markUnknown(queued.clientMutationId, "blockedUnknown")).resolves.toBe(false);
       await expect(storage.getOutbox(queued.clientMutationId)).resolves.toMatchObject({
@@ -508,6 +603,11 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
       });
     });
 
+    // A rejected mutation is rendered to the user as a recovery row. Without the
+    // daemon's reason on the record, that row can say only "this did not happen"
+    // -- which is what kata 2f41 is about: a Steer or Stop that was refused, with
+    // nothing on screen explaining why. The reason has to survive the storage
+    // boundary or no amount of rendering can show it.
     test("transferToRecovery moves a record out of the outbox with the daemon's reason", async () => {
       const record = await storage.enqueueIntent(conformanceTextIntent("steer that lost its turn"));
       const recovery = await storage.transferToRecovery(record.clientMutationId, "rejected", "turn is not active");
@@ -540,10 +640,32 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
     // tells the note editor's post-retry lookup the save is pending rather
     // than settled elsewhere, so every host keeps it.
     test("a pending receipt for a note keeps an accepted copy", async () => {
-      const note = await storage.enqueueIntent(conformanceNoteIntent("saved note"));
+      // Production note intents carry no display (threads.ts's setHumanNote):
+      // nothing renders while a note waits on its canonical reflection, so
+      // nothing here satisfies the input-array retention shape.
+      const note = await storage.enqueueIntent(conformanceNoteIntent("whiteboard text"));
+
+      // The daemon reports notes/human/set as pending at acceptance
+      // (acceptedClientMutationProjection): accepted, but no authoritative state
+      // describes the write yet. The copy must be kept anyway - it is what
+      // distinguishes accepted-pending from settled-elsewhere in the note
+      // draft's post-retry lookup - and reconcileIdentities settles it once a
+      // read projects the mutation id.
       await expect(storage.settleReceipt(note.clientMutationId, "pending")).resolves.toBe(true);
-      await expect(storage.getOptimistic(note.clientMutationId)).resolves.toMatchObject({ state: "accepted" });
       await expect(storage.getOutbox(note.clientMutationId)).resolves.toBeUndefined();
+      await expect(storage.getOptimistic(note.clientMutationId)).resolves.toMatchObject({
+        clientMutationId: note.clientMutationId,
+        targetRef: CONFORMANCE_TARGET,
+        method: "notes/human/set",
+        state: "accepted",
+      });
+
+      // The kept copy is not permanent: reconciliation settles it exactly like
+      // an accepted turn's copy.
+      await expect(storage.settleApplied(note.clientMutationId)).resolves.toMatchObject({
+        clientMutationId: note.clientMutationId,
+      });
+      await expect(storage.getOptimistic(note.clientMutationId)).resolves.toBeUndefined();
     });
 
     test("a pending receipt for a receipt-only control keeps no copy", async () => {

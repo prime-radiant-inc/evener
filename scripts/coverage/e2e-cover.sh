@@ -9,15 +9,12 @@
 # `go test` unit coverage: together they show what ALL tests + real e2e reach.
 #
 # WHAT IT RUNS: a no-network, no-credential battery covering every evener
-# subcommand's help/dispatch/error path (the bulk of the cmd/* surface). With
-# EVENER_E2E_LIVE=1 it also runs the live scenario scripts in test/ (which need
-# real provider credentials) under the same GOCOVERDIR.
+# subcommand's help/dispatch/error path (the bulk of the cmd/* surface).
 #
 # USAGE:
 #   scripts/coverage/e2e-cover.sh                 # CLI battery, print cmd/* coverage
 #   scripts/coverage/e2e-cover.sh --merge-unit    # also run unit tests, print COMBINED %
 #   scripts/coverage/e2e-cover.sh --html OUT.html # write an HTML coverage report
-#   EVENER_E2E_LIVE=1 scripts/coverage/e2e-cover.sh # additionally run live provider scripts
 #
 # OUTPUT: a merged textfmt profile (path printed) + a per-package cmd/* summary.
 # The profile is combinable with the unit profile (union) via --merge-unit.
@@ -28,7 +25,10 @@ set -uo pipefail
 # beginning with `-` from being read as an option.
 repo_root="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" \
 	|| { echo "e2e-cover.sh: cannot resolve the repo root" >&2; exit 1; }
-cd "$repo_root"
+cd "$repo_root" || {
+	echo "e2e-cover.sh: cannot enter $repo_root" >&2
+	exit 1
+}
 . "$repo_root/scripts/lib/gate-surface-lib.sh"
 
 merge_unit=false
@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--merge-unit) merge_unit=true; shift ;;
 		--html) html_out="$2"; shift 2 ;;
-		-h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) echo "unknown flag: $1" >&2; exit 2 ;;
 	esac
 done
@@ -119,15 +119,6 @@ if command -v curl >/dev/null 2>&1; then
 	# Stop the coverage hub.
 	kill -TERM "$hub_pid" 2>/dev/null || true
 	wait "$hub_pid" 2>/dev/null || true
-fi
-
-if [ "${EVENER_E2E_LIVE:-0}" = "1" ]; then
-	echo "==> EVENER_E2E_LIVE=1: running live provider scripts under GOCOVERDIR"
-	export GOCOVERDIR="$covdir" EVENER_BIN="$evener"
-	for s in test/*.sh; do
-		[ -f "$s" ] || continue
-		echo "    $s"; bash "$s" >/dev/null 2>&1 || true
-	done
 fi
 
 e2e_prof="$workdir/e2e.prof"

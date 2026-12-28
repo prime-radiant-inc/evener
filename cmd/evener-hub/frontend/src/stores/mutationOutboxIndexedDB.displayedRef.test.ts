@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { setMutationClientIdentityForTests } from "./mutationClientIdentity";
 import type { MutationIntent, MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { idSequence, interruptIntent } from "./mutationOutboxTestUtils";
 
 // The dual-ref Stop fence's durable half (#5182): the displayed-ref ownership
 // and both enqueue-time epochs a retargeted resend stamps on its row, checked
@@ -24,21 +25,6 @@ function intent(text: string, targetRef: string): MutationIntent {
     attachments: [],
     optimisticDisplay: { text },
   };
-}
-
-function interruptIntent(targetRef: string): MutationIntent {
-  return {
-    targetRef,
-    method: "turn/interrupt",
-    payload: { ref: targetRef },
-    attachments: [],
-    optimisticDisplay: { method: "turn/interrupt" },
-  };
-}
-
-function idSequence(prefix = "mutation") {
-  let next = 0;
-  return () => `${prefix}-${++next}`;
 }
 
 describe("retargeted resend rows' displayed-ref fence", () => {

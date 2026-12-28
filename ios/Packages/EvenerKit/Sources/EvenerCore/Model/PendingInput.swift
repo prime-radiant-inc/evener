@@ -57,6 +57,7 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
     public var attachmentCount: Int
     public var attachmentItems: [InputItem] = []
     var promotedEntryId: String?
+    var promotedManagerRef: String?
     /// The queue entries an accepted steer took, by its receipt. Their words
     /// are not in `text` until the session names the steer.
     var takenEntryIds: [String] = []

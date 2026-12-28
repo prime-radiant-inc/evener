@@ -26,6 +26,26 @@ private extension SessionActor {
     }
 }
 
+struct ManagerSenderLink: View {
+    let ref: String
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Button { app.router.push(.session(ref: ref)) } label: {
+            HStack(spacing: 4) {
+                Text("Manager · \(ref)", comment: "The session that sent a message. Opens that conversation.")
+                    .textStyle(.caption)
+                Image(systemName: "chevron.forward").accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.accentInk)
+            .frame(minHeight: Metrics.minimumTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("message.manager.\(ref)")
+    }
+}
+
 /// A message the person sent or a task another agent assigned.
 struct PersonBubble: View, Equatable {
     let message: UserMessage
@@ -53,16 +73,11 @@ struct PersonBubble: View, Equatable {
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)
             message.actor?.assignmentCaption.accessibilityHidden(true)
-            if message.steered {
-                Text("Sent while the agent worked", comment: "Under a message the person steered into a running turn.")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkTertiary)
-            }
         }
         .padding(.leading, BubbleMetrics.leadingRoom)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(voiceOverLabel))
+        .accessibilityLabel(Text(voiceOverLabel), isEnabled: message.actor?.managerSessionRef == nil)
         .accessibilityIdentifier("transcript.row.user")
         .alert("Couldn’t fork this message", isPresented: Binding(
             get: { forkError != nil }, set: { if !$0 { forkError = nil } })
@@ -107,6 +122,7 @@ struct PendingBubble: View, Equatable {
         // Read here, in the body, so that a change draws this equatable view again.
         let canDiscard = isLocal && composer.actions(for: pending).contains(.remove)
         VStack(alignment: .trailing, spacing: 4) {
+            if let ref = pending.managerRef { ManagerSenderLink(ref: ref) }
             VStack(alignment: .leading, spacing: 5) {
                 if !pending.text.isEmpty {
                     Text(verbatim: pending.text)
@@ -142,7 +158,7 @@ struct PendingBubble: View, Equatable {
         }
         .padding(.leading, BubbleMetrics.leadingRoom)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: pending.managerRef == nil ? .combine : .contain)
         .accessibilityIdentifier("transcript.pending")
         .alert("Couldn't save that on this iPhone", isPresented: $notDiscarded) { Button("OK") {} }
     }

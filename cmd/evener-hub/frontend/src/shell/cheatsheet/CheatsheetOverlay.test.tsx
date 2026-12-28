@@ -31,6 +31,7 @@ import { keybindingsStore, resetKeybindingsStoreForTests } from "../../stores/ke
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { AppShell } from "../AppShell";
+import { findShellLandmark } from "../appShellTestUtils";
 import { paletteStore } from "../palette/paletteController";
 import { MOBILE_QUERY, resetMobileViewportForTests } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
@@ -102,7 +103,7 @@ beforeAll(async () => {
   await act(async () => {
     render(<AppShell client={new FakeClient("ready")} />);
   });
-  await screen.findByText("No session open", undefined, { timeout: 10_000 });
+  await findShellLandmark("welcome", { timeout: 10_000 });
   cleanup();
   resetWorkspaceStoreForTests();
 });
@@ -368,7 +369,7 @@ test("mobile: nothing mounts, registers, or intercepts on a touch viewport", asy
   resetMobileViewportForTests();
   window.history.pushState({}, "", "/");
   render(<AppShell client={new FakeClient("ready")} />);
-  await screen.findByText("No session open", undefined, { timeout: 10_000 });
+  await findShellLandmark("welcome", { timeout: 10_000 });
 
   // No overlay mounted, no action registered - the trigger chords are inert.
   expect(keybindingsRegistry.getState().actions.get(ACTIONS.cheatsheetToggle)).toBeUndefined();

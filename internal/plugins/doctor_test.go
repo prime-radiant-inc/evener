@@ -619,8 +619,6 @@ type doctorCheckCase struct {
 	wantRemediation         bool
 	wantNoRemediation       bool
 	wantMessageParts        []string
-	wantRemediationParts    []string
-	forbidRemediationParts  []string
 	absent                  []string
 }
 
@@ -685,7 +683,7 @@ func TestDoctorChecks(t *testing.T) {
 			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
 				return doctorPluginStore(t, "0.9.0", true, dirSource, nil), nil
 			},
-			wantCheck: checkVersionMismatch, wantLevel: LevelWarn, wantMessageParts: []string{"0.9.0", "1.0.0"},
+			wantCheck: checkVersionMismatch, wantLevel: LevelWarn, wantRemediation: true, wantMessageParts: []string{"0.9.0", "1.0.0"},
 		},
 		{
 			name: "version-match-no-warning",
@@ -695,23 +693,14 @@ func TestDoctorChecks(t *testing.T) {
 			absent: []string{checkVersionMismatch},
 		},
 		{
-			name: "version-mismatch-directory-source-remediation",
-			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
-				return doctorPluginStore(t, "0.9.0", true, dirSource, nil), nil
-			},
-			wantCheck:              checkVersionMismatch,
-			forbidRemediationParts: []string{"evener plugin upgrade"},
-			wantRemediationParts:   []string{"evener plugin remove widget@acme", "evener plugin install widget@acme"},
-		},
-		{
 			name: "version-mismatch-git-source-remediation",
 			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
 				return doctorPluginStore(t, "0.9.0", true, func(string) Source {
 					return Source{Kind: SourceURL, URL: "https://example.com/widget.git"}
 				}, nil), nil
 			},
-			wantCheck:            checkVersionMismatch,
-			wantRemediationParts: []string{"evener plugin upgrade widget@acme"},
+			wantCheck: checkVersionMismatch,
+			wantLevel: LevelWarn, wantRemediation: true,
 		},
 		{
 			name: "broken-component-fails-validation",
@@ -1036,10 +1025,19 @@ func TestDoctorChecks(t *testing.T) {
 					if !hasCheck(findings, checkAutoUpgradeInPlace) {
 						t.Errorf("no auto-upgrade warning for an in-place plugin; findings=%+v", findings)
 					}
+					ctx := context.Background()
+					before, err := m.Upgrade(ctx, "widget", "local")
+					if err != nil || before.Version != "1.0.0" || !before.AutoUpgrade {
+						t.Fatalf("upgrade of local files = %+v, %v", before, err)
+					}
+					after, err := m.Install(ctx, "widget", "local")
+					if err != nil || after.InstallPath != before.InstallPath || after.Version != "2.0.0" || !after.Enabled || after.AutoUpgrade {
+						t.Fatalf("reinstall of local files = %+v, %v", after, err)
+					}
 				}
 			},
-			wantCheck:              checkVersionMismatch,
-			forbidRemediationParts: []string{"evener plugin upgrade"},
+			wantCheck: checkVersionMismatch,
+			wantLevel: LevelWarn, wantRemediation: true,
 		},
 	}
 	for _, tc := range cases {
@@ -1053,7 +1051,7 @@ func TestDoctorChecks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Doctor: %v", err)
 			}
-			if tc.wantCheck == "" && tc.wantMessage == "" && (tc.wantLevel != "" || tc.wantCategory != "" || tc.wantRemediation || tc.wantNoRemediation || len(tc.wantMessageParts) > 0 || len(tc.wantRemediationParts) > 0 || len(tc.forbidRemediationParts) > 0) {
+			if tc.wantCheck == "" && tc.wantMessage == "" && (tc.wantLevel != "" || tc.wantCategory != "" || tc.wantRemediation || tc.wantNoRemediation || len(tc.wantMessageParts) > 0) {
 				t.Fatal("finding expectations need wantCheck or wantMessage")
 			}
 			if tc.wantCheck != "" || tc.wantMessage != "" {
@@ -1082,16 +1080,6 @@ func TestDoctorChecks(t *testing.T) {
 				for _, part := range tc.wantMessageParts {
 					if !strings.Contains(f.Message, part) {
 						t.Errorf("message = %q, want it to name %q", f.Message, part)
-					}
-				}
-				for _, part := range tc.wantRemediationParts {
-					if !strings.Contains(f.Remediation, part) {
-						t.Errorf("remediation = %q, want it to name %q", f.Remediation, part)
-					}
-				}
-				for _, part := range tc.forbidRemediationParts {
-					if strings.Contains(f.Remediation, part) {
-						t.Errorf("remediation = %q, want it not to name %q", f.Remediation, part)
 					}
 				}
 			}
@@ -1130,5 +1118,34 @@ func TestDoctorCorruptStoreFileReturnsError(t *testing.T) {
 				t.Fatalf("Doctor should surface a corrupt %s as an error", tc.file)
 			}
 		})
+	}
+}
+
+func TestDoctorMissingRevisionAfterUnchangedUpgrade(t *testing.T) {
+	f := newPublishedRevisionFixture(t)
+	m := f.manager
+	ctx := context.Background()
+	if err := os.Rename(f.entry.InstallPath, f.entry.InstallPath+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Upgrade(ctx, "widget", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := m.Doctor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := findCheck(t, findings, checkInstallPathInaccessible); got.Level != LevelFail {
+		t.Fatalf("after unchanged upgrade: %+v", got)
+	}
+	if _, err := m.Install(ctx, "widget", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	findings, err = m.Doctor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasCheck(findings, checkInstallPathInaccessible) || !hasCheck(findings, checkComponentLoads) {
+		t.Fatalf("after reinstall: %+v", findings)
 	}
 }

@@ -1,4 +1,4 @@
-// Settings -> Keybindings: the capture-based binding editor (Phase 4b).
+// Settings -> Input & shortcuts -> Customize shortcuts.
 // Clicking a row's chord enters capture mode (HotkeyRecorder-style: the
 // prompt shows held modifiers live, the first non-modifier press records the
 // chord, Enter saves, Escape cancels); per-action Unbind and Reset affordances
@@ -612,15 +612,11 @@ export function KeybindingsSection() {
 
   return (
     <div className={CLASS.root}>
-      {/* The WCAG 2.1.4 character-key turn-off (the p4 plan's Design
-          decision 3): off unregisters the "?" cheatsheet trigger, leaving
-          every shortcut on a modifier chord. Browser-local (prefs store),
-          by controller ruling. */}
       <Switch
         label="Character-key shortcuts"
         checked={characterKeyTriggers}
         onChange={(value) => prefsStore.getState().setCharacterKeyTriggers(value)}
-        description="Saved in this browser. When on, pressing ? outside a text field opens the keyboard shortcuts overlay. Turn off to keep every shortcut on a modifier chord."
+        description="Controls the built-in ? shortcut for the desktop shortcuts list in this browser. Custom single-key shortcuts can still work when this is off."
       />
 
       {status !== undefined && <SectionStatus reason={status.reason}>{status.text}</SectionStatus>}

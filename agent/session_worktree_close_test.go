@@ -336,7 +336,7 @@ func TestDisposeKeptLane_UnreadableStateReportedUnknown(t *testing.T) {
 		}
 		// rev-list --count is not part of the disposal predicate, so failing it
 		// from the first call reaches the note-rendering read directly.
-		scriptedGitRunner(r.s, failGitArgsFrom(1, revListArgv(lanePath, baseSHA)...))
+		withScriptedGitRunner(t, r.s, failGitArgsFrom(1, revListArgv(lanePath, baseSHA)...))
 
 		r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -362,7 +362,7 @@ func TestDisposeKeptLane_UnreadableStateReportedUnknown(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(lanePath, "dirty.txt"), []byte("wip\n"), 0o644); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		scriptedGitRunner(r.s, failGitArgsFrom(3, statusArgv(lanePath)...))
+		withScriptedGitRunner(t, r.s, failGitArgsFrom(3, statusArgv(lanePath)...))
 
 		r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -861,7 +861,7 @@ func TestDisposeOneDelegateLane_UnchangedCheckFailsKeepsAndUnlocks(t *testing.T)
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
-	gitFailOnArgsRepoShim(t, r.mainRoot, "-C", lanePath, "status", "--porcelain=v1", "--untracked-files=all")
+	withScriptedGitRunner(t, r.s, failGitArgsFrom(1, statusArgv(lanePath)...))
 
 	r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -987,7 +987,7 @@ func TestDisposeOneDelegateLane_BranchDeleteFailureWarnsButLaneStillGone(t *test
 	r := newWorktreeRepo(t)
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	gitFailOnArgsRepoShim(t, r.mainRoot, "branch", "-D", delegateID)
+	withScriptedGitRunner(t, r.s, failGitArgsFrom(1, "branch", "-D", delegateID))
 
 	r.s.disposeDelegateLanesAtClose(context.Background())
 
@@ -1109,26 +1109,22 @@ func TestUnlockOwnManagedWorktreeAtClose_BoundedByCloseBudget(t *testing.T) {
 	commands := 0
 	unbounded := false
 	longest := time.Duration(0)
-	t.Cleanup(func() { r.s.cfg.testOnly.worktreeGitRunner = nil })
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			commands++
-			deadline, ok := runCtx.Deadline()
-			switch {
-			case !ok:
-				unbounded = true
-			default:
-				if left := time.Until(deadline); left > longest {
-					longest = left
-				}
+	withWorktreeGitRunner(t, r.s, func(runCtx context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		commands++
+		deadline, ok := runCtx.Deadline()
+		switch {
+		case !ok:
+			unbounded = true
+		default:
+			if left := time.Until(deadline); left > longest {
+				longest = left
 			}
-			if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
-				return "", errors.New("git wedged")
-			}
-			return run(args...)
 		}
-	}
+		if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
+			return "", errors.New("git wedged"), true
+		}
+		return "", nil, false
+	})
 
 	start := time.Now()
 	r.s.unlockOwnManagedWorktreeAtClose(context.Background())
@@ -1194,46 +1190,42 @@ func TestUnlockOwnManagedWorktreeAtClose_ReleaseBudgetIsNotTheCascades(t *testin
 	var cascadeLeft atomic.Int64
 	var releaseBounded atomic.Bool
 	cascadeCtx := make(chan context.Context, 1)
-	t.Cleanup(func() { r.s.cfg.testOnly.worktreeGitRunner = nil })
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			if len(args) > 1 && args[0] == "worktree" && args[1] == "list" {
-				switch listings.Add(1) {
-				case 1:
-					deadline, ok := runCtx.Deadline()
-					if !ok {
-						t.Error("the residue sweep ran without the cascade deadline; this test can no longer burn the cascade budget")
-						break
-					}
-					cascadeCtx <- runCtx
-					burn := time.NewTimer(time.Until(deadline) * 3 / 4)
-					defer burn.Stop()
-					select {
-					case <-burn.C:
-					case <-runCtx.Done():
-					}
-				case 2:
-					// Compare the two ABSOLUTE deadlines, never the time left on
-					// each: an inherited context carries the cascade's own deadline
-					// instant, and two time.Until calls a few hundred nanoseconds
-					// apart on that one instant differ just enough to read as "later".
-					deadline, bounded := runCtx.Deadline()
-					releaseBounded.Store(bounded)
-					if bounded {
-						releaseDeadline.Store(deadline.UnixNano())
-					}
-					if cascade := <-cascadeCtx; cascade != nil {
-						if deadline, ok := cascade.Deadline(); ok {
-							cascadeDeadline.Store(deadline.UnixNano())
-							cascadeLeft.Store(int64(time.Until(deadline)))
-						}
+	withWorktreeGitRunner(t, r.s, func(runCtx context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) > 1 && args[0] == "worktree" && args[1] == "list" {
+			switch listings.Add(1) {
+			case 1:
+				deadline, ok := runCtx.Deadline()
+				if !ok {
+					t.Error("the residue sweep ran without the cascade deadline; this test can no longer burn the cascade budget")
+					break
+				}
+				cascadeCtx <- runCtx
+				burn := time.NewTimer(time.Until(deadline) * 3 / 4)
+				defer burn.Stop()
+				select {
+				case <-burn.C:
+				case <-runCtx.Done():
+				}
+			case 2:
+				// Compare the two ABSOLUTE deadlines, never the time left on
+				// each: an inherited context carries the cascade's own deadline
+				// instant, and two time.Until calls a few hundred nanoseconds
+				// apart on that one instant differ just enough to read as "later".
+				deadline, bounded := runCtx.Deadline()
+				releaseBounded.Store(bounded)
+				if bounded {
+					releaseDeadline.Store(deadline.UnixNano())
+				}
+				if cascade := <-cascadeCtx; cascade != nil {
+					if deadline, ok := cascade.Deadline(); ok {
+						cascadeDeadline.Store(deadline.UnixNano())
+						cascadeLeft.Store(int64(time.Until(deadline)))
 					}
 				}
 			}
-			return run(args...)
 		}
-	}
+		return "", nil, false
+	})
 
 	r.s.Close()
 
@@ -1372,11 +1364,12 @@ func TestUnlockOwnManagedWorktreeAtClose_ListingFailsWarns(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	path := res["path"].(string)
-	restore := hideGitInRepo(t, r.mainRoot)
+	withScriptedGitRunner(t, r.s, func(args []string) (string, error, bool) {
+		return "", errors.New("git unavailable"), true
+	})
 
 	r.s.unlockOwnManagedWorktreeAtClose(context.Background())
 
-	restore()
 	if _, locked, _ := r.laneLocked(t, path); !locked {
 		t.Error("own worktree wrongly unlocked when the registry read failed")
 	}
@@ -1397,15 +1390,12 @@ func TestUnlockOwnManagedWorktreeAtClose_UnlockFailsWarns(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	path := res["path"].(string)
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
-				return "", errors.New("unlock refused")
-			}
-			return run(args...)
+	withWorktreeGitRunner(t, r.s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if len(args) > 1 && args[0] == "worktree" && args[1] == "unlock" {
+			return "", errors.New("unlock refused"), true
 		}
-	}
+		return "", nil, false
+	})
 
 	r.s.unlockOwnManagedWorktreeAtClose(context.Background())
 
@@ -1447,17 +1437,14 @@ func TestCloseBudget_ExhaustedMidPass_LanesLeftSafe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 	cancelled := false
-	r.s.cfg.testOnly.worktreeGitRunner = func(runCtx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := gitRunner(runCtx, env)
-		return func(args ...string) (string, error) {
-			if !cancelled && len(args) == 3 && args[0] == "worktree" && args[1] == "list" && args[2] == "--porcelain" {
-				cancelled = true
-				cancel()
-				return "", runCtx.Err()
-			}
-			return run(args...)
+	withWorktreeGitRunner(t, r.s, func(runCtx context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		if !cancelled && len(args) == 3 && args[0] == "worktree" && args[1] == "list" && args[2] == "--porcelain" {
+			cancelled = true
+			cancel()
+			return "", runCtx.Err(), true
 		}
-	}
+		return "", nil, false
+	})
 	r.s.disposeDelegateLanesAtClose(ctx)
 
 	for id, path := range map[string]string{idA: pathA, idB: pathB} {

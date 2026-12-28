@@ -3,13 +3,10 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/internal/oauthservertest"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -399,15 +397,6 @@ func TestMCPManager_Servers(t *testing.T) {
 	}
 }
 
-// TestMCPManager_Servers_Nil verifies Servers() on nil manager returns nil.
-func TestMCPManager_Servers_Nil(t *testing.T) {
-	var mgr *Manager
-	servers := mgr.Servers()
-	if servers != nil {
-		t.Errorf("expected nil, got %v", servers)
-	}
-}
-
 func TestMergeEnv(t *testing.T) {
 	// mergeEnv uses os.Environ so we can only test that extra vars appear
 	// and that overriding works correctly.
@@ -540,75 +529,41 @@ func readManagerJSONRPCMethod(request *http.Request) string {
 // managerOAuthServer is a local TLS OAuth metadata server with its test CA
 // available through the TLS client helper below.
 type managerOAuthServer struct {
-	srv      *httptest.Server
-	mu       sync.Mutex
-	routes   map[string]http.HandlerFunc
-	requests []managerRecordedRequest
+	*oauthservertest.Server
+	script *oauthservertest.Script
+	srv    *httptest.Server
 }
 
 func newManagerOAuthServer(t *testing.T) *managerOAuthServer {
 	t.Helper()
-	server := &managerOAuthServer{routes: make(map[string]http.HandlerFunc)}
-	server.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		server.mu.Lock()
-		server.requests = append(server.requests, managerRecordedRequest{
-			Method:        request.Method,
-			Path:          request.URL.Path,
-			Authorization: request.Header.Get("Authorization"),
-		})
-		handler := server.routes[request.URL.Path]
-		server.mu.Unlock()
-		if handler == nil {
-			http.NotFound(w, request)
-			return
-		}
-		handler(w, request)
-	}))
-	server.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	server.srv.StartTLS()
-	t.Cleanup(server.srv.Close)
-	return server
+	script := oauthservertest.NewScript()
+	server := oauthservertest.NewServer(t, script)
+	return &managerOAuthServer{Server: server, script: script, srv: server.HTTPServer}
 }
 
 func (s *managerOAuthServer) handle(path string, handler http.HandlerFunc) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.routes[path] = handler
+	s.Lock()
+	defer s.Unlock()
+	s.script.Handle(path, oauthservertest.ScriptResponse{
+		Before: func(w http.ResponseWriter, r *http.Request) bool {
+			handler(w, r)
+			return true
+		},
+	})
 }
 
 func (s *managerOAuthServer) prmURL() string {
-	return s.srv.URL + "/prm"
+	return s.URL + "/prm"
 }
 
 func (s *managerOAuthServer) countPath(path string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	total := 0
-	for _, request := range s.requests {
-		if request.Path == path {
-			total++
-		}
-	}
-	return total
+	return len(s.RequestsAt(path))
 }
 
 func (s *managerOAuthServer) serveMetadata(endpoint string) {
-	s.handle("/prm", func(w http.ResponseWriter, _ *http.Request) {
-		writeManagerJSON(w, http.StatusOK, map[string]any{
-			"resource":              endpoint,
-			"authorization_servers": []string{s.srv.URL},
-			"scopes_supported":      []string{"files:read", "files:write"},
-		})
-	})
-	s.handle("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
-		writeManagerJSON(w, http.StatusOK, map[string]any{
-			"issuer":                           s.srv.URL,
-			"authorization_endpoint":           s.srv.URL + "/authorize",
-			"token_endpoint":                   s.srv.URL + "/token",
-			"registration_endpoint":            s.srv.URL + "/register",
-			"code_challenge_methods_supported": []string{"S256"},
-		})
-	})
+	s.Lock()
+	defer s.Unlock()
+	s.ServeMetadata(endpoint)
 }
 
 func writeManagerJSON(w http.ResponseWriter, status int, value any) {
@@ -652,11 +607,7 @@ func newManagerTestMCPTLSServer(t *testing.T, kind string, server *mcpsdk.Server
 	if wrap != nil {
 		handler = wrap(handler)
 	}
-	srv := httptest.NewUnstartedServer(handler)
-	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	return srv
+	return oauthservertest.QuietTLSServer(t, handler)
 }
 
 func newManagerEchoServer(name, reply string, onCall func()) *mcpsdk.Server {
@@ -678,18 +629,7 @@ func newManagerEchoServer(name, reply string, onCall func()) *mcpsdk.Server {
 
 func newManagerTestTLSClient(t *testing.T, servers ...*httptest.Server) *http.Client {
 	t.Helper()
-	pool := x509.NewCertPool()
-	for _, srv := range servers {
-		cert := srv.Certificate()
-		if cert == nil {
-			t.Fatalf("test server %s has no TLS certificate", srv.URL)
-		}
-		pool.AddCert(cert)
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: pool}
-	t.Cleanup(transport.CloseIdleConnections)
-	return &http.Client{Transport: transport}
+	return oauthservertest.NewTLSClient(t, servers...)
 }
 
 func newManagerAuth(t *testing.T, servers ...*httptest.Server) (*mcpauth.Store, *mcpauth.Authenticator) {
@@ -937,13 +877,7 @@ func TestManager_AuthFlowColdConnectRefresh(t *testing.T) {
 				writeManagerJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 				return
 			}
-			writeManagerJSON(w, http.StatusOK, map[string]any{
-				"access_token":  refreshedAccess,
-				"token_type":    "Bearer",
-				"refresh_token": refreshedRefresh,
-				"expires_in":    3600,
-				"scope":         "files:read",
-			})
+			writeManagerJSON(w, http.StatusOK, oauthservertest.TokenSuccess(refreshedAccess, refreshedRefresh, "files:read"))
 		},
 		wrap: func(f *oauthSessionFixture) func(http.Handler) http.Handler {
 			return func(next http.Handler) http.Handler {

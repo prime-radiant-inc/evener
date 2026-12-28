@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -63,18 +62,15 @@ func restoreBudgetSession(
 			noSyncJobStore:      true,
 		},
 	}
-	sess, err := RestoreSessionFromMetaWithConfig(
-		client,
-		withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+	return restoreSession(
+		t,
+		stateDir,
 		meta,
-		restoreCfg,
+		withRestoreClient(client),
+		withRestoreProfile(withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))),
+		withRestoreEnv(execenv.NewLocalExecutionEnvironment(t.TempDir())),
+		withRestoreConfig(restoreCfg),
 	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(sess.Close)
-	return sess
 }
 
 func budgetHistory(sess *Session) []schema.Turn {
@@ -412,15 +408,16 @@ func TestSession_ToolRoundBudgetExhaustionEndsInputWithTurnFailed(t *testing.T) 
 		return nonterminalBudgetResponse(fmt.Sprintf("tool-end-%d", calls), "partial tool-round output")
 	}
 	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 1}, responder)
-	seen, stop := captureEvents(sess)
-	t.Cleanup(stop)
+	collect := drainEvents(sess)
+	t.Cleanup(sess.Close)
 
 	_, err := sess.ProcessInput(context.Background(), "use tools", nil)
 	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, 1, true)
-	stop()
+	sess.Close()
+	seen := collect()
 
 	var reasons []string
-	for _, ev := range *seen {
+	for _, ev := range seen {
 		if d, ok := ev.Data.(events.SessionEndData); ok && d.State != string(SessionClosed) {
 			reasons = append(reasons, d.Reason)
 		}
@@ -490,25 +487,6 @@ func countTurnLimitEvents(evs []events.SessionEvent) int {
 		}
 	}
 	return n
-}
-
-// drainEventsLossless collects every event without the best-effort channel's
-// full-buffer drops, for tests asserting exact event counts.
-func drainEventsLossless(sess *Session) func() []events.SessionEvent {
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		mu.Lock()
-		evs = append(evs, ev)
-		mu.Unlock()
-	}, func() { close(done) })
-	return func() []events.SessionEvent {
-		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return evs
-	}
 }
 
 // countTurnLimitNotices reads the attached transcript for recorded

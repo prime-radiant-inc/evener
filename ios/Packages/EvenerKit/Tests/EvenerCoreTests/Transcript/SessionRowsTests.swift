@@ -158,12 +158,35 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
 }
 
 @Suite struct PendingRowsTests {
+    @Test func waitingMessagesDistinguishTheirSendingSession() {
+        let human = SessionActor(kind: "human")
+        let manager = SessionActor(kind: "manager", managerRef: "studio:manager")
+        var queue = QueueState(depth: 2, ids: ["a", "b"], texts: ["same", "same"])
+        let plain = PendingRows(queue: queue, statusType: "active", pending: []).inDock
+        queue.actors = [human, manager]
+        let attributed = PendingRows(queue: queue, statusType: "active", pending: []).inDock
+        #expect(plain.map(\.managerRef) == [nil, nil])
+        #expect(attributed.map(\.managerRef) == [nil, manager.managerRef])
+
+        var steer = PendingMutation(actor: manager, clientMutationId: "m", method: "turn/steer",
+            input: [InputItem(type: "text", text: "same")])
+        let remote = PendingRows(queue: nil, statusType: "active", pending: [], projected: [steer])
+        steer.actor.managerRef = "local:manager"
+        let local = PendingRows(queue: nil, statusType: "active", pending: [], projected: [steer])
+        #expect(remote.shown.first?.managerRef == manager.managerRef)
+        #expect(local.shown.first?.managerRef == "local:manager")
+        queue.actors = [SessionActor(kind: "human", managerRef: manager.managerRef), SessionActor(kind: "manager")]
+        #expect(PendingRows(queue: queue, statusType: "active", pending: []).shown.map(\.managerRef) == [nil, nil])
+    }
+
     @Test func anotherClientsQueueEntryKeepsItsImageAndFileThroughPromotion() throws {
         let file = InputItem(type: "file", name: "trace.txt", metadata: ["size": "32768"])
         let image = InputItem(type: "image", mediaType: "image/png", data: Data([1, 2, 3]), name: "diagram.png")
         let queue = QueueState(depth: 1, ids: ["q"], imageCounts: [1], fileCounts: [1])
-        let input = PendingMutation(clientMutationId: "m", method: "turn/queue", input: [file, image], queueEntryIds: ["q"])
+        let sender = SessionActor(kind: "manager", managerRef: "studio:release")
+        let input = PendingMutation(actor: sender, clientMutationId: "m", method: "turn/queue", input: [file, image], queueEntryIds: ["q"])
         let queued = try #require(PendingRows(queue: queue, statusType: "active", pending: [], projected: [input]).shown.first)
+        #expect(queued.managerRef == sender.managerRef)
         #expect(queued.attachmentItems == [file, image])
         #expect(queued.images(sessionRoute: nil).first?.image.src == "data:image/png;base64,AQID")
         var promotion = PendingInput(id: "promote", text: "", attachmentCount: 2, delivery: .sending)
@@ -171,6 +194,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         promotion.attachmentItems = [file, image]
         let promoted = PendingRows(queue: queue, statusType: "active", pending: [promotion], projected: [input]).shown
         #expect(promoted.map(\.origin) == [.pending(clientMutationId: "promote")])
+        #expect(promoted.first?.managerRef == sender.managerRef)
         #expect(promoted.first?.attachmentItems == queued.attachmentItems)
         #expect(promoted.first?.images(sessionRoute: nil).first?.image == queued.images(sessionRoute: nil).first?.image)
     }

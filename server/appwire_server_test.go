@@ -19,6 +19,7 @@ import (
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -323,6 +324,20 @@ func TestServerAppWireThreadReadIncludesInProgressOverlay(t *testing.T) {
 	}
 	if toolItem == nil || toolItem.Output != "ok done" || toolItem.Status != appwire.TurnStatusInProgress {
 		t.Fatalf("tool overlay item=%+v", toolItem)
+	}
+	window := appWireCall[appwire.ThreadReadResponse](t, newAppWireTestConn(t, srv), appwire.MethodThreadRead, appwire.ThreadReadParams{
+		ThreadID: st.threadID, IncludeTurns: true, ThreadContentParams: appwire.MessageContent(),
+		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"messages"},
+	})
+	if len(window.Overlay) != len(data.Overlay) {
+		t.Fatalf("message window carried %d of %d live items", len(window.Overlay), len(data.Overlay))
+	}
+	for i, live := range data.Overlay {
+		got := window.Overlay[i]
+		if got.Key != live.Key || got.HistoryKey != live.HistoryKey || got.Item.Type != live.Item.Type ||
+			got.Item.Text != live.Item.Text || got.Item.Output != "" {
+			t.Errorf("lost live identity, message or exclusion at %d", i)
+		}
 	}
 	if texts := readTexts(data); len(texts) != 1 || texts[0] != "run" {
 		t.Fatalf("history items %q, want only the recorded input", texts)
@@ -1450,11 +1465,7 @@ func TestServerAppWireThreadShutdownRepliesBeforeTheShutdownStarts(t *testing.T)
 	if err := client.ThreadShutdown(context.Background(), appwire.ThreadShutdownParams{Ref: "local:th_1"}); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("shutdown callback was not invoked")
-	}
+	testwait.Receive(t, "the shutdown callback to run", done)
 }
 
 // A shutdown request with no transport to wait on (nothing will ever write
@@ -1467,11 +1478,7 @@ func TestServerAppWireThreadShutdownInvokesCallbackWithoutATransport(t *testing.
 	if _, err := srv.handleAppThreadShutdown(context.Background(), appwire.ThreadShutdownParams{Ref: "local:th_1"}); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("shutdown callback was not invoked")
-	}
+	testwait.Receive(t, "the shutdown callback to run", done)
 }
 
 func TestServerAppWireRootAndDescendantSubscribeOnOneConnection(t *testing.T) {
@@ -1518,20 +1525,16 @@ func TestServerAppWireRootAndDescendantSubscribeOnOneConnection(t *testing.T) {
 	}
 	wantRefs := map[string]bool{"local:root": false, "local:child": false}
 	for wantRefs["local:root"] == false || wantRefs["local:child"] == false {
-		select {
-		case notification := <-client.Notifications():
-			if notification.Method != appwire.NotifyEvenerNotesUpdated {
-				continue
-			}
-			var params appwire.NotesUpdatedParams
-			if err := json.Unmarshal(notification.Params, &params); err != nil {
-				t.Fatalf("decode notes: %v", err)
-			}
-			if _, ok := wantRefs[params.Ref]; ok {
-				wantRefs[params.Ref] = true
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("timed out waiting for root and child notes; received %v", wantRefs)
+		notification := testwait.Receive(t, "the root and child notes", client.Notifications())
+		if notification.Method != appwire.NotifyEvenerNotesUpdated {
+			continue
+		}
+		var params appwire.NotesUpdatedParams
+		if err := json.Unmarshal(notification.Params, &params); err != nil {
+			t.Fatalf("decode notes: %v", err)
+		}
+		if _, ok := wantRefs[params.Ref]; ok {
+			wantRefs[params.Ref] = true
 		}
 	}
 }

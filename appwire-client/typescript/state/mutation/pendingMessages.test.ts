@@ -1355,13 +1355,14 @@ test("an edited recovery's text does not become the queued original's content", 
 
 test("a confirmed queue entry joins a later promotion to the same row", () => {
   const original = accepted("m1", "turn/queue", "queued", { queueEntryIds: ["q1"] });
+  const actor = { kind: "manager", managerRef: "local:manager-origin" };
   const model = threadModel({
     queue: { depth: 0, revision: 2 },
-    pendingMutations: [pending("m2", "turn/promoteQueuedAsSteer", "queued", { queueEntryIds: ["q1"] })],
+    pendingMutations: [pending("m2", "turn/promoteQueuedAsSteer", "queued", { queueEntryIds: ["q1"], actor })],
   });
   const rows = project({ optimistic: [original], model });
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ id: "m1", method: "promote", state: "steering", text: "queued" });
+  expect(rows[0]).toMatchObject({ id: "m1", method: "promote", state: "steering", text: "queued", actor });
 });
 
 test("a canceled promotion keeps its own row instead of merging with its expected queue entry", () => {
@@ -1392,6 +1393,7 @@ test("a canceled promotion keeps its own row instead of merging with its expecte
 });
 
 test("an in-flight promotion shows once in place of the queue row it expects", () => {
+  const actor = { kind: "manager", managerRef: "remote:manager-origin" };
   const promote = local("m2", "turn/promoteQueuedAsSteer", "steering", {
     payload: {
       ref: "ref_a",
@@ -1406,14 +1408,34 @@ test("an in-flight promotion shows once in place of the queue row it expects", (
       revision: 2,
       ids: ["q1"],
       clientMutationIds: ["m1"],
+      actors: [actor],
       texts: ["queued"],
       preview: ["queued"],
     },
   });
   const rows = project({ outbox: [promote], model });
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ id: "m2", method: "promote", queueEntryId: "q1" });
+  expect(rows[0]).toMatchObject({ id: "m2", method: "promote", queueEntryId: "q1", actor });
   expect(rows[0]?.queueEntryIds).toEqual(["q1"]);
+
+  const delivering = project({
+    outbox: [promote],
+    model: threadModel({ queue: { depth: 0, revision: 3, ids: [] }, pendingMutations: [] }),
+    consumedQueueEntries: [
+      {
+        entryId: "q1",
+        clientMutationId: "m1",
+        actor,
+        text: "queued",
+        textComplete: true,
+        imageCount: 0,
+        skillNames: [],
+        commandNames: [],
+      },
+    ],
+  });
+  expect(delivering).toHaveLength(1);
+  expect(delivering[0]).toMatchObject({ id: "m2", method: "promote", actor });
 });
 
 test.each([

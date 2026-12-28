@@ -1,9 +1,13 @@
 # SP2 — Permissions Matcher and Enforcement (Detailed Design)
 
 Date: 2026-05-14
-Status: DEFERRED (2026-05-14 scope reduction). Permissions enforcement is not in the initial release. The parent design accepts `permissions` in `config.json` with a warning that it is unenforced. This spec stands as the design when permissions enforcement is reintroduced.
-Parent spec: `docs/superpowers/specs/2026-05-14-claude-code-compat-design.md`
-Depends on: `docs/superpowers/specs/2026-05-14-claude-code-compat-sp1-config-loader-design.md`
+
+> Historical proposal. Its implementation steps and test plan
+> are obsolete. For current behavior, see
+> [Port a Claude Code plugin](../../internals/plugins.md#port-a-claude-code-plugin).
+> SP6 is retired. See [MCP discovery and porting](../../internals/mcp.md#discovery-and-porting).
+
+Proposed dependencies: `docs/superpowers/specs/2026-05-14-claude-code-compat-sp1-config-loader-design.md`
 
 ## 1. Goal
 

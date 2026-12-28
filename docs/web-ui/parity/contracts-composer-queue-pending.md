@@ -387,6 +387,12 @@ except where a line says so itself.
 
 ## Ask User
 
+> Use the [current web form](../../product/session-questions.md#answer-a-question-in-the-browser)
+> for new tests. The cases below describe the old JavaScript renderer.
+> The web app now keeps the form at the end of the transcript and
+> [recovers refused answers](../../product/session-questions.md#an-answer-that-is-taken-back)
+> through the outbox.
+
 ### test-ask-card.js
 - a completed-but-unanswered ask_user call leaves a compact transcript anchor (`[data-ask-anchor]`) in place of any interactive card — no retired `.ask-card` renders in the transcript (test-ask-card.js)
 - the one interactive response form renders as `[data-ask-response-dock]` owned by `form[data-input-form]`, with a shared footer that is a form-owned sibling of the dock rather than something that scrolls with the question list (test-ask-card.js)

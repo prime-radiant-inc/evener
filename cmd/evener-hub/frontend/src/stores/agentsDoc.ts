@@ -1,26 +1,14 @@
-// The personal AGENTS.md store: the hub-authoritative file behind
-// Settings -> AGENTS.md (spec 2026-09-07 §1). One document, read whole and
-// written whole; no revision or conflict handling by design - the file is
-// also hand-edited, and the hub's own rule is last write wins. What the
-// store DOES keep current is `doc`: every evener/settings/agentsDoc/changed
-// broadcast (this client's own save included) replaces it, so a second tab
-// or a save from the TUI lands here without a refetch.
+// Settings -> AGENTS.md reads and replaces the selected host's file
+// as a whole. The hub accepts the last write without checking a revision.
+// A save response and a change notification can both carry the same
+// text. Compare content with the draft and baseline so an echo cannot
+// overwrite edits made during the save.
 //
-// An editor must key off `doc.content`, never `doc` itself: one save yields
-// two referentially-distinct `doc` objects carrying the same content - the
-// save's own result, then the hub's broadcast echo behind it - so an
-// identity-keyed effect would wipe anything typed during the round-trip.
-//
-// This module is the ONE exception among the host-scoped settings stores: the
-// package exposes no agents-doc store, so the calls are written here, and they
-// can route per call (component 07b). The controller's own document is the
-// `agentsDocStore` singleton below, read through the plain connection; a remote
-// host's is its own instance (agentsDocStoreForHost), whose two RPCs go through
-// evener/host/request and whose `changed` broadcasts arrive wrapped for it. Two
-// instances, never one - one `doc` cannot be two hosts' files at once.
-//
-// requireClient() throws outside any try/catch, matching stores/credentials.ts:
-// "no client connected" is a programmer error, not a state to degrade into.
+// Local calls use the controller connection. Each remote store writes
+// through evener/host/request and subscribes to that host's changes.
+// After a reconnect, refetch a previously requested document to catch
+// changes missed while the client was offline.
+// Calls require a connected client. requireClient throws if none exists.
 
 import type { AgentsDocResponse, AnyNotification, AppwireClientLike } from "@evener/appwire-client";
 import { friendlyErrorMessage, hostRequest, isLocalHost } from "@evener/appwire-client";

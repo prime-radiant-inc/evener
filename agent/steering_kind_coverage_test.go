@@ -18,28 +18,7 @@ import (
 // message the daemon had stopped sending and nothing noticed.
 func TestEverySteeringKindHasAProducer(t *testing.T) {
 	t.Parallel()
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	var files []*ast.File
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		path := filepath.Join(".", name)
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		file, err := parser.ParseFile(fset, path, b, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
-		files = append(files, file)
-	}
+	files := agentSourceFiles(t)
 	for _, kind := range events.AllSteeringKinds {
 		constName := steeringKindConstName(kind)
 		references := 0

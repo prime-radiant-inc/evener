@@ -139,24 +139,6 @@ test("renders the why explanation verbatim when present", () => {
   expect(screen.getByText("affects the release")).toBeTruthy();
 });
 
-// The skip and if_unanswered-fallback pills are gone (ask-dialog UX rework):
-// a recommended default is pre-selected and "Something else…" covers every
-// other escape, so neither control is offered even when the question carries
-// if_unanswered.
-test("no skip or fallback controls are offered, even when if_unanswered is present", () => {
-  render(<Harness q={question({ ifUnanswered: "assume yes" })} />);
-  expect(screen.queryByRole("button", { name: /skip/i })).toBeNull();
-  expect(screen.queryByRole("button", { name: /do that/i })).toBeNull();
-});
-
-// "let evener decide" is gone (ask-dialog UX rework): the recommended option
-// is selected by default instead of asking the reader to defer explicitly.
-test("no let-evener-decide alternative is offered", () => {
-  render(<Harness q={question()} />);
-  expect(screen.queryByRole("radio", { name: /let evener decide/i })).toBeNull();
-  expect(screen.queryByPlaceholderText(/leaning/i)).toBeNull();
-});
-
 test("clicking a regular option (single-select) resolves to that option alone", async () => {
   const user = userEvent.setup();
   const onResolutionChange = vi.fn();

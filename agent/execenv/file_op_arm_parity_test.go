@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // Every file operation chooses one of three arms by hand: the sandboxed layer,
@@ -89,16 +90,6 @@ type armScenario struct {
 	want  map[string]armOutcome
 }
 
-func writeArmFixture(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func allArmOps(o armOutcome) map[string]armOutcome {
 	m := map[string]armOutcome{}
 	for _, op := range armOps {
@@ -116,7 +107,7 @@ func armWith(base map[string]armOutcome, override map[string]armOutcome) map[str
 func sandboxedArm(mode sandbox.Mode) func(t *testing.T) (*LocalExecutionEnvironment, string) {
 	return func(t *testing.T) (*LocalExecutionEnvironment, string) {
 		env, _, worktree := sandboxedEnv(t, mode)
-		writeArmFixture(t, filepath.Join(worktree, "target.txt"))
+		testfs.WriteFile(t, filepath.Join(worktree, "target.txt"), "old")
 		return env, "target.txt"
 	}
 }
@@ -133,7 +124,7 @@ func scratchArm(t *testing.T) (*LocalExecutionEnvironment, string) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(env.SessionScratchDir(), "target.txt")
-	writeArmFixture(t, target)
+	testfs.WriteFile(t, target, "old")
 	return env, target
 }
 
@@ -144,26 +135,10 @@ func TestFileOpArmParity(t *testing.T) {
 			name: "off",
 			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
 				root := realTempDir(t)
-				writeArmFixture(t, filepath.Join(root, "target.txt"))
+				testfs.WriteFile(t, filepath.Join(root, "target.txt"), "old")
 				return NewLocalExecutionEnvironment(root), "target.txt"
 			},
 			want: allArmOps(outcomeAllowed),
-		},
-		{
-			// Mutations name the dead working directory; reads and the raw read
-			// do not check for it and just fail on the missing file.
-			name: "off, working directory deleted",
-			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				root := realTempDir(t)
-				env := NewLocalExecutionEnvironment(root)
-				if err := os.RemoveAll(root); err != nil {
-					t.Fatal(err)
-				}
-				return env, "target.txt"
-			},
-			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
-				"read": outcomeFailed, "rawRead": outcomeFailed,
-			}),
 		},
 		{
 			name:  "sandboxed read-only",
@@ -184,26 +159,11 @@ func TestFileOpArmParity(t *testing.T) {
 			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
 				env, _, _ := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
 				outside := filepath.Join(realTempDir(t), "target.txt")
-				writeArmFixture(t, outside)
+				testfs.WriteFile(t, outside, "old")
 				return env, outside
 			},
 			want: armWith(allArmOps(outcomeDenied), map[string]armOutcome{
 				"read": outcomeAllowed, "rawRead": outcomeAllowed,
-			}),
-		},
-		{
-			// The sandbox root is gone: mutations name the dead anchor; reads skip
-			// that check and fail on the missing file.
-			name: "sandboxed writable, root deleted",
-			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
-				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
-				if err := os.RemoveAll(worktree); err != nil {
-					t.Fatal(err)
-				}
-				return env, "target.txt"
-			},
-			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
-				"read": outcomeFailed, "rawRead": outcomeFailed,
 			}),
 		},
 		{
@@ -227,13 +187,91 @@ func TestFileOpArmParity(t *testing.T) {
 	}
 }
 
+func TestFileOpArmParity_DeletedRootRefuses(t *testing.T) {
+	t.Parallel()
+	scenarios := []armScenario{
+		{
+			// T3: every mutation entry refuses a relative path under a dead working
+			// directory and leaves the deleted directory deleted.
+			// Mutations name the dead working directory; reads and the raw read
+			// do not check for it and just fail on the missing file.
+			name: "off, working directory deleted",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				root := realTempDir(t)
+				env := NewLocalExecutionEnvironment(root)
+				if err := os.RemoveAll(root); err != nil {
+					t.Fatal(err)
+				}
+				return env, "target.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+		},
+		{
+			// T1b: a root never opened (its descriptor was never captured) must refuse the
+			// same way. Left unfixed, a cold relative RemovePath returns nil — the
+			// best-effort remove treats the missing root as "already gone" and reports
+			// success without doing anything.
+			// The sandbox root is gone: mutations name the dead anchor; reads skip
+			// that check and fail on the missing file.
+			name: "sandboxed writable, root deleted",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+				// No seed write: the sandbox root descriptor is never captured.
+				if err := os.RemoveAll(worktree); err != nil {
+					t.Fatal(err)
+				}
+				return env, "target.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+		},
+		{
+			// T1: every relative mutation entry refuses under a dead sandbox root, naming
+			// the recovery, and neither recreates the deleted root nor lands anything.
+			name: "sandboxed writable, root deleted with captured descriptor",
+			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
+				env, _, worktree := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
+				// Capture the sandbox root fd the way a real session does: one successful
+				// relative write opens and caches the root descriptor.
+				if err := env.WriteFileRaw("seed.txt", []byte("seed"), 0o644); err != nil {
+					t.Fatalf("seed write (root fd capture): %v", err)
+				}
+				if err := os.RemoveAll(worktree); err != nil {
+					t.Fatalf("remove sandbox root: %v", err)
+				}
+				return env, "nested/file.txt"
+			},
+			want: armWith(allArmOps(outcomeDeadAnchor), map[string]armOutcome{
+				"read": outcomeFailed, "rawRead": outcomeFailed,
+			}),
+		},
+	}
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, op := range armOps {
+				t.Run(op.name, func(t *testing.T) {
+					env, target := sc.build(t)
+					if got, want := classifyArm(op.run(env, target)), sc.want[op.name]; got != want {
+						t.Fatalf("%s on %s arm: outcome %d, want %d", op.name, sc.name, got, want)
+					}
+					checkRootAbsent(t, env.RootDir)
+				})
+			}
+		})
+	}
+}
+
 // The granted scratch layer is fd-anchored and refuses a symlink hop out of
 // the scratch root; the plain arm follows the same link. That difference is how
 // the two arms are told apart from outside.
 func TestFileOpArmParity_ScratchRefusesSymlinkHopPlainArmFollows(t *testing.T) {
 	t.Parallel()
 	outside := filepath.Join(realTempDir(t), "outside.txt")
-	writeArmFixture(t, outside)
+	testfs.WriteFile(t, outside, "old")
 
 	plainRoot := realTempDir(t)
 	if err := os.Symlink(outside, filepath.Join(plainRoot, "link.txt")); err != nil {
@@ -253,11 +291,11 @@ func TestFileOpArmParity_ScratchRefusesSymlinkHopPlainArmFollows(t *testing.T) {
 			continue
 		}
 		t.Run(op.name, func(t *testing.T) {
-			writeArmFixture(t, outside)
+			testfs.WriteFile(t, outside, "old")
 			if got := classifyArm(op.run(plain, "link.txt")); got != outcomeAllowed {
 				t.Fatalf("plain arm through a symlink: outcome %d, want allowed", got)
 			}
-			writeArmFixture(t, outside)
+			testfs.WriteFile(t, outside, "old")
 			if got := classifyArm(op.run(scratchEnv, link)); got != outcomeDenied {
 				t.Fatalf("scratch arm through a symlink out of the scratch root: outcome %d, want denied", got)
 			}
@@ -271,7 +309,7 @@ func TestFileOpArmParity_RenameRefusesToCrossScratchBoundary(t *testing.T) {
 	env, scratchTarget := scratchArm(t)
 	outsideDir := realTempDir(t)
 	outside := filepath.Join(outsideDir, "file.txt")
-	writeArmFixture(t, outside)
+	testfs.WriteFile(t, outside, "old")
 
 	if err := env.RenamePath(scratchTarget, filepath.Join(outsideDir, "moved.txt")); err == nil {
 		t.Fatal("rename out of the scratch root was accepted")

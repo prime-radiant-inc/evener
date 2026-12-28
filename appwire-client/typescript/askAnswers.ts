@@ -82,10 +82,8 @@ function askResolutionText(item: AskAnswerItem): string {
   return "skipped (no answer)";
 }
 
-// composeAskAnswers renders the [answers] reply (spec §4.3, byte-exact):
-// global numbering in posting order across every ask_user call in the
-// pending set, one resolution per line, every line carrying its header and
-// an optional trailing note (the annotation is universal, not chip-only).
+// Number this group's questions in display order. Each answer gets
+// one line with its header, resolution, and any note.
 export function composeAskAnswers(items: AskAnswerItem[]): string {
   const lines = ["[answers]"];
   items.forEach((item, idx) => {

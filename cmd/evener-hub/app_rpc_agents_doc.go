@@ -221,13 +221,9 @@ func (s *agentsDocStore) Set(content string) (appwire.AgentsDocResponse, error) 
 	return resp, err
 }
 
-// registerAgentsDocHandlers serves evener/settings/agentsDoc/{get,set}. Writes
-// serialize on one mutex so a save's rename, read back and broadcast land as
-// one unit: two clients saving at once could otherwise rename in one order
-// and broadcast in the other, leaving every client on content the file does
-// not hold. There is no revision check by design (spec 2026-09-07 §1) - the
-// last write wins, and every client hears about it. An empty path is a hub
-// with no user config root to edit under, and both methods refuse.
+// registerAgentsDocHandlers serves evener/settings/agentsDoc/{get,set}.
+// Each save holds the same lock through rename, readback, and broadcast.
+// The last write wins. Both methods require a user config root.
 func registerAgentsDocHandlers(server *appserver.Server, path string) *agentsDocStore {
 	store := newAgentsDocStore(path)
 	// The store owns the post-commit announcement (#6224): a save that applied

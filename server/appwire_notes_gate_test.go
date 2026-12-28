@@ -3,9 +3,9 @@ package server
 import (
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestServerAppWireNotesAndURLsRejectStaleInstance covers both shared-notes
@@ -103,11 +103,7 @@ func TestServerAppWireNotesMutationFencedWhileClearReplaces(t *testing.T) {
 			Ref: "local:old", ClientMutationID: "clear-1", ExpectedInstanceID: "old",
 		})
 	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("clear did not enter callback")
-	}
+	testwait.Receive(t, "the clear to enter its callback", entered)
 
 	conn := newAppWireTestConn(t, srv)
 	for _, req := range []struct {

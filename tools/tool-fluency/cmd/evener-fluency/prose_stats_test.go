@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/llm"
 )
 
@@ -419,10 +420,8 @@ func captureStdout(t *testing.T, fn func() error) string {
 		data, _ := io.ReadAll(r)
 		printed <- data
 	}()
-	stdout := os.Stdout
-	os.Stdout = w
+	testswap.Swap(t, &os.Stdout, w)
 	runErr := fn()
-	os.Stdout = stdout
 	_ = w.Close()
 	data := <-printed
 	_ = r.Close()

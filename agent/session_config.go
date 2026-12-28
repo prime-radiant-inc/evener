@@ -220,7 +220,7 @@ type SessionConfig struct {
 	// launching process found; children and resumed sessions do not repeat them.
 	StartupWarnings []events.WarningData `json:"-"`
 
-	// PluginDirs are directories to scan for plugins (each contains a plugin.yaml manifest).
+	// PluginDirs records the selected plugin roots. Resume loads those paths again.
 	PluginDirs []string `json:"plugin_dirs,omitempty"`
 
 	// SessionStartKind controls the matcher target for plugin SessionStart hooks.
@@ -267,11 +267,10 @@ type SessionConfig struct {
 	// the snapshot.
 	AskResponderAttached bool `json:"-"`
 
-	// TurnEndsProcess indicates the process exits when the current turn's work is
-	// drained, as in a one-shot `evener run`: there is no later turn in which a
-	// background job could report, so ending the turn kills it. Distinct from
-	// NonInteractive, which asks whether a human can be questioned — a long-lived
-	// serve session is frequently non-interactive and must never set this.
+	// TurnEndsProcess marks a one-shot run. The drain can deliver completions
+	// after the first answer. Exit stops any remaining managed jobs.
+	// NonInteractive controls whether the agent can ask a human. Even a
+	// non-interactive serve session must leave TurnEndsProcess false.
 	//
 	// It is persisted so a CHILD session inherits it: children are built from the
 	// parent's own toSnapshot, and a delegate of a one-shot run dies with the same
@@ -290,9 +289,8 @@ type SessionConfig struct {
 	// the same task list, enabling cross-session task coordination.
 	ShareTasksWithChildren bool `json:"share_tasks_with_children,omitempty"`
 
-	// ResultToolName overrides the name of the result tool.
-	// When set, all internal references use this name instead of "communicate".
-	// Used for A/B testing tool names. Empty means "communicate".
+	// ResultToolName names the session's result tool. Empty selects
+	// communicate. A custom name replaces the canonical registration.
 	ResultToolName string `json:"result_tool_name,omitempty"`
 
 	// EnableLoopDetection toggles repeated-tool-call loop detection, which

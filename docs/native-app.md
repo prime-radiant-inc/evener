@@ -49,7 +49,42 @@ To pair another device from your phone, use **Settings → Current hub → Pair 
 
 ## Work from the phone
 
-- On the **Board**, **Needs you** collects questions, sandbox approvals, warnings and restarts.
+On the **Board**, start with **Needs you**. Answer a question, send a
+reply, review an approval, or check a warning, restart, or failure.
+If a failed turn offers **Retry**, check what it already did before
+you try again.
+
+A session under **Waiting** has finished its turn. A delegate, job, or
+watch can wake it. You can leave it alone. **Recent** lists sessions
+at rest and can include sessions whose host is offline.
+
+Use the shortcuts or **Sections** menu to jump to **Needs you**,
+**Working**, **Waiting**, **Recent**, or **Projects**. They appear
+when at least two of those sections have entries. Pinned sections
+have no shortcut.
+
+A `+` beside a **Working**, **Waiting**, or **Recent** count means
+more sessions may be available. Scroll to the end of the live
+sessions to load more.
+
+### Read the activity meter
+
+The small marks on a working row show the last seven minutes of
+activity, newest on the right. A taller mark means more events.
+One tool result can count several times if it arrives in pieces.
+A shell command can print while it runs without moving the meter.
+Dots mean the meter counted no events in those minutes. When the
+Board next refreshes the row without a recent sample, it hides
+the marks. If the phone disconnects, the last trace can stay visible.
+
+**Quiet** can appear after three minutes without a conversation
+update. At ten minutes, **May be stuck** moves the session near
+the top of **Working**. Check the last message and any running
+jobs before you intervene. The Board withholds these warnings
+while a subagent runs.
+
+### Work in a session
+
 - Open a session and type to continue it. Tap the compose button on the Board to start one, and check the host and project first.
 - Tap **+** to attach photos or files. Type `@` for workspace files or `/` for skills and commands.
 - Tap a tool step to see its output. The sections menu (**Session details**) has files, agents, jobs, tasks and notes.
@@ -59,6 +94,47 @@ To pair another device from your phone, use **Settings → Current hub → Pair 
 [Daily work](daily-work.md) covers follow-ups, steering and stopping.
 
 Closing the app doesn't stop the agent. When you come back, let it reconnect before you send anything again: a missed reply doesn't mean your message failed.
+
+## Read a job on iPhone
+
+Open **Jobs** from the conversation's sections menu. Failures come
+first, then running jobs, then other finished jobs. Search by
+description, command, or job ID. If an agent ran the command in
+its own conversation, open that conversation's **Jobs**.
+
+Tap a row to read its log. Scroll up for earlier output. Use
+**Jump to the end** to follow new output again. **Copy output**
+copies only the text the phone has loaded. Check for gaps before
+you share it, and remove any secrets.
+
+## Save or share a file from a session
+
+Tap a linked filename in the agent's reply, or open an edit or write
+and tap **Open working file** when available. The reader opens the file
+on the session's host. It may have changed since the agent wrote it.
+For Markdown, switch between **Markdown source** and **Rendered Markdown**
+to inspect the same preview.
+
+Pull to refresh a preview. If a read fails, check whether the session
+still has access to that file and tap **Try again**. After a worktree
+switch, go back and open the link again to read a relative path from
+the new checkout.
+
+- To keep a copy, tap **Save file**, choose a folder, and confirm.
+- To send a copy, tap **Share file** and choose an app or recipient in the
+  iOS share sheet. For a binary file, **Open in another app** opens the same sheet.
+
+Both actions fetch the whole file, even if the preview shows only the first
+512 KiB. A working file can change after you preview it. To share the exact
+copy you checked, save it first, inspect the saved copy, and share it from
+Files. Dismiss the picker or share sheet to cancel before sending. If you
+already chose a destination, check there before you retry.
+
+If a download fails, check your connection. If the alert asks for an update,
+update Evener on the machine it names, then retry. For a remote session you
+may need to check both the paired hub and the session's host. If the contents
+no longer match a staged attachment, obtain the original or attach the new
+version again.
 
 ## Notifications
 

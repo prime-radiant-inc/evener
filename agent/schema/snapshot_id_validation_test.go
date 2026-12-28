@@ -73,44 +73,45 @@ var safeSessionIDs = []string{
 	"LPT",
 }
 
-func TestSaveSessionMetaRejectsUnsafeSessionIDs(t *testing.T) {
+func TestSessionMetaPersistenceRejectsUnsafeSessionIDs(t *testing.T) {
 	t.Parallel()
-	for name, id := range unsafeSessionIDs {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			fs := afero.NewMemMapFs()
-			err := SaveSessionMetaWithFS(fs, "/state", SessionMeta{ID: id})
-			if !errors.Is(err, ErrInvalidSessionID) {
-				t.Fatalf("SaveSessionMetaWithFS(%q) error = %v, want ErrInvalidSessionID", id, err)
-			}
-			assertNoFilesWritten(t, fs)
-		})
+	operations := []struct {
+		name string
+		run  func(afero.Fs, string) error
+	}{
+		{
+			name: "save",
+			run: func(fs afero.Fs, id string) error {
+				return SaveSessionMetaWithFS(fs, "/state", SessionMeta{ID: id})
+			},
+		},
+		{
+			name: "append observed by",
+			run: func(fs afero.Fs, id string) error {
+				return appendSessionObservedByWithFS(fs, "/state", id, "02wMz5TxvCu3kdckfnw0Gh")
+			},
+		},
+		{
+			name: "load",
+			run: func(fs afero.Fs, id string) error {
+				_, err := LoadSessionMetaWithFS(fs, "/state", id)
+				return err
+			},
+		},
 	}
-}
-
-func TestAppendSessionObservedByRejectsUnsafeSessionIDs(t *testing.T) {
-	t.Parallel()
-	for name, id := range unsafeSessionIDs {
-		t.Run(name, func(t *testing.T) {
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
 			t.Parallel()
-			fs := afero.NewMemMapFs()
-			err := appendSessionObservedByWithFS(fs, "/state", id, "02wMz5TxvCu3kdckfnw0Gh")
-			if !errors.Is(err, ErrInvalidSessionID) {
-				t.Fatalf("appendSessionObservedByWithFS(%q) error = %v, want ErrInvalidSessionID", id, err)
-			}
-			assertNoFilesWritten(t, fs)
-		})
-	}
-}
-
-func TestLoadSessionMetaRejectsUnsafeSessionIDs(t *testing.T) {
-	t.Parallel()
-	for name, id := range unsafeSessionIDs {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			fs := afero.NewMemMapFs()
-			if _, err := LoadSessionMetaWithFS(fs, "/state", id); !errors.Is(err, ErrInvalidSessionID) {
-				t.Fatalf("LoadSessionMetaWithFS(%q) error = %v, want ErrInvalidSessionID", id, err)
+			for name, id := range unsafeSessionIDs {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					fs := afero.NewMemMapFs()
+					err := operation.run(fs, id)
+					if !errors.Is(err, ErrInvalidSessionID) {
+						t.Fatalf("%s(%q) error = %v, want ErrInvalidSessionID", operation.name, id, err)
+					}
+					assertNoFilesWritten(t, fs)
+				})
 			}
 		})
 	}

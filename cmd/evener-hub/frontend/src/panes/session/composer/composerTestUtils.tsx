@@ -13,6 +13,7 @@ import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils"
 import { Toast } from "../../../widgets";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
+import { installImageDecode } from "../testing/imageEncoding";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
 import { Composer as ComposerView } from "./Composer";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
@@ -137,18 +138,20 @@ export function notAcceptedError(clientMutationId: string): WireError {
 
 // `intent` overrides the record's method and input; the default is a turn/start
 // carrying `text`, and a drain rejected with nothing queued carries no input.
+// `intent.unattributed` leaves the row without a thread id and without a
+// composition owner stamp.
 export async function seedRejectedRecovery(
   storage: MutationOutboxIndexedDB,
   ref: string,
   text: string,
-  intent: { method?: string; input?: unknown[] } = {},
+  intent: { method?: string; input?: unknown[]; unattributed?: boolean } = {},
   ownerId?: string | null,
 ) {
   const method = intent.method ?? "turn/start";
   const input = intent.input ?? [{ type: "text", text }];
   const outbox = await storage.enqueueIntent({
     targetRef: ref,
-    threadId: "thread_a",
+    ...(intent.unattributed ? {} : { threadId: "thread_a" }),
     method,
     payload: { ref, input },
     attachments: [],
@@ -156,7 +159,7 @@ export async function seedRejectedRecovery(
   });
   const recovered = await storage.transferToRecovery(outbox.clientMutationId, "rejected");
   if (!recovered) throw new Error("failed to seed recovery");
-  return stampRecoveryOwner(storage, recovered, ownerId);
+  return intent.unattributed ? recovered : stampRecoveryOwner(storage, recovered, ownerId);
 }
 
 // Shaped exactly as composerMutationIntent writes a real submit: the payload
@@ -332,31 +335,7 @@ export function foldStatusFrame(fake: FakeClient, statusType: string): void {
 // --- attachments (paste -> tile -> submit) ----------------------------------
 
 export function installCanvasStubs(): void {
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.toBlob = (callback: BlobCallback, type?: string): void => {
-    callback(new Blob([new Uint8Array([9, 9, 9])], { type: type ?? "image/png" }));
-  };
-  class FakeImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    width = 4;
-    height = 4;
-    private _src = "";
-    set src(value: string) {
-      this._src = value;
-      Promise.resolve().then(() => this.onload?.());
-    }
-    get src(): string {
-      return this._src;
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = FakeImage;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
+  installImageDecode({ mode: "settle" });
 }
 
 // The third decode stub, alongside installCanvasStubs (settles) and
@@ -375,20 +354,7 @@ export function installCanvasStubs(): void {
 // (kata 39xe), so a captured node stays connected across the transition
 // rather than being unmounted under the interaction (kata 3rxj's flake).
 export function installStalledDecodeStub(): void {
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.toBlob = () => {}; // never invokes its callback
-  class NeverLoadsImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    src = ""; // a plain field: assigning it never schedules onload/onerror
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = NeverLoadsImage;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
+  installImageDecode({ mode: "stall" });
 }
 
 // The fourth decode stub: settles on demand rather than on a microtask
@@ -398,49 +364,7 @@ export function installStalledDecodeStub(): void {
 // await the pending -> settled transition as a real completion instead of
 // polling for its side effects.
 export function installGatedDecodeStub(): { release: () => Promise<void> } {
-  HTMLCanvasElement.prototype.getContext = (() => ({
-    drawImage() {},
-    fillRect() {},
-  })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
-  let markDelivered!: () => void;
-  const delivered = new Promise<void>((resolve) => {
-    markDelivered = resolve;
-  });
-  HTMLCanvasElement.prototype.toBlob = (callback: BlobCallback, type?: string): void => {
-    const blob = new Blob([new Uint8Array([9, 9, 9])], { type: type ?? "image/png" });
-    const readBytes = blob.arrayBuffer.bind(blob);
-    blob.arrayBuffer = async () => {
-      const buffer = await readBytes();
-      markDelivered();
-      return buffer;
-    };
-    callback(blob);
-  };
-  const waiting: (() => void)[] = [];
-  class GatedImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    width = 4;
-    height = 4;
-    private _src = "";
-    set src(value: string) {
-      this._src = value;
-      waiting.push(() => this.onload?.());
-    }
-    get src(): string {
-      return this._src;
-    }
-  }
-  // @ts-expect-error stubbing the global Image constructor for this test file only
-  globalThis.Image = GatedImage;
-  URL.createObjectURL = () => "blob:fake";
-  URL.revokeObjectURL = () => {};
-  return {
-    release: () => {
-      for (const fire of waiting.splice(0)) fire();
-      return delivered;
-    },
-  };
+  return installImageDecode({ mode: "gated" });
 }
 
 // --- inline slash-command completion (Beautiful UI prompt-bar port) --------

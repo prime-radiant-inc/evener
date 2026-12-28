@@ -1,7 +1,10 @@
 package events
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -326,23 +329,6 @@ func TestSteeringKindConstants(t *testing.T) {
 	}
 }
 
-func TestSteeringInjectedDataCarriesKind(t *testing.T) {
-	d := SteeringInjectedData{Text: "x", Kind: SteeringKindTasksDone}
-	if d.Kind != "tasks-done" {
-		t.Errorf("Kind = %q, want %q", d.Kind, "tasks-done")
-	}
-}
-
-// TestTurnStartedDataBindsItsKind pins the payload-to-kind binding that
-// events.New derives Kind from. A notification turn announces itself through
-// this event and nothing else, so a mismatched binding routes the one thing
-// that makes such a turn addressable as some other event entirely.
-func TestTurnStartedDataBindsItsKind(t *testing.T) {
-	if got := (TurnStartedData{}).eventKind(); got != EventTurnStarted {
-		t.Fatalf("TurnStartedData.eventKind() = %q, want %q", got, EventTurnStarted)
-	}
-}
-
 func TestCommunicatePreviewResetDataQuietJSON(t *testing.T) {
 	t.Parallel()
 	quietIn := CommunicatePreviewResetData{CallID: "c_quiet", Quiet: true}
@@ -375,5 +361,51 @@ func TestCommunicatePreviewResetDataQuietJSON(t *testing.T) {
 	}
 	if nonQuietOut != nonQuietIn {
 		t.Fatalf("non-quiet round trip = %+v, want %+v", nonQuietOut, nonQuietIn)
+	}
+}
+
+func TestToolResultOutputImageRefusesNonImagesAndDescribesImages(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		mediaType string
+	}{
+		{name: "nil data", data: nil, mediaType: "image/png"},
+		{name: "empty data", data: []byte{}, mediaType: "image/png"},
+		{name: "non-image media type", data: []byte("data"), mediaType: "application/pdf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := ToolResultOutputImage("fixture", tc.data, tc.mediaType); ok || got != (OutputImage{}) {
+				t.Fatalf("ToolResultOutputImage() = (%+v, %v), want zero image and false", got, ok)
+			}
+		})
+	}
+
+	data := []byte("png-data")
+	sum := sha256.Sum256(data)
+	want := OutputImage{
+		Source:    OutputImageSourceToolResult,
+		Name:      "photo.png",
+		MediaType: "image/png",
+		Size:      int64(len(data)),
+		SHA:       hex.EncodeToString(sum[:]),
+	}
+	got, ok := ToolResultOutputImage("photo.png", data, "image/png")
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ToolResultOutputImage() = (%+v, %v), want (%+v, true)", got, ok, want)
+	}
+
+	jpegData := []byte("jpeg-data")
+	jpegSum := sha256.Sum256(jpegData)
+	wantDefault := OutputImage{
+		Source:    OutputImageSourceToolResult,
+		Name:      "photo.jpg",
+		MediaType: "image/png",
+		Size:      int64(len(jpegData)),
+		SHA:       hex.EncodeToString(jpegSum[:]),
+	}
+	got, ok = ToolResultOutputImage("photo.jpg", jpegData, "")
+	if !ok || !reflect.DeepEqual(got, wantDefault) {
+		t.Fatalf("ToolResultOutputImage(default media type) = (%+v, %v), want (%+v, true)", got, ok, wantDefault)
 	}
 }

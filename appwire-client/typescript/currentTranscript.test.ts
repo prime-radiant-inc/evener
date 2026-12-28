@@ -4,6 +4,7 @@ import { applyNotification } from "./reducer";
 import { currentRead, textDelta } from "./testing/currentTranscript";
 import { notificationWireItem } from "./testing/notificationWireFixtures";
 import { appendChunk, chunkViewBackingForTests } from "./testing/reducerHooks";
+import { quotaRetry } from "./testing/reducerTestKit";
 import { subagentCallItems } from "./testing/subagentWireFixtures";
 import { toolWireItems } from "./testing/toolWireFixtures";
 import {
@@ -722,6 +723,12 @@ describe("current transcript checkpoints", () => {
       },
     ],
     [
+      "queue actor",
+      (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
+        state.fields.queue = { revision: 0, actors: [{ kind: "manager", managerRef: 5 }] } as never;
+      },
+    ],
+    [
       "queue image counts",
       (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
         state.fields.queue = { revision: 0, imageCounts: [1, -1] } as never;
@@ -784,19 +791,21 @@ describe("current transcript checkpoints", () => {
     expect(decodeCurrentTranscriptState(malformed)).toBeUndefined();
   });
 
-  it("accepts non-negative queue attachment counts", () => {
+  it("restores queue senders and non-negative attachment counts", () => {
     const encoded = currentTranscriptState(hydrateThread(currentRead("local:queue-counts"), "local:queue-counts", 10));
     if (!encoded) throw new Error("versioned fixture history did not encode");
+    const actors = [{ kind: "manager", managerRef: "local:sender" }];
     const decoded = decodeCurrentTranscriptState({
       ...encoded,
       fields: {
         ...encoded.fields,
-        queue: { revision: 0, preview: [""], texts: [""], imageCounts: [1, 0], fileCounts: [2] },
+        queue: { revision: 0, preview: [""], texts: [""], imageCounts: [1, 0], fileCounts: [2], actors },
       },
     });
 
     expect(decoded?.fields.queue?.imageCounts).toEqual([1, 0]);
     expect(decoded?.fields.queue?.fileCounts).toEqual([2]);
+    expect(decoded?.fields.queue?.actors).toEqual(actors);
   });
 
   it.each([
@@ -2254,23 +2263,14 @@ describe("current transcript checkpoints", () => {
     const held = hydrateThread(currentRead(ref), ref, 10);
     const waiting = applyNotification(
       held,
-      {
-        method: "evener/thread/modelRetry",
-        params: {
-          threadId: `thr_${ref}`,
-          ref,
-          turnId: "turn_1",
-          attempt: 1,
-          maxAttempts: 0,
-          delayMs: 21_600_000,
-          errorClass: "quota_exceeded",
-          model: "first/model",
-          groupElapsedMs: 5_000,
-          attemptCap: 0,
-          waitStartedAt: 1,
-          resumesAt: firstDeadline,
-        },
-      },
+      quotaRetry({
+        turnId: "turn_1",
+        waitStartedAt: 1,
+        resumesAt: firstDeadline,
+        model: "first/model",
+        threadId: `thr_${ref}`,
+        ref: ref,
+      }),
       11,
     );
     expect(waiting.quotaWaitStartedAt).toBe(1);
@@ -2303,22 +2303,13 @@ describe("current transcript checkpoints", () => {
     const held = hydrateThread(currentRead(ref), ref, 10);
     const waiting = applyNotification(
       held,
-      {
-        method: "evener/thread/modelRetry",
-        params: {
-          threadId: `thr_${ref}`,
-          ref,
-          turnId: "turn_1",
-          attempt: 1,
-          maxAttempts: 0,
-          delayMs: 21_600_000,
-          errorClass: "quota_exceeded",
-          groupElapsedMs: 5_000,
-          attemptCap: 0,
-          waitStartedAt: 3,
-          resumesAt: deadline,
-        },
-      },
+      quotaRetry({
+        turnId: "turn_1",
+        waitStartedAt: 3,
+        resumesAt: deadline,
+        threadId: `thr_${ref}`,
+        ref: ref,
+      }),
       11,
     );
     expect(waiting.quotaWaitStartedAt).toBe(3);

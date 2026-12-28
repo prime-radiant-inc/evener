@@ -3,53 +3,31 @@
 // the session ref plus the item id, so these tests mount the actual rows and
 // prove a counted match lands with its words on screen - inside the body the
 // divider unfolds, never in its summary or in a fold that stays closed.
+import { type ItemModel, makeTranscriptDisplayConfig } from "@evener/appwire-client";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { beginDisclosureBaseline } from "../../../widgets/disclosure/disclosureStore";
+import { requestFindInSession } from "./findRequest";
 import {
-  type ItemModel,
-  makeTranscriptDisplayConfig,
-  projectThread,
-  type ThreadModel,
-  type TranscriptDisplayConfigV1,
-  type TurnModel,
-} from "@evener/appwire-client";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useMemo, useRef } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
-import type { VirtualListHandle } from "../../../widgets";
-import { beginDisclosureBaseline, resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { resetMermaidRenderStateForTests } from "../../../widgets/mermaid/renderState";
-import { TranscriptBody, transcriptRowsForProjection } from "../transcript/TranscriptBody";
-import { FindBar } from "./FindBar";
-import { FIND_CURRENT_ATTRIBUTE } from "./findMarks";
-import { requestFindInSession, resetFindRequestsForTests } from "./findRequest";
-import { useFindInSession } from "./useFindInSession";
+  bar,
+  count,
+  currentAnchor,
+  FindRowHarness,
+  installFindHighlights,
+  modelOf,
+  painted,
+  REF,
+  resetFindTestState,
+  restoreFindHighlights,
+  turn,
+} from "./findTestUtils";
 
-const REF = "ref_a";
 // A view id, as the session pane's own disclosure scope is: the steer and
 // memory dividers are keyed by the session ref instead, so a landing has to
 // open those through the session's own identity.
 const SCOPE = "view:find-steers";
 
-class FakeHighlight {
-  readonly ranges: Range[];
-  constructor(...ranges: Range[]) {
-    this.ranges = ranges;
-  }
-}
-
-let registry: Map<string, FakeHighlight>;
-const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
-const painted = (name: string) => (registry.get(name)?.ranges ?? []).map((range) => range.toString());
-
 const TOOLS = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
-
-function turn(items: TurnModel["items"]): TurnModel {
-  return { id: "t1", status: "completed", items };
-}
-
-function modelOf(items: TurnModel["items"]): ThreadModel {
-  return { ...makeTranscriptPreviewModel(), ref: REF, turns: [turn(items)] };
-}
 
 function steer(id: string, fields: Partial<ItemModel> = {}): ItemModel {
   return { id, turnId: "t1", type: "steering", text: "", status: "completed", ...fields };
@@ -67,81 +45,25 @@ function memoryItem(id: string, text: string, memoryContext?: unknown): ItemMode
   };
 }
 
-function Harness({ model, config }: { model: ThreadModel; config: TranscriptDisplayConfigV1 }) {
-  const port = useRef<HTMLDivElement>(null);
-  const list = useRef<VirtualListHandle>({
-    scrollToIndex: () => {},
-    getScrollElement: () => port.current,
-    isLayoutCurrent: () => true,
-    getVisibleRange: () => null,
-  });
-  const rows = useMemo(() => transcriptRowsForProjection(projectThread(model, config)), [model, config]);
-  const find = useFindInSession({
-    ref: REF,
-    paneId: "pane_a",
-    rows,
-    listRef: list,
-    ownerDocument: document,
-    jumpToRow: () => {},
-    holdPosition: () => {},
-    releaseHold: () => {},
-    markGesture: () => {},
-    olderPageKey: null,
-    olderLoading: false,
-    olderError: null,
-    olderPermanent: false,
-    findOlder: () => {},
-    cancelFindOlder: () => {},
-    ownsKeyboard: () => true,
-    itemLoaded: () => true,
-    transcriptMounted: true,
-    config,
-    disclosureScope: SCOPE,
-  });
-  return (
-    <>
-      {find.view && <FindBar view={find.view} />}
-      <div ref={port}>
-        <TranscriptBody model={model} config={config} surface="preview" disclosureScope={SCOPE} sessionRef={REF} />
-      </div>
-    </>
-  );
-}
-
-const bar = () => screen.getByTestId("find-bar");
-const count = () => Number(bar().getAttribute("data-find-count"));
-const currentAnchor = () => document.querySelector(`[${FIND_CURRENT_ATTRIBUTE}]`) as HTMLElement | null;
 const anchorFor = (id: string) => document.querySelector(`[data-view-anchor-id="${id}"]`) as HTMLElement | null;
 
 beforeEach(() => {
-  registry = new Map();
-  vi.stubGlobal("Highlight", FakeHighlight);
-  vi.stubGlobal("CSS", { highlights: registry });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: function (this: Range) {
-      return this.startContainer.parentElement?.getBoundingClientRect() ?? new DOMRect();
-    },
-  });
-  resetDisclosureStoreForTests();
-  resetFindRequestsForTests();
-  resetMermaidRenderStateForTests();
+  installFindHighlights();
+  resetFindTestState();
 });
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
-  resetDisclosureStoreForTests();
-  if (rangeRect) Object.defineProperty(Range.prototype, "getBoundingClientRect", rangeRect);
-  else Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+  restoreFindHighlights();
+  resetFindTestState();
 });
 
 // A steer the human typed is a prompt bubble rendered as Markdown: its words
 // are on screen as rendered, with no fold to open.
 test("a steer the human typed is counted and painted with nothing to open", async () => {
-  const model = modelOf([steer("s1", { text: "stop and **rethink** the `parser`", source: "user" })]);
+  const model = modelOf([turn([steer("s1", { text: "stop and **rethink** the `parser`", source: "user" })])]);
   requestFindInSession(REF, { query: "rethink the parser" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("s1"));
@@ -160,10 +82,10 @@ test("a steer the human typed is counted and painted with nothing to open", asyn
 // Find searches, so a landing opens it and paints the steered words there.
 test("a human note opens its session-keyed divider and paints its body", async () => {
   const model = modelOf([
-    steer("hn1", { text: "whiteboard: brass widget", source: "user", steeringKind: "human-note" }),
+    turn([steer("hn1", { text: "whiteboard: brass widget", source: "user", steeringKind: "human-note" })]),
   ]);
   requestFindInSession(REF, { query: "brass widget" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("hn1"));
@@ -180,10 +102,12 @@ test("a human note opens its session-keyed divider and paints its body", async (
 // Find counts the visible text and never the tags around it.
 test("a daemon steer is searched by the text its row shows, never the reminder wrapper", async () => {
   const model = modelOf([
-    steer("d1", { text: "<SYSTEM-REMINDER>remember the brass widget</SYSTEM-REMINDER>", steeringKind: "nudge" }),
+    turn([
+      steer("d1", { text: "<SYSTEM-REMINDER>remember the brass widget</SYSTEM-REMINDER>", steeringKind: "nudge" }),
+    ]),
   ]);
   requestFindInSession(REF, { query: "brass widget" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("d1"));
@@ -197,9 +121,9 @@ test("a daemon steer is searched by the text its row shows, never the reminder w
 // The tasks surfaces own the current task and the task list, so those steers
 // render nothing at all - a match there would be a count with no row to show.
 test.each(["current-task", "task-list"])("a suppressed %s steer renders nothing and is never counted", async (kind) => {
-  const model = modelOf([steer("sup1", { text: "the brass widget task", steeringKind: kind })]);
+  const model = modelOf([turn([steer("sup1", { text: "the brass widget task", steeringKind: kind })])]);
   requestFindInSession(REF, { query: "brass widget" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
   expect(count()).toBe(0);
@@ -210,9 +134,9 @@ test.each(["current-task", "task-list"])("a suppressed %s steer renders nothing 
 // text, not cards, so every word of it is on screen and searchable.
 test("a parent steer keeps notification markup as text and opens its divider", async () => {
   const text = 'see <job-notification job_id="job_9">ran it</job-notification>';
-  const model = modelOf([steer("p1", { text, source: "parent" })]);
+  const model = modelOf([turn([steer("p1", { text, source: "parent" })])]);
   requestFindInSession(REF, { query: "job_9" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("p1"));
@@ -228,9 +152,9 @@ test("an interleaved steer opens only the text fragment holding the words", asyn
 Job job_5 failed.
 </job-notification>`;
   const text = `first fragment\n\n${card}\n\nsecond fragment with brass widget`;
-  const model = modelOf([steer("mix1", { text })]);
+  const model = modelOf([turn([steer("mix1", { text })])]);
   requestFindInSession(REF, { query: "brass widget" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   const dividers = () =>
@@ -248,15 +172,17 @@ Job job_5 failed.
 // lives only there is not on screen and Find must not count it.
 test("a memory refresh lands in its decoded index, not in the folded source", async () => {
   const model = modelOf([
-    memoryItem("mem1", "Personal memory index: sourceOnlyWord", {
-      scope: "project",
-      state: "current",
-      truncated: false,
-      content: "# Project memory\n\n- brass widget plan",
-    }),
+    turn([
+      memoryItem("mem1", "Personal memory index: sourceOnlyWord", {
+        scope: "project",
+        state: "current",
+        truncated: false,
+        content: "# Project memory\n\n- brass widget plan",
+      }),
+    ]),
   ]);
   requestFindInSession(REF, { query: "brass widget plan" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("mem1"));
@@ -278,15 +204,17 @@ test("a memory refresh lands in its decoded index, not in the folded source", as
 test("a memory refresh opens even when an expand-all baseline covers its scope", async () => {
   beginDisclosureBaseline(REF, [], true);
   const model = modelOf([
-    memoryItem("mem2", "recorded only", {
-      scope: "personal",
-      state: "current",
-      truncated: false,
-      content: "- brass widget plan",
-    }),
+    turn([
+      memoryItem("mem2", "recorded only", {
+        scope: "personal",
+        state: "current",
+        truncated: false,
+        content: "- brass widget plan",
+      }),
+    ]),
   ]);
   requestFindInSession(REF, { query: "brass widget plan" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.querySelector("details")?.hasAttribute("open")).toBe(true));
@@ -296,9 +224,9 @@ test("a memory refresh opens even when an expand-all baseline covers its scope",
 // A raw that does not decode keeps the complete original Text on screen once
 // the divider opens, so that is what Find searches.
 test("a memory refresh that fails to decode lands on its verbatim text", async () => {
-  const model = modelOf([memoryItem("mem3", "unreadable record: brass widget payload")]);
+  const model = modelOf([turn([memoryItem("mem3", "unreadable record: brass widget payload")])]);
   requestFindInSession(REF, { query: "brass widget payload" });
-  render(<Harness model={model} config={TOOLS} />);
+  render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("mem3"));

@@ -982,36 +982,17 @@ mutation on a session it wasn't showing, the composer's menu never offered
 the built-ins at all, and a plugin command picked from the palette inserted
 a qualified invocation the composer's own menu had no part in resolving.
 
-The fix picks ONE place per command, keyed on what the command is *for*:
-"the palette is where you go; the composer is where you act on this
-session" (design-system.md §9 has the full mechanics). App-global commands
-(new session, settings, theme, search, …) need no session and stay
-palette-native. Every session-scoped command now runs from that session's
-own composer, Slack-model — the composer becomes the session's real command
-line, not just a text box beside it.
+We kept the keyboard shortcut and one place to discover app actions.
+The palette can direct the user to the focused session without applying
+a session command to the wrong conversation. A single handoff row moves
+the query into the composer. The user can then inspect the draft and
+the target before submitting. A missing target leaves the palette open.
 
-**The interception trade-off was accepted deliberately.** Making the
-composer intercept a submitted message that PARSES as a known `/command`
-means a literal chat message starting with, say, `/goal` no longer sends as
-written — it runs `/goal` instead. This is exactly Slack/Discord's own
-behavior, and it's the behavior most users bring with them already; the
-escape hatch (anything that doesn't parse as a known built-in, including
-every plugin catalog command, sends as plain text unchanged) covers the
-"I actually meant to say that" case without requiring an explicit "run as
-command" gesture. The alternative — a confirmation step, or requiring some
-other prefix to distinguish "run" from "send" — was rejected as friction
-the muscle-memory case doesn't need and the rare literal-message case can
-route around by rephrasing.
-
-**The handoff row is the bridge.** A user who still reaches for the palette
-out of habit and types a `/`-prefixed session command name isn't met with a
-missing command (which reads as a bug or a memory slip) or a command that
-runs against whatever session happens to be focused (which is exactly the
-"palette can mutate a session it isn't showing" problem this decision
-closes) — they get ONE row, "Continue in the composer: /goal …", that
-inserts their own typed text into the focused session's composer and moves
-focus there. With no session focused, the row says so instead of silently
-doing nothing. The palette never executes a session mutation itself again.
+We accepted the risk of interpreting a leading slash as an instruction
+to avoid an extra confirmation for every command. The old assumption
+that unrecognized input was harmless no longer holds. A palette miss
+can send text, and the worker can expand a command that the browser
+doesn't know. See [the current routing rules](design-system.md#9-command-surfaces-palette-vs-composer).
 
 ## 2026-08-16 light-theme --attention goes from salmon to true amber
 
@@ -1054,29 +1035,13 @@ new rendering gets reviewed.
 
 ## 2026-08-29 plugins settings: segmented workspace
 
-Settings → Marketplaces & Plugins was redesigned from a six-mockup
-exploration (decluttered sections, segmented workspace, master–detail,
-catalog storefront, mobile-first sheets, power table — mockups and
-desktop/mobile screenshots of all six were reviewed on the PR). The
-winner is the **segmented workspace**, and its two idioms are now the
-design system's collection-page language, written up in design-system.md
-§10: same-weight sibling collections go behind one page-level
-SegmentedControl with counts in the segment labels instead of stacking
-titled sections, and per-item actions leave the list rows (which become
-single tappable targets) for a detail Sheet — right side on desktop,
-bottom on mobile — that owns state chips, a lazily-browsed description, a
-meta table, Switch rows for binary state, and the ConfirmDialog-gated
-destructive action nested safely over it.
-
-One deliberate departure from the approved mockup, discovered against the
-wire: the mockup's "Update available" chip and "Upgrade to vX.Y.Z" label
-imply an update-detection field the plugin data model does not have
-(`PluginEntry` carries version, enabled, autoUpgrade, broken — nothing
-about a newer upstream). The shipped sheet offers a plain "Upgrade" action
-(the RPC's actual "check and pull if newer" semantics) instead of faking
-the field; real update detection is a backend feature, not a presentation
-choice, and was not smuggled into this redesign. The implementation
-screenshots on the PR record what actually shipped, in the app's default theme.
+The team compared six layouts and chose a segmented workspace.
+Showing one collection at a time kept three lists from competing
+for space. Moving actions into a sheet gave the whole row one
+target. The first version offered **Upgrade** on every installed
+plugin because the hub could check for a change only by attempting
+an upgrade. The October check and December layout below supersede
+those details. See the [collection page rules](design-system.md#10-collection-pages-segmented-workspaces-and-detail-sheets).
 
 ## 2026-09-06 typography, measure and rhythm
 
@@ -1239,11 +1204,8 @@ creation. Jesse called the whole pattern out. The rule in design-system.md
 §10 now reads: a detail sheet is the item's editor. Editable facts are
 prefilled form fields in place with a dirty-gated Save in the footer;
 rename is editing the name field; dialogs are reserved for write-only
-secret entry and multi-step flows. `InstanceSheet` is the reference
-implementation (spec
-`docs/superpowers/specs/2026-09-07-settings-sheet-editors-and-agents-doc-design.md`);
-the marketplaces list follows in its own slice, and the installed-plugin
-sheet already edited its two switches in place and is unchanged.
+secret entry and multi-step flows. `InstanceSheet` and `MarketplaceSheet` use this pattern. Installed
+plugins use switches for changes that take effect immediately.
 
 Two consequences ride along. Protocol and surface are exposed on both the
 sheet and the Add form as selects over the registry's four-value
@@ -1259,17 +1221,28 @@ prefill them.
 
 ## 2026-10-05 plugin Upgrade only when an update exists
 
-This supersedes the plain "Upgrade" departure in the 2026-08-29 plugins
-entry: the update-detection field that entry found missing now exists.
-`PluginEntry.updateAvailable` is set by `evener/plugin/checkUpdates`, which
-asks each git-backed plugin's remote whether it has moved past the installed
-commit. The Marketplaces & Plugins view runs the check once its lists have
-loaded (on open, never on a timer), marks flagged plugins "update available"
-in the list and the detail sheet, and offers Upgrade only for them. Its
-success toast says "Upgraded {plugin}", since an offered Upgrade now always
-has something to install. A hub too old to answer the check offers no
-Upgrade at all. ls-remote yields a commit, not a version, so the badge
-carries no version number.
+Show the update chip and **Upgrade** only when
+`PluginEntry.updateAvailable` is true. The check compares revisions.
+It cannot promise a newer version number or guarantee that a later
+upgrade still has work to do. The web page checks on load and leaves
+the action hidden when the hub supplies no flag.
+
+## 2026-11-08 plugin contents and 2026-12-08 detail sheets
+
+Settings and New session share component names, counts, and load
+warnings. The launcher keeps switches and contents together for quick
+selection. In Settings the group heading identifies the marketplace,
+so the installed row can spend its space on version and counts.
+Uninstalled rows show the category. Their sheet holds the description
+and the only **Install** action.
+
+Inline editors used to push the list down and put plugin details
+inside marketplace details. Restoring the sheets kept the list in
+place. Grouping plugins by marketplace brought discovery and installed
+state together. **Manage** edits one source. The catalog expands under
+the installed rows, and filtering searches across sources without
+opening any editor. The other segment holds extra directories.
+See [Plugin catalogs and launch previews](../internals/plugins.md).
 
 ## 2026-10-09 Loud for covers reply requests
 

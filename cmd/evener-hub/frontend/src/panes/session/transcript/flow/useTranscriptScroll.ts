@@ -390,8 +390,8 @@ export function useTranscriptScroll({
   const pendingLiveJumpRef = useRef(false);
   // The long-lived following-bottom intent behind wasAtBottomRef: it survives
   // passive measurement corrections that leave a following reader a few pixels
-  // short (docs/superpowers/specs/2026-10-04-shared-transcript-reader-reflow-design.md,
-  // "Following the bottom before reflow"), but clears when the reader leaves.
+  // short, but clears when the reader leaves. See the reading-position
+  // contract in docs/web-ui/README.md#transcript-reading-position.
   const endFollowIntentRef = useRef(true);
   // One predicate for every following-bottom decision: reflow captures, the
   // re-anchor, and appended content must agree on whether the reader follows.

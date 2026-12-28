@@ -698,10 +698,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     const unregister = [
       registry.registerAction(ACTIONS.sessionNext, () => cycleSessionPane("next")),
       registry.registerAction(ACTIONS.sessionPrevious, () => cycleSessionPane("previous")),
-      // Live-session navigation: unlike session.next/previous (pane focus),
-      // these open the adjacent session from the rail's live section in
-      // server order, wrapping. openAttentionSession is the shared
-      // session-URL navigation seam (attentionHistory.ts).
+      // Live shortcuts can open a new session in the rail's display order.
       registry.registerAction(ACTIONS.sessionLiveNext, () => liveSessions.next()),
       registry.registerAction(ACTIONS.sessionLivePrevious, () => liveSessions.previous()),
       registry.registerAction(ACTIONS.settingsOpen, () => navigate("/settings")),

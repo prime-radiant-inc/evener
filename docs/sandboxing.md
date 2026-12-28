@@ -74,7 +74,7 @@ If the check prints `works` but Evener says bubblewrap isn't usable, the machine
 
 ## Check what is in force
 
-- **Browser:** before you start, the **Access** row on **New session** shows the mode you'll get. In a running session, open the **About** tab (or run **Show session details in Overview** from the command palette) and read **Sandbox** and **Network**.
+- **Browser:** before you start, the **Access** row on **New session** shows the mode you'll get. In a running session, open **About** and read **Sandbox** and **Network** when shown. In a native Evener session you can also open **About** by sending `/status` alone, without attachments or chips.
 - **CLI:** a sandboxed session prints one line to stderr when it starts. No `sandbox:` line means no sandbox.
 
   ```

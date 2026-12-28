@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestServerLifetimeCanceledByShutdown pins the round-eight lifecycle handle:
@@ -37,11 +38,7 @@ func TestServerLifetimeCanceledByShutdown(t *testing.T) {
 	if err := server.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	select {
-	case <-lifetime.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("Lifetime() was not canceled by Shutdown")
-	}
+	testwait.Receive(t, "the server lifetime to be canceled by Shutdown", lifetime.Done())
 	if !errors.Is(lifetime.Err(), context.Canceled) {
 		t.Fatalf("Lifetime().Err() = %v, want context.Canceled", lifetime.Err())
 	}
@@ -370,13 +367,9 @@ func TestConnectionResponseEnqueueWaitsForCapacity(t *testing.T) {
 	}()
 
 	<-conn.send
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("enqueueResponse: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("enqueueResponse did not complete after capacity became available")
+	err := testwait.Receive(t, "the enqueueResponse to complete after capacity became available", done)
+	if err != nil {
+		t.Fatalf("enqueueResponse: %v", err)
 	}
 
 	found := false
@@ -458,21 +451,13 @@ func TestStaleBroadcastFailurePreservesSameIDReplacement(t *testing.T) {
 		server.Broadcast("th_broadcast", "notice", nil)
 		close(broadcastDone)
 	}()
-	select {
-	case <-broadcastSelected:
-	case <-time.After(time.Second):
-		t.Fatal("broadcast did not retain stale concrete connection")
-	}
+	testwait.Receive(t, "the broadcast to select the stale connection", broadcastSelected)
 
 	server.registerConnection(replacement)
 	replacement.Subscribe("th_broadcast")
 	stale.closeSend()
 	close(releaseBroadcast)
-	select {
-	case <-broadcastDone:
-	case <-time.After(time.Second):
-		t.Fatal("stale broadcast failure did not return")
-	}
+	testwait.Receive(t, "the stale broadcast failure to return", broadcastDone)
 
 	server.mu.RLock()
 	registered := server.conns[replacement.ID()]
@@ -1728,39 +1713,23 @@ func TestContextSubscriptionRegistrationSerializesWithConnectionTeardown(t *test
 				server.unregisterConnection(conn)
 				close(teardownDone)
 			}()
-			select {
-			case <-connectionDeleted:
-			case <-time.After(time.Second):
-				t.Fatal("connection teardown did not reach registry deletion")
-			}
+			testwait.Receive(t, "connection teardown to reach registry deletion", connectionDeleted)
 
 			registrationResult := make(chan bool, 1)
 			go func() {
 				registrationResult <- tc.register(ctx, "th_new")
 			}()
-			select {
-			case <-registrationAttempted:
-			case <-time.After(time.Second):
-				t.Fatal("subscription registration did not reach teardown interleaving")
-			}
+			testwait.Receive(t, "subscription registration to reach teardown interleaving", registrationAttempted)
 			select {
 			case result := <-registrationResult:
 				t.Fatalf("registration returned before connection-registry teardown unlocked: %v", result)
 			default:
 			}
 			close(releaseTeardown)
-			select {
-			case <-teardownDone:
-			case <-time.After(time.Second):
-				t.Fatal("connection teardown did not complete")
-			}
-			select {
-			case result := <-registrationResult:
-				if result {
-					t.Fatal("registration succeeded after connection-registry deletion")
-				}
-			case <-time.After(time.Second):
-				t.Fatal("subscription registration did not return after teardown")
+			testwait.Receive(t, "connection teardown to complete", teardownDone)
+			result := testwait.Receive(t, "subscription registration to return after teardown", registrationResult)
+			if result {
+				t.Fatal("registration succeeded after connection-registry deletion")
 			}
 			if got := server.SubscriberCount("th_old"); got != 0 {
 				t.Fatalf("old subscriber count=%d, want teardown cleanup", got)

@@ -3,11 +3,14 @@ import "../session/testing/editorGeometry";
 import type {
   HostRequestParams,
   InstanceListResponse,
+  LaunchConfigLayer,
   ModelDescriptor,
+  ModelListParams,
   ModelListResponse,
   ThreadStartParams,
 } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
@@ -33,6 +36,7 @@ import {
   pickModel,
   readyClient,
   renderSpawn,
+  resolvesTo,
   routedDiscoveryDefault,
   seedSources,
   settled,
@@ -192,27 +196,54 @@ function savedApiKeyResult(provider: string) {
   return { provider, supported: true, signedIn: true, activeSource: "store", hasStoredOAuth: false };
 }
 
-test("automatic connection completion adopts the connected instance's marked default without a picker", async () => {
-  installCanvasStubs();
-  const user = setupUser();
+type TeamCatalog = ModelDescriptor[] | ModelListResponse | ((params: ModelListParams) => unknown);
+
+function teamConnectClient({
+  modelsBefore = [],
+  effective,
+  catalog = TEAM_SAVED_MODELS,
+  probe,
+  instances = (saved) => teamInstanceList(saved),
+  configure,
+}: {
+  modelsBefore?: ModelDescriptor[];
+  effective?: LaunchConfigLayer;
+  catalog?: TeamCatalog;
+  probe?: (provider: string) => unknown;
+  instances?: (saved: boolean) => unknown;
+  configure?: (fake: FakeClient) => void;
+} = {}): FakeClient {
   let saved = false;
   const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({
-      data: saved ? TEAM_SAVED_MODELS : [{ provider: "anthropic", model: "claude-sonnet-4-5" }],
-    }));
+    fake.on("evener/instance/list", () => instances(saved) as never);
+    fake.on("model/list", (params) => {
+      if (!saved) return { data: modelsBefore };
+      if (typeof catalog === "function") return catalog(params) as never;
+      if (Array.isArray(catalog)) return { data: catalog };
+      return catalog as never;
+    });
     fake.on("evener/auth/apiKey/set", ({ provider }) => {
       saved = true;
       return savedApiKeyResult(provider);
     });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "other/global-default" },
-      layers: {},
-      provenance: {},
-    }));
+    fake.on(
+      "evener/auth/test",
+      ({ provider }) => (probe ? probe(provider) : { provider, status: "success", message: "" }) as never,
+    );
+    if (effective !== undefined) fake.on("evener/launch/resolve", resolvesTo(effective));
+    configure?.(fake);
   });
   connectionStore.getState().connect(client);
+  return client;
+}
+
+test("automatic connection completion adopts the connected instance's marked default without a picker", async () => {
+  installCanvasStubs();
+  const user = setupUser();
+  const client = teamConnectClient({
+    modelsBefore: [{ provider: "anthropic", model: "claude-sonnet-4-5" }],
+    effective: { model: "other/global-default" },
+  });
   renderSpawn(client);
   await settled();
 
@@ -262,28 +293,13 @@ test("automatic connection completion adopts the connected instance's marked def
 
 test("connection completion does not adopt a hub-off instance's default", async () => {
   const user = setupUser();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved, true));
-    fake.on("model/list", () => ({
-      data: saved
-        ? TEAM_SAVED_MODELS.map((model) =>
-            model.provider === "team-local" ? { ...model, instanceDisabled: true } : model,
-          )
-        : [],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "other/global-default" },
-      layers: {},
-      provenance: {},
-    }));
+  const client = teamConnectClient({
+    catalog: TEAM_SAVED_MODELS.map((model) =>
+      model.provider === "team-local" ? { ...model, instanceDisabled: true } : model,
+    ),
+    instances: (saved) => teamInstanceList(saved, true),
+    effective: { model: "other/global-default" },
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/hub-off-connection");
@@ -327,22 +343,10 @@ test.each(UNMARKED_MODEL_CASES)(
   "automatic connection completion leaves inline recovery in charge for $name",
   async ({ models, diagnostics }) => {
     const user = setupUser();
-    let saved = false;
-    const client = readyClient((fake) => {
-      fake.on("evener/instance/list", () => teamInstanceList(saved));
-      fake.on("model/list", () => ({ data: saved ? models : [], diagnostics }));
-      fake.on("evener/auth/apiKey/set", ({ provider }) => {
-        saved = true;
-        return savedApiKeyResult(provider);
-      });
-      fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-      fake.on("evener/launch/resolve", () => ({
-        effective: { model: "other/global-default" },
-        layers: {},
-        provenance: {},
-      }));
+    const client = teamConnectClient({
+      catalog: () => ({ data: models, diagnostics }),
+      effective: { model: "other/global-default" },
     });
-    connectionStore.getState().connect(client);
     renderSpawn(client);
     await settled();
     await setWorkingDir(user, "/tmp/auto-inline");
@@ -361,35 +365,25 @@ test.each(UNMARKED_MODEL_CASES)(
 
 test("automatic connection completion leaves a failed fresh catalogue as inline recovery", async () => {
   const user = setupUser();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) throw new WireError("fixture refresh failure", -32000);
+  const client = teamConnectClient({
+    catalog: (params) => {
+      if (params.refresh) throw new WireError("fixture refresh failure", -32000);
       return {
-        data: saved
-          ? [
-              {
-                provider: "team-local",
-                model: "stale-display",
-                displayName: "team-local/stale-display",
-                // Marked as the instance default so an implementation that
-                // adopted a cached marked row after a failed fresh read would
-                // be caught here, not excused by the marker being absent.
-                instanceDefault: true,
-              },
-            ]
-          : [],
+        data: [
+          {
+            provider: "team-local",
+            model: "stale-display",
+            displayName: "team-local/stale-display",
+            // Marked as the instance default so an implementation that
+            // adopted a cached marked row after a failed fresh read would
+            // be caught here, not excused by the marker being absent.
+            instanceDefault: true,
+          },
+        ],
       };
-    });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    },
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-failed");
@@ -410,20 +404,10 @@ test("automatic connection completion leaves a failed fresh catalogue as inline 
 
 test("automatic connection completion with no marker can still reach a manual choice and Start", async () => {
   const user = setupUser();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({
-      data: saved ? TEAM_SAVED_MODELS.map(({ instanceDefault: _marker, ...model }) => model) : [],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+  const client = teamConnectClient({
+    catalog: TEAM_SAVED_MODELS.map(({ instanceDefault: _marker, ...model }) => model),
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-manual");
@@ -455,26 +439,15 @@ test("automatic connection completion preserves a saved model the fresh catalogu
     JSON.stringify({ model: "openai/gpt-5", access_mode: "read-only" }),
   );
   localStorage.setItem("evener-hub.spawn-defaults.global.model", "openai/gpt-5");
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({
-      data: saved
-        ? [
-            { provider: "openai", model: "gpt-5.5" },
-            { provider: "other", model: "global-default" },
-            { provider: "team-local", model: "chosen", instanceDefault: true },
-          ]
-        : [{ provider: "openai", model: "gpt-5" }],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+  const client = teamConnectClient({
+    modelsBefore: [{ provider: "openai", model: "gpt-5" }],
+    catalog: [
+      { provider: "openai", model: "gpt-5.5" },
+      { provider: "other", model: "global-default" },
+      { provider: "team-local", model: "chosen", instanceDefault: true },
+    ],
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   expect(modelValue().textContent).toBe("openai/gpt-5");
@@ -523,22 +496,10 @@ test("automatic connection completion preserves a saved model the fresh catalogu
 
 test("automatic connection completion keeps a same-value chip choice as explicit intent", async () => {
   const user = setupUser();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({
-      data: saved
-        ? TEAM_SAVED_MODELS
-        : [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" }],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+  const client = teamConnectClient({
+    modelsBefore: [{ provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" }],
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-same");
@@ -560,25 +521,23 @@ test("automatic connection completion keeps a same-value chip choice as explicit
 
 test("automatic connection completion preserves an Advanced-options model choice", async () => {
   const user = setupUser();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/launch/schema", () => ({
-      options: [
-        { field: "model", wireField: "model", label: "Model", group: "general", kind: "modelPicker", perLaunch: true },
-      ],
-    }));
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({
-      data: saved ? TEAM_SAVED_MODELS : [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+  const client = teamConnectClient({
+    modelsBefore: [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }],
+    effective: {},
+    configure: (fake) =>
+      fake.on("evener/launch/schema", () => ({
+        options: [
+          {
+            field: "model",
+            wireField: "model",
+            label: "Model",
+            group: "general",
+            kind: "modelPicker",
+            perLaunch: true,
+          },
+        ],
+      })),
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-advanced");
@@ -603,27 +562,12 @@ test("automatic connection completion preserves an Advanced-options model choice
 
 test("automatic connection completion does not adopt over a /model choice made while the catalogue is pending", async () => {
   const user = setupUser();
-  let saved = false;
   const pendingCatalog = deferred<ModelListResponse>();
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) return pendingCatalog.promise;
-      return { data: saved ? TEAM_SAVED_MODELS : [{ provider: "team-local", model: "later" }] };
-    });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "other/global-default" },
-      layers: {},
-      provenance: {},
-    }));
-    fake.on("thread/start", () => startResponse("local:abc123"));
+  const client = teamConnectClient({
+    modelsBefore: [{ provider: "team-local", model: "later" }],
+    catalog: (params) => (params.refresh ? pendingCatalog.promise : { data: TEAM_SAVED_MODELS }),
+    effective: { model: "other/global-default" },
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-slash");
@@ -648,119 +592,52 @@ test("automatic connection completion does not adopt over a /model choice made w
   });
 });
 
-test("automatic connection completion retires on a same-page credential change", async () => {
-  const user = setupUser();
-  let saved = false;
-  const pendingCatalog = deferred<ModelListResponse>();
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) return pendingCatalog.promise;
-      return { data: saved ? TEAM_SAVED_MODELS : [] };
-    });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({
+test.each([
+  ["same-page", (): string => ownClientId(), "own-echo", "/tmp/own-echo"],
+  ["foreign", (): string => "another-page", "foreign-generation", "/tmp/foreign-generation"],
+] as const)(
+  "automatic connection completion retires on a %s credential generation change",
+  async (_case, originClientId, prompt, dir) => {
+    const user = setupUser();
+    const pendingCatalog = deferred<ModelListResponse>();
+    const client = teamConnectClient({
+      catalog: (params) => (params.refresh ? pendingCatalog.promise : { data: TEAM_SAVED_MODELS }),
       effective: { model: "other/global-default" },
-      layers: {},
-      provenance: {},
-    }));
-  });
-  connectionStore.getState().connect(client);
-  renderSpawn(client);
-  await settled();
-  await fillPrompt(user, "own-echo");
-  await setWorkingDir(user, "/tmp/own-echo");
-
-  await openTeamProvider(user);
-  await saveAndCheckProvider();
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-  // Another credential write from this same page while the completion's fresh
-  // catalogue is in flight is still a credential generation change: page
-  // identity is not operation identity, so it retires the completion.
-  act(() =>
-    client.emitNotification({
-      method: "evener/auth/updated",
-      params: { originClientId: ownClientId(), provider: "team-local", activeSource: "store" },
-    }),
-  );
-  await act(async () => pendingCatalog.resolve({ data: TEAM_SAVED_MODELS }));
-  await settled();
-
-  expect(screen.getByTestId("spawn-model-value").textContent).not.toBe("team-local/chosen");
-  expect(modelState()).toBe("required");
-});
-
-test("automatic connection completion still refuses a foreign credential generation", async () => {
-  const user = setupUser();
-  let saved = false;
-  const pendingCatalog = deferred<ModelListResponse>();
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) return pendingCatalog.promise;
-      return { data: saved ? TEAM_SAVED_MODELS : [] };
     });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "other/global-default" },
-      layers: {},
-      provenance: {},
-    }));
-  });
-  connectionStore.getState().connect(client);
-  renderSpawn(client);
-  await settled();
-  await fillPrompt(user, "foreign-generation");
-  await setWorkingDir(user, "/tmp/foreign-generation");
+    renderSpawn(client);
+    await settled();
+    await fillPrompt(user, prompt);
+    await setWorkingDir(user, dir);
 
-  await openTeamProvider(user);
-  await saveAndCheckProvider();
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await openTeamProvider(user);
+    await saveAndCheckProvider();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-  act(() =>
-    client.emitNotification({
-      method: "evener/auth/updated",
-      params: { originClientId: "another-page", provider: "team-local", activeSource: "store" },
-    }),
-  );
-  await act(async () => pendingCatalog.resolve({ data: TEAM_SAVED_MODELS }));
-  await settled();
+    // A credential write while the completion's fresh catalogue is in flight
+    // is still a credential generation change, whether it comes from this page
+    // or another: page identity is not operation identity, so it retires the
+    // completion.
+    act(() =>
+      client.emitNotification({
+        method: "evener/auth/updated",
+        params: { originClientId: originClientId(), provider: "team-local", activeSource: "store" },
+      }),
+    );
+    await act(async () => pendingCatalog.resolve({ data: TEAM_SAVED_MODELS }));
+    await settled();
 
-  expect(screen.getByTestId("spawn-model-value").textContent).not.toBe("team-local/chosen");
-  expect(modelState()).toBe("required");
-});
+    expect(screen.getByTestId("spawn-model-value").textContent).not.toBe("team-local/chosen");
+    expect(modelState()).toBe("required");
+  },
+);
 
 test("automatic connection completion accepts its own fresh catalogue's launch-model announcement", async () => {
   const user = setupUser();
-  let saved = false;
   const pendingCatalog = deferred<ModelListResponse>();
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) return pendingCatalog.promise;
-      return { data: saved ? TEAM_SAVED_MODELS : [] };
-    });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "other/global-default" },
-      layers: {},
-      provenance: {},
-    }));
+  const client = teamConnectClient({
+    catalog: (params) => (params.refresh ? pendingCatalog.promise : { data: TEAM_SAVED_MODELS }),
+    effective: { model: "other/global-default" },
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await fillPrompt(user, "catalogue-announcement");
@@ -789,19 +666,8 @@ test("automatic connection completion accepts its own fresh catalogue's launch-m
 
 test("automatic connection completion restores the composer after its own busy blur", async () => {
   const user = setupUser();
-  let saved = false;
   const probe = deferred<{ provider: string; status: string; message: string }>();
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({ data: saved ? TEAM_SAVED_MODELS : [] }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", () => probe.promise);
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
-  });
-  connectionStore.getState().connect(client);
+  const client = teamConnectClient({ probe: () => probe.promise, effective: {} });
   renderSpawn(client);
   await settled();
   await fillPrompt(user, "busy-blur");
@@ -826,22 +692,11 @@ test("automatic connection completion restores the composer after its own busy b
 
 test("automatic connection completion preserves an explicit empty /model choice made while pending", async () => {
   const user = setupUser();
-  let saved = false;
   const pendingCatalog = deferred<ModelListResponse>();
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) return pendingCatalog.promise;
-      return { data: saved ? TEAM_SAVED_MODELS : [] };
-    });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+  const client = teamConnectClient({
+    catalog: (params) => (params.refresh ? pendingCatalog.promise : { data: TEAM_SAVED_MODELS }),
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-empty-slash");
@@ -872,17 +727,7 @@ test.each(["draft", "harness", "host"])(
     const user = setupUser();
     window.history.pushState({}, "", "/new?dir=/tmp/auto-round-a");
     const probe = deferred<{ provider: string; status: string; message: string }>();
-    let saved = false;
-    const client = readyClient((fake) => {
-      fake.on("evener/instance/list", () => teamInstanceList(saved));
-      fake.on("model/list", () => ({ data: saved ? TEAM_SAVED_MODELS : [] }));
-      fake.on("evener/auth/apiKey/set", ({ provider }) => {
-        saved = true;
-        return savedApiKeyResult(provider);
-      });
-      fake.on("evener/auth/test", () => probe.promise);
-    });
-    connectionStore.getState().connect(client);
+    const client = teamConnectClient({ probe: () => probe.promise });
     renderSpawn(client);
     await settled();
     await fillPrompt(user, "round-a");
@@ -926,21 +771,14 @@ test("navigation during a pending connection check dismisses its dialog and a fr
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/revoke-a");
   const probe = deferred<{ provider: string; status: string; message: string }>();
-  let saved = false;
   let released = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
+  const client = teamConnectClient({
     // No usable catalogue until the retired check settles, so the model
     // control still offers its connection recovery as a fresh setup entry.
-    fake.on("model/list", () => ({ data: saved && released ? TEAM_SAVED_MODELS : [] }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", () => probe.promise);
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    catalog: () => ({ data: released ? TEAM_SAVED_MODELS : [] }),
+    probe: () => probe.promise,
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await fillPrompt(user, "revoke-a");
@@ -990,20 +828,9 @@ test("navigation during a pending connection check dismisses its dialog and a fr
 test("automatic connection completion is retired by a pane remount", async () => {
   const user = setupUser();
   const pendingCatalog = deferred<ModelListResponse>();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) return pendingCatalog.promise;
-      return { data: saved ? TEAM_SAVED_MODELS : [] };
-    });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
+  const client = teamConnectClient({
+    catalog: (params) => (params.refresh ? pendingCatalog.promise : { data: TEAM_SAVED_MODELS }),
   });
-  connectionStore.getState().connect(client);
   const mounted = renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-remount");
@@ -1027,20 +854,9 @@ test("automatic connection completion is retired by a pane remount", async () =>
 test("automatic connection completion drops a late answer from a retired credential generation", async () => {
   const user = setupUser();
   const pendingCatalog = deferred<ModelListResponse>();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", (params) => {
-      if (saved && params.refresh) return pendingCatalog.promise;
-      return { data: saved ? TEAM_SAVED_MODELS : [] };
-    });
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
+  const client = teamConnectClient({
+    catalog: (params) => (params.refresh ? pendingCatalog.promise : { data: TEAM_SAVED_MODELS }),
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-generation");
@@ -1062,7 +878,6 @@ test("automatic connection completion drops a late answer from a retired credent
 
 test("automatic connection completion preserves a chip choice made while the instance refresh is pending", async () => {
   const user = setupUser();
-  let saved = false;
   let released = false;
   let holdInstanceRead = false;
   const pendingInstances = deferred<ReturnType<typeof teamInstanceList>>();
@@ -1074,34 +889,26 @@ test("automatic connection completion preserves a chip choice made while the ins
   // Another project's saved model is also stale against the refreshed catalog;
   // the completion's owned read must not sweep it away.
   localStorage.setItem("evener-hub.spawn-defaults./tmp/untouched-project", JSON.stringify({ model: "openai/gpt-5" }));
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => {
+  const client = teamConnectClient({
+    modelsBefore: [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }],
+    catalog: () => ({
+      data: released ? postCatalog : [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }],
+    }),
+    instances: (saved) => {
       if (saved && holdInstanceRead) {
         holdInstanceRead = false;
         return pendingInstances.promise;
       }
       return teamInstanceList(saved);
-    });
-    fake.on("model/list", () => ({
-      data: saved && released ? postCatalog : [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => {
+    },
+    probe: (provider) => {
       // The connector's own listing read already happened; the next instance
       // read is the spawn retry the completion awaits.
       holdInstanceRead = true;
       return { provider, status: "success", message: "" };
-    });
-    fake.on("evener/launch/resolve", () => ({
-      effective: { model: "other/global-default" },
-      layers: {},
-      provenance: {},
-    }));
+    },
+    effective: { model: "other/global-default" },
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-late-choice");
@@ -1136,28 +943,20 @@ test("automatic connection completion does not shield a same-host draft from its
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/protect-a");
   localStorage.setItem("evener-hub.spawn-defaults./tmp/protect-b", JSON.stringify({ model: "openai/retired" }));
-  let saved = false;
   const instancesBefore = teamInstanceList(false);
   const instancesAfter = teamInstanceList(true);
   const postCatalog: ModelDescriptor[] = [
     { provider: "openai", model: "gpt-5.5", displayName: "openai/gpt-5.5" },
     ...TEAM_SAVED_MODELS,
   ];
-  const client = readyClient((fake) => {
+  const client = teamConnectClient({
     // Stable instance identity after the connection: navigation alone must not
     // manufacture a fresh global request that masks the ownership question.
-    fake.on("evener/instance/list", () => (saved ? instancesAfter : instancesBefore));
-    fake.on("model/list", () => ({
-      data: saved ? postCatalog : [{ provider: "openai", model: "retired", displayName: "openai/retired" }],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    instances: (saved) => (saved ? instancesAfter : instancesBefore),
+    modelsBefore: [{ provider: "openai", model: "retired", displayName: "openai/retired" }],
+    catalog: () => ({ data: postCatalog }),
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   // Draft B already exists with its saved model before A's completion runs, so
@@ -1187,25 +986,15 @@ test("automatic connection completion does not shield a same-host draft from its
 
 test("an ordinary refresh after an automatic completion still validates the model", async () => {
   const user = setupUser();
-  let saved = false;
   let stale = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({
+  const client = teamConnectClient({
+    catalog: () => ({
       data: stale
         ? [{ provider: "team-local", model: "other-model", displayName: "team-local/other-model" }]
-        : saved
-          ? TEAM_SAVED_MODELS
-          : [],
-    }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+        : TEAM_SAVED_MODELS,
+    }),
+    effective: {},
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/auto-after-refresh");
@@ -1481,19 +1270,10 @@ test.each([
   { name: "chosen", choose: true },
 ])("Start as Manager reaches the wire only when chosen ($name)", async ({ choose }) => {
   const user = setupUser();
-  let saved = false;
-  const client = readyClient((fake) => {
-    fake.on("evener/instance/list", () => teamInstanceList(saved));
-    fake.on("model/list", () => ({ data: saved ? TEAM_SAVED_MODELS : [] }));
-    fake.on("evener/auth/apiKey/set", ({ provider }) => {
-      saved = true;
-      return savedApiKeyResult(provider);
-    });
-    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
-    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
-    fake.on("thread/start", () => startResponse("local:boss"));
+  const client = teamConnectClient({
+    effective: {},
+    configure: (fake) => fake.on("thread/start", () => startResponse("local:boss")),
   });
-  connectionStore.getState().connect(client);
   renderSpawn(client);
   await settled();
   await setWorkingDir(user, "/tmp/boss-scope");

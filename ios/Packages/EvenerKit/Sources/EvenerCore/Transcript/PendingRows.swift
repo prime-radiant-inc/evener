@@ -47,6 +47,7 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public var origin: Origin
     /// The input's client mutation id, when the hub or this client names one.
     public var clientMutationId: String?
+    public var managerRef: String?
     /// Whether this client sent it and still keeps its own copy.
     public var sentHere = false
     /// Whether it never left the phone because the hub could not read the
@@ -173,22 +174,29 @@ extension ThreadModel {
 
 /// Joins the queue's compact counts to the input projected by its owning mutation.
 struct QueuedMessageInputs {
-    private var mutations: [String: [InputItem]] = [:]
-    private var entries: [String: [InputItem]] = [:]
+    private var mutations: [String: PendingMutation] = [:]
+    private var entries: [String: PendingMutation] = [:]
     private var local: [String: [InputItem]] = [:]
 
     init(_ projected: [PendingMutation], local: [PendingInput]) {
-        for row in projected where !row.input.isEmpty {
-            if !row.clientMutationId.isEmpty { mutations[row.clientMutationId] = row.input }
+        for row in projected {
+            if !row.clientMutationId.isEmpty { mutations[row.clientMutationId] = row }
             if row.method == "turn/queue" {
-                for id in row.queueEntryIds where !id.isEmpty { entries[id] = row.input }
+                for id in row.queueEntryIds where !id.isEmpty { entries[id] = row }
             }
         }
         for row in local { self.local[row.id] = row.attachmentItems }
     }
 
+    func actor(entry: String, mutation: String?) -> SessionActor? {
+        if let mutation, let actor = mutations[mutation]?.actor, !actor.kind.isEmpty { return actor }
+        if let actor = entries[entry]?.actor, !actor.kind.isEmpty { return actor }
+        return nil
+    }
+
     func input(entry: String, mutation: String?) -> [InputItem] {
-        mutation.flatMap { mutations[$0] } ?? entries[entry] ?? []
+        if let mutation, let input = mutations[mutation]?.input, !input.isEmpty { return input }
+        return entries[entry]?.input ?? []
     }
 
     /// The session's attachments, each with what this phone's own copy adds to
@@ -260,7 +268,6 @@ public struct PendingRows: Hashable, Sendable {
         var own = pending
         var fromQueue: [(entry: String, input: PendingInput)] = []
         var others: [PendingInput] = []
-        var startActors: [String: SessionActor] = [:]
         // The session numbers its queue's entries as it accepts them.
         func isNumbered(_ entry: String, before other: String) -> Bool {
             entry.compare(other, options: .numeric) == .orderedAscending
@@ -269,7 +276,6 @@ public struct PendingRows: Hashable, Sendable {
         var leftQueue = Set<String>()
         for mutation in projected {
             guard let held = mutation.heldInput(listed: listed) else { continue }
-            if held.kind == .send, !mutation.actor.kind.isEmpty { startActors[held.id] = mutation.actor }
             // A turn took it, or it is numbered before an entry still listed.
             // One numbered after them all can be new, with its queue still to
             // come.
@@ -327,6 +333,7 @@ public struct PendingRows: Hashable, Sendable {
             let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0
             let id = "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)"
             let leavingState = leaving[entryId]
+            let actor = queue?.actors[safe: index] ?? content.actor(entry: entryId, mutation: mutationId)
             if leavingState == nil { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
@@ -335,7 +342,7 @@ public struct PendingRows: Hashable, Sendable {
                     text: text,
                     attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
-                    clientMutationId: mutationId
+                    clientMutationId: mutationId, managerRef: actor?.managerSessionRef
                 ))
         }
         for input in inputs where !queuedInputs.contains(input.id) {
@@ -349,13 +356,16 @@ public struct PendingRows: Hashable, Sendable {
                 case .uncertain: .uncertain
                 }
             let id = "pending:\(input.id)"
+            let actor = content.actor(entry: input.promotedEntryId ?? "", mutation: input.id)
             if input.delivery == .queued { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
-                    id: id, state: state, text: input.text, actor: startActors[input.id],
+                    id: id, state: state, text: input.text, actor: input.kind == .send ? actor : nil,
                     attachmentCount: input.attachmentCount, attachmentItems: input.attachmentItems,
                     origin: .pending(clientMutationId: input.id),
-                    clientMutationId: input.id, sentHere: localIds.contains(input.id),
+                    clientMutationId: input.id,
+                    managerRef: actor == nil ? input.promotedManagerRef : actor?.managerSessionRef,
+                    sentHere: localIds.contains(input.id),
                     awaitsHistory: input.delivery == .awaitingHistory))
         }
         // A steer of the queue alone shows nothing beside the messages it took.

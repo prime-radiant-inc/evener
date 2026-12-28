@@ -293,6 +293,9 @@ the child's activity context, including when a link opens a nested child directl
 
 ## Navigation session status
 
+For the path from a local daemon to the tab title and desktop alerts,
+see [session status and browser alerts](session-status.md).
+
 For a subscribed root, a status change wakes a bounded refresh of that
 session's navigation facts. The hub probes the known local daemon or reads
 metadata from the attached remote host. Bursts share one pending refresh.
@@ -311,24 +314,23 @@ A top-level session's Broken/Failed status comes from its own `errored` state.
 Retained failed subagents remain in the web title context, phone activity history
 and Agents/Subagents detail views without making a healthy parent look broken.
 
-The existing live compact navigation summary supplies running-subagent work.
-The web rail shows the StatusDot's spinning `--alive` green ring, and the
-phone Board marks a working parent with its existing pulse meter in Live and
-static mark elsewhere. A row works while its turn is active, and a
-nonblocking warning with live work behind it keeps its working presentation.
-A quiet parent's turn has ended, but the background jobs, running children and
-armed watches it owns are wake facts (the row's `wake_pending`, or against an
-older hub the job, watch and subagent counts it already sends), so between
-turns the row reads waiting, whatever failed children it also carries. A
-waiting session is still in flight: both clients file it in their Waiting
-band, between Working and Idle, and everything that asks whether a
-session is in flight (the phone's background conversation holds, its stop
-notification) treats it as running. It keeps its own class and word, and its
-line says what will wake it. A row waiting on running subagents draws the
-working ring or pulse, since work runs on its behalf; a row only a job or an
-armed watch will wake draws no mark, like an idle one, and its line names the
-job or the watches. What asks whether the session's own turn runs (the Stop
-control and the wire's `active` state) does not count a waiting session.
+The hub [checks for a wake source](../../cmd/evener-hub/internal/hubcore/attention.go)
+on the session itself. A nonterminal managed shell job, a positive running
+subagent tally, an active or awaiting child, or an active watch counts.
+A detached process, a child's own watch, and a past failure don't qualify.
+
+Both clients use `wake_pending` **or** a positive running-job count,
+armed-watch count, or running-subagent tally on a live session row.
+The counts work with older hubs and still count when `wake_pending` is
+false. A session between turns with a wake source and no request for
+attention belongs in [Waiting](attention-navigation.md#live-bands-on-the-rail).
+Both clients show the working indicator on a Waiting row only when
+its running-subagent count is positive. A child's state can set
+`wake_pending` without raising that count. A job or watch alone also
+leaves the row unmarked. Waiting can keep a phone subscription and counts as
+work in flight for stop notifications. The session's own turn has ended,
+so Waiting alone doesn't enable Stop.
+
 On the phone, current activity appears directly below the compact title at
 the live end. Reading back hides routine activity without moving the
 transcript. Warnings stay visible. The activity uses the Board's reason, such
@@ -349,7 +351,7 @@ A pending `ask_user` question or a `communicate` stop with
 to show Needs you. Both the web rail and the phone Board treat legacy or remote
 `awaiting` without `askPending`, `awaitingAnswer`, or a pending approval as a
 rest, which a wake fact reads waiting rather than idle.
-Warnings carrying a question or approval remain attention states. Own failure,
+Warnings carrying a question, approval, or awaited reply still need attention. Own failure,
 restart-required and existing unavailable-session presentations remain unchanged.
 Background attention paused by a permanent provider failure is not live work
 while no fresh wake or paced retry is armed: the session keeps its own failure
@@ -387,55 +389,44 @@ parent-state and quiet/completion presentation, even with retained failures.
 Refresh and reconnect apply the same rule to newly delivered summaries
 without clearing failure history or changing session lifecycle state.
 
-A failed session shows the red failed marker. A pending question, an awaited
-answer, a pending approval, and a restart requirement outrank work and show the
-amber Needs-you dot. A warning keeps that dot while nothing the row owns runs
-or will wake it, and yields to work unless it also blocks on a question or
-awaited answer. A Live row's second line (`RailWhy`) names a usage-limit wait
-first, then a working row's running subagents, then the shared quiet/stuck
-rule, then the session's latest tool intent (its own pulse read), then the
-running job's intent or command, then a waiting row's running subagents,
-running job intent or command, or armed watches. A row with none of those
-details keeps its state word; a Needs-you row keeps its attention reason.
+A failed session shows a red marker. A pending approval or required
+restart shows an amber dot. A question or requested reply gives an
+`awaiting` turn that dot, but either flag can remain set on an `active`
+turn that still shows Working. A warning shows amber unless it yields
+to background work. A question, approval, or awaited reply keeps a
+warning amber even with a wake source.
+
+On the web, `RailWhy` names a usage-limit wait first. For a working row,
+it checks running subagents, quiet or stuck status, the latest tool
+intent from the pulse read, then the job's intent or command. A waiting
+row can name running subagents, a job, or armed watches. The state word
+fills in for missing detail. Where the layout shows question text, a
+question or awaited reply can show the question or last message instead.
 The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
 
 The iPhone app's [session events](../../ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift) follow
-Board bands. A new nonblocking Warning waits while live children run. A warning
-that remains alerts when the last child settles; one that clears first never
-alerts. Warnings carrying a pending question or approval remain immediately
-eligible; so do warnings carrying an awaited answer. An `awaiting` frame
-normalized to Idle does not alert. First-read and
-offline rules still apply. Combined banners, Needs you counts and Next
-navigation use the same Board attention membership.
+Board bands. A warning with a wake source and no pending request reads
+as work. If it persists when the last wake source clears, it can alert
+then. A warning with a question, approval, or awaited reply remains
+eligible throughout. First-read and offline rules still apply.
 
-The browser's [`effectiveSessionState`](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx)
-and the iPhone app's [Board attention rules](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/Attention.swift) own
-these projections. The browser uses the shared navigation store and the
-[shared live tally selector](../../appwire-client/typescript/state/navigation/selectors.ts).
-Status does not reconstruct counts from loaded child rows or acquire activity
-collection demand. Hub aggregation and domain activity authority stay independent.
+The [web classifier](../../appwire-client/typescript/sessionAttention.ts)
+and its [Swift port](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/Attention.swift)
+use the same precedence. Offline wins. Failure, restart, and an ended or
+never-loaded session keep their own states even with a stale approval.
+A warning with a pending request stays a warning. Next come a question
+on an awaiting turn, a pending approval, an awaited reply on an awaiting
+turn, and an active turn. Of the remaining rows, a warning shows Working
+with a wake source and Warning without one. An ordinary rest shows
+Waiting with a wake source and Idle without one.
 
-The attention class itself comes from one precedence order, `attentionState` in
-the [shared client](../../appwire-client/typescript/sessionAttention.ts): offline
-or ended, failed, restart needed, a blocking warning, a question (an awaiting
-turn with a pending question), an approval, an awaited answer (an awaiting turn
-whose `communicate` call used `next="send_and_await_answer"`), working, then
-the rests. A rest that owns a wake fact (the row's `wake_pending`, or the
-running-job, armed-watch and running-child counts an older hub already sends)
-is waiting: it will wake on its own and never enters the needs-you family.
-A nonblocking warning with a wake fact keeps working, and without one keeps
-the warning; every other rest is idle. The shared `bandOf` files working and
-waiting together in Working, the waiting rests after the active turns and
-newest finished turn first, and only idle in Idle; the web rail and the phone
-Board part the waiting rests out into a Waiting band of their own, between
-Working and Idle (the rail's `railLiveBands`, the phone's `BoardState.band`).
-The phone Board marks and
-state line, Board search marks, the browser's Cadence family and the
-notification level all read it. A pending approval never masks a failure, a
-restart need, an ended or not-loaded session; the hub states the same rule in
-`hubapi.AttentionState`, and both run the cases in `testdata/attention`.
+Read the [navigation tally](../../appwire-client/typescript/state/navigation/selectors.ts)
+directly. Counting loaded child rows misses work on other pages. Deciding
+the status requires no activity subscription. For approval precedence
+see [`hubapi.AttentionState`](../../hubapi/attention.go) and the cases in
+[`testdata/attention`](../../testdata/attention).
 
 On iPhone, Live and Needs You can arrive separately. When a Needs You row
 identifies a pending approval, its tool and target travel together into the
@@ -1099,14 +1090,25 @@ metadata is unavailable, while independently readable output remains usable.
 `evener/jobs/output` reads through the returned job owner ref and raw job ID.
 Omitting `beforeBytes` selects the latest page. A supplied value selects a
 backward page ending at that lifetime byte offset; explicit zero stays zero.
-The default page limit is 4 KiB, with positive limits capped at 64 KiB.
+Omitted or nonpositive `maxBytes` selects 4 KiB. Positive limits
+cap at 64 KiB.
 For storage floor `F`, total `T` and limit `M`, latest selects
 `[max(F, T-M), T)` and backward end `B` selects `[max(F, B-M), B)`.
-The supplied end must lie in `[F, T]`; negative ends and ends beyond `T`
-are invalid. `B == F` succeeds with an empty page. Zero therefore succeeds
-empty only while the floor is zero.
+Reject negative ends and ends beyond `T` as invalid. Report pruning
+for `0 ≤ B < F`. The server clips a calculated start to the floor.
 
-Each response contains `offsetBytes`, `bytesReturned`, `totalBytes`,
+With bytes `[100, 200)` retained and a 64-byte limit, the latest
+page covers `[136, 200)`. An end of 120 gives `[100, 120)`. An
+end of 100 gives an empty page. An end of 99 reports pruning.
+Explicit zero succeeds only while the floor is zero.
+
+A [page](../../appwire/types_jobs.go) can include `job`, the
+`evener/jobs/get` projection of the record resolved for this read.
+Use this optional metadata to pair output with status even when
+the job is outside the loaded activity pages. Keep readable output
+if the metadata is missing.
+
+Each `evener/jobs/output` page contains `offsetBytes`, `bytesReturned`, `totalBytes`,
 `retainedStartBytes`, `encoding` and `data`. These describe one coherent raw
 snapshot. The storage floor is independent of the displayed page start.
 Invalid UTF-8 spans and split scalars travel losslessly as standard base64;
@@ -1114,8 +1116,13 @@ valid UTF-8 pages use `utf8`. The shared `parseJobOutputPage` validates bounds
 and counts and supplies raw bytes; `decodeJobOutputText` handles display.
 Contiguous pages must be joined as bytes before decoding their shared boundary.
 
-A selector below the current storage floor returns structured
-`jobOutputPruned` with `retainedStartBytes` and `totalBytes`. A missing file or
+The [TypeScript parser](../../appwire-client/typescript/jobOutput.ts)
+returns the six required fields and decoded `bytes`. Read optional
+`job` separately from the wire page. Invalid data yields `null`.
+A [pruning error](../../appwire/errors.go) carries `CodeUnavailable`,
+`evenerErrorInfo: "jobOutputPruned"`, `retainedStartBytes`, and
+`totalBytes`. Use `jobOutputPrunedBounds(error)` to recover those
+bounds. A missing file or
 changed output generation remains an ordinary read failure. The owning live or
 remote source stays authoritative; only the existing dead-local condition
 permits the hub's saved-output fallback.
@@ -1156,6 +1163,19 @@ The returned end equals `totalBytes` at the current EOF; an empty floor page
 is EOF only when the floor also equals the total. EOF describes that snapshot,
 so a running job can append after an empty read.
 
+### Job lists and log pages
+
+The log uses byte offsets. The two inventories have separate cursors.
+
+- `evener/thread/jobs/list` lists background jobs in the chosen
+  scope. Pass `page.nextCursor` back as `cursor` with the same
+  selection when present, even if the page has no jobs.
+- `evener/jobs/list` can include foreground records for diagnostics.
+  It reads one bounded tree page. Look for `branch.continuation`
+  on `data.root` and on nested sessions. Send each token back as
+  `continuation` with the original root ref. If the revision changes
+  or the server rejects a stale token, start again at the root.
+
 ### Browser output reading
 
 Collapsed [background shell rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx)
@@ -1167,11 +1187,25 @@ transcript samples each page holding a mounted running job once. The store
 reuses the page's input cursor and updates only those jobs, preserving older
 rows and the next page cursor. A membership read supersedes a pending sample.
 A stale cursor or a job that moved off its page calls for a fresh list walk.
-An expanded row reads `evener/jobs/output` for its tail and uses the same reply
-for status. While the row stays open, a failed read repeats with growing pauses
-until it lands; a refusal that no retry can clear (the job or its session is
-gone, or the request is invalid) ends the repeats. A job's hover card reads its
-tail the same way.
+
+[Tool evidence](../../appwire-client/typescript/toolEvidence.ts)
+finds the job ID in the background receipt. Expanding the row
+shows the formatted command, output preview, and **Open job log**.
+This gives the reader recent output in place of the agent's launch
+instructions. [The preview](../../cmd/evener-hub/frontend/src/panes/session/transcript/jobTail.ts)
+requests the last 512 bytes through `evener/jobs/output` and takes
+up to three parsed lines. The first line can be partial. The read
+also supplies status when available. The row refreshes while live,
+including a final read if the activity list learns of settlement
+first.
+
+A [hover card](../../cmd/evener-hub/frontend/src/panes/session/transcript/EntityRef.tsx)
+requests the same preview on mount, even for a finished job. It
+uses the activity row until metadata arrives. The card can include
+an excerpt of eight formatted command lines. Open the log from the
+trigger. Neither preview uses the log pane's retained reader. Both
+retry transient errors with backoff. A missing job or session or an
+invalid request can end retries.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and
@@ -1182,15 +1216,23 @@ visible complete glyph by its source-byte offset and pixel position within the
 pane body. When pages arrive or window trimming repairs a row, restoration uses
 the existing virtualizer's row measurement and scroll-offset APIs.
 
-The pane is one window onto the log. The job's command is the log's first row
-and scrolls away with the output inside the log's own scroll surface — no
-capped command block and no second scrollbar. The body's band above the log
-carries the full wrapping intent (the pane title stays the one-line tab
-label), the shared status strip every job surface states state with, and one
-metadata line: Refresh, Copy job ID, and Jump to latest, which returns to the
-log's live tail.
+The [log pane](../../cmd/evener-hub/frontend/src/panes/transcript/JobLog.tsx)
+keeps a single-line tab. The body wraps the intent or task above
+the log and shows status, **Refresh**, **Copy job ID**, and **Jump
+to latest**. The command, when available, scrolls away as the first
+row of the log. Jump to latest resumes following the tail.
 
-Scrolling loads adjacent pages in either direction. Evicted retained text can
+[Scrolling](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogWindow.ts)
+uses the same backward read in both directions. When scrolling
+back into a gap, set `beforeBytes` to the gap's end, where the
+next loaded range starts. Stop at the retention floor. To fill
+a gap going forward, start at the first missing byte
+or the current floor, whichever is later. Request up to 64 KiB
+within the gap, skipping empty requests. For example, to read
+`[120, 184)`, send `beforeBytes: 184` and `maxBytes: 64`.
+A later append leaves this end unchanged.
+
+Evicted retained text can
 be fetched again. An unloaded interval remains a paging boundary until its
 bytes have been read, including pages containing only terminal controls.
 Output no longer retained has a separate notice; useful cached text below the
@@ -1217,14 +1259,108 @@ Refresh requests current output without discarding older reading or its anchor.
 
 Protocol `evener-appwire-v7` requires the same contract in the hub, daemon and
 clients. Older running daemons keep their work and require an explicit restart
-for current live reads. There is no tail-parser compatibility path. The phone
-uses the same portable decoder for its existing latest-output view, retaining
-focused two-second rereads and prior successful output through read failures.
+for current live reads. There is no tail-parser compatibility path.
+
+Test [explicit zero on the wire](../../appwire/job_output_page_test.go),
+[store boundaries](../../agent/internal/jobstore/output_page_test.go),
+[saved reads](../../agent/jobs_panel_page_test.go), and
+[hub routing](../../cmd/evener-hub/app_jobs_page_test.go).
+Use literal producer bytes, including a split character. For
+[reader recovery](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.test.ts),
+delay a request across disconnect or settlement. Check the displayed
+row and scroll position in [pane tests](../../cmd/evener-hub/frontend/src/panes/transcript/JobLog.test.tsx)
+after a prepend, trim, and refresh.
+
+### iPhone output reading
+
+The iPhone uses its own [byte reader](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/JobOutput.swift).
+It requests the default 4 KiB tail and up to 64 KiB per backward
+page. It keeps live and older windows of up to 512 KiB each.
+It follows a visible running job every two seconds, even while
+metadata is missing. A change in recorded state or output can
+also trigger a read.
+
+If a tail request fails, the reader keeps the last good window
+visible. An invalid tail page clears both windows and marks the
+read as failed. An invalid earlier page leaves both windows intact.
+
+Once the reader receives a matching Jobs row that marks the job
+as finished, it stops polling after a successful tail read and
+retries failures with backoff. Until then, a visible reader keeps
+polling every two seconds.
+
+The [job log](../../ios/Packages/EvenerUI/Sources/EvenerUI/Evidence/JobLogView.swift)
+loads earlier output as its upper boundary comes into view. Once the
+reader reaches the retained limit, “Earlier output is no longer kept”
+means the hub discarded the start of the log. Between two loaded
+sections, “not loaded” counts all the missing bytes. The hub may
+already have discarded some of them.
+
+Scrolling back pauses automatic following. Tail reads continue. If more than 4 KiB
+arrives between reads, the new page can replace the live window,
+including lines on screen. A separate older window survives if its
+bytes still agree with the log. Jump to the end resumes following.
+Copy output takes the loaded text without its colors. A copy can
+omit bytes between windows.
 
 See the [store tests](../../appwire-client/typescript/sessionActivityStore.test.ts),
 [lease tests](../../appwire-client/typescript/threadSubscription.test.ts) and
 [presentation tests](../../appwire-client/typescript/sessionActivityPresentation.test.ts)
 for these shared ownership contracts.
+
+### Shell completion cards
+
+The browser's [Chat preset](../../appwire-client/typescript/transcriptDisplayConfig.ts)
+hides daemon steering, including shell completion notices. Intent and
+more detailed presets include the notice where the agent received it.
+Consecutive quiet turns can place it inside a collapsed
+[quiet yields group](../../cmd/evener-hub/frontend/src/panes/session/transcript/TurnBlock.tsx).
+Expand the count before inspecting an individual notice. The
+[steering renderer](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/SteeringItem.tsx)
+keeps user and parent messages separate. Quoting a notification there
+cannot create a card. For eligible steering, keep complete blocks,
+intervening text, and unrecognized fragments in order. Key disclosures
+by view, item and fragment position. Two identical notices can be
+separate deliveries.
+
+[The parser](../../appwire-client/typescript/steeringNotifications.ts)
+chooses the first nonblank status from the outer `status`, `event`,
+or a historical delegate's result. Shell output stays literal even
+when it resembles a result envelope. Parse `exit_code` as decimal
+digits with an optional minus sign within the JavaScript safe
+integer range. Preserve invalid values only in the raw frame.
+
+| Ordinary shell notice | Interpretation |
+| --- | --- |
+| `cancelled` | Neutral, even with exit `-1`. An intentional stop can yield a negative process result. |
+| `stopped` | Warning, even with reason `stopped_by_parent`. A reason alone cannot prove cancellation. |
+| `command_exited_nonzero`, `command_killed`, `error`, `exhausted`, or a status containing `fail` | Error, even without a usable exit code. |
+| `completed` or `done` | Success unless a nonzero exit contradicts it. |
+| Missing or unknown status | Neutral unless a nonzero exit establishes failure. |
+
+The [producer](../../agent/job_notify.go) sends intent separately
+from description. The ordinary secondary label prefers intent,
+then description, then a specific job type. On error, the parser
+can fall back to description only when the frame includes the intent
+attribute. In older records a description could be the command.
+Expand the [card](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.tsx)
+for available identifiers, status, reason, signed exit code, output
+size, and an excerpt. **Raw notification** preserves the frame even
+when its excerpt cannot be parsed. Keep raw text out of HTML and
+make details accessible by keyboard.
+
+A normal watch firing or delivery stays neutral even when it carries
+a failed job's status. A delivery failure earns a warning. A watch
+can expose both its own ID and the watched job ID. The built-in
+`long_running_jobs` reminder needs neither. Historical observer
+callbacks can show a message, result, or plain excerpt. A successful
+callback still gets a warning. Current delegate reports have their
+own card and transcript action. They omit the raw frame.
+
+When changing this path, run [notification card tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/NotificationCard.test.tsx)
+and [steering replay tests](../../cmd/evener-hub/frontend/src/panes/session/transcript/messages/SteeringItem.wire.test.tsx).
+Include cancellation with exit `-1`, a stopped job with the same
+exit, and a shell printing JSON.
 
 ## Swift iPhone session details
 
@@ -1302,29 +1438,26 @@ replaces the saved copy instead of merging into it.
 
 ## Native activity histories
 
-The phone splits background jobs and subagents into two lists. Agents lists
-only subagents, from the top bar's Agents chip or the session menu; Jobs lists
-only shell jobs, from the session menu. Each list shows current work outside
-one quiet history fold — Done for Agents, Completed for Jobs — which starts
-closed under All. The Done filter reveals that list's terminal rows without an
-extra disclosure and includes failed outcomes in its count. Each list's
-summary counts, strip, chips and header title cover its own kind alone;
-counts remain independent of loaded rows, and search narrows loaded labels
-without changing those counts. A job still names the subagent that ran it from
-the delegates the shared tree has loaded, and the Jobs list advances delegate
-pages only to find those names.
+The iPhone [sections menu](../../ios/Packages/EvenerUI/Sources/EvenerUI/Overview/OverviewSheet.swift)
+opens two lists. Each observes its own collection. Search walks pages.
+Outside search, use **More jobs** or **More agents** for the next page.
 
-Terminal rows keep their true failure, stop and report evidence in ordinary ink.
-Running descendants remain visible on the Agents list even when a terminal
-parent is folded, with their original navigation and stop identities. Live
-questions and approvals keep their attention treatment. A list's active strip
-combines its terminal outcomes in its quiet Done segment and disappears when
-none of its rows is running.
+- [Jobs](../../ios/Packages/EvenerUI/Sources/EvenerUI/Overview/OverviewJobs.swift)
+  shows the selected session's background jobs in one list. Failures
+  come first, then running jobs, then other finished jobs. Each group
+  puts newer state transitions first. A terminal `outcome` of `failure`
+  gets a failed mark and a nonzero exit code when available. Other
+  terminal rows say **Finished**. Open the log with `ownerRef` and
+  the raw job ID.
+- [Agents](../../ios/Packages/EvenerUI/Sources/EvenerUI/Overview/OverviewAgents.swift)
+  reads the subtree. [DelegateTriage](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/ActivityRows.swift)
+  gives failed branches priority over active branches and keeps their
+  ancestors visible. The disclosure counts the other finished agents
+  loaded so far. Search includes them even when the disclosure is shut.
 
-The iPhone app's
-[`SessionActivityStore`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/SessionActivityStore.swift)
-owns paging, retries and replay from the root when a page cursor goes stale; the
-screens own filter, search and disclosure.
+[SessionActivityStore](../../ios/Packages/EvenerKit/Sources/EvenerCore/Activity/SessionActivityStore.swift)
+owns paging, retries and replay from the root after a stale cursor.
+
 Physical-device scroll geometry, safe areas, keyboard and VoiceOver behavior
 require separate qualification.
 
@@ -1336,9 +1469,25 @@ panel, tab, group and lifetime. A main center source remains
 mounted with its composer and reader. A secondary source follows the group's
 normal inactive-tab mounting rules while retaining its work.
 
-Further drills reuse that source's inspector and select the actual returned
-child ref. Drilling from an ancestor replaces only the path after that owner.
-Navigation children remain fork relationships, not delegate ancestry.
+[Entry](../../cmd/evener-hub/frontend/src/panes/zoom/actions.ts)
+starts with the focused pane or the pane that opened the peek.
+A matching session pane gets its own inspector. Two panes for
+the same session can have independent inspectors. With no match,
+Evener can open an inspector without a return target. [Transcript links and buttons](../../cmd/evener-hub/frontend/src/panes/session/transcript/openTranscript.tsx)
+open live sessions or job logs. [Jobs rows](../../cmd/evener-hub/frontend/src/shell/activitybar/JobsTab.tsx)
+open a log directly through the workspace.
+
+A row can supply a whole chain of delegates. Follow each step's
+owner, child ref, and delegate ID. Drilling again from the source
+reuses its inspector. A drill within the inspector can start at the
+deepest matching owner and replace the rest of the branch.
+
+[Path resolution](../../cmd/evener-hub/frontend/src/panes/zoom/intent.ts)
+uses the selected session's activity context. With unknown ancestry,
+show only the validated chain ending at the selected ref, or just
+that ref. Once ancestry is known, use the returned ancestors in order.
+Matching delegate IDs let the reader retain the requested owner
+aliases. A fork in the navigation list establishes no such edge.
 
 Cascade and sidebar breadcrumbs use the same reconciled requested path. When
 authoritative delegation proves a saved source alias occupies an ancestor
@@ -1362,9 +1511,9 @@ than showing children the replacement did not produce. The pop that follows
 lands the selection on the origin itself, which never renders: closing the
 inspector tab on desktop or tapping Back on the phone returns to the source
 conversation, and the phone — which renders the selected leaf alone — never
-substitutes an ancestor column under the selected conversation's name. The first
-drill shows only the subagent's conversation, and that lone column fills the
-pane like an ordinary session pane. Deeper drills keep the selected session
+substitutes an ancestor column under the selected conversation's name. A first drill from the root to a direct
+child shows only that child's conversation. The lone column fills
+the pane. Deeper drills keep the selected session
 and its immediate parent as readable columns above the removed origin, with
 earlier ancestors as live compact spines. Closing the origin pane retires that
 association and restores the full rendered path. Each readable scope has an
@@ -1394,26 +1543,25 @@ pane's bottom status bar remains the single bottom activity strip while each
 column's header and composer stay fixed around its internally scrolling
 transcript; the pane body hosting the spines and columns never scrolls as a
 unit. On the phone, where the pane status bar is absent, the column's own
-activity controls render below its footer. About is available in Overview and
-has no cascade chip.
+activity controls render below its footer. About and Links have
+no cascade chips.
 
-Ancestor spines reuse the session list's compact indicators: a gray spinner for
-active work, an amber dot for attention and a red diamond for failure. Idle and
-ended scopes have no glyph. Each spine uses its own runtime metadata from the
-existing activity binding, while the list retains its navigation-summary
-arbitration. Runtime status uses the wire vocabulary: `systemError` selects failure
-and `closed` selects ended. Navigation summaries normalize those values to
-`errored` and `ended` before selecting the same indicator families. The exact
-runtime label, including unknown states, remains available on hover and to screen
-readers. Readable columns keep their full status labels.
+Each [spine](../../cmd/evener-hub/frontend/src/panes/zoom/ActivityPeek.tsx)
+maps its runtime and pending question, answer, and approval facts
+through [`cadenceStateFor`](../../cmd/evener-hub/frontend/src/shell/sessionStatus.ts).
+It uses the session list's indicator shapes. The exact runtime
+label, including an unknown state, stays available on hover and
+to screen readers. An `awaiting` runtime with a pending question can carry an
+attention dot even without a navigation row. The glyph itself is decorative.
+Reading the status should give one state name.
 
-Columns and spines share the existing summary and additive subscription leases
-by client and requested ref. An ancestor peek observes only that ancestor's
-chosen direct collection; Tasks stays inside the peek. Closing it releases its
-collection demand. Reconnect recovers the observed page extent without dropping
-useful rows. An empty incomplete page remains progress, not proof of no delegates.
-Unknown ancestry and runtime metadata stay explicit. Late metadata and status
-changes do not move focus or animate column geometry.
+Columns and spines share summary and subscription leases by client
+and requested ref. A peek mounts the chosen tab for that ancestor.
+Agents reads its subtree. Jobs and Watches use the session. Tasks
+uses the scoped thread and task list. Closing a peek releases its
+own demand. An open conversation or sidebar may still need the
+same data. Reconnect recovers the observed page extent. An empty
+incomplete page still needs its continuation.
 
 A proven missing or deleted readable scope shows its explanation inside that
 column. Healthy parents, tab close (or mobile Back, and legacy in-place Return
@@ -1424,8 +1572,9 @@ and activity recovery owners, so a recovered child becomes readable in place.
 
 Closing the secondary inspector tab on desktop — or tapping Back in the phone
 top bar — closes only the inspector and focuses its exact surviving original
-pane. For a session source it also requests keyboard focus in the original
-editor. Closing or replacing the source retires that association; closing the
+pane when it remains available. A parked pane receives no focus.
+For a session source the return action also requests keyboard focus
+in the original editor. Closing or replacing the source retires that association; closing the
 inspector then leaves no recreated source and does not adopt a reused pane ID.
 Existing saved cascades without separated-inspection intent retain their
 recorded source return through mobile Back or `returnFromAgentCascade`.
@@ -1452,9 +1601,15 @@ reflow clamp leaves an away reader's intent intact. A reader already following
 the end retains that intent through passive measurement corrections in the same
 viewport. Newly measurable viewports still require true-end admission. Existing
 true-end growth and viewport-shrink corrections remain active. End following, older-page
-prepend and history recovery keep their existing owners. Inspection does not
-submit or replay input. An explicit Open conversation opens or focuses an
-ordinary independent session pane. Unrelated panes keep their identity and placement.
+prepend and history recovery keep their existing owners. Opening the inspector never submits or replays input.
+A [column](../../cmd/evener-hub/frontend/src/panes/zoom/CascadeColumn.tsx)
+embeds the live conversation with its usual session controls.
+The [composer](../../cmd/evener-hub/frontend/src/panes/session/composer/retainedComposer.ts)
+belongs to the pane lifetime and the requested ref. It can survive
+a collapse to a spine. Mounting a column leaves its editor unfocused.
+On desktop only the last rendered column registers for pane
+keyboard scrolling. The selected ref can name a hidden origin.
+A resume can replace a conversation in place without changing the URL.
 
 Mounted same-ref composers keep their own text and selection. Image paste and
 removal apply to the editor receiving the gesture and can persist that edit.
@@ -1498,13 +1653,53 @@ phone top bar's Back control closes a new inspector and leaves its original
 source useful (or restores a legacy saved source). The phone's cascade chrome
 stays single-layer: the mobile top bar carries the selected conversation's
 name and Back dismissal control, the column's own title stays desktop-only, and
-the column's runtime state and live conversation composer sit in the column's
-bottom bar above its activity controls. The pane footer's status bar and scope crumbs are
+the column's runtime state and composer sit above its activity controls.
+A managed child can show **Open parent** in place of the composer. The pane footer's status bar and scope crumbs are
 desktop-only on the cascade: the column's own controls below the transcript
 carry the activity, so the phone never stacks a second chips row at the pane
 bottom.
 The column's own activity controls reserve the home-indicator band on the
 phone, with the same safe-area clearance the composer dock uses.
+
+### Check a cascade change
+
+Use the [action tests](../../cmd/evener-hub/frontend/src/panes/zoom/actions.test.ts)
+for inspector reuse, parked origins, and return after a source
+vanishes. Use the [path tests](../../cmd/evener-hub/frontend/src/panes/zoom/intent.test.ts)
+for aliases and incomplete ancestry. Exercise simultaneous resumes,
+missing children, and independent reading positions in the
+[mounted tests](../../cmd/evener-hub/frontend/src/panes/zoom/Zoom.test.tsx).
+A session and a job log take different routes through the workspace.
+
+Use a test session with a chain of six descendants. Native roots
+default to two levels. To build a deeper tree, start the root
+with `--max-subagent-depth 6` and grant each child the remaining
+depth. In a desktop browser, stage an image and start a draft in
+the root. Open a direct child, then two more generations. Expect one
+ancestor strip and two readable columns. Once the layout settles,
+scroll the columns independently.
+
+To check a draft, choose a column with an editable composer and
+at least two more generations below it. If both columns show
+**Open parent**, use another branch for this check. Leave a draft
+in the composer. Open descendants until that column becomes a
+strip, then select the strip. Verify the text and recipient
+without sending.
+
+Continue to the sixth generation. Expect four strips and two
+columns while the root stays open. Closing the inspector should keep the
+original draft and attachment. A reload can lose staged bytes.
+
+To check [peeks](../../cmd/evener-hub/frontend/src/panes/zoom/ActivityPeek.test.tsx),
+keep a parent active while its child runs. Inspect an active
+ancestor's accessibility tree, then let it settle. Confirm that the
+indicator has no second name, stays still under reduced motion, and
+changes without moving focus. An active row can sit above a closed
+history group. Expand the group and any nested branches before
+looking for an older run. Scroll to bring the next page into range.
+Try Escape with a peek and Overview both open. Only the peek should
+close. To check demand release, use an ancestor whose collection has
+no other reader.
 
 See [design-system geometry](../web-ui/design-system.md#agent-cascade) for the
 presentation contract and [web-testing.md](../developing-evener/web-testing.md)
@@ -1523,12 +1718,49 @@ sheet mounts its activity rows as another consumer of those same scoped
 summaries. Side-by-side panes retain independent counts while duplicate
 consumers of one ref and scope share the same owner. The Agents tab shares the `subtree` delegate collection on the
 same subtree store that supplies the count, while Jobs and Watches tabs observe
-their own session-scoped collection. A visible page boundary supplies further demand,
-while the shared store retains and retries an interrupted continuation. The
-boundary control reports only a page it asked for: a background refresh of the
-collection changes neither its label nor its disabled state, so a refresh the
-user did not request presents nothing. When a
-collection's last observer leaves, the store drops that collection's read in
+their own session-scoped collection. The
+[collection gate](../../cmd/evener-hub/frontend/src/shell/activitybar/ActivityCollectionGate.tsx)
+shows a placeholder during an incomplete first read. A known positive
+total sets the initial line count, capped at 20. Only a complete,
+empty collection proves that nothing is there. A permanent failure
+with no rows shows an unavailable state.
+
+### Loading Overview lists
+
+[ActivityPageBoundary](../../cmd/evener-hub/frontend/src/shell/activitybar/ActivityPageBoundary.tsx)
+shows a single placeholder line when more pages remain. It uses
+`IntersectionObserver` with a 200px margin. Once the line comes
+into range, the current view can request another page. Replacing
+the rows requires a fresh observation. A pending read, error, or
+permanent failure blocks the request. The shared store owns retries.
+A transient error with rows leaves them visible with an update notice.
+
+[Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx)
+reads the subtree. It nests active branches by parent and indents
+the first three levels. A settled parent with active descendants
+stays above them as a heading. Its selectable row lives in the
+inactive group. An active parent can also head a group of settled
+children. The top-level inactive count uses the subtree summary's
+total minus active. The count on a parent inside history covers
+its loaded settled descendants.
+
+A closed inactive group stops continuation once the tab can
+show that only history remains. The summary must report a positive
+inactive total and an `activeDelegatePrefix` for the same session
+ID and epoch as the rows. The loaded rows must cover that prefix
+and account for every active delegate. Each active branch must
+lead back to the requested or resolved session. Otherwise keep
+the boundary available. A resumed run can precede the page that
+names its parent. Expanding history restores page demand.
+
+[Jobs](../../cmd/evener-hub/frontend/src/shell/activitybar/JobsTab.tsx)
+uses the session's job summary for its completed total. Its closed
+group leaves the boundary active. A later page can still carry
+a running job. Both history groups omit the number when the
+summary count is unknown. Watches page through the session's
+watches without a history group.
+
+When a collection's last observer leaves, the store drops that collection's read in
 flight and any demand queued or walking behind it, explicit loads included, so
 a store another holder keeps alive takes in no late page for a view that has
 closed. Its retained rows stay, and the next observer reconciles them with a
@@ -1598,8 +1830,7 @@ changes while the sidebar is unmounted do not persist inherited view intent.
 Without a retained choice, the desktop [Jobs tab](../../cmd/evener-hub/frontend/src/shell/activitybar/JobsTab.tsx)
 folds every terminal background job under Completed, including failed,
 cancelled, stopped, killed and unknown outcomes. Current jobs remain outside
-the fold. Terminal Jobs and Agents glyphs use ordinary quiet color while their
-non-success status text retains the actual outcome. Successful settled Agents
+the fold. Terminal job icons lose their live tone. Failed agents retain a failure mark. Successful settled Agents
 use one compact title-and-time line; live work, failed, cancelled, stopped,
 exhausted and unknown outcomes keep their context line. A Jobs row leads with
 the job's stated intent, clamped to two lines, falling back to the command's
@@ -1611,34 +1842,51 @@ approval requests retain attention color. Closing history leaves the existing
 visible page boundary active, so current work on later pages remains discoverable.
 Opening output uses the returned job owner and transcript ref in a secondary pane.
 
-The shared
-[task panel](../../cmd/evener-hub/frontend/src/panes/session/chrome/TasksPanel.tsx)
-starts settled done/cancelled task history folded. Current and Remaining task sections
-remain visible. Task details
-remain an explicit disclosure choice.
+### Tasks and timestamps
 
-The browser Tasks tab keeps its settled/total count in the tab label (done
-plus cancelled tasks; the pane's activity chip and each cascade Tasks chip count the
-same) and starts its body with the task groups, without aggregate summary lines
-above them. The
-standalone Tasks pane and Tasks Sheet retain their aggregate headers and trigger
-labels. Loading, unavailable and empty states remain visible; a failed refresh
-retains loaded rows and the existing retry control. Only the sidebar uses the
-compact task presentation; the standalone Tasks Sheet and pane keep their
-existing row appearance.
+The [tab and footer](../../cmd/evener-hub/frontend/src/shell/activitybar/activityTabs.tsx)
+count done and cancelled tasks together. The
+[navigation summary](../../cmd/evener-hub/frontend/src/shell/statusbar/statusScope.ts)
+supplies the counts. With no summary, Tasks shows `0/0` and the
+desktop footer omits its Tasks button. Cascade peeks still offer
+Tasks. Agents, Jobs, and Watches show a dash for unknown counts.
+Links shows a dash for zero or unknown.
+
+[TasksTab](../../cmd/evener-hub/frontend/src/shell/activitybar/TasksTab.tsx)
+uses the summary to size its placeholder while the thread model
+loads. Then the [shared body](../../cmd/evener-hub/frontend/src/panes/session/chrome/TasksPanel.tsx)
+requests the whole list. It refreshes on mount, on a change to the
+model's task aggregate, or on **Try again**. A failed refresh keeps
+the last list and offers a retry. A departed daemon can leave a
+readable, stale list. An unsupported source gets no retry.
+
+A read targets one session. [Native children](../../agent/subagents.go)
+can share their parent's task store under `--share-task-store`.
+Do not sum task totals across sessions to measure progress.
+
+The standalone Tasks pane can show the model's aggregate above
+the list. Overview and cascade peeks start with the groups. The
+first group folds done and cancelled tasks together. Only cancelled
+titles have a line through them. Current and Remaining show the
+latest note when present. A task link can open both the history
+group and the row. A scroll position alone never opens either.
 
 The sidebar's Agents, Jobs, Watches and Tasks put a relative `<time>` beside
-their titles when authoritative timing exists. Running Agents and Jobs use
-latest activity or output, falling back to run/job start; settled rows use run
-or job end. Tasks use completion/cancellation time, falling back to last update
+their titles when authoritative timing exists. A live agent uses the later of run start and
+latest activity. A running job measures elapsed time from launch.
+A separate quiet chip appears after a minute without output when
+`lastOutputAt` is known. Settled rows use the end time. Tasks use completion/cancellation time, falling back to last update
 for legacy rows; unfinished tasks use last update, not a claimed run time.
 Watches use their latest delivery, or their armed/creation time when no delivery
 timestamp is retained. A resumed Agent chooses the newer of run start and latest
 activity, so an older run cannot become the current run's timestamp. Missing or
 invalid times are omitted. The source ISO timestamp and its meaning and absolute
-time remain available through the time tooltip. One clock mounted with the
-visible sidebar body refreshes these labels every 30 seconds, including expanded
-Watch details, without adding activity reads or surviving sidebar close.
+time remain available through the time element and its tooltip.
+[ActivityBodyClock](../../cmd/evener-hub/frontend/src/panes/session/chrome/activityTime.tsx)
+updates relative labels every 30 seconds while the document is visible.
+The sidebar passes the time to watch rows and expanded details.
+Task groups and open cascade peeks mount their own clocks. A tick
+requires no activity read.
 
 Agents, Jobs, Watches and Tasks use `var(--space-1)` vertical and
 `var(--space-2)` horizontal row padding. Disclosure rows apply that padding once
@@ -1774,8 +2022,8 @@ Overview control inside its full-screen Overview and has no edge chip; the phone
 header's trailing-panel Overview action remains its Show control. The
 sidebar's Jobs, Watches and Tasks tabs use session-scoped reads on both
 viewports, while About and Links use the shared
-session model on both desktop and mobile (About rendering the calm five-group
-details body with inline-editable Goal, and Links rendering saved session links
+session model on both desktop and mobile (About rendering the details
+body with inline-editable Goal where supported, and Links rendering saved session links
 with recency/grouped organization). The Agents tab and all Agents counts (the desktop pane's activity
 chip, the sidebar's Agents tab label, each cascade scope's Agents chip, the
 Overview action count, and the conversation's liveness line) read the same

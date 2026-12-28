@@ -1,8 +1,9 @@
 # Plugin Agent Validation
 
-Status: Proposed evergreen spec. Current evener plugin loading supports Claude/Codex-style plugin manifests and markdown agent definitions, but validation is intentionally thin in several places. This spec hardens plugin and plugin-agent validation without changing the successful load path for valid existing plugins.
-
-> **Evergreen pointer:** the validation behavior from this spec that has actually shipped is documented as current reality in [`../subagent-runtime-contracts.md`](../internals/subagent-runtime-contracts.md) ("Plugin and agent loading"). This file is the point-in-time design record; much of what follows is proposed, not built.
+This historical proposal describes the loader at the time of the design.
+Its validation phases, error messages, and tests are design goals.
+For the checks in use today, see
+[Plugin and agent loading](../internals/subagent-runtime-contracts.md#plugin-and-agent-loading).
 
 ## Purpose
 
@@ -27,17 +28,6 @@ Make plugin and plugin-agent loading fail predictably, with diagnostics that tel
 - No change to plugin package namespacing: plugin package agent maps remain keyed as `plugin-name:agent-name`. Preserve the existing session-catalog exposure behavior, including the bundled `coordinator-workflow` bare-name compatibility exception, unless a separate migration removes it.
 - No broad rewrite of plugin discovery, skill loading, hook loading, MCP config parsing, or subagent dispatch.
 - No guarantee of full Claude Code compatibility beyond the currently implemented subset.
-
-## Current implementation anchors
-
-- `agent/plugin/plugin.go` defines `Manifest` with fixed string fields and raw JSON component fields for `author`, `commands`, `agents`, `hooks`, and `mcpServers` (`agent/plugin/plugin.go:19-35`).
-- `agent/plugin/plugin.go` already has the canonical kebab-case validator for plugin names (`agent/plugin/plugin.go:37-50`) and applies it in `ParseManifest` (`agent/plugin/plugin.go:53-64`).
-- `agent/plugin/plugin.go` loads `.claude-plugin/plugin.json` first, then falls back to `.codex-plugin/plugin.json` (`agent/plugin/plugin.go` `Load`).
-- `agent/plugin/plugin.go` loads skills, agents, hooks, and MCP configs in `Load` (`agent/plugin/plugin.go:188-207`) and skips duplicate plugin names in `LoadAllFailSoft`.
-- `agent/plugin/plugin.go` resolves component directories by adding the default directory plus string or string-list overrides (`agent/plugin/plugin.go:233-260`).
-- `agent/plugin/agents.go` defines plugin agent fields: `Name`, `Description`, `Model`, `Color`, `AllTools`, `Tools`, `Skills`, `Tasks`, `SystemPrompt`, and `PluginName` (`agent/plugin/agents.go:16-28`).
-- `agent/plugin/agents.go` currently requires only non-empty string `name` and `description` (`agent/plugin/agents.go:39-58`), defaults `model` and `color` to `inherit` and `blue` (`agent/plugin/agents.go:60-68`), parses `tools` as scalar `all` or a list (`agent/plugin/agents.go:70-101`), parses `skills` as a list of strings (`agent/plugin/agents.go:103-116`), and parses `tasks` from object lists with optional fields (`agent/plugin/agents.go:118-147`).
-- `agent/plugin/agents.go` discovers `.md` files, parses each agent, and currently assigns `agents[pluginName+":"+agent.Name] = agent`, which can overwrite duplicate names silently (`agent/plugin/agents.go:163-201`).
 
 ## Validation model
 

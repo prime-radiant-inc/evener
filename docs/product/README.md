@@ -19,11 +19,18 @@ changes; keep implementation history in Git and pull requests.
 - [ACP harnesses](acp-harnesses.md): register a runtime on its workspace host,
   qualify the installation, give its sessions Evener's MCP tools, and recover a
   foreign thread.
+- [Session replies](session-replies.md) covers updates, final reports,
+  quiet waits, and what can wake each kind of session.
 - [Session activity](session-activity.md): scoped delegate, job and watch reads,
   navigation boundaries, pagination and shared recovery ownership.
+- [Session questions](session-questions.md) covers the pending set,
+  [web form](session-questions.md#answer-a-question-in-the-browser),
+  conditional replies, and recovery.
 - [Attention navigation](attention-navigation.md): the Needs-you tier's
   membership rule, the web's floating Next-needs-you control and its history
   retention, composer Stop, failed-turn Retry and where a session opens.
+- [Session status and browser alerts](session-status.md) traces daemon
+  probes, roster updates, attention counts, and notification delivery.
 - [Manager workflow](../automation.md#manager-sessions): the hub offers this
   immutable start option for native Evener sessions. Managers discover,
   observe and act on sessions reachable through their own hub. Native Managers

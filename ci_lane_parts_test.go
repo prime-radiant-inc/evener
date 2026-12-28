@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 // These tests run each matrix cell's own step from ci.yml against a stand-in
@@ -29,7 +27,7 @@ import (
 // laneCell is one matrix cell of a job and the step in it that runs the gate.
 type laneCell struct {
 	name string
-	step cacheWorkflowStep
+	step githubActionStep
 	cell map[string]string
 }
 
@@ -37,7 +35,7 @@ type laneCell struct {
 // A step only a main push runs fills caches and is not part of the gate.
 func laneCells(t *testing.T, job, target string) []laneCell {
 	t.Helper()
-	workflowJob, ok := readCacheWorkflow(t, ".github/workflows/ci.yml")[job]
+	workflowJob, ok := readWorkflow(t, ".github/workflows/ci.yml").Jobs[job]
 	if !ok {
 		t.Fatalf("ci.yml has no %s job", job)
 	}
@@ -340,7 +338,7 @@ func npmRunScripts(t *testing.T, dir, script string) []string {
 // The static-build cells build the shipped binaries and every package, and vet
 // the workspace for the host and for Windows, each once.
 func TestCIStaticBuildLanesRunEachCheckOnce(t *testing.T) {
-	job := readCacheWorkflow(t, ".github/workflows/ci.yml")["static-build"]
+	job := readWorkflow(t, ".github/workflows/ci.yml").Jobs["static-build"]
 	ran := map[string]int{}
 	for _, cell := range matrixCells(job) {
 		for _, step := range job.Steps {
@@ -358,8 +356,8 @@ func TestCIStaticBuildLanesRunEachCheckOnce(t *testing.T) {
 	}
 	// make build writes the frontend the hub embeds, so a hub vetted after it
 	// is not the one the vet cells look for in the cache.
-	builds := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool { return strings.Contains(step.Run, "make build ") })
-	vets := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool {
+	builds := slices.IndexFunc(job.Steps, func(step githubActionStep) bool { return strings.Contains(step.Run, "make build ") })
+	vets := slices.IndexFunc(job.Steps, func(step githubActionStep) bool {
 		return strings.Contains(step.Run, "make vet") && strings.Contains(step.If, "github.event_name == 'push'")
 	})
 	if vets < 0 || builds < 0 || vets > builds {
@@ -462,8 +460,8 @@ func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {
 // dir, given the policy flag and the results of the lanes that measure.
 func runTimingBudgetStep(t *testing.T, dir, webResult, policy string) (string, error) {
 	t.Helper()
-	job := readCacheWorkflow(t, ".github/workflows/ci.yml")["timing-budget"]
-	index := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool { return step.Env["ROWS_DIR"] != "" })
+	job := readWorkflow(t, ".github/workflows/ci.yml").Jobs["timing-budget"]
+	index := slices.IndexFunc(job.Steps, func(step githubActionStep) bool { return step.Env["ROWS_DIR"] != "" })
 	if index < 0 {
 		t.Fatal("timing-budget has no step reading ROWS_DIR")
 	}
@@ -560,8 +558,8 @@ func TestMergeGroupRunsEveryLaneAndChecksTimingMeasurementsWarnOnly(t *testing.T
 	if got, want := workflow.Jobs["timing-budget"].If, "${{ !cancelled() }}"; got != want {
 		t.Errorf("timing-budget if = %q, want %q", got, want)
 	}
-	tbJob := readCacheWorkflow(t, ".github/workflows/ci.yml")["timing-budget"]
-	tbIdx := slices.IndexFunc(tbJob.Steps, func(step cacheWorkflowStep) bool { return step.Env["ROWS_DIR"] != "" })
+	tbJob := readWorkflow(t, ".github/workflows/ci.yml").Jobs["timing-budget"]
+	tbIdx := slices.IndexFunc(tbJob.Steps, func(step githubActionStep) bool { return step.Env["ROWS_DIR"] != "" })
 	if tbIdx < 0 {
 		t.Fatal("timing-budget has no step reading ROWS_DIR")
 	}
@@ -684,11 +682,11 @@ func TestMergeGroupRunsEveryLaneAndChecksTimingMeasurementsWarnOnly(t *testing.T
 // measures must upload its rows under the name the check downloads, and fail
 // when a green run left none.
 func TestEveryMeasuringLaneHandsItsRowsToTheTimingBudget(t *testing.T) {
-	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
+	jobs := readWorkflow(t, ".github/workflows/ci.yml").Jobs
 	pattern := ""
 	for _, step := range jobs["timing-budget"].Steps {
 		if strings.HasPrefix(step.Uses, "actions/download-artifact@") {
-			pattern = step.With["pattern"]
+			pattern = stepWithString(step, "pattern")
 		}
 	}
 	uploaded := map[string]string{}
@@ -705,15 +703,15 @@ func TestEveryMeasuringLaneHandsItsRowsToTheTimingBudget(t *testing.T) {
 			}
 			found := false
 			for _, step := range jobs[job].Steps {
-				if !strings.HasPrefix(step.Uses, "actions/upload-artifact@") || expandMatrix(step.With["path"], cell) != file || !stepRunsInCell(step, cell) {
+				if !strings.HasPrefix(step.Uses, "actions/upload-artifact@") || expandMatrix(stepWithString(step, "path"), cell) != file || !stepRunsInCell(step, cell) {
 					continue
 				}
 				found = true
-				name := expandMatrix(step.With["name"], cell)
+				name := expandMatrix(stepWithString(step, "name"), cell)
 				if matched, err := filepath.Match(pattern, name); err != nil || !matched {
 					t.Errorf("%s %v uploads its rows as %q, which the download pattern %q misses", job, cell, name, pattern)
 				}
-				if !strings.Contains(step.With["if-no-files-found"], "error") {
+				if !strings.Contains(stepWithString(step, "if-no-files-found"), "error") {
 					t.Errorf("%s %v lets a green run leave no rows", job, cell)
 				}
 				// The download merges every artifact into one directory.
@@ -735,19 +733,7 @@ func TestMergeGroupReportNamesLanesNotTheirAggregates(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
 	}
-	data, err := os.ReadFile(".github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Needs any                 `yaml:"needs"`
-			Steps []cacheWorkflowStep `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatal(err)
-	}
+	workflow := readWorkflow(t, ".github/workflows/ci.yml")
 	report := workflow.Jobs["merge-group-report"]
 	program := regexp.MustCompile(`(?s)/jobs\?per_page=100" \\\s*--jq '([^']*)'`).FindStringSubmatch(report.Steps[0].Run)
 	aggregates, _ := report.Needs.([]any)

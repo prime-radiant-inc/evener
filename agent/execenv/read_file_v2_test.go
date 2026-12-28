@@ -15,6 +15,24 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
+// readBothWays reads path through ReadFileRichCtx and ReadFileRichAndBytesCtx
+// and asserts both return the same body and metadata.
+func readBothWays(t *testing.T, env *LocalExecutionEnvironment, path string, offsetLine, limitLines *int) (string, ReadFileMeta) {
+	t.Helper()
+	out, meta, err := env.ReadFileRichCtx(t.Context(), path, offsetLine, limitLines)
+	if err != nil {
+		t.Fatalf("ReadFileRichCtx(%s): %v", path, err)
+	}
+	wholeOut, _, wholeMeta, err := env.ReadFileRichAndBytesCtx(t.Context(), path, offsetLine, limitLines)
+	if err != nil {
+		t.Fatalf("ReadFileRichAndBytesCtx(%s): %v", path, err)
+	}
+	if wholeOut != out || wholeMeta != meta {
+		t.Fatalf("ReadFileRichCtx and ReadFileRichAndBytesCtx differ for %s: meta=%+v wholeMeta=%+v", path, meta, wholeMeta)
+	}
+	return out, meta
+}
+
 func TestReadFileHeadOnlyPagingNeverDropsMiddle(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -72,17 +90,7 @@ func TestReadFileHeadOnlyPagingNeverDropsMiddle(t *testing.T) {
 
 	next := meta.EndLine + 1
 	for next <= total {
-		pageOut, pageMeta, err := reader.ReadFileRichCtx(t.Context(), "big.txt", &next, nil)
-		if err != nil {
-			t.Fatalf("page offset=%d: %v", next, err)
-		}
-		wholeOut, _, wholeMeta, err := env.ReadFileRichAndBytesCtx(t.Context(), "big.txt", &next, nil)
-		if err != nil {
-			t.Fatalf("whole page offset=%d: %v", next, err)
-		}
-		if pageOut != wholeOut || pageMeta != wholeMeta {
-			t.Fatalf("offset=%d diverged between ReadFileRichCtx and ReadFileRichAndBytesCtx", next)
-		}
+		pageOut, pageMeta := readBothWays(t, env, "big.txt", &next, nil)
 		if pageMeta.StartLine != next {
 			t.Fatalf("page StartLine = %d, want %d", pageMeta.StartLine, next)
 		}
@@ -222,10 +230,7 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 			t.Fatal(err)
 		}
 		off, lim := 1, 1
-		out, meta, err := env.ReadFileRichCtx(t.Context(), p, &off, &lim)
-		if err != nil {
-			t.Fatal(err)
-		}
+		out, meta := readBothWays(t, env, p, &off, &lim)
 		if !utf8.ValidString(out) {
 			t.Fatal("byte-sliced UTF-8 output is invalid UTF-8")
 		}
@@ -239,10 +244,6 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 		_, footer, ok := strings.Cut(out, "\n")
 		if !ok || !strings.Contains(footer, "1") || !strings.Contains(footer, "60000") {
 			t.Fatalf("footer should include line number 1 and byte length 60000: %.300q", out)
-		}
-		wholeOut, _, wholeMeta, err := env.ReadFileRichAndBytesCtx(t.Context(), p, &off, &lim)
-		if err != nil || wholeOut != out || wholeMeta != meta {
-			t.Fatalf("ReadFileRichCtx diverged from ReadFileRichAndBytesCtx: err=%v meta=%+v", err, wholeMeta)
 		}
 	})
 
@@ -312,73 +313,6 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 		}
 		if len(out) > readMaxTotalBytes() {
 			t.Fatalf("overflow output = %d bytes, want <= %d", len(out), readMaxTotalBytes())
-		}
-	})
-
-	t.Run("stray continuation bytes across the byte cap are dropped from the shown row", func(t *testing.T) {
-		t.Parallel()
-		// The cut at the byte budget lands inside a run of stray UTF-8
-		// continuation bytes. The backward boundary walk cannot tell which of
-		// them the cut orphaned, so the shown row drops the whole run instead
-		// of rendering orphaned bytes as replacement characters, and keeps
-		// every x that fits before it.
-		raw := append(bytes.Repeat([]byte("x"), 10), bytes.Repeat([]byte{0x80}, 59_990)...)
-		p := filepath.Join(dir, "stray-continuation.txt")
-		if err := os.WriteFile(p, append(append([]byte(nil), raw...), '\n'), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		off, lim := 1, 1
-		out, meta, err := env.ReadFileRichCtx(t.Context(), p, &off, &lim)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !meta.Truncated || meta.TruncatedBy != "chars" {
-			t.Fatalf("meta = %+v, want Truncated=true TruncatedBy=chars", meta)
-		}
-		body, _, ok := strings.Cut(out, "\n[")
-		if !ok {
-			t.Fatalf("overflow output has no footer: %.300q", out)
-		}
-		const prefix = "1\t"
-		if !strings.HasPrefix(body, prefix) || !strings.HasSuffix(body, "\n") {
-			t.Fatalf("overflow body is not one numbered line: %.120q", body)
-		}
-		content := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n")
-		if content != strings.Repeat("x", 10) {
-			t.Fatalf("shown row = %q, want the 10 x bytes before the continuation run", content)
-		}
-	})
-
-	t.Run("a multi-byte rune before the continuation run is kept in the shown row", func(t *testing.T) {
-		t.Parallel()
-		// Same shape as the ASCII case, but the rune that fits before the
-		// stray run is two bytes wide: the shown row keeps it, so the
-		// recovery hint starts at the first stray byte rather than one rune
-		// early.
-		raw := append(append(bytes.Repeat([]byte("x"), 8), []byte("\u00e9")...), bytes.Repeat([]byte{0x80}, 59_990)...)
-		p := filepath.Join(dir, "multibyte-before-run.txt")
-		if err := os.WriteFile(p, append(append([]byte(nil), raw...), '\n'), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		off, lim := 1, 1
-		out, meta, err := env.ReadFileRichCtx(t.Context(), p, &off, &lim)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !meta.Truncated || meta.TruncatedBy != "chars" {
-			t.Fatalf("meta = %+v, want Truncated=true TruncatedBy=chars", meta)
-		}
-		body, _, ok := strings.Cut(out, "\n[")
-		if !ok {
-			t.Fatalf("overflow output has no footer: %.300q", out)
-		}
-		const prefix = "1\t"
-		if !strings.HasPrefix(body, prefix) || !strings.HasSuffix(body, "\n") {
-			t.Fatalf("overflow body is not one numbered line: %.120q", body)
-		}
-		content := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n")
-		if content != "xxxxxxxx\u00e9" {
-			t.Fatalf("shown row = %q, want the 8 x bytes and the \u00e9 before the continuation run", content)
 		}
 	})
 
@@ -463,6 +397,75 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 	})
 }
 
+// TestReadFileOverflowRowEndsAtRuneBoundary pins which bytes of a single-line
+// overflow stay in the shown row when the byte-cap cut lands inside a run of
+// UTF-8 continuation bytes.
+func TestReadFileOverflowRowEndsAtRuneBoundary(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	t.Cleanup(env.Cleanup)
+
+	cases := []struct {
+		name   string
+		file   string
+		prefix string
+		want   string
+	}{
+		{
+			// The cut at the byte budget lands inside a run of stray UTF-8
+			// continuation bytes. The backward boundary walk cannot tell which of
+			// them the cut orphaned, so the shown row drops the whole run instead
+			// of rendering orphaned bytes as replacement characters, and keeps
+			// every x that fits before it.
+			name:   "stray continuation bytes across the byte cap are dropped from the shown row",
+			file:   "stray-continuation.txt",
+			prefix: strings.Repeat("x", 10),
+			want:   strings.Repeat("x", 10),
+		},
+		{
+			// Same shape as the ASCII case, but the rune that fits before the
+			// stray run is two bytes wide: the shown row keeps it, so the
+			// recovery hint starts at the first stray byte rather than one rune
+			// early.
+			name:   "a multi-byte rune before the continuation run is kept in the shown row",
+			file:   "multibyte-before-run.txt",
+			prefix: "xxxxxxxx\u00e9",
+			want:   "xxxxxxxx\u00e9",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := append([]byte(tc.prefix), bytes.Repeat([]byte{0x80}, 59_990)...)
+			p := filepath.Join(dir, tc.file)
+			if err := os.WriteFile(p, append(append([]byte(nil), raw...), '\n'), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			off, lim := 1, 1
+			out, meta, err := env.ReadFileRichCtx(t.Context(), p, &off, &lim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !meta.Truncated || meta.TruncatedBy != "chars" {
+				t.Fatalf("meta = %+v, want Truncated=true TruncatedBy=chars", meta)
+			}
+			body, _, ok := strings.Cut(out, "\n[")
+			if !ok {
+				t.Fatalf("overflow output has no footer: %.300q", out)
+			}
+			const prefix = "1\t"
+			if !strings.HasPrefix(body, prefix) || !strings.HasSuffix(body, "\n") {
+				t.Fatalf("overflow body is not one numbered line: %.120q", body)
+			}
+			content := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n")
+			if content != tc.want {
+				t.Fatalf("shown row = %q, want %q", content, tc.want)
+			}
+		})
+	}
+}
+
 // Not parallel: mutates package-level ReadTotalLinesScanCap.
 func TestReadFileEmptyAndPastEOFNotices(t *testing.T) {
 	dir := t.TempDir()
@@ -473,19 +476,12 @@ func TestReadFileEmptyAndPastEOFNotices(t *testing.T) {
 	if err := os.WriteFile(emptyPath, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, meta, err := env.ReadFileRichCtx(t.Context(), emptyPath, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta := readBothWays(t, env, emptyPath, nil, nil)
 	if out == "" {
 		t.Fatal("empty file returned silent empty string")
 	}
 	if meta.StartLine != 0 || meta.EndLine != 0 || meta.TotalLines != 0 || meta.PastEOF {
 		t.Fatalf("empty file meta = %+v", meta)
-	}
-	wholeOut, _, wholeMeta, err := env.ReadFileRichAndBytesCtx(t.Context(), emptyPath, nil, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("empty file equivalence failed: err=%v out=%q meta=%+v", err, wholeOut, wholeMeta)
 	}
 
 	threePath := filepath.Join(dir, "three.txt")
@@ -493,10 +489,7 @@ func TestReadFileEmptyAndPastEOFNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	off := 50
-	out, meta, err = env.ReadFileRichCtx(t.Context(), threePath, &off, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta = readBothWays(t, env, threePath, &off, nil)
 	if out == "" {
 		t.Fatal("past EOF returned silent empty string")
 	}
@@ -505,10 +498,6 @@ func TestReadFileEmptyAndPastEOFNotices(t *testing.T) {
 	}
 	if !strings.Contains(out, "3") || !strings.Contains(out, "50") {
 		t.Fatalf("past EOF notice missing line counts: %q", out)
-	}
-	wholeOut, _, wholeMeta, err = env.ReadFileRichAndBytesCtx(t.Context(), threePath, &off, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("past EOF equivalence failed: err=%v out=%q meta=%+v", err, wholeOut, wholeMeta)
 	}
 
 	origCap := ReadTotalLinesScanCap
@@ -521,16 +510,9 @@ func TestReadFileEmptyAndPastEOFNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	off = 999
-	out, meta, err = env.ReadFileRichCtx(t.Context(), largePath, &off, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, meta = readBothWays(t, env, largePath, &off, nil)
 	if !meta.PastEOF || meta.TotalLines != 50 || meta.StartLine != 0 {
 		t.Fatalf("over-cap past EOF meta = %+v, want PastEOF=true TotalLines=50", meta)
-	}
-	wholeOut, _, wholeMeta, err = env.ReadFileRichAndBytesCtx(t.Context(), largePath, &off, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("over-cap past EOF equivalence failed: err=%v", err)
 	}
 }
 
@@ -583,10 +565,7 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 	off := -3
-	out, meta, err := env.ReadFileRichCtx(t.Context(), tenPath, &off, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta := readBothWays(t, env, tenPath, &off, nil)
 	if meta.StartLine != 8 || meta.EndLine != 10 || meta.TotalLines != 10 || !meta.TailMode || meta.Truncated {
 		t.Fatalf("offset=-3 meta = %+v", meta)
 	}
@@ -597,10 +576,6 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 	}
 	if strings.Contains(out, "7\tline-7") {
 		t.Fatalf("unexpected line 7 in %q", out)
-	}
-	wholeOut, _, wholeMeta, err := env.ReadFileRichAndBytesCtx(t.Context(), tenPath, &off, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("offset=-3 equivalence failed: err=%v", err)
 	}
 
 	// 150-line file with offset=-100, limit=5 -> lines 51-55 forward.
@@ -613,19 +588,12 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 	off, lim := -100, 5
-	out, meta, err = env.ReadFileRichCtx(t.Context(), f150, &off, &lim)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta = readBothWays(t, env, f150, &off, &lim)
 	if meta.StartLine != 51 || meta.EndLine != 55 || meta.TotalLines != 150 || !meta.TailMode {
 		t.Fatalf("offset=-100 limit=5 meta = %+v", meta)
 	}
 	if !strings.Contains(out, "51\trow-051\n") || !strings.Contains(out, "55\trow-055\n") || strings.Contains(out, "56\trow-056") {
 		t.Fatalf("unexpected rows for offset=-100 limit=5: %q", out)
-	}
-	wholeOut, _, wholeMeta, err = env.ReadFileRichAndBytesCtx(t.Context(), f150, &off, &lim)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("offset=-100 limit=5 equivalence failed: err=%v", err)
 	}
 
 	// offset=-500 (no limit) where 500 lines exceed DefaultReadMaxBytes -> tail-most lines ending at 600.
@@ -639,10 +607,7 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 	off = -500
-	out, meta, err = env.ReadFileRichCtx(t.Context(), f600, &off, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta = readBothWays(t, env, f600, &off, nil)
 	if meta.EndLine != 600 || meta.StartLine <= 101 || meta.TotalLines != 600 || !meta.Truncated || meta.TruncatedBy != "chars" || !meta.TailMode {
 		t.Fatalf("tail byte-cap meta = %+v", meta)
 	}
@@ -654,10 +619,6 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 	}
 	if strings.Contains(out, fmt.Sprintf("n-%04d-", meta.StartLine-1)) {
 		t.Fatalf("tail leaked earlier line %d", meta.StartLine-1)
-	}
-	wholeOut, _, wholeMeta, err = env.ReadFileRichAndBytesCtx(t.Context(), f600, &off, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("tail byte-cap equivalence failed: err=%v", err)
 	}
 
 	// Large-file (>ReadTotalLinesScanCap) tail read behavior.
@@ -676,10 +637,7 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 
 	// offset=-5 does not reach byte 0 -> unnumbered lines.
 	off = -5
-	out, meta, err = env.ReadFileRichCtx(t.Context(), bigTail, &off, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta = readBothWays(t, env, bigTail, &off, nil)
 	if meta.StartLine != 0 || meta.EndLine != 0 || meta.TotalLines != 0 || !meta.TailMode {
 		t.Fatalf("unnumbered large tail meta = %+v", meta)
 	}
@@ -693,10 +651,6 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 	}
 	if strings.Contains(out, "tail-row-0295-") {
 		t.Fatalf("unnumbered tail included line 295: %q", out)
-	}
-	wholeOut, _, wholeMeta, err = env.ReadFileRichAndBytesCtx(t.Context(), bigTail, &off, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("unnumbered large tail equivalence failed: err=%v out=%q wholeOut=%q", err, out, wholeOut)
 	}
 
 	// Sandbox parity for negative offset on >ReadTotalLinesScanCap.
@@ -715,19 +669,12 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 
 	// offset=-9999 reaches byte 0 -> real 1-based line numbers.
 	off = -9999
-	out, meta, err = env.ReadFileRichCtx(t.Context(), bigTail, &off, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta = readBothWays(t, env, bigTail, &off, nil)
 	if meta.StartLine != 1 || meta.EndLine != 300 || meta.TotalLines != 300 || !meta.TailMode {
 		t.Fatalf("full-reach large tail meta = %+v", meta)
 	}
 	if !strings.Contains(out, "1\ttail-row-0001-") || !strings.Contains(out, "300\ttail-row-0300-") {
 		t.Fatalf("full-reach large tail missing numbered lines: %.200q", out)
-	}
-	wholeOut, _, wholeMeta, err = env.ReadFileRichAndBytesCtx(t.Context(), bigTail, &off, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("full-reach large tail equivalence failed: err=%v", err)
 	}
 
 	// NUL byte in the last 64 KiB of a >ReadTotalLinesScanCap file still fails with errReadBinaryFile.
@@ -737,7 +684,7 @@ func TestReadFileNegativeOffsetTailAndLargeFileEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 	off = -5
-	_, _, err = env.ReadFileRichCtx(t.Context(), nulTail, &off, nil)
+	_, _, err := env.ReadFileRichCtx(t.Context(), nulTail, &off, nil)
 	if !errors.Is(err, errReadBinaryFile) {
 		t.Fatalf("NUL in tail err = %v, want errReadBinaryFile", err)
 	}
@@ -785,12 +732,9 @@ func TestReadFileLargeFileNonEOFOmitsTotalLinesScan(t *testing.T) {
 
 	plain := NewLocalExecutionEnvironment(dir)
 	t.Cleanup(plain.Cleanup)
-	wholeOut, _, wholeMeta, err := plain.ReadFileRichAndBytesCtx(t.Context(), "large.txt", &off, &lim)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out != wholeOut || meta != wholeMeta {
-		t.Fatalf("equivalence failed: out=%q wholeOut=%q meta=%+v wholeMeta=%+v", out, wholeOut, meta, wholeMeta)
+	plainOut, plainMeta := readBothWays(t, plain, "large.txt", &off, &lim)
+	if out != plainOut || meta != plainMeta {
+		t.Fatalf("equivalence failed: out=%q plainOut=%q meta=%+v plainMeta=%+v", out, plainOut, meta, plainMeta)
 	}
 }
 
@@ -860,10 +804,7 @@ func TestReadFileLongPathStaysUnderRegistryCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	off, lim := 1, 1
-	out, meta, err := env.ReadFileRichCtx(t.Context(), relPath, &off, &lim)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta := readBothWays(t, env, relPath, &off, &lim)
 	if rc := utf8.RuneCountInString(out); rc > 50_000 {
 		t.Fatalf("single-line overflow with %d-byte path produced %d runes, want <= 50000", len(relPath), rc)
 	}
@@ -872,10 +813,6 @@ func TestReadFileLongPathStaysUnderRegistryCap(t *testing.T) {
 	}
 	if !strings.Contains(out, relPath) || !strings.Contains(out, "60000") {
 		t.Fatalf("single-line overflow footer missing path or byte count")
-	}
-	wholeOut, _, wholeMeta, err := env.ReadFileRichAndBytesCtx(t.Context(), relPath, &off, &lim)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("single-line overflow equivalence failed: err=%v len=%d/%d", err, len(out), len(wholeOut))
 	}
 
 	// Case 2: unnumbered large-file tail (>ReadTotalLinesScanCap) exceeding 48 KB,
@@ -897,10 +834,7 @@ func TestReadFileLongPathStaysUnderRegistryCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	off = -500
-	out, meta, err = env.ReadFileRichCtx(t.Context(), relPath, &off, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out, meta = readBothWays(t, env, relPath, &off, nil)
 	if rc := utf8.RuneCountInString(out); rc > 50_000 {
 		t.Fatalf("unnumbered tail with %d-byte path produced %d runes, want <= 50000", len(relPath), rc)
 	}
@@ -909,9 +843,5 @@ func TestReadFileLongPathStaysUnderRegistryCap(t *testing.T) {
 	}
 	if !strings.Contains(out, relPath) || !strings.Contains(out, "n-0720-") {
 		t.Fatalf("unnumbered tail missing path header or final line")
-	}
-	wholeOut, _, wholeMeta, err = env.ReadFileRichAndBytesCtx(t.Context(), relPath, &off, nil)
-	if err != nil || wholeOut != out || wholeMeta != meta {
-		t.Fatalf("unnumbered tail equivalence failed: err=%v len=%d/%d", err, len(out), len(wholeOut))
 	}
 }

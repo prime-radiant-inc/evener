@@ -59,7 +59,7 @@ func FuzzResumeTurnQueueProgram(f *testing.F) {
 		if got := rttHistoryText(sess); strings.Contains(got, rttHookContext) {
 			t.Fatalf("restore injected resume context before user input: %q", got)
 		}
-		rttDrainEvents(sess)
+		drainPendingEvents(sess)
 
 		// A pre-existing steering entry proves that the hook context is persisted
 		// directly before the user turn while ordinary steering still drains through
@@ -257,7 +257,7 @@ func rttRunDirect(t *testing.T, sess *Session, adapter *agenttest.ScriptedAdapte
 	if len(requests) != 1 {
 		t.Fatalf("first direct turn model requests = %d, want 1", len(requests))
 	}
-	rttAssertRequestOrder(t, requests[0], rttPriorUser, rttPriorAssistant, rttHookContext, program.userInput, rttManualSteering)
+	requireRequestContainsInOrder(t, requests[0], rttPriorUser, rttPriorAssistant, rttHookContext, program.userInput, rttManualSteering)
 	if program.withImage && !rttRequestHasImage(requests[0]) {
 		t.Fatal("first direct request lost its user image")
 	}
@@ -279,7 +279,7 @@ func rttRunDirect(t *testing.T, sess *Session, adapter *agenttest.ScriptedAdapte
 	if !strings.Contains(out, rttDone) || len(requests) != 2 {
 		t.Fatalf("unlimited/2-turn session second output=%q requests=%d, want another model turn", out, len(requests))
 	}
-	if got := strings.Count(rttRequestText(requests[1]), rttHookContext); got != 1 {
+	if got := strings.Count(requestText(requests[1]), rttHookContext); got != 1 {
 		t.Fatalf("second direct request resume context count = %d, want 1", got)
 	}
 }
@@ -308,9 +308,9 @@ func rttRunInterruptedDrain(t *testing.T, sess *Session, adapter *agenttest.Scri
 	if len(requests) != 1 {
 		t.Fatalf("queued drain model requests = %d, want 1", len(requests))
 	}
-	rttAssertRequestOrder(t, requests[0], rttPriorUser, rttHookContext, rttQueuedInput, rttManualSteering)
-	if strings.Contains(rttRequestText(requests[0]), rttInterrupted) {
-		t.Fatalf("canceled input leaked into drained model request: %q", rttRequestText(requests[0]))
+	requireRequestContainsInOrder(t, requests[0], rttPriorUser, rttHookContext, rttQueuedInput, rttManualSteering)
+	if strings.Contains(requestText(requests[0]), rttInterrupted) {
+		t.Fatalf("canceled input leaked into drained model request: %q", requestText(requests[0]))
 	}
 }
 
@@ -348,9 +348,9 @@ func rttRunInterruptedRequeue(t *testing.T, sess *Session, adapter *agenttest.Sc
 	if len(requests) != 2 {
 		t.Fatalf("recovery model requests = %d, want 2", len(requests))
 	}
-	rttAssertRequestOrder(t, requests[0], rttPriorUser, rttHookContext, rttRecoveryInput, rttManualSteering)
-	if !strings.Contains(rttRequestText(requests[1]), rttQueuedInput) {
-		t.Fatalf("requeued input missing from second recovery request: %q", rttRequestText(requests[1]))
+	requireRequestContainsInOrder(t, requests[0], rttPriorUser, rttHookContext, rttRecoveryInput, rttManualSteering)
+	if !strings.Contains(requestText(requests[1]), rttQueuedInput) {
+		t.Fatalf("requeued input missing from second recovery request: %q", requestText(requests[1]))
 	}
 }
 
@@ -378,7 +378,7 @@ func rttAssertResumeHookLifecycle(t *testing.T, sess *Session, adapter *agenttes
 
 	seenContext := false
 	seenUser := false
-	for _, ev := range rttDrainEvents(sess) {
+	for _, ev := range drainPendingEvents(sess) {
 		switch data := ev.Data.(type) {
 		case events.SteeringInjectedData:
 			seenContext = seenContext || data.Text == "<SYSTEM-REMINDER>"+rttHookContext+"</SYSTEM-REMINDER>"
@@ -398,16 +398,8 @@ func rttImages(include bool) []ImageAttachment {
 	return []ImageAttachment{{MediaType: "image/png", Data: []byte{0x89, 0x50, 0x4e, 0x47}, Name: "rtt.png"}}
 }
 
-func rttRequestText(req llm.Request) string {
-	parts := make([]string, 0, len(req.Messages))
-	for _, msg := range req.Messages {
-		parts = append(parts, msg.Text())
-	}
-	return strings.Join(parts, "\n---\n")
-}
-
 func rttIsHookRequest(req llm.Request) bool {
-	return len(req.Messages) == 1 && strings.Contains(rttRequestText(req), rttHookPrompt)
+	return len(req.Messages) == 1 && strings.Contains(requestText(req), rttHookPrompt)
 }
 
 func rttModelRequests(requests []llm.Request) []llm.Request {
@@ -418,19 +410,6 @@ func rttModelRequests(requests []llm.Request) []llm.Request {
 		}
 	}
 	return out
-}
-
-func rttAssertRequestOrder(t *testing.T, req llm.Request, needles ...string) {
-	t.Helper()
-	text := rttRequestText(req)
-	from := 0
-	for _, needle := range needles {
-		idx := strings.Index(text[from:], needle)
-		if idx < 0 {
-			t.Fatalf("request missing %q after offset %d:\n%s", needle, from, text)
-		}
-		from += idx + len(needle)
-	}
 }
 
 func rttRequestHasImage(req llm.Request) bool {
@@ -456,19 +435,4 @@ func rttHistoryText(sess *Session) string {
 		parts = append(parts, turn.Message.Text())
 	}
 	return strings.Join(parts, "\n---\n")
-}
-
-func rttDrainEvents(sess *Session) []events.SessionEvent {
-	var out []events.SessionEvent
-	for {
-		select {
-		case ev, ok := <-sess.Events():
-			if !ok {
-				return out
-			}
-			out = append(out, ev)
-		default:
-			return out
-		}
-	}
 }

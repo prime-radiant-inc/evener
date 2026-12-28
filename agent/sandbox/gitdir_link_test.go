@@ -119,7 +119,7 @@ func linkedGitInsideWorktree(t *testing.T) (wt, store string) {
 	base := clean(t.TempDir())
 	store = filepath.Join(base, "wt", "a", "store")
 	wt = linkedGitCheckout(t, base, store, "a/store")
-	gittest.Run(t, wt, "init", "-q", "second")
+	newRepository(t, filepath.Join(wt, "second"))
 	return wt, store
 }
 
@@ -140,7 +140,7 @@ func TestDerivedPoliciesRefuseAChangedGitLink(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			wt, _ := linkedGitInsideWorktree(t)
 			lane := filepath.Join(filepath.Dir(wt), "lane")
-			gittest.Run(t, wt, "worktree", "add", "-q", lane)
+			newWorktree(t, wt, lane)
 			root := acceptFixturePolicy(t, ModeWorkspaceWrite, wt)
 			inLane, err := root.ReRoot(lane)
 			if err != nil {

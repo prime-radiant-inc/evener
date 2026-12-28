@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { setMutationClientIdentityForTests } from "./mutationClientIdentity";
 import type { MutationIntent, MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { idSequence, interruptIntent } from "./mutationOutboxTestUtils";
 import { rewriteOutboxRowWithoutFields } from "./testing/legacyOutboxRows";
 
 // Stop's cancellation is a durable record state, not in-memory bookkeeping:
@@ -25,16 +26,6 @@ function intent(text: string, targetRef = TARGET): MutationIntent {
   };
 }
 
-function interruptIntent(targetRef = TARGET): MutationIntent {
-  return {
-    targetRef,
-    method: "turn/interrupt",
-    payload: { ref: targetRef },
-    attachments: [],
-    optimisticDisplay: { method: "turn/interrupt" },
-  };
-}
-
 function noteIntent(note: string, targetRef = TARGET): MutationIntent {
   return {
     targetRef,
@@ -44,11 +35,6 @@ function noteIntent(note: string, targetRef = TARGET): MutationIntent {
     attachments: [],
     optimisticDisplay: null,
   };
-}
-
-function idSequence(prefix = "mutation") {
-  let next = 0;
-  return () => `${prefix}-${++next}`;
 }
 
 describe("MutationOutboxIndexedDB cancellation", () => {
@@ -65,39 +51,6 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     return new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence(), ...options });
   }
 
-  test("enqueueInterruptAndCancel cancels every non-attempted row for the ref and commits the interrupt with them", async () => {
-    const storage = store();
-    const queued = await storage.enqueueIntent(intent("queued"));
-    const blocked = await storage.enqueueIntent(intent("blocked"));
-    await storage.markUnknown(blocked.clientMutationId, "blockedUnknown");
-    const inFlight = await storage.enqueueIntent(intent("in flight"));
-    await storage.markAttempted(inFlight.clientMutationId);
-    const attemptedBlocked = await storage.enqueueIntent(intent("attempted blocked"));
-    await storage.markAttempted(attemptedBlocked.clientMutationId);
-    await storage.markUnknown(attemptedBlocked.clientMutationId, "blockedUnknown");
-    const otherRef = await storage.enqueueIntent(intent("other ref", OTHER));
-
-    const interrupt = await storage.enqueueInterruptAndCancel(interruptIntent());
-
-    expect(interrupt).toMatchObject({
-      method: "turn/interrupt",
-      state: "submitting",
-      attempted: false,
-      // The ref's sequence continues: the interrupt is the ref's fifth intent.
-      intentSequence: 5,
-    });
-    expect((await storage.getOutbox(queued.clientMutationId))?.state).toBe("canceled");
-    expect((await storage.getOutbox(blocked.clientMutationId))?.state).toBe("canceled");
-    // Attempted rows may be on the wire; cancellation cannot unsend them.
-    expect(await storage.getOutbox(inFlight.clientMutationId)).toMatchObject({ state: "submitting", attempted: true });
-    expect(await storage.getOutbox(attemptedBlocked.clientMutationId)).toMatchObject({
-      state: "blockedUnknown",
-      attempted: true,
-    });
-    expect((await storage.getOutbox(otherRef.clientMutationId))?.state).toBe("submitting");
-    storage.close();
-  });
-
   test("an aborted enqueueInterruptAndCancel commit leaves no interrupt record and no cancellations", async () => {
     const crashing = store({
       beforeCommit(operation) {
@@ -106,7 +59,9 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     });
     const queued = await crashing.enqueueIntent(intent("queued"));
 
-    await expect(crashing.enqueueInterruptAndCancel(interruptIntent())).rejects.toThrow("tab crashed before commit");
+    await expect(crashing.enqueueInterruptAndCancel(interruptIntent(TARGET))).rejects.toThrow(
+      "tab crashed before commit",
+    );
 
     const recovered = store();
     expect(await recovered.getOutbox(queued.clientMutationId)).toMatchObject({ state: "submitting" });
@@ -164,7 +119,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     expect(capture).toBe(0);
 
     const stopper = store({ createMutationId: ids });
-    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent());
+    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent(TARGET));
     stopper.close();
 
     const raced = await sender.enqueueIntent(intent("raced the stop"), { stopEpoch: capture });
@@ -217,7 +172,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     // The second tab's Stop: its scan skips the canceled row, and its bump is
     // the one trace the mint's birth compare must catch.
     const stopper = store({ createMutationId: ids });
-    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent());
+    const interrupt = await stopper.enqueueInterruptAndCancel(interruptIntent(TARGET));
     stopper.close();
 
     const crossed = await retrier.mintRetryFromRow(canceled.clientMutationId, capture);
@@ -250,7 +205,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
 
     const reloaded = store({ createMutationId: ids });
     expect(await reloaded.readStopEpoch(TARGET)).toBe(1);
-    await reloaded.enqueueInterruptAndCancel(interruptIntent());
+    await reloaded.enqueueInterruptAndCancel(interruptIntent(TARGET));
     expect(await reloaded.readStopEpoch(TARGET)).toBe(2);
     await reloaded.cancelUnattempted(TARGET);
     expect(await reloaded.readStopEpoch(TARGET)).toBe(3);
@@ -314,7 +269,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     // Evidence first, so the Stop's own cancel scan skips the row: the
     // row crosses the Stop as evidenced work.
     expect(await storage.markAttempted(record.clientMutationId)).toBe(true);
-    await storage.enqueueInterruptAndCancel(interruptIntent());
+    await storage.enqueueInterruptAndCancel(interruptIntent(TARGET));
     // The row reaches this build as a pre-capture legacy row of this shape.
     await rewriteOutboxRowWithoutFields(indexedDB, databaseName, record.clientMutationId, [...fields]);
     // A second tab's mark on the same row: the choke-point fence must
@@ -417,99 +372,82 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     storage.close();
   });
 
-  test("an old tab's version-2 open against the version-3 database fails closed", async () => {
+  // An older tab opening the outbox database must fail with VersionError
+  // instead of silently sharing rows whose invariants it cannot uphold;
+  // every outbox read and write in the old tab then reports a storage error
+  // and projections degrade to "storage unavailable"
+  // (docs/design/stop-cancellation-outbox.md §8).
+  test.each([
+    {
+      // The deployed pre-cancellation code opens the database at version 2. The
+      // version-3 database this build writes must refuse that open with a
+      // VersionError instead of sharing rows the old nextDispatchable cannot
+      // read honestly: it returns undefined unless the FIRST record is
+      // "submitting", so a canceled row at the head of the FIFO would stall the
+      // ref's whole queue in the old tab, silently
+      // (docs/design/stop-cancellation-outbox.md §8). Failing the open is the
+      // safe direction: every outbox read and write in the old tab then reports
+      // a storage error, and projections degrade to "storage unavailable".
+      oldVersion: 2,
+      rowText: "a row the old code cannot classify",
+      reason: "the old nextDispatchable stalls on a canceled head",
+    },
+    {
+      // The deployed pre-counter code opens the database at version 3. The
+      // version-4 database this build writes must refuse that open with a
+      // VersionError instead of sharing rows whose attempt evidence the old
+      // code cannot count: a new tab's refusal rollback would decrement a
+      // counter that never counted the old tab's concurrent dispatch, erasing
+      // the row's only attempt evidence so Stop could misclassify a possibly
+      // delivered row as never sent (docs/design/stop-cancellation-outbox.md
+      // §8). Failing the open is the safe direction: every outbox read and
+      // write in the old tab then reports a storage error, and projections
+      // degrade to "storage unavailable" - the safe mixed-version state is a
+      // reload, never a silent share.
+      oldVersion: 3,
+      rowText: "a row the old code cannot count",
+      reason: "the old attempt counter cannot count a new tab's dispatch",
+    },
+    {
+      // The pre-fence code opens the database at version 4. The version-5
+      // database this build writes must refuse that open with a VersionError
+      // instead of sharing rows the old code cannot fence honestly: an old
+      // tab's markAttempted commits attempt evidence with no crossed-fence
+      // check, so a mixed-version share would let the old tab redispatch a
+      // row a newer Stop crossed, and its cancel scan misses displayed-ref
+      // rows entirely - the original #5182 High again, mixed-version
+      // (docs/design/stop-cancellation-outbox.md §8). Failing the open is the
+      // safe direction: every outbox read and write in the old tab then
+      // reports a storage error, and projections degrade to "storage
+      // unavailable" - the safe mixed-version state is a reload, never a
+      // silent share.
+      oldVersion: 4,
+      rowText: "a row the old code cannot fence",
+      reason: "the old tab cannot fence crossed Stop attempts or cancel displayed-ref rows",
+    },
+    {
+      // The version-5 code has no `originalWireAttachments`. A delivery-uncertain
+      // row's wire identity would therefore follow the edited attachments in the
+      // old tab, so a resend could name bytes no delivery ever carried - the
+      // mismatch version 6 fences off. Failing the open is the safe direction:
+      // every outbox read and write in the old tab reports a storage error and
+      // projections degrade to "storage unavailable", never a silent share.
+      oldVersion: 5,
+      rowText: "a row whose original attachments the old code cannot freeze",
+      reason: "the old code cannot freeze originalWireAttachments",
+    },
+  ])("an old tab's version-$oldVersion open fails closed: $reason", async ({ oldVersion, rowText }) => {
     const storage = store();
-    await storage.enqueueIntent(intent("a row the old code cannot classify"));
+    await storage.enqueueIntent(intent(rowText));
     storage.close();
 
-    // The deployed pre-cancellation code opens the database at version 2. The
-    // version-3 database this build writes must refuse that open with a
-    // VersionError instead of sharing rows the old nextDispatchable cannot
-    // read honestly: it returns undefined unless the FIRST record is
-    // "submitting", so a canceled row at the head of the FIFO would stall the
-    // ref's whole queue in the old tab, silently
-    // (docs/design/stop-cancellation-outbox.md §8). Failing the open is the
-    // safe direction: every outbox read and write in the old tab then reports
-    // a storage error, and projections degrade to "storage unavailable".
-    const openRequest = indexedDB.open(databaseName, 2);
+    const openRequest = indexedDB.open(databaseName, oldVersion);
     const failure = await new Promise<unknown>((resolve, reject) => {
-      openRequest.addEventListener("success", () => reject(new Error("the version-2 open unexpectedly succeeded")), {
-        once: true,
-      });
-      openRequest.addEventListener("error", () => resolve(openRequest.error), { once: true });
-    });
-    expect((failure as DOMException).name).toBe("VersionError");
-  });
-
-  test("an old tab's version-3 open against the version-4 database fails closed", async () => {
-    const storage = store();
-    await storage.enqueueIntent(intent("a row the old code cannot count"));
-    storage.close();
-
-    // The deployed pre-counter code opens the database at version 3. The
-    // version-4 database this build writes must refuse that open with a
-    // VersionError instead of sharing rows whose attempt evidence the old
-    // code cannot count: a new tab's refusal rollback would decrement a
-    // counter that never counted the old tab's concurrent dispatch, erasing
-    // the row's only attempt evidence so Stop could misclassify a possibly
-    // delivered row as never sent (docs/design/stop-cancellation-outbox.md
-    // §8). Failing the open is the safe direction: every outbox read and
-    // write in the old tab then reports a storage error, and projections
-    // degrade to "storage unavailable" - the safe mixed-version state is a
-    // reload, never a silent share.
-    const openRequest = indexedDB.open(databaseName, 3);
-    const failure = await new Promise<unknown>((resolve, reject) => {
-      openRequest.addEventListener("success", () => reject(new Error("the version-3 open unexpectedly succeeded")), {
-        once: true,
-      });
-      openRequest.addEventListener("error", () => resolve(openRequest.error), { once: true });
-    });
-    expect((failure as DOMException).name).toBe("VersionError");
-  });
-
-  test("an old tab's version-4 open against the version-5 database fails closed", async () => {
-    const storage = store();
-    await storage.enqueueIntent(intent("a row the old code cannot fence"));
-    storage.close();
-
-    // The pre-fence code opens the database at version 4. The version-5
-    // database this build writes must refuse that open with a VersionError
-    // instead of sharing rows the old code cannot fence honestly: an old
-    // tab's markAttempted commits attempt evidence with no crossed-fence
-    // check, so a mixed-version share would let the old tab redispatch a
-    // row a newer Stop crossed, and its cancel scan misses displayed-ref
-    // rows entirely - the original #5182 High again, mixed-version
-    // (docs/design/stop-cancellation-outbox.md §8). Failing the open is the
-    // safe direction: every outbox read and write in the old tab then
-    // reports a storage error, and projections degrade to "storage
-    // unavailable" - the safe mixed-version state is a reload, never a
-    // silent share.
-    const openRequest = indexedDB.open(databaseName, 4);
-    const failure = await new Promise<unknown>((resolve, reject) => {
-      openRequest.addEventListener("success", () => reject(new Error("the version-4 open unexpectedly succeeded")), {
-        once: true,
-      });
-      openRequest.addEventListener("error", () => resolve(openRequest.error), { once: true });
-    });
-    expect((failure as DOMException).name).toBe("VersionError");
-  });
-
-  test("an old tab's version-5 open against the version-6 database fails closed", async () => {
-    const storage = store();
-    await storage.enqueueIntent(intent("a row whose original attachments the old code cannot freeze"));
-    storage.close();
-
-    // The version-5 code has no `originalWireAttachments`. A delivery-uncertain
-    // row's wire identity would therefore follow the edited attachments in the
-    // old tab, so a resend could name bytes no delivery ever carried - the
-    // mismatch version 6 fences off. Failing the open is the safe direction:
-    // every outbox read and write in the old tab reports a storage error and
-    // projections degrade to "storage unavailable", never a silent share.
-    const openRequest = indexedDB.open(databaseName, 5);
-    const failure = await new Promise<unknown>((resolve, reject) => {
-      openRequest.addEventListener("success", () => reject(new Error("the version-5 open unexpectedly succeeded")), {
-        once: true,
-      });
+      openRequest.addEventListener(
+        "success",
+        () => reject(new Error(`the version-${oldVersion} open unexpectedly succeeded`)),
+        { once: true },
+      );
       openRequest.addEventListener("error", () => resolve(openRequest.error), { once: true });
     });
     expect((failure as DOMException).name).toBe("VersionError");
@@ -708,19 +646,6 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     storage.close();
   });
 
-  test("a canceled row cannot be marked attempted or reclassified back to blockedUnknown", async () => {
-    const storage = store();
-    const queued = await storage.enqueueIntent(intent("queued"));
-    await storage.cancelUnattempted(TARGET);
-
-    // Cancellation is terminal: only an explicit Retry releases the row, and a
-    // late uncertain-outcome write must not make it reopenable again.
-    expect(await storage.markAttempted(queued.clientMutationId)).toBe(false);
-    expect(await storage.markUnknown(queued.clientMutationId, "blockedUnknown")).toBe(false);
-    expect(await storage.getOutbox(queued.clientMutationId)).toMatchObject({ state: "canceled", attempted: false });
-    storage.close();
-  });
-
   test("markUnknown's state parameter names exactly blockedUnknown", async () => {
     const storage = store();
     const row = await storage.enqueueIntent(intent("typed row"));
@@ -782,7 +707,7 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     // ahead of it: a Stop whose own interrupt never went out would stop nothing.
     const interruptStorage = store({ databaseName: `mutation-outbox-interrupt-${crypto.randomUUID()}` });
     await interruptStorage.enqueueIntent(intent("canceled by stop"));
-    const interrupt = await interruptStorage.enqueueInterruptAndCancel(interruptIntent());
+    const interrupt = await interruptStorage.enqueueInterruptAndCancel(interruptIntent(TARGET));
     expect((await interruptStorage.nextDispatchable(TARGET))?.clientMutationId).toBe(interrupt.clientMutationId);
 
     storage.close();

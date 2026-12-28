@@ -108,6 +108,11 @@ its proper section — flag a decision (keep vs. fix) for each rather than silen
 
 ## C. `ask_user` question cards
 
+> The checklist below records the legacy renderer. The
+> [current web form](../../product/session-questions.md#answer-a-question-in-the-browser)
+> scrolls with the transcript. Its controls, answer requirements,
+> and handling of refused messages have changed.
+
 - [ ] Questions are cached at `TOOL_CALL_START`, keyed by `call_id`, into `this.pendingAskCalls` (a `Map`) — the live `item/completed` push that eventually drives `TOOL_CALL_END` carries no `arguments_json`, so the args MUST be captured at START or they're unrecoverable — `cmd/evener-hub/assets/renderer.js:1630-1641` (cache), `:242-247` (field doc).
 - [ ] The interactive card is built on ACK (`TOOL_CALL_END`), never on `TOOL_CALL_START` — a call with no ack (e.g. an interrupted turn) is never pending and renders nothing, with no separate "ghost card" cleanup path needed — `cmd/evener-hub/assets/renderer.js:1673-1677,5671-5679` (`handleAskUserAck`).
 - [ ] A denied/errored ask_user call (`hasError` true) posts no card at all — `cmd/evener-hub/assets/renderer.js:5676-5677`.

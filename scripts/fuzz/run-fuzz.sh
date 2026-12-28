@@ -57,7 +57,7 @@ want() {
 }
 
 for t in "${TARGETS[@]}"; do
-	IFS=: read -r tag module pkg name cover focus <<<"$t"
+	IFS=: read -r tag module pkg name _cover _focus <<<"$t"
 	want "$module:$name" || continue
 	case "$tag" in
 		native)

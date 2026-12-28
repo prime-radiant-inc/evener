@@ -85,6 +85,7 @@ func compactionKinds(history []schema.Turn) []schema.TurnKind {
 // messages in front of the model, on every path where the summary replaces
 // the checkpoint, and through a second compaction (#4173).
 func TestCompaction_SummaryKeepsPartnerMessagesVerbatim(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		compact func(cm *Manager, history *[]schema.Turn)
@@ -118,6 +119,7 @@ func TestCompaction_SummaryKeepsPartnerMessagesVerbatim(t *testing.T) {
 }
 
 func TestCompaction_SummaryCarriesSteeringVerbatim(t *testing.T) {
+	t.Parallel()
 	const parentHold = "Message from your parent agent:\n\nstop editing the schema"
 	for _, tc := range []struct {
 		name         string
@@ -165,6 +167,7 @@ func TestCompaction_SummaryCarriesSteeringVerbatim(t *testing.T) {
 // summary carries come from the history that checkpoint folded, so a later
 // hold the checkpoint shed still survives within the carry's cap.
 func TestForceCompact_CarryReadsTheHistoryTheCheckpointFolded(t *testing.T) {
+	t.Parallel()
 	big := func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("## Progress\n" + strings.Repeat("earlier work ", 2000))}
 	}
@@ -199,6 +202,7 @@ func TestForceCompact_CarryReadsTheHistoryTheCheckpointFolded(t *testing.T) {
 // Legacy checkpoint markup the summarizer quotes is the model's text: a later
 // compaction never carries it as the partner's message.
 func TestForceCompact_ModelQuotedMarkupIsNotThePartnersMessage(t *testing.T) {
+	t.Parallel()
 	quoting := func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("## Progress\nthe old format looked like " +
 			`<user_messages>["MODEL_QUOTED_USER"]</user_messages>`)}
@@ -227,6 +231,7 @@ func TestForceCompact_ModelQuotedMarkupIsNotThePartnersMessage(t *testing.T) {
 }
 
 func TestCheckpoint_KeepsOlderSummariesWhole(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name                    string
 		older                   string
@@ -273,6 +278,7 @@ func TestCheckpoint_KeepsOlderSummariesWhole(t *testing.T) {
 // with another fence or info string under "## Summary", or an agent entry in
 // the carried section, marks an older summary, which is carried whole.
 func TestCheckpoint_KeepsSummariesTheRendererCouldNotWriteWhole(t *testing.T) {
+	t.Parallel()
 	carry := renderCheckpointConversation([]checkpointConversationEntry{{Role: "user", Text: "go ahead"}})
 	for name, older := range map[string]string{
 		"tilde fence":     "[CONTEXT SUMMARY]\n## Summary\n\n~~~text\nmodel text\n~~~\n\n" + carry + summaryMarkerEnd,
@@ -300,6 +306,7 @@ func TestCheckpoint_KeepsSummariesTheRendererCouldNotWriteWhole(t *testing.T) {
 // A fence may close indented by up to three spaces; the sections after it are
 // read again.
 func TestCheckpoint_IndentedClosingFenceEndsTheBlock(t *testing.T) {
+	t.Parallel()
 	text := "[CONTEXT CHECKPOINT]\n## Working Notes\n\n### Note\n\n~~~\na note\n   ~~~\n\n## Conversation\n\n### User\n\n```text\nFOUND_AFTER_INDENTED_FENCE\n```\n\n[END CHECKPOINT]\n"
 	entries := extractCheckpointConversation(text)
 	if len(entries) != 1 || entries[0].Text != "FOUND_AFTER_INDENTED_FENCE" {
@@ -311,6 +318,7 @@ func TestCheckpoint_IndentedClosingFenceEndsTheBlock(t *testing.T) {
 // recognized, so a later compaction keeps carrying its partner messages even
 // when the model's reply then drops them.
 func TestForceCompact_CarryAfterAReplyEndingInBlankLines(t *testing.T) {
+	t.Parallel()
 	// As #4241's renderer wrote it: the reply's trailing blank lines kept.
 	persisted := "[CONTEXT SUMMARY]\n## Summary\n\n```text\n## Progress\nDone\n\n```\n\n" +
 		renderCheckpointConversation([]checkpointConversationEntry{{Role: "user", Text: partnerHold}}) + summaryMarkerEnd
@@ -331,6 +339,7 @@ func TestForceCompact_CarryAfterAReplyEndingInBlankLines(t *testing.T) {
 // The summary's verbatim carry follows the same rule end to end: a later
 // short stop survives whole beside a middle-trimmed pasted log.
 func TestForceCompact_CarryKeepsAStopBesideALongLog(t *testing.T) {
+	t.Parallel()
 	cm := partnerTestManager(emptySummaryReply)
 	log := "LOG_HEAD " + strings.Repeat("log line\n", 9000) + " LOG_TAIL"
 	stop := "stop, don't push until I review STOP_SENTINEL"
@@ -363,6 +372,7 @@ func partnerConversationData(entries ...checkpointConversationEntry) checkpointD
 }
 
 func TestFormatCheckpoint_KeepsPartnerMessages(t *testing.T) {
+	t.Parallel()
 	log := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
 	stop := "stop, don't push until I review STOP_SENTINEL"
 	near := strings.Repeat("n", 2*partnerMessageEdgeChars+50)
@@ -469,6 +479,7 @@ func TestFormatCheckpoint_KeepsPartnerMessages(t *testing.T) {
 // stay verbatim, a reminder points at the transcript for the rest, and a hold
 // from an older message survives as the summary's quote (#4309).
 func TestForceCompact_PartnerMessagesPastTheCeilingAreSummarized(t *testing.T) {
+	t.Parallel()
 	const window = minSummarizingWindow // tokens; the ceiling is a quarter of it, 50,000 chars
 	reply := "## Permissions and Holds\n\"" + partnerHold + "\" (message 0)\n\n## Progress\nDone"
 	client := llm.NewClient()
@@ -545,6 +556,7 @@ const carryCeilingSlack = 100
 // finishes the job. It cuts the message as written, so the note still counts
 // what the model lost rather than what the fit had already left of it.
 func TestForceCompact_CeilingBelowTheTrimFloorStillFitsAndCounts(t *testing.T) {
+	t.Parallel()
 	log := "LOG_HEAD " + strings.Repeat("log line\n", 555) + " LOG_TAIL"
 	const ceiling = 1_500
 	if ceiling >= 2*partnerMessageEdgeChars {
@@ -577,6 +589,7 @@ func TestForceCompact_CeilingBelowTheTrimFloorStillFitsAndCounts(t *testing.T) {
 // summarizer request: those that overflow one request are summarized in
 // bounded batches first, and the hold among them survives into the summary.
 func TestForceCompact_EveryLeftOutMessageIsSummarized(t *testing.T) {
+	t.Parallel()
 	var requests []string
 	respond := func(req llm.Request) llm.Response {
 		text := req.Messages[0].Text()
@@ -623,6 +636,7 @@ func alwaysReplying(reply func(llm.Request) string) *stubSummarizeAdapter {
 }
 
 func TestForceCompact_LeftOutMessagesReachTheSummarizer(t *testing.T) {
+	t.Parallel()
 	deep := strings.Repeat("y", 5500) + " " + partnerHold + " " + strings.Repeat("z", 500)
 	log := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
 	long := []byte(strings.Repeat("c", 60_000))
@@ -748,6 +762,7 @@ func TestForceCompact_LeftOutMessagesReachTheSummarizer(t *testing.T) {
 }
 
 func TestForceCompact_CarryFitsTheCeiling(t *testing.T) {
+	t.Parallel()
 	ceilingLog := "LOG_HEAD " + strings.Repeat("log line\n", 6000) + " LOG_TAIL"
 	capLog := "LOG_HEAD " + strings.Repeat("log line\n", 8100) + " LOG_TAIL"
 	fittingHistory := partnerFloodHistory(30, 6000, -1)
@@ -857,6 +872,7 @@ func TestForceCompact_CarryFitsTheCeiling(t *testing.T) {
 }
 
 func TestForceCompact_SummaryRequestsStayWithinBudget(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		window  int
@@ -935,6 +951,7 @@ func TestForceCompact_SummaryRequestsStayWithinBudget(t *testing.T) {
 }
 
 func TestForceCompact_SummaryRepliesGateTheFold(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		adapter  func() *stubSummarizeAdapter
@@ -1062,6 +1079,7 @@ func cutOffCheapModel(models *[]string) *stubSummarizeAdapter {
 }
 
 func TestForceCompact_CutOffCheapRepliesFallBackToTheSessionModel(t *testing.T) {
+	t.Parallel()
 	cheapProfile := provider.WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-5-mini")
 	tests := []struct {
 		name       string
@@ -1108,6 +1126,7 @@ func TestForceCompact_CutOffCheapRepliesFallBackToTheSessionModel(t *testing.T) 
 }
 
 func TestForceCompact_ModelSwitchDuringAFoldKeepsItsProfile(t *testing.T) {
+	t.Parallel()
 	var cm *Manager
 	switched := false
 	client := llm.NewClient()
@@ -1137,6 +1156,7 @@ func TestForceCompact_ModelSwitchDuringAFoldKeepsItsProfile(t *testing.T) {
 }
 
 func TestForceCompact_SummaryFitsItsBudget(t *testing.T) {
+	t.Parallel()
 	capWindow, capInput := 200_000, 50_000
 	capProfile := provider.FromResolved(registry.Resolved{Instance: "openai", ModelID: "capped", WireID: "capped",
 		Caps: registry.Caps{ContextWindow: &capWindow, MaxInputTokens: &capInput}}, nil)
@@ -1208,6 +1228,7 @@ func TestForceCompact_SummaryFitsItsBudget(t *testing.T) {
 // model it falls back to as well as a configured cheap model, and an input
 // cap as well as a window.
 func TestForceCompact_NoSummaryBelowTheMinimumWindow(t *testing.T) {
+	t.Parallel()
 	window, maxInput := 200_000, 32_768
 	profiles := map[string]*provider.Profile{
 		"small window": testProfile("openai", "test", 32_768),

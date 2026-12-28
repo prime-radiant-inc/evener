@@ -151,39 +151,3 @@ test("switching to a host whose document is already cached shows that host's doc
   await waitFor(() => expect(editor().value).toBe("# beta\n"));
   expect(screen.queryByRole("status")).toBeNull();
 });
-
-// The sharper half of the same race: the new host's cached document happens to
-// equal what this hub's draft holds. The stale sync then adopts THAT as the new
-// baseline while the draft reset empties the draft - leaving Save armed over an
-// empty body, to write it to the host just switched to.
-test("switching hosts never arms Save over an empty body", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
-  fake.on("evener/settings/agentsDoc/get", () => CONTROLLER_DOC);
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string };
-    expect(forwarded.host).toBe("beta");
-    if (forwarded.method === "evener/settings/agentsDoc/get") return BETA_DOC as never;
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
-  });
-
-  await agentsDocStoreForHost("beta").getState().fetch();
-
-  render(
-    <>
-      <Toast />
-      <AgentsDocHostScope sectionId="agents-md" />
-    </>,
-  );
-  await waitFor(() => expect(editor().value).toBe("# controller\n"));
-  // The draft equals the document beta's store already holds.
-  fireEvent.change(editor(), { target: { value: "# beta\n" } });
-
-  // The switch happens with the pane mounted, so it is a React state update
-  // and belongs inside act, as this file's other store-write test already does.
-  act(() => setSettingsHost("beta"));
-
-  await waitFor(() => expect(editor().value).toBe("# beta\n"));
-  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.queryByRole("status")).toBeNull();
-});

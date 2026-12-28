@@ -86,12 +86,7 @@ async function readyStore(
   return store;
 }
 
-test("an older hub that rejects the five-field custom still saves via the four-field payload", async () => {
-  // The compatibility table: the client works with an older hub, including
-  // the combined update/apply path. A hub predating thinkingOpenByDefault
-  // decodes patches with DisallowUnknownFields, so the canonical five-field
-  // custom is rejected there; the store retries with the four-field shape and
-  // reconciles against the payload it actually sent.
+function olderHubClient(): { client: FakeClient; sentCustoms: Record<string, unknown>[] } {
   const desktop = hubDefault(1, makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }));
   const mobile = hubDefault(0, makeTranscriptDisplayConfig({ kind: "preset", level: "intent" }));
   const client = serving(desktop, mobile);
@@ -108,110 +103,8 @@ test("an older hub that rejects the five-field custom still saves via the four-f
     if (appliedConfig === undefined) throw new Error("unexpected malformed patch config");
     return patchAnswer(params.layout as "desktop" | "mobile", hubDefault(params.expectedRevision + 1, appliedConfig));
   });
-  const store = await readyStore(client);
-  const divergent = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
-
-  const saved = await store.getState().patchHubDefault("desktop", divergent);
-
-  // The canonical payload went first; the four-field retry carried no
-  // thinkingOpenByDefault, and the reply is reconciled against that retry.
-  expect(sentCustoms).toHaveLength(2);
-  expect(sentCustoms[0]).toHaveProperty("thinkingOpenByDefault", true);
-  expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
-  expect(saved.revision).toBe(2);
-  expect(saved.config.content).toEqual({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: false,
-  });
-  expect(store.getState().hub.desktop?.revision).toBe(2);
-  expect(store.getState().hubErrors.desktop).toBeUndefined();
-  expect(store.getState().writeUncertain).toBe(false);
-});
-
-test("an older hub that rejects a non-divergent custom also saves via the four-field payload", async () => {
-  // The equality guard must not skip the fallback: the canonical payload
-  // carries the field regardless of its value, and a pre-field hub rejects
-  // it either way.
-  const desktop = hubDefault(1, makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }));
-  const mobile = hubDefault(0, makeTranscriptDisplayConfig({ kind: "preset", level: "intent" }));
-  const client = serving(desktop, mobile);
-  const sentCustoms: Record<string, unknown>[] = [];
-  client.on(patchMethod, (params) => {
-    const content = params.config.content as { custom?: Record<string, unknown> };
-    if (content.custom) sentCustoms.push(content.custom);
-    if (content.custom && "thinkingOpenByDefault" in content.custom) {
-      throw new WireError("invalid transcript display patch: unknown field", -32602, {
-        evenerErrorInfo: "invalidParams",
-      });
-    }
-    const appliedConfig = fromWireConfig(params.config);
-    if (appliedConfig === undefined) throw new Error("unexpected malformed patch config");
-    return patchAnswer(params.layout as "desktop" | "mobile", hubDefault(params.expectedRevision + 1, appliedConfig));
-  });
-  const store = await readyStore(client);
-  const aligned = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: true,
-    thinkingOpenByDefault: true,
-  });
-
-  const saved = await store.getState().patchHubDefault("desktop", aligned);
-
-  expect(sentCustoms).toHaveLength(2);
-  expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
-  expect(saved.revision).toBe(2);
-  expect(store.getState().writeUncertain).toBe(false);
-});
-
-test("the checkpointed save path falls back to the four-field payload for an older hub", async () => {
-  const desktop = hubDefault(1, makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }));
-  const mobile = hubDefault(0, makeTranscriptDisplayConfig({ kind: "preset", level: "intent" }));
-  const client = serving(desktop, mobile);
-  const sentCustoms: Record<string, unknown>[] = [];
-  client.on(patchMethod, (params) => {
-    const content = params.config.content as { custom?: Record<string, unknown> };
-    if (content.custom) sentCustoms.push(content.custom);
-    if (content.custom && "thinkingOpenByDefault" in content.custom) {
-      throw new WireError("invalid transcript display patch: unknown field", -32602, {
-        evenerErrorInfo: "invalidParams",
-      });
-    }
-    const appliedConfig = fromWireConfig(params.config);
-    if (appliedConfig === undefined) throw new Error("unexpected malformed patch config");
-    return patchAnswer(params.layout as "desktop" | "mobile", hubDefault(params.expectedRevision + 1, appliedConfig));
-  });
-  const store = await readyStore(client);
-  const divergent = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
-
-  const saved = await store.getState().saveDraft("desktop", divergent);
-
-  expect(sentCustoms).toHaveLength(2);
-  expect(sentCustoms[0]).toHaveProperty("thinkingOpenByDefault", true);
-  expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
-  expect(saved.revision).toBe(2);
-  expect(store.getState().draft).toBeNull();
-});
+  return { client, sentCustoms };
+}
 
 test("a superseded custom save does not dispatch the older-hub fallback", async () => {
   const desktop = hubDefault(1, makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }));
@@ -253,6 +146,90 @@ test("a superseded custom save does not dispatch the older-hub fallback", async 
   await newer;
   // The retired write settled through the fenced handling; it never retried.
   expect(patches).toBe(2);
+});
+
+test.each([
+  // The compatibility table: the client works with an older hub, including
+  // the combined update/apply path. A hub predating thinkingOpenByDefault
+  // decodes patches with DisallowUnknownFields, so the canonical five-field
+  // custom is rejected there; the store retries with the four-field shape and
+  // reconciles against the payload it actually sent.
+  [
+    "an older hub that rejects the five-field custom still saves via the four-field payload",
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: true,
+    }),
+    (store: TranscriptDisplayStore, config: TranscriptDisplayConfigV1) =>
+      store.getState().patchHubDefault("desktop", config),
+    (saved: HubTranscriptDisplayDefault, store: TranscriptDisplayStore, sentCustoms: Record<string, unknown>[]) => {
+      expect(sentCustoms).toHaveLength(2);
+      expect(sentCustoms[0]).toHaveProperty("thinkingOpenByDefault", true);
+      expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
+      expect(saved.revision).toBe(2);
+      expect(saved.config.content).toEqual({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: true,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      });
+      expect(store.getState().hub.desktop?.revision).toBe(2);
+      expect(store.getState().hubErrors.desktop).toBeUndefined();
+      expect(store.getState().writeUncertain).toBe(false);
+    },
+  ],
+  // The equality guard must not skip the fallback: the canonical payload
+  // carries the field regardless of its value, and a pre-field hub rejects
+  // it either way.
+  [
+    "an older hub that rejects a non-divergent custom also saves via the four-field payload",
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: true,
+      thinkingOpenByDefault: true,
+    }),
+    (store: TranscriptDisplayStore, config: TranscriptDisplayConfigV1) =>
+      store.getState().patchHubDefault("desktop", config),
+    (saved: HubTranscriptDisplayDefault, store: TranscriptDisplayStore, sentCustoms: Record<string, unknown>[]) => {
+      expect(sentCustoms).toHaveLength(2);
+      expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
+      expect(saved.revision).toBe(2);
+      expect(store.getState().writeUncertain).toBe(false);
+    },
+  ],
+  [
+    "the checkpointed save path falls back to the four-field payload for an older hub",
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: true,
+    }),
+    (store: TranscriptDisplayStore, config: TranscriptDisplayConfigV1) => store.getState().saveDraft("desktop", config),
+    (saved: HubTranscriptDisplayDefault, store: TranscriptDisplayStore, sentCustoms: Record<string, unknown>[]) => {
+      expect(sentCustoms).toHaveLength(2);
+      expect(sentCustoms[0]).toHaveProperty("thinkingOpenByDefault", true);
+      expect(sentCustoms[1]).not.toHaveProperty("thinkingOpenByDefault");
+      expect(saved.revision).toBe(2);
+      expect(store.getState().draft).toBeNull();
+    },
+  ],
+] as const)("%s", async (_name, config, save, check) => {
+  const { client, sentCustoms } = olderHubClient();
+  const store = await readyStore(client);
+  const saved = await save(store, config);
+  check(saved, store, sentCustoms);
 });
 
 describe("transcript display wire decoders", () => {
@@ -977,6 +954,7 @@ describe("the direct write", () => {
     expect(store.getState().hub.mobile).toEqual(hubDefault(4, desktopConfig));
     expect(store.getState().drafts.mobile).toBeUndefined();
     expect(store.getState().hubErrors.mobile).toBe("revision conflict");
+    expect(store.getState().hubError).toBeNull();
   });
 
   test("a conflict's canonical current with extra keys still decodes", async () => {
@@ -987,6 +965,7 @@ describe("the direct write", () => {
         evenerErrorInfo: "conflict",
         layout: "mobile",
         current: { ...toWireDefault(hubDefault(4, desktopConfig)), futureField: "ignored" },
+        ignored: "not part of the conflict contract",
       });
     });
     await expect(store.getState().patchHubDefault("mobile", proposed)).rejects.toThrow("revision conflict");
@@ -1448,15 +1427,39 @@ describe("the direct write", () => {
     expect(store.getState().drafts.mobile).toEqual(proposed);
   });
 
-  test("a malformed success changes no hub state, reports it, and clears the preview", async () => {
-    const client = serving(hubDefault(3, desktopConfig), hubDefault(2, mobileConfig));
-    const store = await readyStore(client);
-    client.on(patchMethod, () => ({ layout: "mobile", revision: 9, config: toWireConfig(proposed) }));
-    await expect(store.getState().patchHubDefault("mobile", proposed)).rejects.toThrow(/malformed/);
-    expect(store.getState().hub.mobile).toEqual(hubDefault(2, mobileConfig));
-    expect(store.getState().hubErrors.mobile).toMatch(/malformed/);
-    expect(store.getState().drafts.mobile).toBeUndefined();
-  });
+  test.each([
+    ["a wrong layout", { layout: "desktop", revision: 3, config: toWireConfig(proposed) }],
+    ["a negative revision", { layout: "mobile", revision: -1, config: toWireConfig(proposed) }],
+    ["a fractional revision", { layout: "mobile", revision: 1.5, config: toWireConfig(proposed) }],
+    [
+      "an unsafe integer revision",
+      { layout: "mobile", revision: Number.MAX_SAFE_INTEGER + 1, config: toWireConfig(proposed) },
+    ],
+    ["a lower revision", { layout: "mobile", revision: 1, config: toWireConfig(proposed) }],
+    ["a revision beyond the next", { layout: "mobile", revision: 9, config: toWireConfig(proposed) }],
+    ["a missing config", { layout: "mobile", revision: 3 }],
+    [
+      "an invalid preset",
+      {
+        layout: "mobile",
+        revision: 3,
+        config: { ...toWireConfig(proposed), content: { kind: "preset", level: "wat" } },
+      },
+    ],
+    ["null", null],
+    ["a string", "not an object"],
+  ] as const)(
+    "a malformed PATCH success with %s changes no hub state, reports it, and clears the preview",
+    async (_name, reply) => {
+      const client = serving(hubDefault(3, desktopConfig), hubDefault(2, mobileConfig));
+      const store = await readyStore(client);
+      client.on(patchMethod, () => reply as never);
+      await expect(store.getState().patchHubDefault("mobile", proposed)).rejects.toThrow(/malformed/);
+      expect(store.getState().hub.mobile).toEqual(hubDefault(2, mobileConfig));
+      expect(store.getState().hubErrors.mobile).toMatch(/malformed/);
+      expect(store.getState().drafts.mobile).toBeUndefined();
+    },
+  );
 
   test("a PATCH reply with extra keys still decodes", async () => {
     const client = serving(hubDefault(3, desktopConfig), hubDefault(2, mobileConfig));

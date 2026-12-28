@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // The installation wait must release the reader's lock without letting another
@@ -73,13 +74,9 @@ func TestSessionToolsConcurrentBindsStayExclusive(t *testing.T) {
 	}
 
 	releaseInstall()
-	select {
-	case result := <-localDone:
-		if result.Error != nil {
-			t.Fatalf("first bind failed after the second was refused: %+v", result.Error)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("local bind never completed")
+	result := testwait.Receive(t, "the local bind to complete", localDone)
+	if result.Error != nil {
+		t.Fatalf("first bind failed after the second was refused: %+v", result.Error)
 	}
 	if conn.sessionTools == nil || conn.sessionTools.binding.BindingID != "local-binding" {
 		t.Fatal("local binding was not installed")

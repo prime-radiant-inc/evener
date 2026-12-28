@@ -12,7 +12,6 @@ import {
   isReadableKeybindingDraft,
   type KeybindingDraftCheckpoint,
   type KeybindingsStore,
-  type KeybindingsStoreDeps,
   type KeybindingsSupport,
   keybindingsSupport,
 } from "./keybindingsStore";
@@ -20,6 +19,7 @@ import { deferred } from "./testing/deferred";
 import { memoryDraftStorage } from "./testing/draftStorage";
 import { FakeClient, gateSettlements, type Settlement } from "./testing/fakeClient";
 import { registryWithDefaults } from "./testing/keybindingRegistry";
+import { bindingIdsFor, payload, readyStore } from "./testing/keybindingsStoreTestUtils";
 import { nextMacrotask } from "./testing/macrotask";
 import type { KeybindingsOverrides, KeybindingsRule } from "./types.gen";
 
@@ -27,27 +27,6 @@ const getMethod = "evener/settings/keybindings/get";
 const patchMethod = "evener/settings/keybindings/patch";
 const changedMethod = "evener/settings/keybindings/changed";
 const rules = [{ action: ACTIONS.paletteOpen, chord: "Meta+P" }];
-
-function payload(revision: number, rules: KeybindingsOverrides["rules"]): KeybindingsOverrides {
-  return { version: 1, revision, rules };
-}
-
-function bindingIdsFor(registry: KeybindingsRegistry, actionId: string): string[] {
-  return registry
-    .getState()
-    .bindings.filter((b) => b.actionId === actionId)
-    .map((b) => b.id);
-}
-
-/** A store wired the way an app's adapter wires it: supported, one ready
- * generation begun, refreshed once. */
-async function readyStore(client: FakeClient, deps: Partial<KeybindingsStoreDeps> = {}) {
-  const store = createKeybindingsStore({ client, ...deps });
-  store.setSupport("supported");
-  store.beginReadyGeneration();
-  await store.getState().refreshOverrides();
-  return store;
-}
 
 /** The Nth call's settlement from gateSettlements, or a loud failure - indexed
  * access into that array is possibly undefined to the type checker even

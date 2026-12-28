@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // makeGitRepo initialises a git repo at dir with one file and returns its HEAD sha.
@@ -128,11 +129,11 @@ func TestGitSparseClone_ChecksOutTheNamedRef(t *testing.T) {
 	skipWithoutGit(t)
 	src := filepath.Join(t.TempDir(), "src")
 	makeGitRepo(t, src, "README.md", "root")
-	writeTestFile(t, filepath.Join(src, "plugins", "plugin.txt"), "v1")
+	testfs.WriteFile(t, filepath.Join(src, "plugins", "plugin.txt"), "v1")
 	gittest.Run(t, src, "add", "plugins")
 	gittest.Run(t, src, "commit", "-qm", "v1")
 	gittest.Run(t, src, "tag", "release")
-	writeTestFile(t, filepath.Join(src, "plugins", "plugin.txt"), "v2")
+	testfs.WriteFile(t, filepath.Join(src, "plugins", "plugin.txt"), "v2")
 	gittest.Run(t, src, "commit", "-qam", "v2")
 
 	dst := filepath.Join(t.TempDir(), "dst")
@@ -152,7 +153,7 @@ func TestGitClones_FailWhenTheyCannotBeMadeOrFound(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "src")
 	makeGitRepo(t, src, "README.md", "root")
 	blocker := filepath.Join(t.TempDir(), "file")
-	writeTestFile(t, blocker, "x")
+	testfs.WriteFile(t, blocker, "x")
 	missing := filepath.Join(t.TempDir(), "missing")
 	clones := map[string]func(url, dst string) error{
 		"clone": func(url, dst string) error { return gitClone(context.Background(), url, dst, "", "") },

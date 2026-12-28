@@ -226,6 +226,13 @@ belongs to that agent: **Tasks** opens its checklist and **Agents** opens its
 children. Open a delegate or job from a list and Back returns to that list.
 Closing session details returns to the passage and draft you left.
 
+**Jobs** lists this session's background commands. Search by job ID,
+description, or command. Tap **More jobs** outside search to load
+another page. Tap a job to read its log. Scroll back for earlier
+output and tap **Jump to the end** to follow the tail again. The
+**Copy** menu can copy the command or the loaded output. A gap in
+the log means the copy may be incomplete.
+
 In **Notes**, leaving the field schedules a save after ten seconds. If the hub
 connection drops during a save, the iPhone keeps your note and retries when
 the same session can take notes again. Reconnecting leaves active typing alone.
@@ -501,34 +508,68 @@ launch field edit preserves the other fields in that read. The hub accepts
 whole-document and whole-layer writes, so two clients saving at the same
 instant can still overwrite one another.
 
-Queued messages show the names and sizes the hub supplies for staged files.
-Each waiting message has its own card above the composer, and a row under the
-last one steers the running turn with all queued messages.
-It shows there and not in the transcript. A message on its way, or one the dock
-has no room to show, is in the transcript.
-A steer the session accepted while no turn runs, or one a Stop parked, is in the
-transcript too and says that it delivers with the next turn. Messages the
-session has accepted show on every phone, whichever client sent them.
-The queue of a session that has shut down is there as well, without **Edit**,
-**Remove** or **Steer now** until the session resumes.
-This leaves any text you are composing in place.
-Touch and hold a message that has not gone out, such as while the hub is out of
-reach or its session cannot start, to discard it.
-Available photo previews stay with a message through **Steer now**.
-**Edit** restores the full text and its skill and command selections to the
-draft before removing the queue entry. Entries with attachments, inline
-mentions or incomplete input information remain available to steer or remove.
-If the hub refuses **Steer now**, the phone can restore a complete text and
-selection copy after relaunch. When it only holds a preview, the refused
-entry stays available for review.
+## Change a waiting message
+
+Look above the message box for a waiting card. If it has several
+actions, tap **More** to see them all. If the dock has no room,
+look in the transcript.
+A message on its way appears there too. The phone shows at most
+three queued messages across both places and counts the rest.
+The queue can include messages from other devices and Manager sessions.
+Tap **Manager** above a message to open the session that sent it.
+The same link works after delivery.
+
+- To bring one queued message forward, choose **Steer now** while
+  the agent works or **Send now** when it rests. Where offered,
+  **Steer with all queued messages** or **Send all queued messages
+  now** includes the messages you see only as a count. Use it only
+  if you want to send them all. It leaves your draft alone. Sending
+  work after Stop can release other waiting messages.
+- To change queued text, choose **Edit**. The phone adds the text
+  after your draft and keeps the skill and command selections,
+  including valid inline mentions. Then it asks the hub to take the
+  message out of the queue. If the phone warns that the
+  message may still be queued, check the queue and transcript
+  before sending. The original may still run.
+- **Remove** asks the session to take one message out of its queue.
+  Queue actions need a connection and a session that can accept them.
+  A shut-down session shows its queue without those controls.
+- A waiting card can list attachments by name or type and show
+  available file sizes. A held or refused card may show only text
+  or an attachment count. A pending message appears on a card or
+  in the transcript. Only the transcript shows available photo
+  previews. **Steer now** keeps available previews. A message with attachments or
+  incomplete input may offer steering and removal without Edit.
+  If the hub refuses a promotion, the phone can restore a complete
+  saved text and selection copy. A preview alone stays available
+  for review.
+- For a message that hasn't left the phone, look for **Discard** on
+  its waiting card. It may be the only button. If the message appears
+  in the transcript, touch and hold it there. If Stop held it, use
+  **Send now** or **Discard** on its card. A held request to send
+  the whole queue loses **Send now** if the queue changes.
+- If the phone cannot confirm delivery, check the conversation before
+  repeating the request. Discarding a local copy cannot recall it.
+  If the hub cannot read the conversation, you can edit a restorable
+  waiting message. **Send** can retry a message restored by itself
+  and left unchanged under the original ID. Changing its text, adding
+  it to another draft, or choosing **Steer** creates a new request.
+- When restoring an older message, check every image and file
+  reference before sending. The phone can renumber text such as
+  `[image 2]` even if you meant it literally.
+
+A correction the session has accepted for a later turn stays in the
+transcript until it can run. It says it delivers with the next turn.
 
 **Send and resume** saves the message on the phone before reconnecting to
 the hub. If the daemon returns a replacement session, the conversation and
 the draft follow it. A Stop received while resuming holds the pending input.
 
-It needs Xcode 27.2 or newer, iOS 27.1 or newer, and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 ## Build and run
+
+Use Xcode 27.2 to match CI and install
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+The app runs on iOS 27.1 or later.
 
 From the repository root:
 
@@ -609,6 +650,7 @@ store behind the screen is the real one.
 ```sh
 ios/scripts/build-app.sh --launch -- -demo
 ios/scripts/build-app.sh --launch -- -demo -session question
+ios/scripts/build-app.sh --launch -- -demo manager-messages -session local:worker
 ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo -session working -sheet overview
 ```
 
@@ -685,6 +727,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
 | `board.hubMenu.add`, `board.hubMenu.leaveDemo` | The hub menu |
 | `transcript` | The transcript, as a container |
+| `message.manager.<ref>` | Opens the Manager session that sent a waiting or recorded message |
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.menu.details` | The menu item on the row of a call that started or messaged an agent; opens the call's evidence page |
@@ -724,7 +767,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.context`, `dock.model`, `dock.effort` | The composer’s context indicator and model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `conversation.status` | Activity under the title at the live end, or a warning even when reading back |
-| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more`, `.editWaits` | Messages waiting to reach the agent, and their actions |
+| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerAll`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more`, `.editWaits` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |

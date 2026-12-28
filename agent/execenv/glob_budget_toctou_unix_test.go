@@ -20,6 +20,7 @@ import (
 // not swallowed as an unreadable entry. The fixture is oversized from the
 // start: the entries bound is a static property of the directory listing, so
 // no growth stub is needed to reach it.
+// Not parallel: it lowers maxGlobDirEntries.
 func TestSandboxedGrepWalkCarriesTheEntriesRefusalFromAnOversizedDirectory(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 

@@ -25,20 +25,6 @@ func mcpWarningFlushTruePath(t *testing.T) string {
 	return truePath
 }
 
-// mcpWarningFlushDrainAll closes sess and returns every event on its stream in
-// emission order. Mirrors drainWarnings (hook_notification_recursion_test.go),
-// but keeps all events rather than filtering down to WarningData: this test
-// needs the MCP warning's position relative to SESSION_START.
-func mcpWarningFlushDrainAll(t *testing.T, sess *Session) []events.SessionEvent {
-	t.Helper()
-	sess.Close()
-	var evs []events.SessionEvent
-	for ev := range sess.Events() {
-		evs = append(evs, ev)
-	}
-	return evs
-}
-
 // mcpWarningFlushAssert asserts that evs contains a WARNING event whose
 // Message names the dead server "deadsvc" and contains "failed to", arriving
 // strictly after SESSION_START. This keys on Message, not Source: enrichment
@@ -95,7 +81,9 @@ func TestMCPWarningFlush_NewSession(t *testing.T) {
 		t.Fatalf("NewSession must survive a dead MCP server, got: %v", err)
 	}
 
-	mcpWarningFlushAssert(t, mcpWarningFlushDrainAll(t, sess))
+	collect := drainEvents(sess)
+	sess.Close()
+	mcpWarningFlushAssert(t, collect())
 }
 
 // TestMCPWarningFlush_Restore is the restore-path counterpart:
@@ -120,7 +108,9 @@ func TestMCPWarningFlush_Restore(t *testing.T) {
 		t.Fatalf("RestoreSessionFromMetaWithConfig must survive a dead MCP server, got: %v", err)
 	}
 
-	mcpWarningFlushAssert(t, mcpWarningFlushDrainAll(t, sess))
+	collect := drainEvents(sess)
+	sess.Close()
+	mcpWarningFlushAssert(t, collect())
 }
 
 func TestMCPReconnectNoticeIsInformational(t *testing.T) {
@@ -133,7 +123,9 @@ func TestMCPReconnectNoticeIsInformational(t *testing.T) {
 	}
 	sess.mcpMgr.OnReconnect("deadsvc")
 	var recoveryCount, failureCount int
-	for _, ev := range mcpWarningFlushDrainAll(t, sess) {
+	collect := drainEvents(sess)
+	sess.Close()
+	for _, ev := range collect() {
 		warning, ok := ev.Data.(events.WarningData)
 		if !ok || warning.Source != "mcp" {
 			continue
@@ -163,7 +155,9 @@ func TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce(t *testing.T) {
 	s.emitSessionStartEnvelope(events.SessionStartData{}, nil)
 
 	flushed := map[string]int{}
-	for _, ev := range mcpWarningFlushDrainAll(t, s) {
+	collect := drainEvents(s)
+	s.Close()
+	for _, ev := range collect() {
 		switch data := ev.Data.(type) {
 		case events.PluginLoadedData:
 			flushed[data.Name]++

@@ -549,6 +549,9 @@ test("a recovery Send refused after a peer revision keeps the composer and sourc
     "This message changed in another tab. Refresh and try again.",
   );
   expect(getToasts().map((toast) => toast.text)).not.toContain("This message was already sent in another tab.");
+  const toastReasons = getToasts().map((toast) => toast.reason);
+  expect(toastReasons).toContain("changed");
+  expect(toastReasons).not.toContain("consumed");
   expect(await peer.getRecovery(recovered.clientMutationId)).toMatchObject({
     composerText: "peer's newer composition",
     compositionRevision: peerRevision,
@@ -750,6 +753,15 @@ test("an empty rejected drain is a notice, not a restored draft", async () => {
   expect(textarea().textContent).toBe("");
   expect(persistence).not.toHaveBeenCalled();
   expect(screen.getByText(/queue revision changed/)).toBeDefined();
+  expect(await storage.getRecovery(rejected.clientMutationId)).toBeDefined();
+  expect(screen.getByRole("button", { name: "Edit message" })).toBeDefined();
+  const editor = textarea();
+  expect(editor.textContent).toBe("");
+  const user = userEvent.setup();
+  selectEditorText(editor, 0);
+  await user.keyboard("h");
+  expect(editor.textContent).toBe("h");
+  expect(editorCursor(editor)).toBe(1);
 });
 
 async function mountBesideWaitingMessage(): Promise<MutationRecoveryRecord> {

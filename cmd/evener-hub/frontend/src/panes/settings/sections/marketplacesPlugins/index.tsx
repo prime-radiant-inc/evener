@@ -52,11 +52,7 @@ type AppliedRemovalGuard = {
 
 const EMPTY_APPLIED_REMOVALS: ReadonlySet<string> = new Set();
 
-/**
- * The settings section for #12. Every mutation across the segments goes
- * straight through stores/extensions.ts (each RPC response already carries
- * the updated list - see that store's own doc comment).
- */
+// The host owns the store. The page owns the segment and open editors.
 function MarketplacesPluginsBody({ host }: { host: string }) {
   // The selected host's extensions store, supplied by MarketplacesPluginsSection
   // below (component 07b): the controller's own for the local hub, a per-host
@@ -138,10 +134,7 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
     if (store.getState().pluginsError === null) void store.getState().checkPluginUpdates();
   }, [store]);
 
-  // Each selection belongs to the segment whose row opened it, and both
-  // selections die with the segment itself: navigating away closes the open
-  // sheets rather than leaving them floating over an unrelated surface (the
-  // 2026-09-07 rule).
+  // Leaving Plugins closes its editors and unmounts the filter and groups.
   function handleSegmentChange(segment: SegmentId) {
     setActiveSegment(segment);
     setSelectedMarketplace(null);

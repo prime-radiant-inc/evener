@@ -153,9 +153,9 @@ endef
 ## proves: Root short-mode tests, other module tests, and frontend
 ##   typecheck/Vitest/Biome all pass.
 ## trigger: Local quick check; included by the merge gate.
-## requires: Scripted/fake external boundaries for default tests; runs ZERO
-##   fuzz-family tests, even at reduced depth. WEB=0 skips the frontend
-##   stream.
+## requires: An executable /usr/bin/time with -p support. Default tests use
+##   scripted external services and exclude fuzz runs. WEB=0 skips the
+##   frontend stream.
 ##   TEST_SCOPE picks the Go modules: all (default), root (the root module
 ##   alone), agent (the agent module alone) or nonroot (every module but the
 ##   root one). TEST_ROOT_PART (root scope only)
@@ -174,25 +174,19 @@ test:
 		$(call agent_part_toggles,$(TEST_SCOPE),$(TEST_AGENT_PART)); \
 		MODULES="$(strip $(SCOPE_MODULES_$(TEST_SCOPE)))" MAKE="$(MAKE)" scripts/gate/run-module-tests.sh -short -count=1
 
-# merge-approval-gate is the canonical serial post-merge gate. Keep the
-# explicit expansion in docs/developing-evener/testing.md for diagnosis and evidence. Sandboxed
-# hosts are handled inside the tests themselves: the live/e2e families probe
-# their own capabilities and t.Skip (internal/e2ecap).
-## The canonical serial post-merge gate: lint, build, full tests, and package qualification.
-## proves: make lint, make build, ROOT_FULL=1 make test, the timing budget
-##   checked against the rows that same test run produced, make
-##   test-hub-integration and make test-api-package all pass,
-##   in that order.
-## trigger: Local pre-merge/post-merge; CI keeps equivalent checks in
-##   separate named jobs.
-## requires: Does not run fuzz search, race testing, provider calls, or
-##   browser E2E smoke tests; those have separate owners. The timing check reads
-##   the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is
-##   strict where the ratchet's own policy is (CI) and warn-only on a local run;
-##   a named per-test ceiling breach is nonzero there, while an
-##   unnamed test over the flat ceiling only warns (#4601).
-## fails-when: The first failing phase stops the gate and returns nonzero;
-##   do not infer a verdict from partial logs.
+# Keep the diagnostic sequence in docs/developing-evener/testing.md in sync.
+## Run the seven local merge checks in order.
+## proves: make lint, make build, make docs-check, ROOT_FULL=1 make test,
+##   the timing check on that run, make test-hub-integration, and
+##   make test-api-package pass in sequence.
+## trigger: Local pre-merge and post-merge. CI splits the work across jobs.
+## requires: The tools for each step, including Chromium for docs-check.
+##   Run fuzz search, race tests, live provider checks, and test-web-browser
+##   separately.
+## fails-when: The first failed step stops the gate. With a baseline and
+##   nonempty CI, the timing check enforces package and named test limits.
+##   Unnamed tests over the flat limit only warn. Broken measurements fail
+##   even on a local run.
 merge-approval-gate:
 	@tsv="$$(mktemp "$${TMPDIR:-/tmp}/evener-gate-timing.XXXXXX")"; trap 'rm -f "$$tsv"' EXIT INT TERM; \
 		$(MAKE) lint && \

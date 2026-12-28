@@ -246,7 +246,7 @@ var goSourceLanes = []string{"static-build", "lint-golangci", "lint-tagged", "fu
 
 // The lanes that split one package set, or one module, across runners.
 var (
-	agentTestLanes = []string{"tests-parts/agent-1", "tests-parts/agent-2", "tests-parts/nonroot-rest"}
+	agentTestLanes = []string{"tests-parts/agent-1", "tests-parts/agent-2", "tests-parts/agent-3", "tests-parts/nonroot-rest"}
 	agentRaceLanes = []string{
 		"race-module-shards/agent-1", "race-module-shards/agent-2", "race-module-shards/agent-3",
 		"race-module-shards/agent-4", "race-module-shards/agent-5", "race-module-shards/agent-6",

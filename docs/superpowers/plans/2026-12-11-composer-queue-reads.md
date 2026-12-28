@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, Zustand, Vitest, IndexedDB.
 
-**Spec:** [When the web composer reads its queue](../specs/2026-12-11-composer-queue-reads-design.md)
+**Spec:** [When the web composer reads its queue](../../product/message-recovery.md#when-to-read-the-browser-queue)
 
 ## Global Constraints
 

@@ -97,9 +97,28 @@ Change defaults for new sessions under **Settings → Agent setup**, or ask Even
 
 The hub's own options live in `~/.config/evener/hub.toml`, which you only need to change a default. Every key is in the [hub settings reference](../internal/bundled/skills/operating-evener/references/hub.md). Restart the hub after editing it.
 
-`api_log` records every request to your model provider, including your code and prompts. It's off by default.
+Leave `api_log` off unless you need to [diagnose a provider call](security.md#share-diagnostics-safely).
+It can save your prompts, code, and the model's replies. The hub default
+applies when it starts a new Evener process, including on resume. An explicit
+launch setting takes precedence. Running processes keep their own setting.
 
 To dictate prompts, open **Settings → Hub** and pick a provider and transcription model. Your audio goes to that provider and is billed to your account there.
+
+### Automatic plugin upgrades
+
+By default, the hub refreshes all registered marketplaces at startup
+and then every 12 hours. This can contact Git hosts and download the
+default catalogs even if you haven't installed a plugin. The hub then
+tries to upgrade [plugins you opted in](plugins.md#control-automatic-upgrades).
+It keeps earlier revisions for sessions that still use them.
+
+To stop these background passes, set `plugin_auto_upgrade = false`
+at the top level of `hub.toml` and restart the hub. To change the
+interval instead, use a duration such as `plugin_auto_upgrade_interval = "24h"`.
+Zero restores the 12-hour interval.
+
+The switch leaves manual operations available. Opening plugin
+settings can still contact Git hosts to check for updates.
 
 <a id="cut-off-a-lost-browser"></a>
 
@@ -158,12 +177,44 @@ Keep the backup until you've checked. Don't assume an older Evener can read what
 
 ## Back up
 
-Evener has no backup command, and copying files while things are running can give you a broken copy. Shut down each session, stop the hub, then copy `~/.config/evener/` and `~/.local/state/evener/` with permissions preserved. Both hold secrets, so encrypt the copy. Back up your repositories separately, and [check that the backup restores](troubleshooting.md#check-that-a-backup-restores).
+Evener has no backup command. Make an offline copy on each host.
+
+1. Check the service account's home, environment, and chosen hub config.
+   Start with `~/.config/evener` and `~/.local/state/evener`. An absolute
+   `XDG_CONFIG_HOME` or `XDG_STATE_HOME` replaces the corresponding base
+   directory before Evener appends `evener`. Record any overrides.
+2. Finish running jobs, shut down each session, and stop the hub.
+   Prevent automatic restarts. A running session can still write after
+   the hub stops.
+3. Copy both directories and any files stored elsewhere. Include the
+   selected config, the hub's `hub_state_root`, the project folders
+   matched by `state_glob`, and the `past_index_db` database with its
+   SQLite companions. Changing the hub root leaves the other paths alone.
+4. Preserve permissions and encrypt the copy. Back up repositories
+   separately and [check that you can read the
+   history](troubleshooting.md#check-that-a-backup-restores).
+
+**Settings → Storage → Technical details → Past index** shows a search
+file the hub can rebuild. Keep the separate `past_index_db` database
+(default `index.db`). It holds the hub's identity, archive decisions,
+favorites, pins, and seen markers.
 
 Restoring an old backup over newer data loses work. [Storage and backups](security.md#storage-and-backups) lists what is where.
 
 ## When something's wrong
 
+**Refreshing or reopening a conversation can send a waiting message.**
+The browser can deliver a message from its outbox when it reloads
+that conversation, even if it stayed connected to the hub. Reconnecting
+can also send it. The message can restart an idle agent.
+
+If new replies appear but the session still looks closed, let the page
+refresh the conversation. Check the latest reply and any waiting
+messages before sending again. If the controls still look wrong,
+save a copy of your draft before reopening the same session.
+
+If only one session stays stuck, note the time and whether another tab
+shows the same problem. Leave the session running while you investigate.
 See [Troubleshooting](troubleshooting.md).
 
 <a id="trace-browser-appwire-traffic"></a>

@@ -575,10 +575,15 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           make tools-gitleaks
 
-      - name: Lint repository structure, source audits, generated output, formatting, and secrets
+      - name: Install shellcheck
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          make tools-shellcheck
+
+      - name: Lint repository structure, shell scripts, source audits, generated output, formatting, and secrets
         env:
           EVENER_GITLEAKS_REQUIRED: "1"
-        run: make lint-generated lint-naming lint-gofmt lint-goimports lint-internal lint-prompt-eval lint-package-imports lint-js-toolchain-pins lint-repo-audit secret-scan
+        run: make lint-shellcheck lint-generated lint-naming lint-gofmt lint-goimports lint-internal lint-prompt-eval lint-package-imports lint-js-toolchain-pins lint-repo-audit secret-scan
 
       - name: Prove each module's go.mod is complete for an out-of-workspace consumer
         run: make lint-go-module-consumer
@@ -835,8 +840,8 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
           path: |
-            /dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
-            /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
+            /dev/shm/evener-module-tests.*/tmp-_/hub-test-shards.*/shard[0-9]*.log
+            /tmp/evener-module-tests.*/tmp-_/hub-test-shards.*/shard[0-9]*.log
 
       # Parts that share a cache kind have one saver, and go-cache-save keeps
       # only what its own job used. Where the other parts build test binaries
@@ -939,8 +944,8 @@ jobs:
           path: |
             /dev/shm/evener-module-tests.*/agent.log
             /tmp/evener-module-tests.*/agent.log
-            /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
-            /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
+            /dev/shm/evener-module-tests.*/tmp-agent/agent-test-shards.*/shard[0-9]*.log
+            /tmp/evener-module-tests.*/tmp-agent/agent-test-shards.*/shard[0-9]*.log
 
       # As in race-root: the saver also builds the subpackages' test binaries,
       # and the agent without the race detector, which one of its tests loads.
@@ -978,7 +983,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, agent-1, agent-2, nonroot-rest]
+        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, agent-1, agent-2, agent-3, nonroot-rest]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_tests_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -1000,38 +1005,9 @@ jobs:
         with:
           go-cache-kind: tests-nonroot
 
-      - name: Prepare enforcing sandbox for root tests
-        if: startsWith(matrix.scope, 'root-')
+      - name: Prepare enforcing sandbox
+        if: startsWith(matrix.scope, 'root-') || startsWith(matrix.scope, 'agent-')
         uses: ./.github/actions/enforcing-sandbox
-
-      # These regressions need a real bwrap and unprivileged user namespaces,
-      # which only the root parts provision; nonroot-rest runs the agent
-      # module's packages but has no bwrap, so they skip there. The root parts
-      # cover the root module alone, so the agent package is named directly, in
-      # a part that runs for every change.
-      - name: Sandbox regressions that need a real bwrap
-        if: matrix.scope == 'root-repo'
-        working-directory: agent
-        env:
-          EVENER_TEST_BWRAP_PROBE_REQUIRED: "1"
-        run: |
-          status=0
-          tests=(TestBwrapProbeLeavesNoAdoptedChild TestBwrapWorkspaceGitDirStays)
-          selector="^($(IFS='|'; echo "${tests[*]}"))$"
-          go test ./sandbox -run "$selector" -count=1 -json \
-            > /tmp/real-bwrap.json || status=$?
-          cat /tmp/real-bwrap.json
-          test "$status" -eq 0
-          # -run exits 0 when its selector matches nothing, and a test that
-          # cannot use bwrap may skip, so a renamed, removed or skipped test
-          # would leave this step green without a measurement. Demand a pass
-          # event from each.
-          # stderr stays out of the file: a cold module cache writes download
-          # notices to it, and they are not JSON.
-          for test in "${tests[@]}"; do
-            jq -e --arg test "$test" 'select(.Action == "pass" and .Test == $test)' \
-              /tmp/real-bwrap.json > /dev/null
-          done
 
       - name: Retirement timing environment
         if: ${{ startsWith(matrix.scope, 'root-') }}
@@ -1051,14 +1027,17 @@ jobs:
           SCOPE: ${{ matrix.scope }}
           LOAD_AWARE_LOAD1: "0"
           HUB_SHARD_COUNT: 16
-          AGENT_SHARD_COUNT: 16
+          AGENT_SHARD_COUNT: 18
           EVENER_GATE_TIMING_TSV: /tmp/gate-timing-${{ matrix.scope }}.tsv
+          # The main agent package's tests of a sandboxed session run under
+          # -short too. Set, this fails one that skips for want of bwrap.
+          EVENER_TEST_REAL_BWRAP_REQUIRED: ${{ startsWith(matrix.scope, 'agent-') && '1' || '' }}
         run: |
           export ROOT_FULL=1 WEB=0
           case "$SCOPE" in
           root-hub-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}/2" ;;
           root-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}" ;;
-          agent-*) make test TEST_SCOPE=agent TEST_AGENT_PART="${SCOPE#agent-}/2" ;;
+          agent-*) make test TEST_SCOPE=agent TEST_AGENT_PART="${SCOPE#agent-}/3" ;;
           nonroot-rest) make test TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages ;;
           esac
 
@@ -1074,6 +1053,24 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: error
+
+      # The gate runs these packages with -short, which starts no bwrap. This
+      # part has just built them, so it runs them again in full. bwrap comes
+      # after the gate, so the timing rows don't depend on it. The variable
+      # fails a test that skips instead of using bwrap; needsOverlayBwrap in
+      # agent/sandbox/bwrap_integration_test.go names the exceptions.
+      - name: Prepare enforcing sandbox for agent tests
+        if: matrix.scope == 'nonroot-rest'
+        uses: ./.github/actions/enforcing-sandbox
+
+      - name: Agent tests that need a real bwrap
+        if: matrix.scope == 'nonroot-rest'
+        working-directory: agent
+        env:
+          EVENER_TEST_REAL_BWRAP_REQUIRED: "1"
+        run: |
+          . ../scripts/lib/gate-surface-lib.sh
+          go test -count=1 -run "$GATE_TEST_RUN" -skip "$GATE_FUZZ_TEST_SKIP" ./sandbox ./execenv ./internal/hooks ./internal/mcp
 
       # As in race-root: the saver, whose own tests build the shipped binaries,
       # also builds every other root part's test binaries.
@@ -1108,12 +1105,12 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
           path: |
-            /dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
-            /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
+            /dev/shm/evener-module-tests.*/tmp-_/hub-test-shards.*/survey.log
+            /dev/shm/evener-module-tests.*/tmp-agent/agent-test-shards.*/survey.log
             /dev/shm/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
             /dev/shm/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
-            /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
-            /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
+            /tmp/evener-module-tests.*/tmp-_/hub-test-shards.*/survey.log
+            /tmp/evener-module-tests.*/tmp-agent/agent-test-shards.*/survey.log
             /tmp/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
             /tmp/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
 

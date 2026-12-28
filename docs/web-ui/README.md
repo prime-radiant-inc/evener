@@ -4,8 +4,10 @@ Design documentation for the web hub (`cmd/evener-hub`).
 
 ## Current
 
-- **[Message recovery](../product/message-recovery.md)** — local queue Edit/Remove,
-  durable composer ownership, offline recovery and Stop races.
+- [Message recovery](../product/message-recovery.md) covers offline
+  queue controls, [automatic and explicit restoration](../product/message-recovery.md#browser-seat-and-selection-ownership),
+  [reconnect scheduling](../product/message-recovery.md#how-the-browser-schedules-recovery),
+  and races with Stop.
 - **[Session activity](../product/session-activity.md)** — ownership of scoped
   delegate, shell-job and watch reads, compact navigation, pagination and shared
   recovery. Use this contract when changing activity surfaces or subscriptions.
@@ -61,9 +63,12 @@ Failed is red; a pending question, approval, or restart need outranks work and
 shows the amber Needs-you dot, and a warning yields to work unless it also
 carries a question. A Live row uses the three-line reading target on every
 layout: title, its `RailWhy` status line, then quiet metadata with the age once,
-the actual project name, and any host cue. `RailWhy` names a usage-limit wait,
-then running subagents, running job intent or command, and falls back to the
-row's state word when none of those details exists. A Needs-you row keeps its
+the actual project name, and any host cue. `RailWhy` names a usage-limit wait first.
+For working rows it checks running subagents, quiet or stuck hints,
+the root's latest tool intent, then the running job's intent or
+command. Without a fresh [pulse](../product/pulse-meter.md) the row
+can still use its subagent tally and job details. Waiting rows can
+also name armed watches. The state word fills in for missing detail. A Needs-you row keeps its
 attention reason. The idle or ended HoverCard shows `last_message`,
 the opening of the last agent message (including a reply to a background job
 notification), after any question, approval, or failure title.
@@ -101,47 +106,90 @@ model-list limits and recovery.
 
 ## Settings
 
-Settings groups controls by task:
+Choose a page by task. The [section list](../../cmd/evener-hub/frontend/src/panes/settings/sections.ts)
+defines the order, labels, and search terms.
 
-- **Preferences:** Appearance, Conversation display, Input & shortcuts, Notifications.
-- **Agent setup:** Providers & credentials, Agents, AGENTS.md, Session defaults.
-- **Extensions:** Plugins, Skill directories (the host's full discovery order plus the editable extra list), MCP servers.
-- **System:** Hub, Hosts, Clients, Storage, About.
+| Group | Pages |
+| --- | --- |
+| Preferences | Appearance, Conversation display, Input & shortcuts, Notifications |
+| Agent setup | Providers & credentials, Agents, External harnesses, AGENTS.md, Session defaults |
+| Extensions | Plugins, Skill directories, MCP servers |
+| System | Hub, Hosts, Clients, Storage, About |
 
-Search matches destination names and control keywords, such as font, Enter,
-tokens, marketplace and plugin directory. Results open the owning page.
-Session defaults and the New session form include a **Commit provenance**
-control for recording the Evener version, model, host and session ID in commit
-messages the model writes.
+The filter trims the query and matches part of a label or keyword
+without regard to case. For example, `font` finds Appearance, `Enter`
+finds Input & shortcuts, `tokens` finds Conversation display, and
+`pairing` finds Clients. A match opens a page. It leaves the choice of
+control to the reader.
+
+[Settings](../../cmd/evener-hub/frontend/src/panes/settings/Settings.tsx)
+keeps the list beside the page on desktop. A bare `/settings` reopens
+the last known section or Appearance. Phones show the list first.
+Back from a page restores the filter and list position.
+
+- [Routing](../../cmd/evener-hub/frontend/src/shell/routing.ts)
+  accepts `/credentials` and `/settings/providers` for
+  `/settings/credentials`. **Session defaults** keeps `launch-evener`.
+  **Plugins** uses `plugins-manager`.
+- [AppShell](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
+  replaces an explicit unknown section with `/settings/theme` before
+  placing the pane. This keeps the host query and Forward history intact.
+  The rule covers `general`, `display`, `plugins`, `inrepo`, and `mobile`
+  on both layouts, even with a remembered page.
+- `project` needs the selected directory and host. Open it from the sidebar
+  project menu. It stays out of the global list and remembered selection.
+
+Clients offers a browser sign-in link, installation or Add to Home Screen
+instructions, and native app pairing by QR code or sound. Session defaults
+and the New session form offer **Commit provenance** for including the
+Evener version, model, host, and session ID in commit messages the model writes.
 Both also include a **Session spawning** control. Session defaults leave session
 spawning off; **New session** can inherit that default, turn it on, or turn it off.
 See [Configuration](../configuration.md#session-spawning).
-Phone density opens Appearance; desktop or mobile layout opens Conversation
-display; desktop notifications or quiet opens Notifications. Pairing still opens Clients.
-Clients shows a sign-in link for this hub, copies it for another browser, offers the
-browser's install action (or the platform's Add to Home Screen steps), and pairs the
-native app by QR or sound. `/settings/mobile` is retired: no redirect, so an explicit
-old link resolves to Appearance like any other unknown section.
-Appearance is the default. Explicit unknown or retired `general`, `display`
-`plugins` and `inrepo` section URLs open Appearance, without aliases or a remembered
-section overriding that request. A host-qualified URL retains its host scope.
-AppShell replaces retired or unknown URLs before placing their settings pane,
-so mobile URL synchronization cannot restore retired params or discard Forward history.
-Project settings remain reachable through the Project settings action in each sidebar project menu.
-They combine repository-file review and explicit trust with local overrides for the
-selected host and working directory. `.evener/launch.toml`, `.evener/launch.local.toml`
-and `.evener/mcp.json` each apply only after approval of the reviewed hash, and an
-unapproved file contributes nothing. An MCP config file in the project that an approved
-launch file names is reviewed the same way, in a card of its own that shows its path.
-Saving local
-overrides approves the saved file; the hub refuses to save over one that was never
-reviewed. Launch files are read from that directory, not its ancestors; `mcp.json` is
-read from the Git root. Repository
-inspection failures do not prevent editing local overrides.
 
-Conversation display edits one device layout at a time, initially the current
-device class. Both shared layouts remain available through the layout selector.
-Use the shared default clears only the selected layout's browser-local override.
+For [project settings](../../cmd/evener-hub/frontend/src/panes/settings/sections/project.tsx),
+confirm the selected host and directory before approving anything.
+[Discovery](../../internal/launchconfig/paths.go) reads shared
+`.evener/launch.toml` and local `.evener/launch.local.toml` from the
+selected directory. Review each file before trusting its hash.
+[Approval](../../internal/launchconfig/trust.go) follows project identity.
+A branch switch or a linked worktree can reuse a previously approved
+hash. Saving local overrides approves the saved file. The local form
+remains available if inspection fails, but the hub refuses to overwrite
+an unreviewed file.
+
+For [automatic discovery](../mcp.md#approve-a-projects-servers), review
+`.evener/mcp.json` at the Git root
+and choose **Trust this file** in **Project settings**. Evener checks
+the file's content even if you already trust the launch file.
+If an approved launch file names another existing MCP file, look for
+its own [review card](../../internal/launchconfig/mcp_trust.go).
+The [resolver](../../internal/launchconfig/resolver.go) excludes a
+file also named in **Session defaults** from this additional check.
+A **New session** override applies to that session. On
+[restore](../../agent/session_config.go), Evener remembers who
+chose files inside the project. The [directory draft](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts)
+can retain this override after [launch](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx).
+Clear one-time paths from **Advanced → MCP config files** before the
+next launch. The
+[project page](../../cmd/evener-hub/frontend/src/panes/settings/sections/inrepo.tsx)
+resolves the directory without that override, so it can still show
+the file for review.
+
+[Conversation display](../../cmd/evener-hub/frontend/src/panes/settings/sections/transcript.tsx)
+starts with the current layout. Switching between Desktop and Mobile
+keeps each layout's draft and save state. Changes request a new shared
+default on the connected hub. Check the preview, then expand **Technical
+details** for the confirmed revision and the shown and hidden items.
+Wait for confirmation before relying on a draft. **Retry** after a
+read failure fetches the defaults. **Retry** on a failed save can send
+the proposed change again.
+
+A local view takes precedence. **Use the shared default** clears only
+that layout's browser override. Editing a shared default preserves
+existing overrides. The independent **Open at unread replies** switch
+belongs to this browser and works even without hub support for defaults.
+
 Thinking is intent-level content: Chat omits reasoning rows. At Intent and
 above, live and settled thinking render as unfoldable disclosures. Compact
 rows use the shared icon rail and UI-size summary type when Reasoning is off;
@@ -151,28 +199,14 @@ still counts only calls and a thought with no call stays on its own. "Thinking
 open by default" controls their initial state, with an explicit reader choice
 taking precedence. Broken-turn thoughts above Chat follow the same disclosure
 and keep their neutral summary label.
-Scope and the local-override action appear before the editor. Editing a shared
-default keeps both browser-local layout choices. **Use the shared default** clears
-only the selected layout's browser-local override, without writing shared defaults.
-The preview stays visible; Technical details contains revisions and inventories.
-
-On phones, settings opens as a full-width list. Drilling into a page and using
-Back preserves the list's search and scroll position. Desktop keeps the list
-beside the selected page.
-
-Input & shortcuts brings Enter-to-send and keyboard customization together.
-Enter-to-send and character-key accessibility stay visible. Customize shortcuts
-opens the searchable editor; folding or filtering it preserves captured chords
-and pending writes. Synchronization failures and retry remain visible outside it.
-Failed saves and same-hub reconnects retain the proposed shortcut. **Retry**
-reloads the hub's current shortcuts without saving again. Once recovery finishes,
-focus the retained capture and press Enter to save explicitly, or Escape to cancel.
-Replacing the hub connection discards its proposal; it never moves to another hub.
-Enter-to-send and character-key enablement remain browser-local; keyboard
-overrides retain their existing hub synchronization. Appearance and notification
-preferences retain their existing browser storage. Conversation display keeps
-its Desktop/Mobile hub defaults and browser overrides. Organization does not
-change persistence or introduce new synchronization.
+[Appearance](../../cmd/evener-hub/frontend/src/panes/settings/sections/theme.tsx)
+and browser notifications use [browser preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts).
+Session list style has separate phone, tablet, and desktop values.
+**Input & shortcuts** keeps **Enter sends** and **Character-key shortcuts**
+local to the browser. The [shortcut editor](keybindings.md#shortcut-editor)
+syncs overrides with the connected hub. See the
+[composer examples](../daily-work.md#change-how-you-read-and-send-messages)
+for Enter and Shift+Enter.
 
 Inside the iPhone app, Settings → Notifications also controls this phone’s
 failure alerts, questions and approvals, holding alerts while reading or typing,
@@ -191,39 +225,58 @@ prompt is pending. Resolved permission choices never trigger another prompt.
 To recover from a denial, allow notifications in the browser's site settings and
 reload. Unsupported browsers can use sound instead.
 
-Plugins has one home with Installed, Browse and Sources views. Sources contains
-marketplaces and additional plugin directories under one host picker. With no
-installed plugins, **Browse plugins** opens Browse. With no marketplaces,
-**Manage sources** opens Sources, where **+ Add marketplace** accepts a reviewed
-repository URL, `owner/repo`, or local directory containing a
-`.claude-plugin/marketplace.json` catalog. See the
-[plugin marketplace guide](../plugins.md#install-from-a-marketplace).
-After adding a source, **Browse plugins** opens its catalog list. These navigation
-actions never install or enable plugins; installation is a separate confirmation.
+[Plugins](../../cmd/evener-hub/frontend/src/panes/settings/sections/marketplacesPlugins/index.tsx)
+opens on **Plugins** with an installed count. The selected host applies
+to both **Plugins** and **Directories**. Skill directories have their own
+page.
 
-Plugin and marketplace read failures have separate retries. A failed marketplace
-read does not hide Installed; a failed plugin read does not prevent browsing
-catalogs, but installation waits until the installed inventory is available.
-Cached installed-plugin details remain inspectable during a failed read or retry.
-Plugin mutations wait for that retry to finish, and an install confirmation does
-not reinstall a target that the refreshed inventory already contains.
-Directory loading and editing recover independently of both inventories.
-Temporary marketplace read failures retain source add/edit drafts and let you
-keep typing; retry the read before saving. Untouched source editors follow
-canonical changes. An edited source that changes elsewhere requires **Reload
-latest** or **Keep my edits** before Save; neither choice saves by itself.
-Host switching keeps reads and saves bound to the selected host, and replacement
-host registrations never inherit drafts. Skill directories remain separate.
+- The [plugin list](../../cmd/evener-hub/frontend/src/panes/settings/sections/marketplacesPlugins/PluginsSection.tsx)
+  groups installed rows by marketplace. Expand a catalog or filter the
+  list to find a plugin. Use **Manage** beside a registered source to
+  edit it, or **+ Add marketplace** to add a source. Adding a source
+  installs nothing. [Installing a plugin](../plugins.md#install-from-a-marketplace)
+  requires confirmation and enables it by default on that host. New
+  sessions can use those defaults or a custom selection. Existing
+  sessions keep their selections.
+- A failed marketplace read leaves installed plugins visible. A failed
+  plugin read leaves catalogs available. Cached plugin details remain
+  readable, but changes wait for inventory recovery. Before confirming
+  an install, the client checks whether the plugin has since appeared.
+  **Directories** lets you edit extra plugin folders independently of
+  either read.
+- Retry a failed marketplace read before saving. Drafts can survive
+  a failed read or reconnect on the same client. A clean editor follows
+  incoming changes. If the source changes during an edit, choose
+  **Reload latest** or **Keep my edits** before saving. Neither writes
+  by itself. Switching hosts discards the draft.
 
-Source and shortcut recovery applies while staying in the same editing context.
-Save or cancel before leaving: Settings does not provide a Stay/Discard navigation
-confirmation. These recovery behaviors do not change launch-form saving.
+Save or cancel before leaving the editor. Settings has no general
+confirmation when you leave a page.
 
-The former General summary's runtime, listen address, masked token and token
-age belong to Hub; state/index paths, run directory and page size belong to Storage; version
-and credits belong to About. Hub and Storage fold these read-only facts under
-Technical details; updates, resident controls and browser-cache management stay
-visible. Existing stores and APIs remain authoritative.
+[Hub](../../cmd/evener-hub/frontend/src/panes/settings/sections/hub.tsx)
+shows updates and resident daemons, dictation when available, and any
+operation store quarantine notice. Its idle timeout concerns daemon
+retirement. The [overview response](../../cmd/evener-hub/app_rpc_settings_overview.go)
+can also report the listen address, spawn timeout, and token age.
+The Hub page has no rows for those fields. Keep the token itself private.
+
+[Storage](../../cmd/evener-hub/frontend/src/panes/settings/sections/storage.tsx)
+keeps the browser cache visible. **Technical details** shows the state
+and run directories and, when available, the past index and page size.
+The config row gives the usual path. Run `evener hub endpoint --json`
+as the service user with the service's environment and any `--config`
+argument. Use its working directory or an absolute path. When `state`
+is `running`, read `running.config_path` for the file the running hub
+selected. The top-level `config_path` describes the inspection command.
+**About** shows the hub version and commit when known.
+The credits remain available if the overview fails.
+
+When changing Settings, exercise the [web tests](../developing-evener/web-testing.md)
+at the transport boundary. Check the selected page and host after Back,
+Forward, and reconnect. Inspect the saved value or outgoing request.
+Cover a local override alongside a shared draft, a failed inventory read
+alongside a directory edit, and a filtered shortcut during recovery.
+Check both layouts and themes in a browser.
 
 ## Older history demand
 
@@ -376,46 +429,129 @@ title consult loaded navigation only when the live name is missing.
 If neither has a name, an inactive pane keeps its saved
 label. Changing the pane's type or session ref retires the old title hint.
 Hydrated panes can publish their own tab titles without extra resource reads.
-The cascade tab keeps its registered selected-leaf title; its whole-view heading
-does not replace that label on remount.
+The cascade tab keeps the selected conversation's title on remount.
 
 ## Transcript reading position
 
-Browser transcript readers retain the visible entry across viewport width and
-height changes. A width change keeps approximate progress through the entry's
-usable reading depth, and an entry whose tail is showing keeps that tail in
-place rather than filling the pane. A height-only change, such as later
-composer-height settlement after a pane widens, keeps the reading line where it
-was. The existing
-[transcript registration](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptViewRegistration.ts)
-owns that intent; VirtualList owns measurement and committed geometry.
-Mounted and remounted readers use the same reflow policy. Retained placement
-waits while the thread store's ref-scoped local opening restores bodies, then
-retries against accepted content and committed geometry. A settled empty or
-anchorless projection completes its normalized fallback instead of waiting for
-nonexistent entries. Restoration also waits for scroll read-back. Newer
-viewport scrolling or an explicit positioning command supersedes older work
-through the pane-lifetime [read view](../../cmd/evener-hub/frontend/src/panes/session/transcript/transcriptReadView.ts).
-Reflow preserves editor and neighboring-pane focus. Row-only height changes,
-end following, keyed older-page prepend and history recovery keep their existing
-owners.
-An explicit display change restores focus to the same entry or its visible proxy,
-even when the viewport also changes. If that entry disappears, focus moves to the
-Transcript region.
+See [Read earlier replies](../daily-work.md#read-earlier-replies-in-the-browser)
+for the controls. Session panes and cascade columns use the same
+[reader](../../cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.tsx).
+Job logs have their own reader.
+
+### Open a conversation
+
+A fresh view normally starts at the end. When a reader changes
+sessions or unmounts, for example when you close an Evener pane,
+the browser can [remember the last settled turn](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useSeenDivider.ts)
+in the live tail. A tab reload or close can miss that cleanup.
+Two tabs can overwrite the same record. At the first
+usable opening, look for that turn and its successor in the loaded
+history. The successor marks the boundary. **Open at unread replies**
+defaults to off and affects the landing independently of the marker.
+
+With the switch on, a finished successor can take the reader to
+the divider or the first row of that turn. A pending question,
+sandbox approval, or retained place away from the end takes
+precedence. A pending ACP permission by itself leaves the jump
+eligible.
+If the successor is still running, skip the jump. An active
+reader who scrolls away can follow a new **Failed turn** to its
+row before returning to live work. A single tool error need not
+fail the turn.
+
+### Keep the entry in view
+
+The [view registration](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptViewRegistration.ts)
+keeps the reading point for each [view](../../cmd/evener-hub/frontend/src/panes/session/transcript/transcriptReadView.ts).
+Start from the last coherent measurement before a resize, even
+if another resize follows. Use the entry crossing the top of the
+viewport or the next visible entry below it. Two views of the
+same session can restore different entries.
+
+The [anchor rules](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/viewAnchor.ts)
+preserve approximate progress when lines wrap. Subtract viewport
+height from entry height, with a minimum of zero. For example,
+a 1,400px entry in a 400px viewport has 1,000px of travel. If you
+have read 500px into it and it shrinks to 800px, restore 200px
+into the entry. Two exceptions matter.
+
+- If the bottom was already visible above the viewport's lower
+  edge and the top was out of sight, preserve the visible tail.
+  Keep a single visible pixel if that was all that remained.
+- If only the viewport height changes, a reader away from the end
+  normally accepts the browser's current position. For example,
+  the [phone toolbar](../../cmd/evener-hub/frontend/src/shell/mobile/StackHost.test.tsx)
+  can shift the scroll offset to keep the reading line in place.
+  A pending restore uses the captured offset for an unchanged
+  entry. An entry that starts below the viewport's upper edge
+  also keeps its offset. Browser bounds apply.
+
+During a local opening, keep the retained position pending even
+when placeholder rows have appeared. Once the opening settles,
+retry against the accepted rows and committed layout.
+
+Resolve a streaming entry to its recorded key. Prefer a mounted
+member of an expanded group. A closed group can stand in for its
+members. Match by source before falling back to the nearest
+message, preferring the preceding message on a tie. When the row
+is outside the rendered window, request it and wait for layout.
+Only fall back to the fraction of the whole scroll range when
+there is no matching target. A settled empty view lands at zero.
+
+Reflow leaves focus alone. A display change can restore focus to
+the same entry, its visible proxy, or the transcript region. A
+new scroll gesture or positioning command supersedes outstanding
+placement. Retiring a view also retires its pending work. A
+reader following the live end keeps following through passive
+measurement changes. A temporary scroll limit during resize
+cannot establish that intent for someone reading earlier entries.
+
+### Measure before paging
+
+[VirtualList](../../cmd/evener-hub/frontend/src/widgets/virtuallist/index.tsx)
+owns the rendered range, keyed prepend compensation, and row
+measurements. Measuring a new row during ref attachment can
+cause React to mount the next set of short rows before the first
+commit returns. Repeating that cycle can exhaust the update limit.
+
+For a dynamic list, queue attached rows in a set. A microtask
+checks batch identity, drops detached nodes, and passes each
+remaining row to the virtualizer inside `flushSync`. Rows newly
+mounted by that correction join the next batch. Later size
+changes reach the list through ResizeObserver. Unmounting or
+disabling dynamic measurement invalidates queued work.
+
+A layout callback checks the rendered rows, sizer, and viewport.
+For a retained entry, [restoration](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptViewRegistration.ts)
+bounds the target to the available scroll range. Check that the
+entry is visible and that the measured scroll position is within
+1.5px of both the target and the virtualizer's offset. The
+separate 4px threshold measures distance from the end.
+Avoid adding the prepend distance a second time during restoration.
+
+While a recorded opening loads, hold both short-page filling and
+requests near the top. After placement, the
+[scroll hook](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.ts)
+rechecks the same session and scroll element. An upward request
+can authorize a page within three viewport heights of the top
+(minimum 1,500px). Landing there by itself leaves an
+overflowing page alone. A visible, measured page that fits the
+viewport, even exactly, can load more without a gesture. See [reader tests](../developing-evener/web-testing.md#test-a-transcript-reader).
 
 ## Floating Next-needs-you control
 
-The focused conversation carries one
-[floating attention control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
-above the composer at every width. **Next** moves to the next session that needs a
-person. The horizontal-ellipsis **More** button opens the same queue's list, where
-each row selects that session and **Load more** asks for another page. A row whose
-page is refreshing or failed is refused and says why; a refused row cannot
-navigate. A press held
-for 500 ms opens the list. Movement beyond 10 CSS pixels, release, cancellation,
-lost pointer capture or unmount ends a pending hold without
-opening anything. A completed hold consumes the single click its release emits;
-the next intentional click still runs Next.
+In the focused conversation the
+[floating control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
+shows **Needs you** and the next session's title when available.
+Press it to advance. Press **More** (the horizontal ellipsis) or hold
+the main button for 500 ms to choose from the other loaded sessions.
+Moving more than 10 CSS pixels, releasing early, or cancelling the gesture
+ends the hold. A completed hold consumes the trailing click.
+
+The list focuses its first enabled button, which can be **Load more**.
+If none qualify it focuses the list itself. Escape returns focus to More.
+Scrolling inside the list keeps it open. Outside clicks, outer scrolling,
+and resizing dismiss it without forcing focus back to More.
 
 The control and the New Content affordance share one stack at the transcript's
 trailing bottom edge, with New Content above Next. Only the Next slot (together
@@ -431,59 +567,66 @@ visibility predicate holds — and the stack disappears entirely while neither
 would. End clearance disappears whenever Next is unmounted, so no clearance
 band pads the transcript's end until Next floats over it.
 
-That predicate also answers whether anything needs the reader: Next mounts for
-a session it can offer, or for rows already loaded while another page of the
-queue is still to read, and stays unmounted while the queue is unread, a read
-is in flight, or a read failed. A manifest count with no loaded row behind it
-never mounts it.
+The control appears for an available successor. It can also appear
+when the controller can request a page and either the queue reports
+more rows or it already lists a different session. That keeps a
+populated page usable during a retry. A count in the navigation manifest
+alone cannot put the control on screen.
 
-The control hides while an IME composition is in progress, while a question or
-approval is pending in the focused conversation, or while the command palette or
-another blocking modal owns interaction. It returns when that state ends. Editor
-focus and a saved draft never hide it. Because that suppression unmounts the
-control rather than leaving it mounted-but-hidden, the mounting gate owns the
-cancellation the control performed on its own visible-to-hidden transition: a
-needs-you navigation armed before suppression began is dropped, so a delayed
-reply cannot navigate the reader's pane away mid-edit. Losing focus unmounts the
-control without that cancellation — the shared controller's reader guard drops a
-deferred navigation when the focused reader changes, so nothing armed survives a
-pane the reader has left.
+Only the focused reader can show it, including the active leaf of a
+cascade. Text input through an IME, a pending question or approval,
+an external harness permission prompt, the palette, or a blocking
+modal can hide it. Ordinary editor focus and a saved draft leave it
+available. A change of reader invalidates a pending jump. If the same
+reader loses the control, `ConversationBody` cancels the jump.
 
-Keyboard Next, the palette's needs-you rows and the palette's next-needs-you
-command share the shell's one needs-you controller. The palette renders each row
-from the controller's published choice: a row whose page is refreshing or failed
-is refused, says why, and stays in the palette until the page is current again.
-The floating control changes none of their ordering, validity or navigation
-decisions.
+Keyboard Next, the palette, and the floating control use the
+[same controller](../product/attention-navigation.md#controller-ownership).
+The list and palette label unavailable rows **Refreshing** or
+**Couldn't refresh** when the controller knows the reason. Tab can
+reach these rows in the list, but clicking or pressing Enter on one
+leaves the list open. Fresh rows on other pages still work.
 
-A settled `needs_you` page owns completion: when it reports no remaining rows,
-the queue is finished and neither Next nor **Load more** asks for another page,
-whatever the navigation manifest's own count still says. The manifest total
-justifies demand only before any page has settled. A failed boundary page keeps
-its retry, and a populated page whose retry is in flight keeps the control
-available until that read lands.
+The last visible page with data supplies the remaining
+count. Once a visible page settles, a larger manifest count cannot
+keep **Load more** alive. A failed page can still be retried.
+
+See [history and draft retention](../product/attention-navigation.md#hops-and-retention)
+for what Back restores and how phone toolbar Back chooses its destination.
 
 ## Session Overview
 
-Ordinary sessions open **Overview** from the desktop sidebar toggle or footer
-counters and from the touch header or Duo edge-gutter `Overview` control; rail
-row menus and embedded cascade column menus also offer **Overview** (ordinary
-session composers omit Overview from `Session actions` at every viewport height
-because the header and sidebar own inspection). Opening Overview targets the
-intended session and retains that session's category choice.
-The categories are About, Links, Agents, Jobs, Watches and Tasks. About shows session
-details through the shared Details renderer and adds no footer counter; Links lists saved
-session links with Recent/Grouped filtering and local-file Open beside.
+Use **Show Overview** on desktop, the header button on a phone,
+or the edge control on Duo. You can also open Overview from a rail
+row or an embedded cascade column's menu. The ordinary composer's
+session menu leaves inspection to the header and sidebar.
 
-`/status` opens About and keeps it open on repeated use. Its completion reads
-“Show session details in Overview” and remains searchable by details and info.
-Saved standalone Details panes remain available. `/tasks` retains its existing
-standalone pane toggle. Footer counters still focus their owning pane
-before selecting their category. A checked cascade-menu Overview action
-closes that session's sidebar; the rail action opens the requested session.
-Desktop toggle placement, compact-desktop sizing and rail yield, and mobile or
-Duo edge-gutter Overview presentation follow
-[Cross-platform shell navigation](design-system.md#13-cross-platform-shell-navigation-and-chrome).
+After you dismiss Overview, a session you haven't inspected starts
+on **About**. Switch to a new session while Overview is open and it
+keeps the current tab. A return visit can restore the session's own
+tab and open or closed state. Submit `/status` to select About even if
+Overview is already open. The desktop footer opens the tab you
+select and focuses its pane first.
+
+| Tab | What to look for |
+| --- | --- |
+| About | Check the goal, usage, workspace, session, and launch settings. Where goal editing is available, choose **Set goal** for a new goal, **Save** for an edit, or **Clear** to remove it. Leaving the field won't save an edit. |
+| Links | Filter saved links, switch between Recent and Grouped, or open a local file beside the conversation. |
+| Agents | Compare active subagents with the total at every depth. Expand inactive branches for finished runs. |
+| Jobs | Check running and total background jobs in this session. Expand completed jobs to find failures too. |
+| Watches | Compare armed watches with the total in this session. Expand a watch to check its conditions and deliveries. |
+| Tasks | Compare completed and cancelled tasks together with the session total. A task can have notes. Expand it to read them. |
+
+Scroll to fetch more agents, jobs, and watches. The totals can
+include rows you haven't loaded yet. Expand inactive agents to
+fetch older branches. If a session has four tasks, one done and
+one cancelled, **Tasks** shows `2/4`. It can show `0/0` before
+a task summary arrives.
+
+`/tasks` toggles a separate Tasks pane. Saved Details panes still
+open. A checked cascade menu item closes that session's Overview.
+The rail action opens the requested session. See
+[sidebar sizing and placement](design-system.md#13-cross-platform-shell-navigation-and-chrome).
 
 Phones use the same sidebar as a full-screen surface. Opening transfers focus
 inside after the menu closes, and Tab stays inside until dismissal. Closing
@@ -494,8 +637,30 @@ returns to the intended parent's visible breadcrumb outside Overview without
 navigating or creating a pane. Desktop Overview remains nonmodal.
 
 Once a navigation location confirms the already open parent, the shell ends
-route deferral. Opening a read-only child keeps that child focused while the
-address bar retains the parent URL on both phone and desktop.
+route deferral. Opening a child can keep that child focused while
+the address bar retains the parent URL on both phone and desktop.
+
+### Follow a chain of agents
+
+On desktop, choose **Agents** and select a direct child of the root.
+Its conversation opens beside the main pane. If you started in a
+secondary tab, the inspector can share that tab group. Select a
+grandchild to see both generations in the inspector. Each column
+scrolls separately. Earlier ancestors appear as narrow strips.
+
+- Choose an ancestor's strip or its name in the footer to go back
+  to it. Use its counters to inspect work without leaving the
+  current branch. Selecting a different child there replaces the
+  rest of the path.
+- Before sending, check the name of the conversation above the
+  message box. If Evener says the owning session still holds the
+  child, go to the owner to request a follow-up.
+- Close the tab to return to the original pane. If the tab strip is
+  hidden, use **Return to previous view** where offered.
+
+In a phone browser, selecting an agent opens its conversation.
+If you narrow a desktop workspace with a cascade open, the phone
+layout shows only the selected conversation. Use **Back** to leave.
 
 ## Workspace geometry
 

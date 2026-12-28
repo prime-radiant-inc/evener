@@ -16,6 +16,7 @@ import type { ItemModel } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
 import Split from "lucide-react/icons/split";
 import { memo, type ReactNode, useState } from "react";
+import { SessionRefLink } from "../../../../shell/SessionRefLink";
 import { workspaceStore } from "../../../../shell/workspace";
 import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
@@ -137,6 +138,11 @@ export function UserMessageView({
   // never both, and never a placeholder.
   const timestamp = Number.isFinite(time) ? <MessageTimestamp value={time} /> : undefined;
   const meta = provisional !== undefined ? provisional : timestamp;
+  let sender: ReactNode = name;
+  if (item.actor?.kind === "manager") {
+    const ref = item.actor.managerRef?.trim();
+    sender = ref ? <SessionRefLink sessionRef={ref} label={`Manager · ${ref}`} /> : "Manager";
+  }
   let body: ReactNode = null;
   if (!markdown) body = <div className={CLASS.text}>{item.text}</div>;
   else if (item.text) body = <AgentMarkdown source={item.text} breaks />;
@@ -153,7 +159,7 @@ export function UserMessageView({
       </span>
       <div className={CLASS.content}>
         <SpeakerHeader
-          name={item.actor?.kind === "manager" ? `Manager · ${item.actor.managerRef ?? ""}` : name}
+          name={sender}
           meta={meta}
           actions={actions !== undefined ? <div className={CLASS.actions}>{actions}</div> : undefined}
         />

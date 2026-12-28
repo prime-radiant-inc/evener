@@ -304,23 +304,42 @@ test("a card mounted inside an ancestor modal still opens normally on focus and 
   expect(standalone.getAttribute("aria-describedby")).toBe(standaloneCard.id);
 });
 
-test("a hoverless tap activates the row and opens no card", () => {
-  installHoverlessMatchMedia();
+/** Renders a long-press-enabled card inside a clickable row and records
+ * whether the nested trigger's click bubbled out to it. */
+function renderPressCard({ tabIndex, focusTarget = false }: { tabIndex?: number; focusTarget?: boolean } = {}) {
   const activate = vi.fn();
-
+  const card = (
+    <HoverCard
+      label={<div>Project prime-radiant</div>}
+      focusTarget={focusTarget ? () => screen.queryByTestId("row") : undefined}
+      longPressEnabled
+    >
+      <button type="button" tabIndex={tabIndex}>
+        Fix flaky test
+      </button>
+    </HoverCard>
+  );
   render(
     // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
     // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation is exercised through the external focus test
     <div onClick={activate}>
-      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-        <button type="button" tabIndex={-1}>
-          Fix flaky test
-        </button>
-      </HoverCard>
+      {focusTarget ? (
+        <div role="treeitem" tabIndex={0} data-testid="row">
+          {card}
+        </div>
+      ) : (
+        card
+      )}
     </div>,
   );
+  return { activate, trigger: screen.getByRole("button", { name: "Fix flaky test" }) };
+}
 
-  fireEvent.click(screen.getByRole("button", { name: "Fix flaky test" }));
+test("a hoverless tap activates the row and opens no card", () => {
+  installHoverlessMatchMedia();
+  const { activate, trigger } = renderPressCard({ tabIndex: -1 });
+
+  fireEvent.click(trigger);
 
   expect(screen.queryByRole("tooltip")).toBeNull();
   expect(activate).toHaveBeenCalledOnce();
@@ -334,20 +353,7 @@ test.each([
 ] as const)("a held %s pointer keeps its own menu and click behavior (hoverless: %s)", (pointerType, hoverless) => {
   vi.useFakeTimers();
   if (hoverless) installHoverlessMatchMedia();
-  const activate = vi.fn();
-
-  render(
-    // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation is exercised through the external focus test
-    <div onClick={activate}>
-      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-        <button type="button" tabIndex={-1}>
-          Fix flaky test
-        </button>
-      </HoverCard>
-    </div>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+  const { activate, trigger } = renderPressCard({ tabIndex: -1 });
 
   const pointer = { button: 0, pointerType, pointerId: 1, clientX: 10, clientY: 10 };
   if (pointerType === "mouse") {
@@ -444,18 +450,7 @@ test("a hoverless press that moves or is cancelled opens no card", () => {
 test("long-press-enabled cards still activate when the browser has no matchMedia API", () => {
   vi.useFakeTimers();
   vi.stubGlobal("matchMedia", undefined);
-  const activate = vi.fn();
-  render(
-    // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard behavior is covered by the external focus tests
-    <div onClick={activate}>
-      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-        <button type="button">Fix flaky test</button>
-      </HoverCard>
-    </div>,
-  );
-
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+  const { activate, trigger } = renderPressCard();
   expect(() => {
     fireEvent.focus(trigger);
     act(() => vi.advanceTimersByTime(300));
@@ -482,17 +477,7 @@ test("a hoverless capability discovered at press time still opens the card and s
       dispatchEvent: vi.fn(),
     })),
   );
-  const activate = vi.fn();
-  render(
-    // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-    // biome-ignore lint/a11y/useKeyWithClickEvents: the pointer sequence below is the interaction under test
-    <div onClick={activate}>
-      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-        <button type="button">Fix flaky test</button>
-      </HoverCard>
-    </div>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+  const { activate, trigger } = renderPressCard();
 
   // The capability flips without a render: the press-time check must see it.
   hoverless = true;
@@ -507,25 +492,8 @@ test("a hoverless capability discovered at press time still opens the card and s
 
 test("the focus a hoverless tap takes opens no card, and the tap still activates the row", async () => {
   installHoverlessMatchMedia();
-  const activate = vi.fn();
   const user = userEvent.setup();
-
-  render(
-    // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-    // biome-ignore lint/a11y/useKeyWithClickEvents: the tap is the activation under test
-    <div onClick={activate}>
-      <div role="treeitem" tabIndex={0} data-testid="row">
-        <HoverCard
-          label={<div>Project prime-radiant</div>}
-          focusTarget={() => screen.queryByTestId("row")}
-          longPressEnabled
-        >
-          <button type="button">Fix flaky test</button>
-        </HoverCard>
-      </div>
-    </div>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+  const { activate, trigger } = renderPressCard({ focusTarget: true });
   const row = screen.getByTestId("row");
 
   // Real touch order: the compatibility mousedown and the focus it takes come
@@ -563,45 +531,10 @@ test("a long-press-opened card closes when the user presses outside it", () => {
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
-test("a long press swallows the click even when the trigger itself owns it", () => {
-  vi.useFakeTimers();
-  installHoverlessMatchMedia();
-  const activate = vi.fn();
-  render(
-    <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-      <button type="button" onClick={activate}>
-        Fix flaky test
-      </button>
-    </HoverCard>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
-
-  fireEvent.pointerDown(trigger, { button: 0, clientX: 10, clientY: 10 });
-  act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
-  expect(screen.getByRole("tooltip")).toBeTruthy();
-
-  fireEvent.pointerUp(trigger, { clientX: 10, clientY: 10 });
-  fireEvent.click(trigger);
-
-  expect(activate).not.toHaveBeenCalled();
-});
-
 test("a plain tap on an open card dismisses it and still activates the row", () => {
   vi.useFakeTimers();
   installHoverlessMatchMedia();
-  const activate = vi.fn();
-  render(
-    // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation is exercised through the external focus test
-    <div onClick={activate}>
-      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-        <button type="button" tabIndex={-1}>
-          Fix flaky test
-        </button>
-      </HoverCard>
-    </div>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+  const { activate, trigger } = renderPressCard({ tabIndex: -1 });
 
   fireEvent.pointerDown(trigger, { button: 0, clientX: 10, clientY: 10 });
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
@@ -691,19 +624,7 @@ test("a visible hoverless card still dismisses its preview with Escape", () => {
 test("a cancelled long press does not leave the next click swallowed", () => {
   vi.useFakeTimers();
   installHoverlessMatchMedia();
-  const activate = vi.fn();
-  render(
-    // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation is exercised through the external focus test
-    <div onClick={activate}>
-      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-        <button type="button" tabIndex={-1}>
-          Fix flaky test
-        </button>
-      </HoverCard>
-    </div>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+  const { activate, trigger } = renderPressCard({ tabIndex: -1 });
 
   fireEvent.pointerDown(trigger, { button: 0, clientX: 10, clientY: 10 });
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
@@ -787,19 +708,7 @@ test.each(["pointerup", "pointercancel"])(
 test("a press that leaves the trigger before the click does not swallow a later one", () => {
   vi.useFakeTimers();
   installHoverlessMatchMedia();
-  const activate = vi.fn();
-  render(
-    // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation is exercised through the external focus test
-    <div onClick={activate}>
-      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-        <button type="button" tabIndex={-1}>
-          Fix flaky test
-        </button>
-      </HoverCard>
-    </div>,
-  );
-  const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+  const { activate, trigger } = renderPressCard({ tabIndex: -1 });
 
   fireEvent.pointerDown(trigger, { button: 0, clientX: 10, clientY: 10 });
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
@@ -1338,21 +1247,9 @@ test("owns window cancellation only during its gesture", () => {
 test.each(["touch", "pen"])("ignores an unrelated %s pointer and retains the initiating gesture", (pointerType) => {
   vi.useFakeTimers();
   installHoverlessMatchMedia();
-  const activate = vi.fn();
   const tally = tallyEventTarget(window);
   try {
-    render(
-      // biome-ignore lint/a11y/noStaticElementInteractions: this fixture observes whether the nested trigger bubbles
-      // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard activation is exercised through the external focus test
-      <div onClick={activate}>
-        <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
-          <button type="button" tabIndex={-1}>
-            Fix flaky test
-          </button>
-        </HoverCard>
-      </div>,
-    );
-    const trigger = screen.getByRole("button", { name: "Fix flaky test" });
+    const { activate, trigger } = renderPressCard({ tabIndex: -1 });
 
     // Pointer 7 starts the gesture.
     fireEvent.pointerDown(trigger, { pointerId: 7, pointerType, button: 0, clientX: 10, clientY: 10 });

@@ -119,7 +119,7 @@ func (r *diskRun) requireWentOn(t *testing.T, id string) []schema.Turn {
 	requireNothingOwed(t, r.Session)
 
 	var shown, recorded []string
-	for _, ev := range r.served.settle(r.Session) {
+	for _, ev := range r.served.settle(t, r.Session) {
 		if data, ok := ev.Data.(events.CommunicateData); ok {
 			shown = append(shown, data.Message)
 		}
@@ -329,7 +329,7 @@ func TestAToolIsNotRunAgainBecauseTheDiskCutItsTurnShort(t *testing.T) {
 
 			var turns []schema.Turn
 			if tc.restart {
-				r.served.settle(r.Session)
+				r.served.settle(t, r.Session)
 				restored := restoreExecutionSessionWith(t, r.stateDir, r.ID(), &executionAdapter{})
 				if err := runAcceptedInput(restored); err != nil {
 					t.Fatal(err)
@@ -398,7 +398,7 @@ func TestAReplyTheDiskRefusedIsGivenUp(t *testing.T) {
 			asked := &r.asked
 			s := r.Session
 			if tc.restart {
-				r.served.settle(r.Session)
+				r.served.settle(t, r.Session)
 				asked = new(int)
 				s = restoreExecutionSessionWith(t, r.stateDir, r.ID(), countingAdapter(asked))
 			} else {
@@ -457,7 +457,7 @@ func TestAStopEndsATurnTheDiskCutShort(t *testing.T) {
 					t.Fatalf("the next message did not run: %v", err)
 				}
 				requireNothingOwed(t, r.Session)
-				r.served.settle(r.Session)
+				r.served.settle(t, r.Session)
 				if ran := messageTurns(t, r.Session, "next"); len(ran) != 1 {
 					t.Errorf("the next message ran as %v, want once", ran)
 				}
@@ -488,7 +488,7 @@ func TestInputSentWhileATurnWaitsForTheDiskFollowsIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireNothingOwed(t, r.Session)
-			r.served.settle(r.Session)
+			r.served.settle(t, r.Session)
 			if ran := messageTurns(t, r.Session, "work", "second", "third"); !slices.Equal(ran, []string{"work", "second", "third"}) {
 				t.Errorf("the messages ran in the order %v", ran)
 			}
@@ -530,7 +530,7 @@ func TestATurnTheDiskCutShortKeepsItsRoundBudget(t *testing.T) {
 			_ = runAcceptedInput(r.Session)
 		}
 		requireNothingOwed(t, r.Session)
-		r.served.settle(r.Session)
+		r.served.settle(t, r.Session)
 		turns := transcriptTurnsOf(t, r.Session)
 		for _, turn := range turns {
 			if turn.Kind == schema.TurnAssistant && len(assistantToolCalls(turn.Message)) > 0 {
@@ -578,7 +578,7 @@ func TestAGoalGoesOnAfterTheDiskCutItsTurnShort(t *testing.T) {
 	if got := kicks.Load(); got != 1 {
 		t.Errorf("%d goal continuations once the disk is back, want 1", got)
 	}
-	r.served.settle(r.Session)
+	r.served.settle(t, r.Session)
 	for _, turn := range transcriptTurnsOf(t, r.Session) {
 		if turn.SteeringKind == events.SteeringKindInterrupted {
 			t.Error("history says the person interrupted the turn")

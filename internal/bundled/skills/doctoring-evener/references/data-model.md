@@ -1,37 +1,17 @@
 # Data model — what is on disk, and the Go type that owns it
 
-This is the conceptual reference the HARD GATE points at. Read it before reading
-any artifact. It is the map; the cited Go types are the territory (the
-the `doctor_evener` data plane `import`s them, so they cannot drift). Citations are to Go
-**symbols**, never `file:line`.
+Consult this reference before inspecting a session. Use `doctor_evener` to
+read the saved records. Files can change between calls. A live event may
+reach the hub before you see its effect on disk.
 
-Every section ends with **read it via:** the `doctor_evener` command (the
-in-process `evener doctor` data plane) that exposes it — you should rarely
-open these files by hand.
-
----
-
-## The big picture
-
-A evener session's durable state lives under a per-project **bucket** directory.
-Up to six artifacts per root/session tree:
-
-- the **transcript** — the append-only semantic conversation/lifecycle log.
-- the **API log** — exact provider attempts and outer-call settlements.
-- the **meta** — session metadata (model, config, lineage, observers).
-- **jobs.jsonl** — an append-only event log for shell jobs and watches; the
-  records you reason about are folded from it. It is never delegate lifecycle
-  authority.
-- **delegates.jsonl** — the root-owned append-only stable delegate-tree journal.
-  Its `delegatestore` fold is the only durable delegate lifecycle authority.
-- the **client-mutation store** — the journal of every client mutation the
-  daemon accepted AND every one it rejected, plus the durable input queue.
-
-"Durable" state (these files) is distinct from the **live** event stream
-(`events.SessionEvent` over appwire → tui/hub). doctor_evener reads settled
-durable state only; it is not a live monitor.
-
----
+| Question | Source | Command |
+| --- | --- | --- |
+| What did the agent say or call? | Transcript | `transcript` |
+| What did the provider return? | Private API log, if enabled | `apilog` |
+| Which records belong to this session? | Metadata and session paths | `locate` |
+| What ran or fired? | Session job journal | `jobs` and `watches` |
+| Who owns a delegate? | Root delegate journal | `tree` |
+| What did the daemon record about a request? | Client mutation store | `mutations` |
 
 ## State-dir layout
 
@@ -73,32 +53,21 @@ it was never read). Under an XDG home the layout is:
 - **the client-mutation store is a third shape again**: a flat `<SID>.json` in a
   bucket-level `mutations/` dir that is a **sibling** of `sessions/`, not a file
   under it (`clientMutationFilePath`).
-- When `EVENER_STATE_DIR` / the tool's `state_dir` argument is set, that path
-  **is** the bucket the session writes (sessions sit directly under it). It
-  is routinely the session's own project bucket directory under
-  `<stateHome>/evener/projects/` — the daemon's per-project shape — and
-  `locate`/`sessions` still sweep every sibling bucket under that state
-  root. Only a true override / scratch root (a directory outside any
-  `evener/projects/` layout) is a single-bucket root.
-
-**Symlink policy.** The doctor's bucket sweep follows symlinks: a symlinked
-bucket directory under `projects/` is enumerated like any other (its `isDir`
-helper uses `os.Stat`), so the doctor can see symlinked state layouts an
-operator has wired up. This is deliberate — the doctor is a user-facing
-diagnostic tool. The agent's model-facing transcript read paths
-(`read_transcript` / `enumerateBuckets`) refuse symlinked resolution paths as
-a security boundary (#2205); the divergence is by owner ruling, recorded in
-issue #2275 ("this is a user tool. allow symlinked buckets."). Do not
-"harmonize" the two without the owner.
+- Doctor can search a state home or a project directory. A project directory
+  under `evener/projects/` still brings sibling projects into scope. A separate
+  scratch directory with its own `sessions/` works as one project.
+- Bucket discovery follows directory symlinks. An explicit override remains
+  subject to the session's file access rules. Do not infer access through
+  `read_transcript` from a successful doctor lookup.
 
 Parent, observer, and delegate sub-sessions are different SIDs and frequently
 live in **different buckets**. Don't assume one bucket.
 
-**Read it via:** `doctor_evener` `locate <selector>` (resolves all six paths +
-the bucket — the project id; never derive the bucket name by hand, resolve
-it).
-
----
+Use `locate` for the bucket and candidate paths. A path can name a file
+that does not exist. In particular, `delegates_path` uses the selected ID.
+For a child, use the `delegates_path` in `jobs` to find the journal owner.
+`tree` descends from the selected session. Doctor resolves
+`JobTreeRootSessionID` from metadata when reading the shared journal.
 
 ## The transcript (`transcript.Entry` + `schema.Turn`)
 
@@ -111,55 +80,66 @@ JSONL, one record per line, discriminated by `"kind"`:
 No other record kind is accepted. Provider request and response records are not
 part of the transcript.
 
-A turn is `schema.Turn{Kind, Message, Timestamp, Usage}`. `Turn.Kind`
-(`schema.TurnKind`):
+A turn is `schema.Turn{Kind, Message, Timestamp, Usage}`. Examples of
+`schema.TurnKind` include the following.
 
 - `USER_INPUT` (`TurnUserInput`) — note: not `USER`.
 - `STEERING` — mid-turn user input.
 - `ASSISTANT`, `TOOL_RESULTS` (`TurnToolResults`, the current aggregated-results
   kind), `SYSTEM`, `CHECKPOINT`, `SUMMARY`.
+- `TURN_FAILURE`, `TURN_COMPLETION`, `HOOK_COMPLETED`, `COMMUNICATE`, and `NOTICE`.
 - `TOOL` (`TurnTool`) is **deprecated** — do not key on it for new logic.
 
 A **tool call** is a content part: `Turn.Message.Content[]` is `[]llm.ContentPart`;
 a call is a part with `Kind == llm.ContentToolCall` and the name at
-`ToolCall.Name` (`llm.ToolCallData.Name`). Tool **results** pair to calls by
-`ToolResult.ToolCallID`, **never by adjacency**.
+`ToolCall.Name` (`llm.ToolCallData.Name`). In the raw record, match
+`ToolResult.ToolCallID` to `ToolCall.ID`. Doctor's `tool_calls` and
+`tool_results` summaries omit those IDs. Adjacency alone cannot
+establish a match.
 
 The session's **result tool** (how the agent "speaks" its answer) follows
 `effectiveResultToolName`: `meta.Config.ResultToolName` if set, else
 `"communicate"`. A `communicate` call is the result-tool call, not an ordinary
 tool — resolve the effective name from meta rather than hard-coding it.
 
-**Read it via:** `doctor_evener` `transcript <selector>` (turn map / conversation
-render); `transcript <selector>` with `count: <tool>` for the **structural**
-invocation count — distinct from textual mentions in assistant prose.
-
----
+Use `transcript` with `count` to distinguish direct requests (`calls`),
+retained requests inside `run_code` (`nested_code_calls`), and occurrences in assistant prose
+(`mentions_assistant_text`). Doctor prefers the exact resolved name to an
+alias when both could match. It handles the result tool separately.
+For a direct request, check the corresponding result. A hook can block
+a request after the model issued it. For a nested request, read the
+turn summaries without `count`. In `code_calls`, check `tool_names` and
+`omitted_calls` for retained names and gaps. Each `status` and the
+`run_code` result describe the cell. Doctor omits individual nested
+outcomes. Seek saved output or a verifiable effect before reporting
+that a nested tool ran.
 
 ## The API log (`apilog.APILogRecord`)
 
-`<SID>.api.jsonl` is the canonical private provider-forensics stream. Each
-completed transport attempt is appended immediately as an
-`apilog.APIAttemptRecord` (`kind: "api_attempt"`) with exact non-credential
-headers, request body, raw response body, endpoint, timing, identity, and
-outcome. Once the outer logical model call settles, an
-`apilog.APIAttemptGroupSettlement` (`kind: "attempt_group_settlement"`) records
-the final attempt and count. A clean EOF after an attempt without its settlement
-is an explicitly unsettled group; a partial tail has unknown finality.
+Recording defaults to off. The process still locks `<SID>.api.jsonl`,
+which may be empty or hold earlier runs. Check `api_log` or `--api-log`
+for the run in question. A new recording cannot recover earlier calls.
 
-**Recording is opt-in.** API-request logging is off by default, so an empty
-or missing `<SID>.api.jsonl` is expected for most sessions — the file is still
-created and flock-held for session ownership, it just carries no records. A
-session records only when it was launched with `--api-log on` (or the `api_log`
-launch option / the hub's `hub.toml` `api_log` default). An empty log with
-live forensics needed means the session must be relaunched with logging
-enabled; it is not evidence of log corruption.
+Use `doctor_evener` with `command: "apilog"` for attempt metadata and
+totals. Each recorded attempt has an `attempt_id` and a one-based
+`attempt_index` within its group.
 
-**Read it via:** `doctor_evener` `apilog <selector>` for attempt metadata and
-aggregates. The model-facing `read_transcript` tool does not accept API-log
-selectors or expose request/response bodies. Credential values are excluded.
+Doctor's `transcript` report omits group IDs, even with full text.
+If you need to trace a turn, ask the caller for `turn.attempt_group_id`
+from that transcript entry. Match the supplied ID to `attempt_group_id`
+in the API report for the same session. If either side is missing,
+report the available metadata and leave the turn unassigned. Timing
+alone cannot identify the request.
 
----
+An `attempt_group_settlement` gives the final count and, for a nonempty
+group, the final attempt ID. Check `forensic_incomplete` for a failed
+append. Doctor marks a missing settlement `unsettled` at clean EOF and
+`unknown_outside_range` at an incomplete tail. Neither proves a crash or
+tells you whether the provider billed the call.
+
+Doctor exposes no provider bodies and cannot certify complete capture.
+A request can fail without a response. The log may contain partial bytes
+or omit a body to protect credentials. Treat the file as private.
 
 ## jobs.jsonl — a folded event log (`jobstore`)
 
@@ -193,25 +173,16 @@ whether a shell job ran in the background.
 **Read it via:** `doctor_evener` `jobs <selector>` (every job in durable append
 order), or `jobs <selector>` with `job_id` for one job's state.
 
-### Watches and the four watch-send terminals
+### Pending frames and settled deliveries
 
-A watch fires and emits a `watch_send_pending` frame keyed by `WatchSendKey`
-(`{VisibleSessionID, WatchID, WatchTarget, ResolvedWatchedIdentity,
-ResolvedSendTo, WatchGeneration}`). Updates to the same key **coalesce
-latest-wins** by `UpdateSeq` — so the count of `watch_send_pending` lines
-**overcounts deliveries**. Each slot settles to one of **four terminals**:
-
-- `watch_send_delivered` — delivered.
-- `watch_send_dropped` — dropped (carries a `DiagnosticReason`).
-- `watch_send_evicted` — `EventWatchSendEvicted`, a **real fourth terminal**.
-- (`watch_send_pending` is not terminal.)
-
-A distinct delivery = a settled terminal (deduped by `DeliveryID`), **not** a
-pending line. Crucial subtlety: `FoldWatchSends` returns only the still-**pending**
-frames (`WatchSendRecord.Pending`) and discards terminal payloads, so the settled
-deliveries (terminal kind + `DiagnosticReason` + provenance) are read by a **raw
-scan** of the `watch_send_delivered/dropped/evicted` events. The doctor tool does
-this for you.
+Updates for the same `WatchSendKey` coalesce. `UpdateSeq` determines which
+frame survives. `FoldWatchSends` keeps pending state. Doctor also reads the
+terminal events and groups them by delivery ID. A settled delivery has one
+of three outcomes — delivered, dropped, or evicted. Inspect the reason on a
+drop. Check `still_pending` separately. Rows with `end_notice: true` in
+`deliveries` report that a watch ended. Even a delivered notice can mean
+the watch never matched. Doctor counts these rows in `end_notices` and
+excludes them from `distinct_deliveries`, `delivered`, `dropped`, and `evicted`.
 
 A watch has a typed public source: `self`, a granted `parent`, a concrete shell
 `job_...`, or a stable delegate `dlg_...`. The watch journal remains the sole
@@ -235,94 +206,73 @@ carry private generations, phases, terminal packets/outcomes, subtree-stop
 state, and delivery acknowledgements; they never mint an activation `job_...`.
 Observer links remain stamped on the worker's `SessionMeta.ObservedBy[]`.
 
-Doctor commands read both journals through `ReadEvents` plus pure folds. They do
-not call append-capable `Open`, repair a tail, migrate state, construct a Session,
-or invoke a provider. A retired delegate JobRecord fails closed as
-`legacy_delegate_state`; a watch addressed through that retired activation
-fails as `legacy_delegate_watch_state`.
+For `jobs`, doctor calls `jobstore.ScanEventsWithDiagnostics` and
+`FoldCheckedOrdered`. For `watches`, it uses `jobstore.ScanEvents` and
+processes events in order. The delegate reader uses
+`delegatestore.ReadEventsWithDiagnostics`. These paths neither open a
+writer nor repair the journal. Doctor flags retired delegate jobs with
+`legacy_delegate_state` and their watches with `legacy_delegate_watch_state`.
+A session may reopen without restoring that work. Keep the original records.
 
 **Read it via:** `doctor_evener` `tree <selector>` (with `observers: true` for observer edges).
 
 ---
 
-## Provenance (`provenance.Causal`) — and the runaway breaker
+## Watch provenance and runaway drops
 
-Watch-send deliveries and some job events carry causal provenance:
+The runtime measures how often a watch has already delivered in the chain
+that caused a new send. `provenance.SelfInfluenceDepth` counts distinct
+delivered IDs from `FireKeys` and `Chain`. A pending frame that another
+update replaced never delivered independently. The reminder uses the
+current generation. The runaway check counts across generations and drops
+a send at depth 8 with reason `runaway`. A separate hourly warning after
+60 deliveries lets delivery continue.
 
-```
-provenance.Causal{
-    WatchKeys      []WatchKey   // deduped SET of (WatchID, WatchGeneration) — LOAD-BEARING
-    Chain          []Entry      // ordered diagnostic trail — TRUNCATABLE
-    ChainTruncated bool
-}
-```
+Use `watches` with `self_loops: true` for watches with `runaway_drops`.
+Read `max_self_influence_depth` for context. The watch stamps its own key
+on delivery, so finding it in `WatchKeys` cannot establish a loop. The
+diagnostic `Chain` can lose middle entries after 16 hops. Use the runtime's
+recorded depth and reasons.
 
-- **There is no echo suppression.** Watches **always deliver**. A self-influenced
-  delivery — one whose triggering event already carries this watch's key
-  (`ContainsWatch(p, watchID, generation)`) — is **delivered and recorded**, not
-  dropped; the runtime injects a depth-gradient `<system-reminder>` line so the
-  sidecar can self-regulate (inform+breaker). So self-influence is **normal**, and
-  a watch records self-influenced deliveries by design — that is not a defect.
-- `WatchKeys` / the `Chain` are **diagnostic provenance**, not a suppression set.
-  `WatchKeys` is the deduped `(watch_id, watch_generation)` set carried for causal
-  reasoning; the `Chain` is the ordered diagnostic trail. A recorded delivery is
-  stamped with its own watch's key at delivery time (`watchSendSnapshot` →
-  `WithWatch`), so `ContainsWatch` over a recorded delivery is **vacuously true** —
-  it is not a verdict on anything.
-- **The breaker signal is the recorded `SelfInfluenceDepth`** (an int the runtime
-  stamps on each `WatchSendState`) plus the **`runaway` drops**. The runtime
-  computes a coalescing-aware self-influence depth — distinct *delivered* prior
-  deliveries of this watch in the lineage (a coalesced-away pending that never
-  independently delivered does **not** count) — sizes the gradient line from it,
-  and at depth **8** (`runawaySelfInfluenceDepth`) drops the send with
-  `DiagnosticReason = "runaway"`. The volume breaker (`watchDeliveryBudget = 50`)
-  is the floor that bounds the no-send notification path.
-- The doctor **reads** these recorded facts (the stamped `SelfInfluenceDepth` and
-  the `runaway` drop reason); it does **not** re-derive a loop from the `Chain`. A
-  forensic tool observes recorded reality, it does not re-simulate the runtime.
-- Caveat: `Chain` is truncatable (`maxDiagnosticChain = 16`, sets
-  `ChainTruncated`), so a deep lineage can lose middle hops. Truncation sharpens
-  the gradient line but does not drive the fuse — the runaway is bounded by the
-  recorded depth and, ultimately, by the volume breaker.
+## Client requests and queued input
 
-**Read it via:** `doctor_evener` `watches <selector>` with `self_loops: true` (now reads breaker
-telemetry: per-watch `max_self_influence_depth` and `runaway_drops`, surfacing
-only watches whose fuse fired).
+Use `mutations` to inspect `<bucket>/mutations/<SID>.json`. Match
+requests to `journal` by their operation. The AppWire envelope `id`
+only pairs a request with its reply.
 
----
+For local `thread/start`, the hub uses the caller's `clientMutationId`
+for session creation. It assigns a separate mutation ID to the initial
+input. In `journal`, select entries with `method` equal to `turn/start`.
+Match the returned `result.turn.id` to `stable_turn_id` if present.
+A `turn/interrupt` receipt can name the same turn. An empty input
+starts no turn.
 
-## The client-mutation store (`clientMutationSnapshot`)
+For `turn/start` and other direct turn requests, match the sent
+`params.clientMutationId` to `client_mutation_id`. For a browser
+outbox row, use `payload.clientMutationId` if it holds a nonempty string.
+Otherwise use the row's `clientMutationId`. Retrying an unchanged message
+after uncertain delivery can create a new row that still sends the old
+ID. The daemon can replay the original receipt under that ID.
 
-`<bucket>/mutations/<SID>.json` is the daemon's durable record of what clients
-asked it to do. It is the artifact that settles **"did the user's input ever
-reach the daemon?"** — the journal holds every client mutation the daemon
-accepted AND every one it rejected (`executeAtomic` writes a rejected record via
-`rejectClientMutation`, with `operation_state: "rejected"` and the wire
-rejection). **Absence from the journal means the request never arrived**; a
-present record shows exactly what happened to it. That distinction is what
-separates a client-side wedge (a browser outbox that never sent) from a
-server-side one.
+Older ACP turn receipts can live only in `sessions/<SID>/acp.json`.
+Doctor's `mutations` reader cannot see them. An AppWire client can ask
+the hub for `evener/mutation/status` with the session `ref` and the
+original `clientMutationIds`. Unknown IDs are omitted. A missing receipt
+leaves delivery unresolved.
 
-Fields that carry a diagnosis:
+Doctor sorts the journal by ID. Check each request's stored state.
 
-- `journal` — per client-mutation-ID: `method` (`turn/start`, `turn/queue`,
-  `turn/steer`, …), `operation_state` (`inFlight` / `applied` / `rejected` /
-  `terminal`), `execution_state`, `stable_turn_id`, and on refused records the
-  `rejection` code + message.
-- `input_queue` — inputs durably queued and still waiting for a turn to drain
-  them, in drain order.
-- `pending_executions` — mutations the daemon is still executing.
-- `accepted_turns`, `queue_revision` — the counters the optimistic client
-  reconciles against.
-
-The client mutation ID is the join key to the client's own outbox: a reply the
-browser holds but the journal does not know about never left the browser.
-
-**Read it via:** `doctor_evener` `mutations <selector>`. A session with no store
-reports that cleanly (it accepted no client mutations); a file the reader cannot
-decode is an error naming the file, never an empty journal.
-
----
+- Check `method`, `operation_state`, `execution_state`, `projection_state`,
+  and any `stable_turn_id`. A refusal can include `rejection_code` and
+  `rejection_message`.
+- `input_queue` preserves drain order and lists item counts. Check
+  `pending_executions` as well. After a stop, `queue_held` or `steering_held`
+  can keep work parked. Compare `accepted_turns` and `queue_revision` with
+  the client's view.
+- `present: false` means the store is missing. A decoding error names the
+  unreadable file. A missing ID means this journal has no receipt for it.
+  The request may have failed before the first write, never reached the
+  daemon, or aged out under an older release. Check effects before retrying.
 
 ## Meta (`schema.SessionMeta`)
 

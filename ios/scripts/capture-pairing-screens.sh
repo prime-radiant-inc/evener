@@ -102,7 +102,7 @@ done
 
 [ -n "$simulator" ] || { echo "capture-pairing-screens.sh: --simulator is required (try --help)" >&2; exit 2; }
 for name in ${only[@]+"${only[@]}"}; do
-  printf '%s\n' "${shots[@]%%|*}" | grep -qxF "$name" || {
+  grep -qxF "$name" < <(printf '%s\n' "${shots[@]%%|*}") || {
     echo "capture-pairing-screens.sh: no shot named \"$name\". See --list." >&2
     exit 2
   }
@@ -115,7 +115,7 @@ failed=0
 
 for shot in "${shots[@]}"; do
   name="${shot%%|*}"
-  if [ "${#only[@]}" -gt 0 ] && ! printf '%s\n' "${only[@]}" | grep -qxF "$name"; then
+  if [ "${#only[@]}" -gt 0 ] && ! grep -qxF "$name" < <(printf '%s\n' "${only[@]}"); then
     continue
   fi
   read -r -a app_args <<<"${shot#*|}"

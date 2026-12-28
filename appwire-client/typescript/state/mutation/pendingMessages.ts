@@ -13,7 +13,7 @@ import type { ComposerMention } from "../../composerInput";
 import { canonicalSkillNames } from "../../composerInput";
 import type { ThreadModel } from "../../model";
 import { isQueueParked, SHUT_DOWN_STATUSES } from "../../submitRouting";
-import type { InputItem, PendingMutation, SessionActor } from "../../types.gen";
+import type { InputItem, PendingMutation } from "../../types.gen";
 import { composerVerb } from "./composerMethods";
 import {
   commandMarkers,
@@ -91,9 +91,9 @@ export interface PendingMessage<A extends MutationAttachmentRef = MutationAttach
   // Keep the source's rendering key while actions use the current owner.
   displayId?: string;
   ref: string;
+  actor?: PendingMutation["actor"];
   method: PendingMethod;
   state: PendingMessageState;
-  actor?: SessionActor;
   text: string;
   // The bubble's display composition: `text` plus the image placeholder and
   // selection markers. Actions still use the raw `text`.
@@ -172,6 +172,7 @@ export interface ConsumedQueueEntry {
   // The queue command that produced this entry. A recorded item carrying this
   // identity proves the message landed; any other recorded item does not.
   clientMutationId: string;
+  actor?: PendingMutation["actor"];
   text: string;
   // False when the content came from the daemon's truncated preview.
   textComplete: boolean;
@@ -537,9 +538,9 @@ function rowFromBase<A extends MutationAttachmentRef>(
   return {
     id: entry.id,
     ref: entry.ref,
+    actor: pending?.actor,
     method,
     state,
-    ...(pending?.actor ? { actor: pending.actor } : {}),
     text,
     displayText: composeDisplayText(text, images, imageCount, skillNames, commandNames, fileCount),
     textComplete: true,
@@ -688,6 +689,7 @@ function mergePendingRows<A extends MutationAttachmentRef>(
     (row.state === "queued" || row.state === "held");
   return {
     ...existing,
+    actor: consumer?.actor ?? existing.actor ?? row.actor,
     ...(queueRowOverRefusedPromote ? { method: row.method, state: row.state } : {}),
     ...(isSteeringRow(row)
       ? {
@@ -1086,6 +1088,11 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     for (const ownedId of row.queueEntryIds) ownerByEntryId.set(ownedId, row);
     if (row.queueEntryId) ownerByEntryId.set(row.queueEntryId, row);
   }
+  // A promotion can replace the queue row before its acknowledgement names the sender.
+  for (const entry of carriedConsumed) {
+    const owner = ownerByEntryId.get(entry.entryId);
+    if (owner?.method === "promote") owner.actor ??= entry.actor;
+  }
   for (let index = 0; index < rowCount; index += 1) {
     const entryId = queue?.ids?.[index];
     const mutationId = queue?.clientMutationIds?.[index];
@@ -1118,6 +1125,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     const row: PendingMessage<A> = {
       id,
       ref,
+      actor: pending?.actor ?? queue?.actors?.[index],
       method: "queue",
       state: taken ? "delivering" : queueHeld ? "held" : "queued",
       text,
@@ -1182,6 +1190,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         withQueue.method === "promote" && withQueue.state === "refused" && !locallyEnded(withQueue);
       const next: PendingMessage<A> = {
         ...withQueue,
+        actor: withQueue.actor ?? (withQueue.method === "drain" ? undefined : row.actor),
         // A queued message's state is the queue's (including the Stop-parked
         // held state), unless the local record says Stop already ended it: a
         // Stop cancels an unattempted queue row while the daemon leaves the
@@ -1285,6 +1294,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     .map((entry) => ({
       id: `queue:${entry.entryId}`,
       ref,
+      actor: entry.actor,
       method: "queue",
       state: "delivering",
       text: entry.text,
