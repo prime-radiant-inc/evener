@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -859,11 +860,8 @@ func (a *retirementModelBarrier) Complete(ctx context.Context, req llm.Request) 
 func retirementAwait(t *testing.T, ready <-chan struct{}) {
 	t.Helper()
 	// TRIPWIRE: model/file rendezvous decides ordering, never elapsed time.
-	select {
-	case <-ready:
-	case <-time.After(10 * time.Second): // TRIPWIRE: fixture rendezvous normally takes milliseconds; this only bounds a deadlock.
-		t.Fatal("external dependency barrier was not reached")
-	}
+	// TRIPWIRE: fixture rendezvous normally takes milliseconds; this only bounds a deadlock.
+	testwait.Receive(t, "the external dependency barrier", ready)
 }
 
 // retirementCreateBarrierTripwire bounds the two waits in
