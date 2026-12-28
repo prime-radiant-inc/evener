@@ -35,23 +35,14 @@ func TestManagerObservationRecordedCompletionCut(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	const ref, instance = "local:manager-workspace", "manager-instance"
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
-	defer daemon.Close()
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@manager"), nil)
-	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
-	}, upstream.Client())
+	stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+		daemonConfig:   daemonserver.ServerConfig{HubToken: "test-token"},
+		ref:            ref,
+		instance:       instance,
+		bootGeneration: "7@manager",
+	})
+	daemon, source, sources, cfg := stack.daemon, stack.source, stack.sources, stack.cfg
 	configureObservationTargetSessionTools(daemon, source)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
 	server := appserver.NewServer(appserver.ServerConfig{})
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, owner.Read)
@@ -109,20 +100,14 @@ func TestManagerRemoteObservationWatchRequiresNegotiatedSessionTools(t *testing.
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			const managerRef, instance = "local:manager-workspace", "manager-instance"
-			daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
-			defer daemon.Close()
-			identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, managerRef, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@manager"), nil)
-			upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-			defer upstream.Close()
-			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: managerRef, InstanceID: instance, HubToken: "test-token"}
-			local := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-				return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
-			}, upstream.Client())
-			configureObservationTargetSessionTools(daemon, local)
+			stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+				daemonConfig:   daemonserver.ServerConfig{HubToken: "test-token"},
+				ref:            managerRef,
+				instance:       instance,
+				bootGeneration: "7@manager",
+			})
+			local := stack.source
+			configureObservationTargetSessionTools(stack.daemon, local)
 			remoteClient, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
 				switch method {
 				case appwire.MethodInitialize:
@@ -134,10 +119,9 @@ func TestManagerRemoteObservationWatchRequiresNegotiatedSessionTools(t *testing.
 				}
 			})
 			remote := appsource.NewRemoteHubSource("remote", nil, func(context.Context, string) (*appwire.Client, error) { return remoteClient, nil })
-			sources := appsource.NewRegistry()
-			sources.Add(local)
+			sources := stack.sources
 			sources.Add(remote)
-			cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
+			cfg := stack.cfg
 			server := newHubAppServer(cfg, sources)
 			defer server.Shutdown(ctx)
 			owner := &sessionOperations{cfg: cfg, sources: sources, server: server}
@@ -190,8 +174,6 @@ func TestManagerObservationClearRotatesHistoryAndEndsWatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	const ref, instance = "local:manager-workspace", "manager-instance"
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token", StateDir: t.TempDir()})
-	defer daemon.Close()
 	initialPath := filepath.Join(t.TempDir(), "initial.transcript.jsonl")
 	initialWriter, err := transcript.NewWriter(initialPath, transcript.Header{SessionID: instance})
 	if err != nil {
@@ -204,14 +186,6 @@ func TestManagerObservationClearRotatesHistoryAndEndsWatch(t *testing.T) {
 	if err := initialWriter.Close(); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, initialPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@manager").WithRecordedLength(initialLength), nil)
-	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
 	// The listing closure runs on several goroutines at once (a relay read
 	// and the watch's state read both list entries), and the clear handler
 	// below swaps the instance from its own goroutine, so the current
@@ -219,12 +193,21 @@ func TestManagerObservationClearRotatesHistoryAndEndsWatch(t *testing.T) {
 	// sharing a mutated capture is a data race the detector caught in CI.
 	var currentInstance atomic.Value
 	currentInstance.Store(instance)
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		current := currentInstance.Load().(string)
-		listed := entry
-		listed.InstanceID, listed.SessionID, listed.ThreadID = current, current, current
-		return []appsource.LocalDaemonEntry{{Entry: listed, SessionID: current, Manager: true}}
-	}, upstream.Client())
+	stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+		daemonConfig:   daemonserver.ServerConfig{HubToken: "test-token", StateDir: t.TempDir()},
+		ref:            ref,
+		instance:       instance,
+		transcriptPath: initialPath,
+		bootGeneration: "7@manager",
+		recordedLength: initialLength,
+		entries: func(entry rendezvous.Entry) []appsource.LocalDaemonEntry {
+			current := currentInstance.Load().(string)
+			listed := entry
+			listed.InstanceID, listed.SessionID, listed.ThreadID = current, current, current
+			return []appsource.LocalDaemonEntry{{Entry: listed, SessionID: current, Manager: true}}
+		},
+	})
+	daemon, source, sources, cfg := stack.daemon, stack.source, stack.sources, stack.cfg
 	configureObservationTargetSessionTools(daemon, source)
 	replacementPath := filepath.Join(t.TempDir(), "replacement.transcript.jsonl")
 	replacementWriter, err := transcript.NewWriter(replacementPath, transcript.Header{SessionID: "replacement-instance"})
@@ -244,9 +227,6 @@ func TestManagerObservationClearRotatesHistoryAndEndsWatch(t *testing.T) {
 		daemon.ReplaceAppIdentity(newIdentity.WithBootGeneration("8@manager").WithRecordedLength(replacementLength), nil)
 		return nil
 	})
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
 	server := appserver.NewServer(appserver.ServerConfig{})
 	defer server.Shutdown(ctx)
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
@@ -520,22 +500,13 @@ func TestManagerWatchRebindCancellationAndHubRestart(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	const ref, instance = "local:manager-workspace", "manager-instance"
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
-	defer daemon.Close()
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@manager"), nil)
-	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
-	}, upstream.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
+	stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+		daemonConfig:   daemonserver.ServerConfig{HubToken: "test-token"},
+		ref:            ref,
+		instance:       instance,
+		bootGeneration: "7@manager",
+	})
+	daemon, source, sources, cfg := stack.daemon, stack.source, stack.sources, stack.cfg
 	server := appserver.NewServer(appserver.ServerConfig{})
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, owner.Read)
@@ -649,24 +620,19 @@ func TestManagerSessionWatchPublishesAcceptedBareText(t *testing.T) {
 	}
 	defer sess.Close()
 	instance := sess.ID()
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token", StateDir: stateDir})
-	defer daemon.Close()
-	daemon.WireTranscriptHistory(sess)
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, sess.TranscriptPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@worker").WithRecordedLength(sess.TranscriptRecordedLength()), nil)
-	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
-	}, upstream.Client())
+	stack := newObservationDaemonStack(t, observationDaemonStackConfig{
+		daemonConfig:   daemonserver.ServerConfig{HubToken: "test-token", StateDir: stateDir},
+		ref:            ref,
+		instance:       instance,
+		transcriptPath: sess.TranscriptPath(),
+		bootGeneration: "7@worker",
+		recordedLength: sess.TranscriptRecordedLength(),
+		beforeIdentity: func(daemon *daemonserver.Server) {
+			daemon.WireTranscriptHistory(sess)
+		},
+	})
+	daemon, source, sources, cfg := stack.daemon, stack.source, stack.sources, stack.cfg
 	configureObservationTargetSessionTools(daemon, source)
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
 	server := appserver.NewServer(appserver.ServerConfig{})
 	defer server.Shutdown(ctx)
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
