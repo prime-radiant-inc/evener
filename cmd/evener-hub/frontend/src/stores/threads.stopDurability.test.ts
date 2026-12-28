@@ -5,22 +5,16 @@ import { WireError } from "@evener/appwire-client";
 import { MutationDispatcher } from "@evener/appwire-client/state/mutation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
-import { cleanup } from "@testing-library/react";
-import { IDBDatabase, IDBFactory, IDBKeyRange, IDBVersionChangeEvent } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
-import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
-import { resetWorkspaceStoreForTests } from "../shell/workspace";
+import { IDBDatabase, IDBFactory, IDBVersionChangeEvent } from "fake-indexeddb";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IDBUpgradeError } from "./idbConnection";
-import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import type { MutationOutboxRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB, MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { blockedUpgradeRequest } from "./testing/stalledIndexedDB";
+import { installThreadsStoreLifecycle } from "./threadHydrationTestUtils";
 import {
-  installHydrationRetrySchedulerForTests,
   notifyReadyForMutationDispatch,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
@@ -48,51 +42,7 @@ import {
   withWedgedStorage,
 } from "./threadsStopDurabilityTestUtils";
 
-interface ScheduledHydrationRetry {
-  attempt: number;
-  retry: () => void;
-  cancelled: boolean;
-}
-
-let scheduledHydrationRetries: ScheduledHydrationRetry[] = [];
-
-let restoreHydrationRetryScheduler: (() => void) | null = null;
-
-let cache: IndexedDBTranscriptCachePort;
-
-beforeEach(async () => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetSubagentModuleStoreForTests();
-  scheduledHydrationRetries = [];
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
-    const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
-    scheduledHydrationRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  // The original mutation-database reset runs only on this imported fake IDB.
-  expect(indexedDB).toBeInstanceOf(IDBFactory);
-  await deleteMutationDatabase();
-  cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `session-actions-entry-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(cache);
-});
-
-afterEach(() => {
-  cleanup();
-  restoreHydrationRetryScheduler?.();
-  restoreHydrationRetryScheduler = null;
-  resetThreadsStoreForTests();
-  cache.close();
-  vi.restoreAllMocks();
-});
+installThreadsStoreLifecycle();
 
 // docs/design/stop-cancellation-outbox.md §9 items 2-4: the durability
 // integrations only a full store can express. Units 1-3 pinned the storage
