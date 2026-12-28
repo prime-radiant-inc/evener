@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -637,13 +638,9 @@ func TestDelegateControllerWakesTheAttentionDriveWhenAFinalizationIsReleased(t *
 			_, _ = c.appendLocked(attentionQueuedEvent("dlg_target", "attention-owed", true))
 			c.mu.Unlock()
 			tc.release(t, c, lease, runtime)
-			select {
-			case <-wakes:
 			// TRIPWIRE: a hang guard only; the wake is handed off at the
 			// release, with no timer in between.
-			case <-time.After(10 * time.Second):
-				t.Fatal("the release left attention owed to the delegate with no wake for the root's drive")
-			}
+			testwait.Receive(t, "the wake for the root's attention drive", wakes)
 		})
 	}
 }
