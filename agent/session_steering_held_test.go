@@ -820,7 +820,7 @@ func requireSteerParked(t *testing.T, s *Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	queued := 0
-	for _, msg := range s.steeringQueue {
+	for _, msg := range s.inbox.steeringQueue {
 		if msg.ClientMutationID == "steer-parked" {
 			queued++
 		}
@@ -962,9 +962,9 @@ func TestUnparkedSteeringPassesAParkedSteer(t *testing.T) {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
 	s.mu.Lock()
-	for i := range s.steeringQueue {
-		if s.steeringQueue[i].ClientMutationID == "steer-parked" {
-			s.steeringQueue[i].Provenance = provenance.WithSessionMessage(nil, "local:other", "lineage")
+	for i := range s.inbox.steeringQueue {
+		if s.inbox.steeringQueue[i].ClientMutationID == "steer-parked" {
+			s.inbox.steeringQueue[i].Provenance = provenance.WithSessionMessage(nil, "local:other", "lineage")
 		}
 	}
 	s.mu.Unlock()

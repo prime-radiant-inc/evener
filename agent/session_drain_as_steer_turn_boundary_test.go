@@ -820,7 +820,7 @@ func TestInjectDrainedSteeringStopsAtTheFirstFailedAppend(t *testing.T) {
 		}
 	}
 	s.mu.Lock()
-	queued := len(s.steeringQueue)
+	queued := len(s.inbox.steeringQueue)
 	s.mu.Unlock()
 	if queued != 2 {
 		t.Fatalf("steering queue holds %d after the drain, want both steers still queued", queued)
@@ -941,7 +941,7 @@ func TestFailedSteeringSelectionWhoseRecordFailsStopsTheDrain(t *testing.T) {
 	}
 	s.mu.Lock()
 	var queued []string
-	for _, entry := range s.steeringQueue {
+	for _, entry := range s.inbox.steeringQueue {
 		queued = append(queued, entry.ClientMutationID)
 	}
 	s.mu.Unlock()

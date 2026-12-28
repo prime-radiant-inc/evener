@@ -1640,9 +1640,9 @@ func (s *Session) SetPendingUserInputWakeFunc(wake func()) {
 	// just stopped (issue #174, #146 Option C — park in place).
 	if wake != nil && (s.queueDepth() > 0 || s.hasRunnableUserSteering()) {
 		// Attach is an external wake: it unparks steering a failed attempt
-		// left (Session.steeringParked).
+		// left (inbox.steeringParked).
 		s.mu.Lock()
-		s.steeringParked = false
+		s.inbox.unparkSteering()
 		s.mu.Unlock()
 		wake()
 	}
@@ -1654,7 +1654,7 @@ func (s *Session) wakePendingUserInput() {
 	// Every sender of this wake is an event outside the failed attempt that
 	// parked steering -- an accepted client mutation, a store write that
 	// landed -- so the wake it sends is the one the parked steer waits for.
-	s.steeringParked = false
+	s.inbox.unparkSteering()
 	s.mu.Unlock()
 	if wake != nil {
 		wake()
@@ -1739,7 +1739,7 @@ func (s *Session) hasWakeableClientMutationStart() bool {
 // nothing is waiting -- sends nothing.
 //
 // The wake is deliberately its own, not wakePendingUserInput's: that one
-// clears the failed-attempt park (Session.steeringParked), and a return to
+// clears the failed-attempt park (inbox.steeringParked), and a return to
 // resident is not an event outside the failed attempt. Clearing it here would
 // make every idle-interval refusal the next wake sender and retry a failing
 // steer once per interval -- the paced retry the queue path declines. A steer

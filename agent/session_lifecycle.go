@@ -330,7 +330,7 @@ type drainInputs struct {
 	// may run behind it.
 	HookStoppedInput bool
 	// SteeringParked reports that pending user steering is parked after a
-	// failed attempt (Session.steeringParked): a carrier claim this ladder
+	// failed attempt (inbox.steeringParked): a carrier claim this ladder
 	// could not persist, most often. No autonomous turn runs behind it -- a
 	// notification or continuation would drain the steer under a turn id that
 	// is not the receipt's -- so the input settles and the next external wake
@@ -523,17 +523,18 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// must reach the model rather than wait behind a question the user has
 	// already moved past.
 	//
-	if s.questions.hasQuestions() && kind != EntryUserInput {
+	pendingAsk := s.questions.hasQuestions()
+	if pendingAsk && kind != EntryUserInput {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil
 	}
 	// The same refusal while user steering is parked after a failed attempt
-	// (Session.steeringParked): an autonomous turn would drain the parked
+	// (inbox.steeringParked): an autonomous turn would drain the parked
 	// steer under its own turn id, not the receipt's. Its wake source keeps
 	// its work, and the ladder behind the external wake that carries the
 	// steer runs it.
-	if s.steeringParked && kind != EntryUserInput && s.hasPendingUserSteeringLocked() {
+	if kind != EntryUserInput && s.inbox.steeringParkedNow(pendingAsk) {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil
@@ -1050,7 +1051,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// settleGoalOnIdle and return; the goal itself is untouched in the store)
 		// — the normal resume fold picks the still-active goal up again once the
 		// reply resolves the ask.
-		// Held, not dropped, while steering is parked (Session.steeringParked):
+		// Held, not dropped, while steering is parked (inbox.steeringParked):
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.

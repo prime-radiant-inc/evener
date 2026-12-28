@@ -407,8 +407,8 @@ func schemaKeysForPart(keys []string) *[]string {
 // disclosure of canonical in retained model context or the pending steering
 // queue is exactly key. Caller holds s.mu.
 func (s *Session) schemaKeyVisibleOrPendingLocked(canonical, key string) bool {
-	for i := range slices.Backward(s.steeringQueue) {
-		if queued, ok := latestSchemaKeyForName(s.steeringQueue[i].SchemaDisclosureKeys, canonical); ok {
+	for i := range slices.Backward(s.inbox.steeringQueue) {
+		if queued, ok := latestSchemaKeyForName(s.inbox.steeringQueue[i].SchemaDisclosureKeys, canonical); ok {
 			return queued == key
 		}
 	}

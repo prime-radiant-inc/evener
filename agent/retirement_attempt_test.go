@@ -84,7 +84,7 @@ func TestRetirementTimerRecordsRefusedAttempt(t *testing.T) {
 	// A queued input is evidence the root reports without an admission lease,
 	// so the live snapshot alone would show no blocker at all.
 	root.mu.Lock()
-	root.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	root.inbox.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
 	root.mu.Unlock()
 	if err := ctrl.AttachRoot(root); err != nil {
 		t.Fatalf("AttachRoot: %v", err)

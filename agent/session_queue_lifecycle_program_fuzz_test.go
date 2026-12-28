@@ -106,7 +106,7 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			if err == nil && len(images) > 0 {
 				images[0] = ImageAttachment{Name: "replacement"}
 				s.mu.Lock()
-				copied := s.inputQueue[len(s.inputQueue)-1].Images[0].Name
+				copied := s.inbox.inputQueue[len(s.inbox.inputQueue)-1].Images[0].Name
 				s.mu.Unlock()
 				if copied == images[0].Name {
 					t.Fatal("EnqueueWithImages retained caller image storage")
@@ -225,8 +225,8 @@ type qlifQueueEntry struct{ ID, Text string }
 func qlifQueueSnapshot(s *Session) []qlifQueueEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	got := make([]qlifQueueEntry, 0, len(s.inputQueue))
-	for _, entry := range s.inputQueue {
+	got := make([]qlifQueueEntry, 0, len(s.inbox.inputQueue))
+	for _, entry := range s.inbox.inputQueue {
 		got = append(got, qlifQueueEntry{ID: entry.ID, Text: entry.Text})
 	}
 	return got

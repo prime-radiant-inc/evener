@@ -1910,7 +1910,7 @@ func TestFoldPublication_StaleSteeringEffectCannotLandAfterNewerPublication(t *t
 
 	s.mu.Lock()
 	reminders := 0
-	for _, msg := range s.steeringQueue {
+	for _, msg := range s.inbox.steeringQueue {
 		if msg.Kind == events.SteeringKindTranscriptPointer {
 			reminders++
 		}

@@ -128,13 +128,7 @@ func (s *Session) drainSteeringForCommunicate() []steeringMessage {
 	// Snapshot only the daemon-authored prefix. A client-authored entry is
 	// intentionally left in the durable queue for the steering carrier.
 	s.mu.Lock()
-	daemon := make([]steeringMessage, 0, len(s.steeringQueue))
-	for _, msg := range s.steeringQueue {
-		if msg.ClientMutationID != "" {
-			break
-		}
-		daemon = append(daemon, msg)
-	}
+	daemon := s.inbox.daemonSteeringPrefix()
 	s.mu.Unlock()
 
 	// Preserve batch-up-front provenance for the entries actually being
@@ -170,8 +164,8 @@ func (s *Session) drainSteeringForCommunicate() []steeringMessage {
 // the caller's pops must apply the returned holds to leave it too.
 func (s *Session) peekSteeringForTurn() ([]steeringMessage, steeringHolds) {
 	s.mu.Lock()
-	s.noteSteeringDrainLocked()
-	msgs := slices.Clone(s.steeringQueue)
+	s.inbox.noteSteeringDrain()
+	msgs := s.inbox.steeringSnapshot()
 	s.mu.Unlock()
 	msgs, holds := s.withoutHeldSteering(msgs)
 	s.foldDrainedSteeringProvenance(msgs)

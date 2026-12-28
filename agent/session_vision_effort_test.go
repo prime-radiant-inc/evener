@@ -502,9 +502,9 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		t.Fatalf("persistToolResults: %v", err)
 	}
 	sess.mu.Lock()
-	if len(sess.visionTurnOwners) != 1 || len(sess.steeringQueue) != 2 {
+	if len(sess.inbox.visionTurnOwners) != 1 || len(sess.inbox.steeringQueue) != 2 {
 		sess.mu.Unlock()
-		t.Fatalf("published queue/owners = %d/%d, want 2/1", len(sess.steeringQueue), len(sess.visionTurnOwners))
+		t.Fatalf("published queue/owners = %d/%d, want 2/1", len(sess.inbox.steeringQueue), len(sess.inbox.visionTurnOwners))
 	}
 	sess.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -528,11 +528,11 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		t.Fatalf("injectPostToolSteering error = %v, want context.Canceled", err)
 	}
 	sess.mu.Lock()
-	if len(sess.visionTurnOwners) != 0 {
+	if len(sess.inbox.visionTurnOwners) != 0 {
 		sess.mu.Unlock()
-		t.Fatalf("owners after canceled injection = %d, want 0", len(sess.visionTurnOwners))
+		t.Fatalf("owners after canceled injection = %d, want 0", len(sess.inbox.visionTurnOwners))
 	}
-	after := append([]steeringMessage(nil), sess.steeringQueue...)
+	after := append([]steeringMessage(nil), sess.inbox.steeringQueue...)
 	sess.mu.Unlock()
 	if len(after) != 1 || after[0].Text != "unrelated" {
 		t.Fatalf("queue after canceled injection = %#v, want only unrelated entry", after)
@@ -558,8 +558,8 @@ func TestPersistToolResults_VisionFailureInjectsOnceAndDoesNotReappearNextBounda
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if len(sess.steeringQueue) != 0 || len(sess.visionTurnOwners) != 0 {
-		t.Fatalf("subsequent boundary resurrected queue/owners: %d/%d", len(sess.steeringQueue), len(sess.visionTurnOwners))
+	if len(sess.inbox.steeringQueue) != 0 || len(sess.inbox.visionTurnOwners) != 0 {
+		t.Fatalf("subsequent boundary resurrected queue/owners: %d/%d", len(sess.inbox.steeringQueue), len(sess.inbox.visionTurnOwners))
 	}
 	var steeringTurns int
 	for _, turn := range sess.history {

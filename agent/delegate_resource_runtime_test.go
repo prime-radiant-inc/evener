@@ -139,7 +139,7 @@ func TestRestoredDelegatePostStartPopulationEmitsTaskCorrection(t *testing.T) {
 	// naming the step to work first.
 	sub.sess.mu.Lock()
 	var queued []string
-	for _, message := range sub.sess.steeringQueue {
+	for _, message := range sub.sess.inbox.steeringQueue {
 		queued = append(queued, message.Text)
 	}
 	sub.sess.mu.Unlock()

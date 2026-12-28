@@ -172,7 +172,7 @@ func TestAcceptSteeringCarrierInputClearsCompletedProvenance(t *testing.T) {
 func TestDrainSteeringForTurnUnionsMessageProvenance(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	s.steeringQueue = []steeringMessage{
+	s.inbox.steeringQueue = []steeringMessage{
 		{Text: "from A", Provenance: testProvenance("watch_A", "wg_1")},
 		{Text: "from B", Provenance: testProvenance("watch_B", "wg_1")},
 	}
@@ -209,7 +209,7 @@ func TestCommunicateInboxDrainUnionsProvenance(t *testing.T) {
 	t.Parallel()
 	s := &Session{id: "session_1", profile: NewOpenAIProfile("gpt-5.2"), stream: newEventStream(4)}
 	deps := newToolDeps(s)
-	s.steeringQueue = []steeringMessage{{Text: "observer steering", Provenance: testProvenance("watch_A", "wg_1")}}
+	s.inbox.steeringQueue = []steeringMessage{{Text: "observer steering", Provenance: testProvenance("watch_A", "wg_1")}}
 
 	drained := deps.drainSteering()
 	if len(drained) != 1 || !strings.Contains(drained[0].Text, "observer steering") {

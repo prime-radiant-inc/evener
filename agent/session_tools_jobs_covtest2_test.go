@@ -721,7 +721,7 @@ func TestCovHasPendingSteering(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{{Text: "msg"}}
+	s.inbox.steeringQueue = []steeringMessage{{Text: "msg"}}
 	s.mu.Unlock()
 
 	if !s.hasPendingSteering() {
@@ -740,7 +740,7 @@ func TestCovHasPendingUserSteering(t *testing.T) {
 
 	// Only daemon steering — false.
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{{Text: "daemon msg"}}
+	s.inbox.steeringQueue = []steeringMessage{{Text: "daemon msg"}}
 	s.mu.Unlock()
 	if s.hasPendingUserSteering() {
 		t.Fatal("daemon-only steering should be false")
@@ -748,7 +748,7 @@ func TestCovHasPendingUserSteering(t *testing.T) {
 
 	// With user steering — true.
 	s.mu.Lock()
-	s.steeringQueue = append(s.steeringQueue, steeringMessage{Text: "user msg", Source: events.SteeringSourceUser})
+	s.inbox.steeringQueue = append(s.inbox.steeringQueue, steeringMessage{Text: "user msg", Source: events.SteeringSourceUser})
 	s.mu.Unlock()
 	if !s.hasPendingUserSteering() {
 		t.Fatal("user steering should be true")
@@ -769,11 +769,11 @@ func TestCovPrependSteering(t *testing.T) {
 	entries := []steeringMessage{{Text: "first"}, {Text: "second"}}
 	s.prependSteering(entries)
 	s.mu.Lock()
-	if len(s.steeringQueue) != 2 {
-		t.Fatalf("want 2 entries, got %d", len(s.steeringQueue))
+	if len(s.inbox.steeringQueue) != 2 {
+		t.Fatalf("want 2 entries, got %d", len(s.inbox.steeringQueue))
 	}
-	if s.steeringQueue[0].Text != "first" || s.steeringQueue[1].Text != "second" {
-		t.Fatalf("order mismatch: %+v", s.steeringQueue)
+	if s.inbox.steeringQueue[0].Text != "first" || s.inbox.steeringQueue[1].Text != "second" {
+		t.Fatalf("order mismatch: %+v", s.inbox.steeringQueue)
 	}
 	s.mu.Unlock()
 }
@@ -789,7 +789,7 @@ func TestCovSteeringQueueSnapshot(t *testing.T) {
 
 	// With entries.
 	s.mu.Lock()
-	s.steeringQueue = []steeringMessage{
+	s.inbox.steeringQueue = []steeringMessage{
 		{Text: "msg1", Images: []ImageAttachment{{MediaType: "image/png"}}},
 		{Text: "msg2"},
 	}
@@ -809,7 +809,7 @@ func TestCovSteeringQueueSnapshot(t *testing.T) {
 	// Verify it's a copy — mutating should not affect original.
 	entries[0].Text = "modified"
 	s.mu.Lock()
-	if s.steeringQueue[0].Text == "modified" {
+	if s.inbox.steeringQueue[0].Text == "modified" {
 		t.Fatal("snapshot should be a copy")
 	}
 	s.mu.Unlock()
@@ -826,7 +826,7 @@ func TestCovPendingQueueDepth(t *testing.T) {
 
 	// With input queue but no held queue.
 	s.mu.Lock()
-	s.inputQueue = []queuedInput{{ID: "q1", Text: "msg1"}}
+	s.inbox.inputQueue = []queuedInput{{ID: "q1", Text: "msg1"}}
 	s.mu.Unlock()
 	if got := s.pendingQueueDepth(); got != 1 {
 		t.Fatalf("with queue: got %d, want 1", got)
@@ -842,7 +842,7 @@ func TestCovQueueDepth(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.inputQueue = []queuedInput{{ID: "q1"}, {ID: "q2"}}
+	s.inbox.inputQueue = []queuedInput{{ID: "q1"}, {ID: "q2"}}
 	s.mu.Unlock()
 	if got := s.queueDepth(); got != 2 {
 		t.Fatalf("with 2: got %d", got)
@@ -1138,11 +1138,11 @@ func TestCovDeliverHookContext(t *testing.T) {
 	// with no mu set will work since sync.Mutex zero value is usable).
 	s.deliverHookContext("additional model context")
 	s.mu.Lock()
-	if len(s.steeringQueue) != 1 {
-		t.Fatalf("should have 1 steering entry, got %d", len(s.steeringQueue))
+	if len(s.inbox.steeringQueue) != 1 {
+		t.Fatalf("should have 1 steering entry, got %d", len(s.inbox.steeringQueue))
 	}
-	if s.steeringQueue[0].Kind != events.SteeringKindHookContext {
-		t.Fatalf("kind = %q, want %q", s.steeringQueue[0].Kind, events.SteeringKindHookContext)
+	if s.inbox.steeringQueue[0].Kind != events.SteeringKindHookContext {
+		t.Fatalf("kind = %q, want %q", s.inbox.steeringQueue[0].Kind, events.SteeringKindHookContext)
 	}
 	s.mu.Unlock()
 }

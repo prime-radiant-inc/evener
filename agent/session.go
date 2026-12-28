@@ -425,7 +425,7 @@ type Session struct {
 	//   env so the two never observe a torn intermediate state), the mutable
 	//   cfg knobs (ReasoningEffort, command timeouts, MaxToolRoundsPerInput),
 	//   cachedSystemPrompt, cachedToolDefs, the comm communicate-result,
-	//   steeringQueue, activeProvenance, inputQueue,
+	//   inbox, activeProvenance,
 	//   loopDetectionCount, the task* reminder counters, depth, the goalInTurn
 	//   flag and kickFunc callback, the naming name-state, envTracker,
 	//   envContextState, currentRoundRecorder, salvagedTurnRound, and the worktree
@@ -649,33 +649,6 @@ type Session struct {
 	// removals and before the retries and teardown it can still publish through.
 	closeDrainHooksWG sync.WaitGroup
 
-	steeringQueue []steeringMessage
-	// steeringInFlight holds the client steers popSteeringHead has taken out of
-	// steeringQueue whose incorporation the store has not yet recorded
-	// (consumeSteeringMessage finalizes it after the transcript append lands).
-	// The store keeps such a steer accepted until then, so
-	// reflectDurableClientSteering must not put it back in the queue. The value
-	// is "" while the append is in flight, and the steer's terminal state --
-	// "incorporated", or "failed" for a skill selection that could not be
-	// prepared -- once the transcript holds it and only the store's write
-	// failed: recorded, and marked by reconcileRecordedSteering at the input's
-	// settle, the next wake, a Stop or restore. Guarded by mu.
-	steeringInFlight map[string]string
-	// steeringParked is set when an attempt to run pending user steering failed
-	// short of the model -- the append refused, the failure record refused,
-	// the carrier claim's write refused -- and cleared by the next wake sender
-	// (wakePendingUserInput: an accepted client mutation, attach, a store write
-	// that landed). While set, a wake the daemon had already buffered before
-	// the failure stands down instead of spending a second attempt on the same
-	// steer, and no autonomous turn runs while the steer is queued -- the
-	// drain ladder's notification and goal rungs, a deferred continuation,
-	// the settle's goal kick and the entry gate for a daemon-started
-	// notification or continuation all stand down (steeringParkedNow) -- so
-	// nothing drains it under a turn id that is not its receipt's. Guarded by
-	// mu.
-	steeringParked   bool
-	visionTurnOwners []*struct{ _ byte }
-
 	// activeProvenance is the causal provenance carried by the input currently
 	// being processed. It is stamped onto every event the turn emits, reset to
 	// empty on each new external top-level input, and unioned with consumed
@@ -690,16 +663,11 @@ type Session struct {
 	// continuations cannot reset the peer-exchange cap without human input.
 	unrenewedSessionMessageIDs []string
 
-	// inputQueue holds messages submitted via Enqueue while a turn is in
-	// flight. Kata 111a: text typed during a running turn returns to the
-	// user immediately and is processed as a fresh user turn once the
-	// active turn completes. DrainAsSteer (kata 0bq1) collapses any queued
-	// messages into a single steering message sent to the in-flight turn.
-	// Each entry carries text plus any attached images (kata t5j6) so the
-	// composer can queue image-bearing messages alongside text.
-	inputQueue []queuedInput
-	// queueEventsMu makes an inputQueue mutation and its EventQueueChanged emit
-	// atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
+	// inbox holds the in-memory input and steering queues and the tracking
+	// state around them (inbox.go).
+	inbox sessionInbox
+	// queueEventsMu makes an inbox input-queue mutation and its EventQueueChanged
+	// emit atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
 	// LOCK ORDER: queueEventsMu > mu.
 	queueEventsMu tracedMutex
 	// publishedQueueRevision is guarded by queueEventsMu and prevents a late
@@ -707,11 +675,11 @@ type Session struct {
 	// emitted.
 	publishedQueueRevision uint64
 	// queuePersistMu serializes persistQueuesSnapshot's own snapshot-then-write
-	// critical section. inputQueue's mutators already serialize end-to-end via
-	// queueEventsMu (held across their persist call too), but steeringQueue's
-	// mutators (trySteerEnqueue/drainSteering/prependSteering) release mu before
-	// persisting and share no other lock — without this, two concurrent
-	// steering mutations could race their disk writes: the slower call's
+	// critical section. The inbox input queue's mutators already serialize
+	// end-to-end via queueEventsMu (held across their persist call too), but
+	// the steering queue's mutators (trySteerEnqueue/drainSteering/prependSteering)
+	// release mu before persisting and share no other lock — without this, two
+	// concurrent steering mutations could race their disk writes: the slower call's
 	// snapshot (read before the lock, in a naive design) could land on disk
 	// AFTER a faster call's newer one, reverting the file to a stale state even
 	// though both mutations are safely applied in memory. Nesting is strict and
@@ -963,15 +931,10 @@ type Session struct {
 	// value is the sequence part of the most recently issued stamp, minted
 	// inside the durable boot generation's range (session_quota_wait.go), so
 	// a wait always compares greater than an earlier one even when wall-clock
-	// instants collide or step back.
-	// steerArrivals counts accepted user steering and steerArrivalsDrained is
-	// its value as the latest steering drain began, so a wait can tell a
-	// steer that may not be in its request. Guarded by mu.
-	quotaWait            *quotaWait
-	quotaWakes           uint64
-	quotaWaitStamps      uint64
-	steerArrivals        uint64
-	steerArrivalsDrained uint64
+	// instants collide or step back. Guarded by mu.
+	quotaWait       *quotaWait
+	quotaWakes      uint64
+	quotaWaitStamps uint64
 
 	// questions owns the live pending ask_user set, the awaiting-answer pause,
 	// and the snapshot, identity, revision and hold decisions derived from

@@ -110,74 +110,19 @@ func WithQueuedInputDrainOnInterruptHandler(ctx context.Context, rootCtx context
 	})
 }
 
-// steeringMessage is one entry on the steering queue. Text carries the
-// system-reminder body; Images optionally carries attachments that flow
-// alongside the text as additional ContentImage parts when the steering
-// turn is appended to history (kata t5j6). Provenance carries the causal
-// watch origin (nil for human/system-authored steering) so consuming the
-// message folds its watch keys into the turn's active provenance.
-type steeringMessage struct {
-	VoicePresentation *appwire.VoicePresentationContext `json:"voice_presentation,omitempty"`
-	Actor             schema.SessionActor               `json:"actor,omitzero"`
-	Text              string                            `json:"text,omitempty"`
-	Images            []ImageAttachment                 `json:"images,omitempty"`
-	// Files are the steering input's materialized attachments, carried so a
-	// steering turn records them beside its text.
-	Files []schema.AttachedFile `json:"files,omitempty"`
-	// SkillNames carries the canonical skill identities a durable client
-	// steering input selected. Identities only, never bodies: the complete
-	// instructions load from the recorded sources at consumption.
-	SkillNames       []string           `json:"skill_names,omitempty"`
-	CommandNames     []string           `json:"command_names,omitempty"`
-	Provenance       *provenance.Causal `json:"provenance,omitempty"`
-	ClientMutationID string             `json:"client_mutation_id,omitempty"`
-	StableTurnID     string             `json:"stable_turn_id,omitempty"`
-	// Source marks who sent the steering: events.SteeringSourceUser for
-	// human-sent steering (the UI steer action, or queued user input
-	// drained as steering), empty for daemon/system nudges. Surfaced on the
-	// SteeringInjectedData event and persisted on the transcript turn so
-	// UIs render user steering as a user message (issue #24).
-	Source string `json:"source,omitempty"`
-	// Kind names what the daemon injected (events.SteeringKind*), empty when
-	// the caller did not say. Surfaced on SteeringInjectedData and persisted on
-	// the turn so reload labels a steer the way the live path did.
-	Kind string `json:"kind,omitempty"`
-	// TaskCompletion carries typed dependency state for tasks-done steering so
-	// consumers do not need to parse the system-reminder prose.
-	TaskCompletion *events.TaskCompletionSteeringData `json:"task_completion,omitempty"`
-	// SchemaDisclosureKeys identifies the complete deferred-tool schema items
-	// this daemon steering carries. It rides the queue snapshot so a restart
-	// does not enqueue the same definition twice, and moves onto the steering
-	// turn when the entry reaches model history.
-	SchemaDisclosureKeys []string          `json:"schema_disclosure_keys,omitempty"`
-	turnOwner            *struct{ _ byte } `json:"-"`
-}
-
 func (s *Session) removeAllTurnOwnedSteering() {
 	s.mu.Lock()
-	if len(s.visionTurnOwners) == 0 {
+	if !s.inbox.removeTurnOwnedSteering() {
 		s.mu.Unlock()
 		return
 	}
-	owners := make(map[*struct{ _ byte }]struct{}, len(s.visionTurnOwners))
-	for _, owner := range s.visionTurnOwners {
-		owners[owner] = struct{}{}
-	}
-	filtered := s.steeringQueue[:0]
-	for _, entry := range s.steeringQueue {
-		if _, ok := owners[entry.turnOwner]; !ok {
-			filtered = append(filtered, entry)
-		}
-	}
-	s.steeringQueue = filtered
-	s.visionTurnOwners = nil
 	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 }
 
 func (s *Session) finishTurnOwnedSteering() {
 	s.mu.Lock()
-	s.visionTurnOwners = nil
+	s.inbox.clearTurnOwnedSteering()
 	s.mu.Unlock()
 }
 
@@ -194,8 +139,7 @@ func (s *Session) trySteerTurnOwnedMessage(entry steeringMessage, owner *struct{
 		s.mu.Unlock()
 		return false
 	}
-	s.steeringQueue = append(s.steeringQueue, entry)
-	s.visionTurnOwners = append(s.visionTurnOwners, owner)
+	s.inbox.appendTurnOwnedSteering(entry, owner)
 	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 	return true
@@ -419,7 +363,7 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 		s.mu.Unlock()
 		return false, nil
 	}
-	s.steeringQueue = append(s.steeringQueue, entry)
+	s.inbox.appendSteering(entry)
 	s.mu.Unlock()
 	// Client-authored steering is persisted by the mutation store. The legacy
 	// snapshot has one remaining authority: daemon-authored steering.
@@ -479,37 +423,6 @@ func (s *Session) hookStopText(reason, fallback string) string {
 	return fallback
 }
 
-// queuedInput is one entry on the per-session input queue. Text and Images
-// are forwarded together when the entry is drained as a fresh user turn.
-// Provenance carries the causal watch origin (nil for human-typed input) so a
-// DrainAsSteer collapse can fold it into the steering message it injects.
-// ID is a stable per-entry identifier minted at enqueue time; it rides the
-// queue snapshot so a promote-by-index request can verify the entry it meant
-// is still the entry at that index (review F1, issue #22).
-type queuedInput struct {
-	VoicePresentation *appwire.VoicePresentationContext `json:"voice_presentation,omitempty"`
-	ID                string                            `json:"id"`
-	ClientMutationID  string                            `json:"client_mutation_id,omitempty"`
-	StableTurnID      string                            `json:"stable_turn_id,omitempty"`
-	Text              string                            `json:"text,omitempty"`
-	Images            []ImageAttachment                 `json:"images,omitempty"`
-	// Files are this input's materialized attachments. Images ride the model
-	// request inline; files are read back from their Path.
-	Files []schema.AttachedFile `json:"files,omitempty"`
-	// SkillNames carries the canonical skill identities this durable input
-	// selected. Identities only, never bodies: the complete instructions load
-	// from the recorded sources at actual consumption.
-	SkillNames   []string               `json:"skill_names,omitempty"`
-	CommandNames []string               `json:"command_names,omitempty"`
-	Mentions     []appwire.InputMention `json:"mentions,omitempty"`
-	Provenance   *provenance.Causal     `json:"provenance,omitempty"`
-	// SteeringCarrier marks the entry claimSteeringCarrierInput synthesizes
-	// to run pending user steering as a turn of its own: never queued, never
-	// persisted, and carrying no content -- the steering it exists for is
-	// drained at the turn's acceptance like any queued message's.
-	SteeringCarrier bool `json:"-"`
-}
-
 // queueEntrySeq guarantees queue-entry id uniqueness by construction,
 // mirroring escalationSeq: a process-monotonic counter plus a random suffix.
 var queueEntrySeq atomic.Uint64
@@ -526,7 +439,7 @@ func newQueueEntryID() string {
 func (s *Session) queueDepth() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.inputQueue)
+	return len(s.inbox.inputQueue)
 }
 
 // pendingQueueDepth is queueDepth for the purpose of "is this session
@@ -542,51 +455,6 @@ func (s *Session) pendingQueueDepth() int {
 		return 0
 	}
 	return s.queueDepth()
-}
-
-// firstQueueLine returns the first newline-terminated line of msg with a
-// trailing CR trimmed. It does not bound the line length — clients are
-// expected to apply their own visual truncation when rendering.
-func firstQueueLine(msg string) string {
-	if idx := strings.IndexByte(msg, '\n'); idx >= 0 {
-		msg = msg[:idx]
-	}
-	return strings.TrimRight(msg, "\r")
-}
-
-// queuedEntryPreviewLine returns the preview-line representation of a
-// queue entry. Text wins when present; otherwise we surface a synthetic
-// "[image]" placeholder (count-prefixed when more than one) so consumers
-// don't render an empty row for an image-only queued message.
-func queuedEntryPreviewLine(entry queuedInput) string {
-	if line := firstQueueLine(entry.Text); strings.TrimSpace(line) != "" {
-		return line
-	}
-	if len(entry.Images) == 1 {
-		return "[image]"
-	}
-	if len(entry.Images) > 1 {
-		return fmt.Sprintf("[%d images]", len(entry.Images))
-	}
-	if len(entry.Files) == 1 {
-		return "[file]"
-	}
-	if len(entry.Files) > 1 {
-		return fmt.Sprintf("[%d files]", len(entry.Files))
-	}
-	if len(entry.SkillNames) == 1 {
-		return "[skill]"
-	}
-	if len(entry.SkillNames) > 1 {
-		return fmt.Sprintf("[%d skills]", len(entry.SkillNames))
-	}
-	if len(entry.CommandNames) == 1 {
-		return "[command]"
-	}
-	if len(entry.CommandNames) > 1 {
-		return fmt.Sprintf("[%d commands]", len(entry.CommandNames))
-	}
-	return ""
 }
 
 // popQueueHead removes and returns the next queued entry. Returns a zero
@@ -852,49 +720,11 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 		return nil
 	}
 	s.mu.Lock()
-	s.inputQueue = append([]queuedInput{entry}, s.inputQueue...)
-	data := s.queueChangedDataLocked()
+	s.inbox.prependInput(entry)
+	data := s.inbox.queueChangedData()
 	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 	s.emit(data)
-	return nil
-}
-
-// queueChangedDataLocked builds a QueueChangedData snapshot from the
-// current inputQueue. The caller must hold s.mu.
-func (s *Session) queueChangedDataLocked() events.QueueChangedData {
-	data := events.QueueChangedData{Depth: len(s.inputQueue)}
-	if len(s.inputQueue) > 0 {
-		data.Preview = make([]string, len(s.inputQueue))
-		data.IDs = make([]string, len(s.inputQueue))
-		data.Texts = make([]string, len(s.inputQueue))
-		data.SkillNames = make([][]string, len(s.inputQueue))
-		data.CommandNames = make([][]string, len(s.inputQueue))
-		data.Mentions = make([][]appwire.InputMention, len(s.inputQueue))
-		data.ImageCounts = make([]int, len(s.inputQueue))
-		data.FileCounts = make([]int, len(s.inputQueue))
-		for i, entry := range s.inputQueue {
-			data.Preview[i] = queuedEntryPreviewLine(entry)
-			data.IDs[i] = entry.ID
-			data.Texts[i] = entry.Text
-			data.SkillNames[i] = slices.Clone(entry.SkillNames)
-			data.CommandNames[i] = slices.Clone(entry.CommandNames)
-			data.Mentions[i] = slices.Clone(entry.Mentions)
-			data.ImageCounts[i] = len(entry.Images)
-			data.FileCounts[i] = len(entry.Files)
-		}
-		data.FileCounts = nonZeroFileCounts(data.FileCounts)
-	}
-	return data
-}
-
-// nonZeroFileCounts preserves counts when any queued entry carries files and
-// omits the slice (nil) when all counts are zero so fileless queues stay
-// wire-compatible with older clients running strict queue validators.
-func nonZeroFileCounts(counts []int) []int {
-	if slices.ContainsFunc(counts, func(n int) bool { return n > 0 }) {
-		return counts
-	}
 	return nil
 }
 
@@ -953,14 +783,11 @@ func (cfg queuedInputDrainConfig) nextTurnContext() context.Context {
 }
 func (s *Session) drainSteering() []steeringMessage {
 	s.mu.Lock()
-	s.noteSteeringDrainLocked()
-	if len(s.steeringQueue) == 0 {
-		s.mu.Unlock()
+	out := s.inbox.drainSteering()
+	s.mu.Unlock()
+	if out == nil {
 		return nil
 	}
-	out := append([]steeringMessage{}, s.steeringQueue...)
-	s.steeringQueue = nil
-	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 	return out
 }
@@ -976,28 +803,10 @@ func (s *Session) drainSteering() []steeringMessage {
 // A client steer writes nothing here: the store keeps it accepted until its
 // transcript append lands and consumeSteeringMessage finalizes it, so the
 // transcript is the only record of whether it was delivered. Between the pop
-// and that finalization the steer is in flight (steeringInFlight), which is
-// what keeps reflectDurableClientSteering from putting it back in the queue.
+// and that finalization the steer is in flight (inbox.steeringInFlight), which
+// is what keeps reflectDurableClientSteering from putting it back in the queue.
 func (s *Session) popSteeringHead() (steeringMessage, bool) {
 	return s.popSteering(steeringHolds{})
-}
-
-// steeringHolds names the queued steering that waits for the user. A drain
-// takes everything else and leaves the held entries queued in their order.
-type steeringHolds struct {
-	// peers: other sessions' messages wait (holdsPeerMessages).
-	peers bool
-	// sent: a Stop parked the steers a person sent (userSteeringHeld).
-	sent bool
-}
-
-// keep reports whether msg stays queued. The daemon's own steering and
-// human-note edits always go with the turn that runs.
-func (h steeringHolds) keep(msg steeringMessage) bool {
-	if msg.Source == events.SteeringSourcePeer {
-		return h.peers
-	}
-	return h.sent && msg.ClientMutationID != "" && msg.Kind != events.SteeringKindHumanNote
 }
 
 // withoutHeldSteering takes out of msgs, a copy of the steering queue, what
@@ -1015,27 +824,15 @@ func (s *Session) popSteering(holds steeringHolds) (steeringMessage, bool) {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
 	s.mu.Lock()
-	head := slices.IndexFunc(s.steeringQueue, func(msg steeringMessage) bool { return !holds.keep(msg) })
-	if head < 0 {
+	entry, ok := s.inbox.popSteering(holds)
+	if !ok {
 		s.mu.Unlock()
 		return steeringMessage{}, false
 	}
-	entry := s.steeringQueue[head]
-	if head == 0 {
-		s.steeringQueue = s.steeringQueue[1:]
-	} else {
-		s.steeringQueue = slices.Delete(s.steeringQueue, head, head+1)
-	}
-	if entry.ClientMutationID != "" {
-		if s.steeringInFlight == nil {
-			s.steeringInFlight = map[string]string{}
-		}
-		s.steeringInFlight[entry.ClientMutationID] = ""
-		s.mu.Unlock()
-		return entry, true
-	}
 	s.mu.Unlock()
-	s.persistQueuesSnapshot()
+	if entry.ClientMutationID == "" {
+		s.persistQueuesSnapshot()
+	}
 	return entry, true
 }
 
@@ -1045,7 +842,7 @@ func (s *Session) popSteering(holds steeringHolds) (steeringMessage, bool) {
 // the queue at its place in the order.
 func (s *Session) steeringLanded(clientMutationID string) {
 	s.mu.Lock()
-	delete(s.steeringInFlight, clientMutationID)
+	s.inbox.steeringLanded(clientMutationID)
 	s.mu.Unlock()
 	s.reflectDurableClientSteering()
 }
@@ -1056,7 +853,7 @@ func (s *Session) steeringLanded(clientMutationID string) {
 // steering turn, "failed" for a selection failure).
 func (s *Session) markSteeringRecorded(clientMutationID, terminalState string) {
 	s.mu.Lock()
-	s.steeringInFlight[clientMutationID] = terminalState
+	s.inbox.markSteeringRecorded(clientMutationID, terminalState)
 	s.mu.Unlock()
 }
 
@@ -1079,37 +876,38 @@ func (s *Session) reconcileRecordedSteering() {
 }
 
 // parkSteering records a failed attempt at running pending user steering (see
-// Session.steeringParked); the next wake sender unparks.
+// inbox.steeringParked); the next wake sender unparks.
 func (s *Session) parkSteering() {
 	s.mu.Lock()
-	s.steeringParked = true
+	s.inbox.parkSteering()
 	s.mu.Unlock()
 }
 
-// unparkSteering clears Session.steeringParked: an attempt at running user
+// unparkSteering clears inbox.steeringParked: an attempt at running user
 // steering succeeded (whatever turn made it), so the park is over.
 func (s *Session) unparkSteering() {
 	s.mu.Lock()
-	s.steeringParked = false
+	s.inbox.unparkSteering()
 	s.mu.Unlock()
 }
 
 // steeringParkedNow reports whether user steering is parked: a failed attempt
-// left Session.steeringParked set and the steer is still queued. Every
+// left inbox.steeringParked set and the steer is still queued. Every
 // autonomous path -- the drain ladder's notification and goal rungs, the
 // deferred continuation, the settle's goal kick, the entry gate for a
 // daemon-started notification or continuation -- asks this and stands down.
 func (s *Session) steeringParkedNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.steeringParked && s.hasPendingUserSteeringLocked()
+	return s.inbox.steeringParkedNow(s.questions.hasQuestions())
 }
 
 // steeringSample is what the session alone knows about the work its store calls
-// accepted: the steers a turn took (steeringInFlight), whether a failed attempt
-// parked the rest (steeringParked), and whether nothing here claims a start. A
-// session no serve loop drives, as in `evener run --resume`, leaves a start for
-// the next daemon, so the start holds up nothing that can run now.
+// accepted: the steers a turn took (inbox.steeringInFlight), whether a failed
+// attempt parked the rest (inbox.steeringParked), and whether nothing here
+// claims a start. A session no serve loop drives, as in `evener run --resume`,
+// leaves a start for the next daemon, so the start holds up nothing that can
+// run now.
 type steeringSample struct {
 	inFlight      map[string]string
 	parked        bool
@@ -1133,7 +931,7 @@ func (s *Session) hasStartRunner() bool {
 func (s *Session) steeringInFlightSample() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return maps.Clone(s.steeringInFlight)
+	return maps.Clone(s.inbox.steeringInFlight)
 }
 
 // steeringMarked ends the in-flight window of steers a Stop's finalization
@@ -1149,14 +947,8 @@ func (s *Session) steeringMarked(ids []string) {
 // and returns the question over that sample for reconcileClientSteering.
 // Taken before a store mutate, never inside one.
 func (s *Session) recordedSteeringAwaitingMark() (ids []string, recorded func(string) string) {
-	states := map[string]string{}
 	s.mu.Lock()
-	for id, state := range s.steeringInFlight {
-		if state != "" {
-			states[id] = state
-			ids = append(ids, id)
-		}
-	}
+	ids, states := s.inbox.recordedSteeringAwaitingMark()
 	s.mu.Unlock()
 	return ids, func(id string) string { return states[id] }
 }
@@ -1485,7 +1277,7 @@ func (s *Session) recordFailedSteeringSelection(msg steeringMessage, cause error
 			s.parkSteering()
 		} else {
 			s.mu.Lock()
-			s.steeringQueue = append([]steeringMessage{msg}, s.steeringQueue...)
+			s.inbox.prependSteering([]steeringMessage{msg})
 			s.mu.Unlock()
 		}
 		return false
@@ -1592,7 +1384,7 @@ func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID str
 // hasPendingSteering reports whether the next drain would deliver anything.
 func (s *Session) hasPendingSteering() bool {
 	s.mu.Lock()
-	msgs := slices.Clone(s.steeringQueue)
+	msgs := s.inbox.steeringSnapshot()
 	s.mu.Unlock()
 	msgs, _ = s.withoutHeldSteering(msgs)
 	return len(msgs) > 0
@@ -1650,15 +1442,7 @@ func (s *Session) hasPendingUserSteering() bool {
 // s.mu. Another session's message starts a turn too, except while a question to
 // the user is pending: it then waits for the turn that carries their answer.
 func (s *Session) hasPendingUserSteeringLocked() bool {
-	for _, msg := range s.steeringQueue {
-		if msg.Source == events.SteeringSourceUser {
-			return true
-		}
-		if msg.Source == events.SteeringSourcePeer && !s.questions.hasQuestions() {
-			return true
-		}
-	}
-	return false
+	return s.inbox.hasPendingUserSteering(s.questions.hasQuestions())
 }
 
 func (s *Session) prependSteering(entries []steeringMessage) {
@@ -1666,7 +1450,7 @@ func (s *Session) prependSteering(entries []steeringMessage) {
 		return
 	}
 	s.mu.Lock()
-	s.steeringQueue = append(append([]steeringMessage{}, entries...), s.steeringQueue...)
+	s.inbox.prependSteering(entries)
 	s.mu.Unlock()
 	s.persistQueuesSnapshot()
 }

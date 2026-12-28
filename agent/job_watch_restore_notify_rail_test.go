@@ -122,11 +122,11 @@ func TestRestartCancellationRoutesThroughParentSystemNotificationQueue(t *testin
 	}
 
 	parent.mu.Lock()
-	if len(parent.steeringQueue) != 1 {
+	if len(parent.inbox.steeringQueue) != 1 {
 		parent.mu.Unlock()
-		t.Fatalf("parent steering queue = %+v, want one system notification", parent.steeringQueue)
+		t.Fatalf("parent steering queue = %+v, want one system notification", parent.inbox.steeringQueue)
 	}
-	message := parent.steeringQueue[0]
+	message := parent.inbox.steeringQueue[0]
 	parent.mu.Unlock()
 	if message.Text != callbackWatchesCancelledAtRestartMessage {
 		t.Errorf("system notification text = %q, want %q", message.Text, callbackWatchesCancelledAtRestartMessage)
