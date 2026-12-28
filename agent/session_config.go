@@ -496,6 +496,7 @@ type spawnConfig struct {
 	// delegateController is the single root-owned authority inherited by every
 	// child session in the live tree.
 	delegateController *delegateTreeController
+	lockTracer         *lockTracer
 	// retirementController is inherited before initialization can launch work.
 	retirementController *RetirementController
 

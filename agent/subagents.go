@@ -1536,6 +1536,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.spawn.sessionID = ""
 	subCfg.spawn.parentDelegateID = ""
 	subCfg.spawn.delegateController = s.delegateController
+	subCfg.spawn.lockTracer = s.lockTracer
 	subCfg.spawn.retirementController = s.retirementController.Load()
 	subCfg.spawn.delegateRootSessionID = s.delegateRootSessionID
 	subCfg.spawn.owningDelegateID = ""

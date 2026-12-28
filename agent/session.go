@@ -1103,7 +1103,7 @@ type Session struct {
 	treeCounter                      *treeCounter      // tree-wide running delegate-turn counter (spec §4)
 	driveCounter                     *treeCounter      // tree-wide drive-down turn counter, budgeted separately from spawns
 	subagents                        *subagentManager
-	lockTracer                       lockTracer // observer hook for the lock-order monitor; every ordered lock the session owns reports to it
+	lockTracer                       *lockTracer // shared by the root session and its descendants
 	delegateRestoreBeforeSideEffects func(*Session)
 	// delegateRestoreAfterCommit observes a cold attention restore after its
 	// commit and before the owner chain is restored. Test-only.
@@ -1138,10 +1138,12 @@ type Session struct {
 	// notifyFunc, when set by the server, kicks the drain; it stays nil here and a
 	// nil kick is a no-op.
 	//
-	// Guarded by its own mutex; never taken while holding sub.mu. Where it is
-	// held together with the job manager mutex, jm.mu is taken FIRST and this
-	// one second.
-	pendingJobNotifsMu sync.Mutex
+	// Guarded by its own mutex; never taken while holding sub.mu. The job
+	// manager releases jm.mu before its enqueue and wake hooks take this lock;
+	// routeWatchNotifications holds jobManager.watchNotifyMu across those
+	// hooks, so that mutex is the outer lock and this one is never held when
+	// jm.mu is taken.
+	pendingJobNotifsMu tracedMutex
 	pendingJobNotifs   []jobNotification
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls jobStatusPolls
@@ -1682,8 +1684,8 @@ func (s *Session) enqueueJobNotification(n jobNotification) {
 // The folded entry takes the UNION of both lineages: the notification turn
 // stamps the union of what it delivers, so keeping only the survivor's
 // provenance would narrow the turn's lineage every time a tick folded.
-// The caller holds pendingJobNotifsMu; this must never take jm.mu, because
-// the established order is jm.mu then pendingJobNotifsMu.
+// The caller holds pendingJobNotifsMu. This method must never take jm.mu:
+// the job manager releases it before calling the session's enqueue and wake hooks.
 func (s *Session) appendOrFoldJobNotificationLocked(n jobNotification) {
 	if n.JobID == "" {
 		// A self timer is about no one job: the recheck it schedules is news

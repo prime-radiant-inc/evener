@@ -23,6 +23,7 @@ import (
 func (s *Session) bootstrapDelegateResources() error {
 	if inherited := s.cfg.spawn.delegateController; inherited != nil {
 		s.delegateController = inherited
+		s.lockTracer = s.cfg.spawn.lockTracer
 		s.delegateRootSessionID = s.cfg.spawn.delegateRootSessionID
 		s.owningDelegateID = s.cfg.spawn.owningDelegateID
 		return nil
@@ -37,6 +38,7 @@ func (s *Session) bootstrapDelegateResources() error {
 	}
 	controller, err := openDelegateTreeController(delegateTreeControllerConfig{
 		store:               store,
+		tracer:              s.lockTracer,
 		rootRuntime:         s,
 		rootSessionID:       s.id,
 		stateDir:            s.stateDir,
