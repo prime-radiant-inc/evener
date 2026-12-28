@@ -11,10 +11,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func (r *turnRun) canRetryImageCap() bool {
-	return r.imageCapRetries < maxImageCapRecoveryRetries
-}
-
 // needsPreviewContextRetry reports whether a request carrying an overlaid
 // one-turn tool preview hit a context-length or payload-size rejection and
 // should retry with the compact digest already in history.
@@ -168,7 +164,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			// keeps them) and retry within the same tool round, so the
 			// provider's per-request image cap neither ends the session nor
 			// spends MaxToolRoundsPerInput (#8569).
-			if run.canRetryImageCap() && s.recoverToolResultImageCap(err, req) {
+			if run.imageCapRetries < maxImageCapRecoveryRetries && s.recoverToolResultImageCap(err, req) {
 				run.imageCapRetries++
 				s.resetCommunicatePreviews(run.communicatePreviewCalls)
 				continue

@@ -23,14 +23,6 @@ func (r *turnRun) dispatchProfile() *provider.Profile {
 	return r.accepted.profile
 }
 
-func (r *turnRun) askedThisRound(askCount int) bool {
-	return askCount > r.askBefore
-}
-
-func (r *turnRun) notificationsInterpose(pending int) bool {
-	return r.kind != EntryNotification && pending > 0
-}
-
 func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out string, returnNow bool, retErr error) {
 	run.noteToolCallRound()
 
@@ -166,7 +158,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	// communicate sets the flag, or this round posted question(s) (spec
 	// §5.1) — either ends the turn; deliverIfCommunicated decides the
 	// boundary state and composes them.
-	askedThisRound := run.askedThisRound(s.askPendingCount())
+	askedThisRound := s.askPendingCount() > run.askBefore
 	if batchBlocked {
 		// A post-tool hook stopped this round: stop automatic goal
 		// re-arming for this input so no further model call runs behind
@@ -239,7 +231,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	// completion as an EntryNotification turn. A notification turn is that
 	// delivery already: it folds the arrival in at the start of its next
 	// round, once that round is certain to make a model request.
-	if run.notificationsInterpose(s.peekNotifications()) {
+	if run.kind != EntryNotification && s.peekNotifications() > 0 {
 		s.noteGoalBoundary(moreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
 		return "", true, nil

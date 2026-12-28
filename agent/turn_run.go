@@ -94,31 +94,3 @@ func newTurnRun(input string, images []ImageAttachment, kind EntryKind, inputPro
 		communicatePreviewCalls: map[string]struct{}{},
 	}
 }
-
-// wantsDurableSkillRoute reports whether the input's durable skill selection
-// owns its route instead of slash expansion.
-func (r *turnRun) wantsDurableSkillRoute(durable *durableSkillSelection) bool {
-	return durable != nil && r.kind == EntryUserInput
-}
-
-// wantsSlashExpansion reports whether a user input authored by actorKind may
-// invoke a plugin slash command.
-func (r *turnRun) wantsSlashExpansion(actorKind string) bool {
-	return r.kind == EntryUserInput && actorKind != "agent"
-}
-
-func (r *turnRun) applyDurableSkillRoute(durable *durableSkillSelection) {
-	r.skillSelection = durable.Selection
-	r.skillBatch = durable.Batch
-	r.skillRouteErr = durable.Err
-}
-
-func (r *turnRun) applySlashCommand(result slashInputResult) {
-	if !result.Handled {
-		return
-	}
-	r.input = result.Text
-	r.skillSelection = result.Selection
-	r.skillBatch = result.Activations
-	r.skillRouteErr = result.Err
-}

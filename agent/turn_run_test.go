@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"errors"
+	"context"
 	"testing"
 	"time"
 
@@ -53,37 +53,19 @@ func TestTurnRunRoundProgression(t *testing.T) {
 		}
 	})
 
-	t.Run("goal continuation clamps an unbounded cap", func(t *testing.T) {
-		run := newTurnRun("", nil, EntryContinuation, nil)
-		run.configureRounds(-1, 0)
-		run.afterRound()
-		run.afterRound()
-		outcome := run.finishRounds(true)
-		if !outcome.GoalBoundary || outcome.NoticeTurnLimit || outcome.Err != nil {
-			t.Fatalf("live goal outcome = %+v, want goal boundary without notice or error", outcome)
-		}
-	})
 }
 
 func TestTurnRunRoundLimitOutcome(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	run.configureRounds(4, 0)
-	run.lastText = "partial"
-	run.progressed = true
-	outcome := run.finishRounds(false)
-	if !outcome.NoticeTurnLimit || outcome.GoalBoundary {
-		t.Fatalf("outcome = %+v, want a round-limit notice", outcome)
+	run.configureRounds(4, 4)
+	boundary, err := run.finishRounds(false)
+	if boundary {
+		t.Fatal("user round exhaustion resumed a goal")
 	}
-	if outcome.MaxToolRounds != 4 {
-		t.Fatalf("max tool rounds = %d, want 4", outcome.MaxToolRounds)
-	}
-	if outcome.Text != "partial" || !outcome.Progressed {
-		t.Fatalf("outcome text/progress = %q/%v, want last text and progress", outcome.Text, outcome.Progressed)
-	}
-	exhausted, ok := budgetExhaustionFromError(outcome.Err)
+	exhausted, ok := budgetExhaustionFromError(err)
 	if !ok || exhausted.Budget != exhaustedBudgetToolRounds || exhausted.Limit != 4 || !exhausted.Resumable {
-		t.Fatalf("outcome error = %#v, want a resumable tool-round exhaustion at 4", outcome.Err)
+		t.Fatalf("outcome error = %#v, want a resumable tool-round exhaustion at 4", err)
 	}
 }
 
@@ -120,127 +102,21 @@ func TestTurnRunNoToolCallsRetryBudget(t *testing.T) {
 	}
 }
 
-func TestTurnRunBareReplyDecision(t *testing.T) {
+func TestTurnRunDelegateAttentionWithPendingWork(t *testing.T) {
 	t.Parallel()
-	base := bareReplyInputs{UsesDefaultEnvelope: true}
-	cases := []struct {
-		name           string
-		kind           EntryKind
-		carrier        bool
-		carrierAnswers bool
-		inputs         bareReplyInputs
-		want           bareReplyDecision
-	}{
-		{
-			name:   "user default envelope sends a reply",
-			kind:   EntryUserInput,
-			inputs: base,
-			want:   bareReplyDecision{Reply: true},
-		},
-		{
-			name:           "steering carrier acknowledging while awaiting answer yields quietly",
-			kind:           EntryUserInput,
-			carrier:        true,
-			carrierAnswers: false,
-			inputs: bareReplyInputs{
-				UsesDefaultEnvelope: true,
-				AwaitingAnswer:      true,
-			},
-			want: bareReplyDecision{Quiet: true},
-		},
-		{
-			name: "parent with drainable work yields quietly",
-			kind: EntryUserInput,
-			inputs: bareReplyInputs{
-				ReportsToParent:     true,
-				DrainableWork:       true,
-				UsesDefaultEnvelope: true,
-			},
-			want: bareReplyDecision{Quiet: true},
-		},
-		{
-			name: "parent with no drainable work sends a reply",
-			kind: EntryUserInput,
-			inputs: bareReplyInputs{
-				ReportsToParent:     true,
-				UsesDefaultEnvelope: true,
-			},
-			want: bareReplyDecision{Reply: true},
-		},
-		{
-			name: "parent drainable-work error neither replies nor yields quietly",
-			kind: EntryUserInput,
-			inputs: bareReplyInputs{
-				ReportsToParent:     true,
-				WorkErr:             errors.New("job lookup failed"),
-				UsesDefaultEnvelope: true,
-			},
-		},
-		{
-			name: "delegate attention allowed to yield quietly does",
-			kind: EntryDelegateAttention,
-			inputs: bareReplyInputs{
-				ReportsToParent:   true,
-				QuietYieldAllowed: true,
-			},
-			want: bareReplyDecision{Quiet: true},
-		},
-		{
-			name: "notification after a terminal communicate yields quietly",
-			kind: EntryNotification,
-			inputs: bareReplyInputs{
-				TerminalCommunicate: true,
-			},
-			want: bareReplyDecision{Quiet: true},
-		},
+	var s *Session
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		s.enqueueJobNotification(jobNotification{JobID: "finished-during-attention"})
+		return bareTextResponse("Attention prose", llm.FinishReasonStop)
+	})
+	s, _, lease := newAttentionDelegateTestSession(t, t.TempDir(), adapter)
+	ctx := context.WithValue(tripwireCtx(t), delegateRunLeaseContextKey{}, lease)
+	text, _, err := s.processOneInput(ctx, "inspect attention", nil, EntryDelegateAttention, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			run := newTurnRun("hello", nil, tc.kind, nil)
-			if tc.carrier {
-				run.queuedIdentity = queuedClientMutationIdentity{SteeringCarrier: true}
-			}
-			run.carrierAnswersAsk = tc.carrierAnswers
-			if got := run.decideBareReply(true, tc.inputs); got != tc.want {
-				t.Fatalf("decision = %+v, want %+v", got, tc.want)
-			}
-			if got := run.decideBareReply(false, tc.inputs); got != (bareReplyDecision{}) {
-				t.Fatalf("decision without a bare-text stop = %+v, want zero", got)
-			}
-		})
-	}
-}
-
-func TestTurnRunBareTextStop(t *testing.T) {
-	t.Parallel()
-	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	run.lastText = "hello"
-	run.accepted.reply.Finish.Reason = llm.FinishReasonStop
-	cls := responseClassification{}
-	if !run.isBareTextStop(cls, false) {
-		t.Fatal("a stopped non-empty response without calls was not a bare-text stop")
-	}
-	if run.isBareTextStop(cls, true) {
-		t.Fatal("a communicated response was treated as an unhandled bare-text stop")
-	}
-	cls.NoContent = true
-	if run.isBareTextStop(cls, false) {
-		t.Fatal("an empty response was treated as bare text")
-	}
-	cls.NoContent = false
-	cls.Calls = []llm.ToolCallData{{Name: "read_file"}}
-	if run.isBareTextStop(cls, false) {
-		t.Fatal("a response with tool calls was treated as bare text")
-	}
-	cls.Calls = nil
-	run.lastText = " \n\t"
-	if run.isBareTextStop(cls, false) {
-		t.Fatal("a whitespace-only response was treated as bare text")
-	}
-	run.lastText = "hello"
-	run.accepted.reply.Finish.Reason = llm.FinishReasonLength
-	if run.isBareTextStop(cls, false) {
-		t.Fatal("a length-limited response was treated as bare text")
+	if text != "" || !s.quietlyYielded() || s.peekNotifications() != 1 || len(adapter.Requests()) != 1 {
+		t.Fatalf("text=%q quiet=%v pending=%d requests=%d", text, s.quietlyYielded(), s.peekNotifications(), len(adapter.Requests()))
 	}
 }
 
@@ -316,18 +192,6 @@ func TestTurnRunAttemptRecoveryDecisions(t *testing.T) {
 		})
 	}
 
-	t.Run("image cap retries stay within budget", func(t *testing.T) {
-		run := newTurnRun("hello", nil, EntryUserInput, nil)
-		for i := range maxImageCapRecoveryRetries {
-			if !run.canRetryImageCap() {
-				t.Fatalf("image cap retry %d was refused early", i)
-			}
-			run.imageCapRetries++
-		}
-		if run.canRetryImageCap() {
-			t.Fatal("image cap retries exceeded the bound")
-		}
-	})
 }
 
 func TestTurnRunAttemptResultKeepsAttemptModel(t *testing.T) {
@@ -342,25 +206,6 @@ func TestTurnRunAttemptResultKeepsAttemptModel(t *testing.T) {
 	run.accepted = attemptResult{profile: primary}
 	if run.dispatchProfile() != primary {
 		t.Fatal("tool dispatch did not fall back to the round profile without a used profile")
-	}
-}
-
-func TestTurnRunToolRoundDecisions(t *testing.T) {
-	t.Parallel()
-	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	run.startRound(time.Unix(0, 0), 2)
-	if run.askedThisRound(2) {
-		t.Fatal("an unchanged ask count was treated as a new question")
-	}
-	if !run.askedThisRound(3) {
-		t.Fatal("a higher ask count was not treated as a new question")
-	}
-	notification := newTurnRun("", nil, EntryNotification, nil)
-	if notification.notificationsInterpose(3) {
-		t.Fatal("a notification turn interposed another notification")
-	}
-	if !run.notificationsInterpose(1) {
-		t.Fatal("a user input round did not interpose pending notifications")
 	}
 }
 

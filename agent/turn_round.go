@@ -98,82 +98,28 @@ func (r *turnRun) startRound(now time.Time, askBefore int) {
 	r.timings = events.RoundTimings{Round: r.round}
 }
 
-type roundLimitOutcome struct {
-	GoalBoundary    bool
-	NoticeTurnLimit bool
-	MaxToolRounds   int
-	Text            string
-	Progressed      bool
-	Err             error
+// A clamped continuation exits successfully. Only a live goal resumes silently.
+func (r *turnRun) finishRounds(goalLive bool) (goalBoundary bool, err error) {
+	if r.goalControlsCap {
+		return goalLive, nil
+	}
+	return false, &budgetExhaustionError{
+		Budget:    exhaustedBudgetToolRounds,
+		Limit:     r.maxToolRounds,
+		Resumable: true,
+	}
 }
 
-// finishRounds decides whether reaching the round limit resumes a live goal or
-// records a visible turn-limit notice, and whether the exhaustion is an error.
-func (r *turnRun) finishRounds(goalLive bool) roundLimitOutcome {
-	outcome := roundLimitOutcome{
-		MaxToolRounds: r.maxToolRounds,
-		Text:          r.lastText,
-		Progressed:    r.progressed,
+// A provider pause spends the continuation budget, not a tool round.
+func (r *turnRun) notePauseTurn() *budgetExhaustionError {
+	r.serverContinuations++
+	if r.serverContinuations < maxServerContinuations {
+		return nil
 	}
-	if r.goalControlsCap && goalLive {
-		outcome.GoalBoundary = true
-		return outcome
-	}
-	outcome.NoticeTurnLimit = true
-	if !r.goalControlsCap {
-		outcome.Err = &budgetExhaustionError{
-			Budget:    exhaustedBudgetToolRounds,
-			Limit:     r.maxToolRounds,
-			Resumable: true,
-		}
-	}
-	return outcome
-}
-
-// responseClassification is the settled result of classifying one model
-// response before the session records, delivers or acts on it.
-type responseClassification struct {
-	Text                     string
-	Calls                    []llm.ToolCallData
-	NoContent                bool
-	SkipHistory              bool
-	GoogleTerminalSettlement bool
-	PauseTurn                bool
-	ResetCommunicatePreviews bool
-}
-
-func (r *turnRun) classifyResponse() responseClassification {
-	txt := r.accepted.reply.Text()
-	r.lastText = txt
-	calls := r.accepted.reply.ToolCalls()
-	googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(r.accepted.usedProfile.Protocol(), r.accepted.reply.Finish)
-	googleNonAuthorizing := isGoogleNonAuthorizingStatus(r.accepted.usedProfile.Protocol(), r.accepted.reply.Finish)
-	resetPreviews := false
-	if googleNonAuthorizing {
-		r.accepted.reply.Message = stripToolCallsFromMessage(r.accepted.reply.Message)
-		calls = nil
-		resetPreviews = true
-	}
-	rc := classifyRoundContent(txt, len(calls), r.accepted.reply.Message.Content)
-	skipHistory := rc.SkipHistory
-	// A pause_turn response is the provider's partial state. Even when it
-	// carries only server-side tool blocks (a web search still running) and
-	// no text or client tool calls, the continuation must see it again, so
-	// keep it in history instead of dropping it as a no-content round.
-	if r.accepted.reply.Finish.Reason == llm.FinishReasonPauseTurn && len(r.accepted.reply.Message.Content) > 0 {
-		skipHistory = false
-	}
-	if googleTerminalSettlement && len(r.accepted.reply.Message.Content) > 0 {
-		skipHistory = false
-	}
-	return responseClassification{
-		Text:                     txt,
-		Calls:                    calls,
-		NoContent:                rc.NoContent,
-		SkipHistory:              skipHistory,
-		GoogleTerminalSettlement: googleTerminalSettlement,
-		PauseTurn:                r.accepted.reply.Finish.Reason == llm.FinishReasonPauseTurn,
-		ResetCommunicatePreviews: resetPreviews,
+	return &budgetExhaustionError{
+		Budget:    exhaustedBudgetServerContinuations,
+		Limit:     maxServerContinuations,
+		Resumable: true,
 	}
 }
 
@@ -189,73 +135,6 @@ func (r *turnRun) stripLiveRollover() (strip liveRolloverStrip, anchor string, s
 		r.accepted.reply.ID = ""
 	}
 	return strip, anchor, true
-}
-
-type bareReplyInputs struct {
-	ReportsToParent     bool
-	DrainableWork       bool
-	WorkErr             error
-	UsesDefaultEnvelope bool
-	AwaitingAnswer      bool
-	QuietYieldAllowed   bool
-	TerminalCommunicate bool
-}
-
-type bareReplyDecision struct {
-	Reply bool
-	Quiet bool
-}
-
-func (r *turnRun) isBareTextStop(cls responseClassification, communicated bool) bool {
-	return len(cls.Calls) == 0 && r.accepted.reply.Finish.Reason == llm.FinishReasonStop &&
-		!cls.NoContent && strings.TrimSpace(r.lastText) != "" && !communicated
-}
-
-func (r *turnRun) decideBareReply(bareTextStop bool, in bareReplyInputs) bareReplyDecision {
-	if !bareTextStop {
-		return bareReplyDecision{}
-	}
-	if in.ReportsToParent {
-		bareReply := in.UsesDefaultEnvelope && r.kind == EntryUserInput && in.WorkErr == nil && !in.DrainableWork
-		bareQuiet := !bareReply && ((in.WorkErr == nil && in.DrainableWork) ||
-			(r.kind == EntryDelegateAttention && in.QuietYieldAllowed))
-		return bareReplyDecision{Reply: bareReply, Quiet: bareQuiet}
-	}
-	if r.kind == EntryUserInput && in.UsesDefaultEnvelope {
-		noteAckWhileAwaiting := r.queuedIdentity.SteeringCarrier && !r.carrierAnswersAsk && in.AwaitingAnswer
-		return bareReplyDecision{Reply: !noteAckWhileAwaiting, Quiet: noteAckWhileAwaiting}
-	}
-	return bareReplyDecision{Quiet: r.kind == EntryNotification && in.TerminalCommunicate}
-}
-
-func (r *turnRun) hasQuietCompanion(bareQuiet, hasQuietCall bool) bool {
-	return !bareQuiet && strings.TrimSpace(r.lastText) != "" && hasQuietCall
-}
-
-type pauseTurnOutcome struct {
-	Exhausted *budgetExhaustionError
-	Timings   events.RoundTimings
-	Text      string
-}
-
-func (r *turnRun) notePauseTurn(elapsed time.Duration) pauseTurnOutcome {
-	// Don't count pause_turn as a tool round.
-	r.serverContinuations++
-	timings := r.finishRoundTimings(elapsed, false)
-	if r.serverContinuations >= maxServerContinuations {
-		// Stop the chain on its own budget; the pause responses
-		// already emitted stay in history, so the turn is resumable.
-		return pauseTurnOutcome{
-			Exhausted: &budgetExhaustionError{
-				Budget:    exhaustedBudgetServerContinuations,
-				Limit:     maxServerContinuations,
-				Resumable: true,
-			},
-			Timings: timings,
-			Text:    r.lastText,
-		}
-	}
-	return pauseTurnOutcome{Timings: timings}
 }
 
 func (r *turnRun) finishRoundTimings(elapsed time.Duration, includeToolPhases bool) events.RoundTimings {
@@ -320,44 +199,43 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		})
 	}
 
-	cls := run.classifyResponse()
-	if cls.ResetCommunicatePreviews {
+	reply := &run.accepted.reply
+	run.lastText = reply.Text()
+	calls := reply.ToolCalls()
+	protocol := run.accepted.usedProfile.Protocol()
+	googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(protocol, reply.Finish)
+	if isGoogleNonAuthorizingStatus(protocol, reply.Finish) {
+		reply.Message = stripToolCallsFromMessage(reply.Message)
+		calls = nil
 		s.resetCommunicatePreviews(run.communicatePreviewCalls)
 	}
-	txt := cls.Text
-	calls := cls.Calls
-	noContent := cls.NoContent
-	skipHistory := cls.SkipHistory
+	content := classifyRoundContent(run.lastText, len(calls), reply.Message.Content)
+	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
+	// Keep partial provider state (such as a server-side web search) and
+	// terminal settlements even when they have no text or client tool calls.
+	if (pauseTurn || googleTerminalSettlement) && len(reply.Message.Content) > 0 {
+		content.SkipHistory = false
+	}
 
 	roundCtx := context.WithValue(ctx, communicateEntryKindKey{}, run.kind)
-	run.roundCtx = roundCtx
 	var bareReply, bareQuiet bool
-	bareTextStop := run.isBareTextStop(cls, s.communicated())
-	if bareTextStop {
-		inputs := bareReplyInputs{ReportsToParent: s.reportsToParent()}
-		if inputs.ReportsToParent {
-			inputs.DrainableWork, inputs.WorkErr = s.subagentHasDrainableWork()
-			inputs.UsesDefaultEnvelope = s.usesDefaultCommunicateOutputEnvelope()
-			if run.kind == EntryDelegateAttention {
-				inputs.QuietYieldAllowed = s.canQuietlyYield(roundCtx) == nil
-			}
-		} else if run.kind == EntryUserInput {
-			inputs.UsesDefaultEnvelope = s.usesDefaultCommunicateOutputEnvelope()
-			inputs.AwaitingAnswer = s.AwaitingAnswer()
+	if len(calls) == 0 && reply.Finish.Reason == llm.FinishReasonStop && !content.NoContent && !s.communicated() {
+		if s.reportsToParent() {
+			drainable, workErr := s.subagentHasDrainableWork()
+			bareReply = run.kind == EntryUserInput && workErr == nil && !drainable && s.usesDefaultCommunicateOutputEnvelope()
+			bareQuiet = !bareReply && ((workErr == nil && drainable) ||
+				(run.kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
+		} else if run.kind == EntryUserInput && s.usesDefaultCommunicateOutputEnvelope() {
+			bareQuiet = run.queuedIdentity.SteeringCarrier && !run.carrierAnswersAsk && s.AwaitingAnswer()
+			bareReply = !bareQuiet
 		} else {
-			inputs.TerminalCommunicate = s.hasAcceptedTerminalCommunicate()
+			bareQuiet = run.kind == EntryNotification && s.hasAcceptedTerminalCommunicate()
 		}
-		decision := run.decideBareReply(bareTextStop, inputs)
-		bareReply, bareQuiet = decision.Reply, decision.Quiet
 	}
 	var bareStop hooks.StopResult
-	hasQuietCall := false
-	if !bareQuiet && strings.TrimSpace(txt) != "" {
-		hasQuietCall = s.hasQuietCommunicateCall(calls)
-	}
-	quietCompanion := run.hasQuietCompanion(bareQuiet, hasQuietCall)
+	quietCompanion := !bareQuiet && strings.TrimSpace(run.lastText) != "" && s.hasQuietCommunicateCall(calls)
 	if quietCompanion {
-		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(run.accepted.reply.Message.Content)})
+		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(reply.Message.Content)})
 	}
 	run.roundCtx = roundCtx
 	if bareReply && run.accepted.kept != nil {
@@ -367,7 +245,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		if bareStop.Stopped {
 			// The provider's stored response holds only the vetoed draft; clear
 			// its continuation anchor so the next request replays full history.
-			run.accepted.reply.ID = ""
+			reply.ID = ""
 		}
 	}
 	acceptedBareReply := bareReply && !bareStop.Blocked && !bareStop.Stopped
@@ -379,7 +257,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
 		bareStop.ModelContext = nil
 	}
-	if abortErr := errors.Join(s.emitAssistantResponse(ctx, run.accepted.reply, run.accepted.modelResponse, txt, skipHistory, run.accepted.metadata, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
+	if abortErr := errors.Join(s.emitAssistantResponse(ctx, *reply, run.accepted.modelResponse, run.lastText, content.SkipHistory, run.accepted.metadata, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
 		if refused, ok := errors.AsType[refusedEntryError](abortErr); ok && refused.entry.Kind == schema.TurnAssistant {
 			// Its text left every screen with the turn, so it is sent again.
 			run.accepted.modelResponse.StreamedAssistant, run.accepted.modelResponse.CommunicatePreviewCallIDs = false, nil
@@ -390,10 +268,10 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		}
 		return "", true, false, false, abortErr
 	}
-	if cls.GoogleTerminalSettlement {
+	if googleTerminalSettlement {
 		settlementErr := &googleInteractionSettlementError{
-			InteractionID: run.accepted.reply.ID,
-			Status:        run.accepted.reply.Finish.Raw,
+			InteractionID: reply.ID,
+			Status:        reply.Finish.Raw,
 		}
 		errData := errorDataFromError(settlementErr)
 		errData.Cause = &events.ErrorCause{
@@ -406,12 +284,12 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		return "", true, false, false, settlementErr
 	}
 	// pause_turn: model needs another turn (e.g. server-side web search still running).
-	if cls.PauseTurn {
-		outcome := run.notePauseTurn(s.since(run.roundStart))
-		s.emit(outcome.Timings)
-		if outcome.Exhausted != nil {
-			s.emitBudgetExhaustionFailure(outcome.Exhausted)
-			return outcome.Text, true, false, false, outcome.Exhausted
+	if pauseTurn {
+		exhausted := run.notePauseTurn()
+		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
+		if exhausted != nil {
+			s.emitBudgetExhaustionFailure(exhausted)
+			return run.lastText, true, false, false, exhausted
 		}
 		return "", false, true, true, nil
 	}
@@ -422,7 +300,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		calls[i].Name = s.canonicalToolName(calls[i].Name)
 	}
 
-	if len(calls) == 0 && !skipHistory {
+	if len(calls) == 0 && !content.SkipHistory {
 		s.maybeSteerCompact(len(run.accepted.system), compactSteerOptions{allowEarly: true})
 	}
 
@@ -446,7 +324,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", true, false, false, nil //nolint:nilerr // an observer yield is a scheduling cut, not an error
 		}
-		if run.notificationsInterpose(s.peekNotifications()) {
+		if run.kind != EntryNotification && s.peekNotifications() > 0 {
 			s.noteGoalBoundary(moreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", true, false, false, nil
@@ -472,7 +350,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
 			return "", true, false, false, nil
 		}
-		retry, ferr := s.handleNoToolCalls(noContent, run)
+		retry, ferr := s.handleNoToolCalls(content.NoContent, run)
 		if !retry {
 			return "", true, false, false, ferr
 		}
@@ -486,14 +364,13 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 
 func (s *Session) finalizeInputRounds(ctx context.Context, run *turnRun) (out string, progressed bool, err error) {
 	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
-	outcome := run.finishRounds(goalLive)
-	if outcome.GoalBoundary {
+	goalBoundary, err := run.finishRounds(goalLive)
+	if goalBoundary {
 		s.noteGoalBoundary(moreWork)
-	}
-	if outcome.NoticeTurnLimit {
-		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: outcome.MaxToolRounds}})
-		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: outcome.MaxToolRounds})
+	} else {
+		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: run.maxToolRounds}})
+		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: run.maxToolRounds})
 	}
 	s.finishProcessingAtFailureBoundary(ctx)
-	return outcome.Text, outcome.Progressed, outcome.Err
+	return run.lastText, run.progressed, err
 }

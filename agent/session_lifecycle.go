@@ -1400,10 +1400,23 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 // activations admit below, after the input turn is recorded. A known skill
 // failure is a visible failed input, never ordinary chat fall-through.
 func (s *Session) resolveInputSkillRoute(ctx context.Context, run *turnRun) {
-	if durable := durableSkillSelectionFromContext(ctx); run.wantsDurableSkillRoute(durable) {
-		run.applyDurableSkillRoute(durable)
-	} else if run.wantsSlashExpansion(s.clientMutationActor(run.queuedIdentity.ClientMutationID).Kind) {
-		run.applySlashCommand(s.expandSlashCommand(ctx, run.input))
+	if run.kind != EntryUserInput {
+		return
+	}
+	if durable := durableSkillSelectionFromContext(ctx); durable != nil {
+		run.skillSelection = durable.Selection
+		run.skillBatch = durable.Batch
+		run.skillRouteErr = durable.Err
+		return
+	}
+	if s.clientMutationActor(run.queuedIdentity.ClientMutationID).Kind == "agent" {
+		return
+	}
+	if result := s.expandSlashCommand(ctx, run.input); result.Handled {
+		run.input = result.Text
+		run.skillSelection = result.Selection
+		run.skillBatch = result.Activations
+		run.skillRouteErr = result.Err
 	}
 }
 
