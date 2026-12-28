@@ -556,9 +556,10 @@ type Session struct {
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
 	responseSideEffectsMu tracedMutex
-	// drainAbandonedMu guards drainAbandonedChildren and drainGraceChildren. It is a lock of its own,
-	// not mu, because every drain walk and every drive path reads the set while
-	// holding a subagent row's lock, and mu sits above those.
+	// drainAbandonedMu guards drainAbandonedChildren and drainGraceChildren.
+	// Drain walks and drive paths read these sets under a child's sub.mu.
+	// A drive turn takes Session.mu under sub.mu; close takes the subagent
+	// manager mutex under Session.mu.
 	// LOCK ORDER: drainAbandonedMu is a leaf — nothing is acquired under it.
 	drainAbandonedMu sync.Mutex
 	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of

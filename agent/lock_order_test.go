@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
 )
 
@@ -24,7 +25,7 @@ func (l *tracedRWMutex) TryLock() bool {
 	if !l.mu.TryLock() {
 		return false
 	}
-	l.acquired(lockWrite)
+	l.acquired(lockWrite, l)
 	return true
 }
 
@@ -165,9 +166,11 @@ type lockObservation struct {
 // goroutine holds the lock. The recorder cannot track nesting on the receiving
 // goroutine, so the tests expect no handoffs. A reader's release is attributed
 // to that reader, so an exchange of holds between two readers goes undetected.
-// The tests check for outstanding holds at the end of each scenario.
+// A hold that predates observation is invisible until release, so the final
+// check probes each lock directly.
 type lockRecorder struct {
 	mu         sync.Mutex
+	seen       map[*lockIdentity]sync.Locker
 	held       map[string]map[lockHold][]bool // goroutine -> hold -> production flag per acquisition
 	holders    map[lockHold]map[string]bool   // hold -> writer or readers
 	acquired   map[string]int                 // acquisitions by lock name
@@ -183,6 +186,7 @@ type lockRecorder struct {
 type lockRecorderSnapshot struct {
 	goroutines int                        // distinct goroutines attributed a lock
 	held       map[string][]*lockIdentity // goroutine -> locks, once per hold; empty sets omitted
+	seen       map[*lockIdentity]sync.Locker
 	acquired   map[string]int
 	observed   map[lockObservation]int
 	ordered    []lockOrderPair
@@ -193,6 +197,7 @@ type lockRecorderSnapshot struct {
 
 func newLockRecorder() *lockRecorder {
 	return &lockRecorder{
+		seen:     map[*lockIdentity]sync.Locker{},
 		held:     map[string]map[lockHold][]bool{},
 		holders:  map[lockHold]map[string]bool{},
 		acquired: map[string]int{},
@@ -202,37 +207,21 @@ func newLockRecorder() *lockRecorder {
 
 // observe installs the recorder as the observer of every lock built against
 // tracer and fails the test when the tracer already holds an observer.
-func (r *lockRecorder) observe(t *testing.T, tracer *lockTracer) {
+func (r *lockRecorder) observe(t *testing.T, tracer *lockTracer) *lockRecorder {
 	t.Helper()
 	var observer lockObserver = r
 	if !tracer.observer.CompareAndSwap(nil, &observer) {
 		t.Fatal("the tracer already holds an observer")
 	}
+	return r
 }
 
-// reset drops what the recorder remembers about finished scenarios, so a
-// recorder shared by several scenarios does not grow: the counts, the ordered pairs, the
-// violations, the attribution faults and the goroutines' held sets, which
-// stay (empty) until this point so distinct acquirers can be counted. The
-// handoff counter keeps its count. Every goroutine of the
-// finished scenarios has joined, so the held sets are empty.
-func (r *lockRecorder) reset() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	clear(r.held)
-	clear(r.holders)
-	clear(r.acquired)
-	clear(r.observed)
-	r.ordered = nil
-	r.violations = nil
-	r.faults = nil
-}
-
-func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess) {
+func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess, locker sync.Locker) {
 	goroutine, err := lockOrderGoroutineID()
 	frames, production := lockCallers()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.seen[lock] = locker
 	if err != nil {
 		r.faults = append(r.faults, err)
 		return
@@ -249,9 +238,9 @@ func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess) {
 			production: production && slices.Contains(sites, true),
 		}]++
 		switch {
-		case matchesLockOrderRule(other.rule, lock.rule):
+		case slices.Contains(lockOrderRules, lockOrderRule{other.rule, lock.rule}):
 			r.ordered = append(r.ordered, lockOrderPair{outer: other.lockIdentity, inner: lock})
-		case matchesLockOrderRule(lock.rule, other.rule):
+		case slices.Contains(lockOrderRules, lockOrderRule{lock.rule, other.rule}):
 			r.violations = append(r.violations, lockOrderPair{outer: lock, inner: other.lockIdentity})
 		}
 	}
@@ -272,6 +261,9 @@ func lockCallers() ([3]string, bool) {
 	n := runtime.Callers(5, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
 	frame, more := frames.Next()
+	for more && strings.HasPrefix(frame.Function, "sync.") {
+		frame, more = frames.Next()
+	}
 	production := frame.File != "" && !strings.HasSuffix(frame.File, "_test.go")
 	var callers [3]string
 	for i := 0; i < len(callers); {
@@ -287,10 +279,11 @@ func lockCallers() ([3]string, bool) {
 	return callers, production
 }
 
-func (r *lockRecorder) lockReleased(lock *lockIdentity, mode lockAccess) {
+func (r *lockRecorder) lockReleased(lock *lockIdentity, mode lockAccess, locker sync.Locker) {
 	goroutine, err := lockOrderGoroutineID()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.seen[lock] = locker
 	if err != nil {
 		r.faults = append(r.faults, err)
 		return
@@ -326,6 +319,7 @@ func (r *lockRecorder) snapshot() lockRecorderSnapshot {
 	snap := lockRecorderSnapshot{
 		goroutines: len(r.held),
 		held:       map[string][]*lockIdentity{},
+		seen:       maps.Clone(r.seen),
 		acquired:   maps.Clone(r.acquired),
 		observed:   maps.Clone(r.observed),
 		ordered:    slices.Clone(r.ordered),
@@ -334,9 +328,6 @@ func (r *lockRecorder) snapshot() lockRecorderSnapshot {
 		faults:     slices.Clone(r.faults),
 	}
 	for goroutine, locks := range r.held {
-		if len(locks) == 0 {
-			continue
-		}
 		for hold, sites := range locks {
 			for range sites {
 				snap.held[goroutine] = append(snap.held[goroutine], hold.lockIdentity)
@@ -389,13 +380,6 @@ func (s lockRecorderSnapshot) heldLocks() []*lockIdentity {
 		locks = append(locks, held...)
 	}
 	return locks
-}
-
-// matchesLockOrderRule reports whether a rule names outer and inner as a pair.
-func matchesLockOrderRule(outer, inner string) bool {
-	return slices.ContainsFunc(lockOrderRules, func(rule lockOrderRule) bool {
-		return rule.outer == outer && rule.inner == inner
-	})
 }
 
 // lockOrderGoroutineID returns the identity of the current goroutine, read
@@ -631,8 +615,7 @@ func (s lockRecorderSnapshot) productionWitnesses() map[lockOrderRule]bool {
 func TestLockOrderProductionWitness(t *testing.T) {
 	t.Parallel()
 	s, _ := newPickSession(t)
-	rec := newLockRecorder()
-	rec.observe(t, s.lockTracer)
+	rec := newLockRecorder().observe(t, s.lockTracer)
 	rule := lockOrderRule{"Session.attentionMu", "Session.mu"}
 	s.attentionMu.Lock()
 	s.currentProfile()
@@ -646,11 +629,68 @@ func TestLockOrderProductionWitness(t *testing.T) {
 	if snap.productionWitnesses()[rule] {
 		t.Errorf("test-held %s witnessed %s", rule.outer, rule.inner)
 	}
+	if err := s.withResponseSideEffects(t.Context(), func() {
+		s.attentionMu.Lock()
+		snap = rec.snapshot()
+		s.attentionMu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap.requireOrdered(t, &s.responseSideEffectsMu, &s.attentionMu)
+	if snap.productionWitnesses()[lockOrderRule{"Session.responseSideEffectsMu", "Session.attentionMu"}] {
+		t.Error("test acquisition under a production hold counted as a witness")
+	}
 	if appended, err := s.appendDelegateNotificationDurably("delegate:report", "done"); err != nil || !appended {
 		t.Fatalf("delegate notification: appended=%t, err=%v", appended, err)
 	}
 	if !rec.snapshot().productionWitnesses()[rule] {
 		t.Errorf("delegate notification did not witness %s -> %s", rule.outer, rule.inner)
+	}
+}
+
+func TestLockOrderConditionWaitWitness(t *testing.T) {
+	t.Parallel()
+	s := &Session{lockTracer: &lockTracer{}}
+	s.nameLocks()
+	s.deferSessionStartHooks(plugin.SessionStartKindResume)
+	if _, ok := s.beginPendingSessionStartHooksForRestoreSideEffects(); !ok {
+		t.Fatal("restore did not start")
+	}
+	rec := newLockRecorder().observe(t, s.lockTracer)
+	rule := lockOrderRule{"Session.mu", "Session.executionFrontierMu"}
+	signal := func() {
+		go func() {
+			s.mu.Lock()
+			s.pendingSessionStartCond.Signal()
+			s.mu.Unlock()
+		}()
+	}
+	s.mu.Lock()
+	signal()
+	s.pendingSessionStartCond.Wait()
+	s.wakeFrontierPending()
+	s.mu.Unlock()
+	snap := rec.snapshot()
+	if !slices.Contains(snap.ordered, lockOrderPair{&s.mu.lockIdentity, &s.executionFrontierMu.lockIdentity}) {
+		t.Fatal("test wait did not exercise the ordered pair")
+	}
+	if snap.productionWitnesses()[rule] {
+		t.Error("test condition wait counted as a production witness")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.pendingSessionStartWaitEntered = func() {
+		// Only the second trip through the loop holds the lock reacquired by Wait.
+		s.pendingSessionStartWaitEntered = func() {
+			s.wakeFrontierPending()
+			cancel()
+		}
+		signal()
+	}
+	s.pendingSessionStartForUserTurn(ctx)
+	if !rec.snapshot().productionWitnesses()[rule] {
+		t.Error("production condition wait did not witness the ordered pair")
 	}
 }
 
@@ -682,6 +722,9 @@ func TestLockOrderScenarios(t *testing.T) {
 			t.Cleanup(func() {
 				snap := rec.checkScenario(t, scenario.name)
 				witnesses[i] = snap.productionWitnesses()
+				if scenario.name == "QueuePop" && !witnesses[i][lockOrderRule{"Session.responseSideEffectsMu", "Session.mu"}] {
+					t.Error("QueuePop did not observe closeTerminal acquiring Session.mu under Session.responseSideEffectsMu")
+				}
 			})
 			scenario.run(t, rec)
 		})
@@ -705,18 +748,32 @@ func TestLockOrderScenarios(t *testing.T) {
 	})
 }
 
+func (s lockRecorderSnapshot) locksFree() (bool, string) {
+	if len(s.held) != 0 {
+		return false, fmt.Sprint(s.held)
+	}
+	for id, locker := range s.seen {
+		probe, ok := locker.(interface{ TryLock() bool })
+		if !ok || !probe.TryLock() {
+			return false, fmt.Sprintf("%s %p", id.rule, id)
+		}
+		locker.Unlock()
+	}
+	return true, ""
+}
+
 func (r *lockRecorder) checkScenario(t *testing.T, name string) lockRecorderSnapshot {
 	t.Helper()
 	var snap lockRecorderSnapshot
-	if name == "RootJobWatch" || name == "ChildJobWatch" {
-		// Close does not join the shell finalizer, so its last hold can follow this snapshot.
-		testwait.UntilSeen(t, "all scenario locks to be released", func() (bool, string) {
-			snap = r.snapshot()
-			return len(snap.held) == 0, fmt.Sprint(snap.held)
-		})
-	} else {
+	// Close does not join the shell finalizer, so its last hold can follow this snapshot.
+	testwait.UntilSeen(t, "all scenario locks to be released", func() (bool, string) {
+		before := r.snapshot()
+		if free, held := before.locksFree(); !free {
+			return false, held
+		}
 		snap = r.snapshot()
-	}
+		return len(snap.held) == 0 && len(snap.seen) == len(before.seen), fmt.Sprint(snap.held)
+	})
 	snap.requireClean(t)
 	var pairs []lockOrderPair
 	for edge := range snap.observed {
@@ -1024,8 +1081,7 @@ func TestLockOrderInversions(t *testing.T) {
 				requireInversionReported(t, outer, inner)
 				return
 			}
-			rec := newLockRecorder()
-			rec.observe(t, tracer)
+			rec := newLockRecorder().observe(t, tracer)
 			nest := func(first, second *tracedMutex) {
 				first.Lock()
 				defer first.Unlock()
@@ -1044,8 +1100,7 @@ func TestLockOrderInversions(t *testing.T) {
 
 func requireInversionReported(t *testing.T, outer, inner *tracedMutex) {
 	t.Helper()
-	rec := newLockRecorder()
-	rec.observe(t, outer.tracer)
+	rec := newLockRecorder().observe(t, outer.tracer)
 
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(func() {
@@ -1082,8 +1137,7 @@ func TestLockOrderRecorderKeepsGoroutinesSeparate(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
 	child := newNamedChild(m, "child")
-	rec := newLockRecorder()
-	rec.observe(t, tracer)
+	rec := newLockRecorder().observe(t, tracer)
 
 	barrier := newJoinBarrier(t, 2)
 	barrier.spawn(func() {
@@ -1178,8 +1232,8 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 		}
 	}
 	barrier.releaseAndWait()
-	rec.snapshot().requireClean(t)
-	rec.reset()
+	before := rec.snapshot()
+	before.requireClean(t)
 
 	barrier = newJoinBarrier(t, 1)
 	barrier.spawn(func() {
@@ -1189,18 +1243,11 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 	}, children[0].mu.Unlock)
 	barrier.waitArrived()
 	barrier.releaseAndWait()
-	snap := rec.snapshot()
-
-	for _, err := range snap.faults {
-		t.Errorf("the recorder could not attribute a lock: %v", err)
+	after := rec.snapshot()
+	after.requireClean(t)
+	if !maps.Equal(before.observed, after.observed) {
+		t.Errorf("observed nesting across unrelated tracers: before %v, after %v", before.observed, after.observed)
 	}
-	if len(snap.violations) != 0 {
-		t.Errorf("recorded %d violations across two sessions' tracers, want none: %v", len(snap.violations), snap.violations)
-	}
-	if len(snap.observed) != 0 {
-		t.Errorf("observed nesting across unrelated tracers: %v", snap.observed)
-	}
-	snap.requireClean(t)
 }
 
 // TestLockOrderTwoChildrenOneManager has two goroutines each take the manager
@@ -1210,8 +1257,7 @@ func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
 	children := []*subagent{newNamedChild(m, "first"), newNamedChild(m, "second")}
-	rec := newLockRecorder()
-	rec.observe(t, tracer)
+	rec := newLockRecorder().observe(t, tracer)
 
 	barrier := newJoinBarrier(t, len(children))
 	for _, child := range children {
@@ -1252,8 +1298,7 @@ func TestLockOrderHandoffReleasesOnAnotherGoroutine(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
 	child := newNamedChild(m, "child")
-	rec := newLockRecorder()
-	rec.observe(t, tracer)
+	rec := newLockRecorder().observe(t, tracer)
 
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(child.mu.Lock, nil)
@@ -1276,15 +1321,40 @@ func TestLockOrderHandoffReleasesOnAnotherGoroutine(t *testing.T) {
 func TestLockOrderReleaseOfHoldBeforeObservation(t *testing.T) {
 	t.Parallel()
 	tracer := &lockTracer{}
-	rec := newLockRecorder()
 	lock := &tracedMutex{rule: "Session.executionFrontierMu", tracer: tracer}
 	lock.Lock()
-	rec.observe(t, tracer)
+	rec := newLockRecorder().observe(t, tracer)
 	lock.Unlock()
 	snap := rec.snapshot()
 	snap.requireClean(t)
 	if snap.goroutines != 0 || snap.acquired[lock.rule] != 0 {
 		t.Errorf("recorded an acquisition before observation: %+v", snap)
+	}
+}
+
+func TestLockOrderProbeFindsReaderBeforeObservation(t *testing.T) {
+	t.Parallel()
+	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
+	barrier := newJoinBarrier(t, 1)
+	barrier.spawn(lock.RLock, lock.RUnlock)
+	barrier.waitArrived()
+	rec := newLockRecorder().observe(t, lock.tracer)
+	lock.RLock()
+	rec.requireAcquired(t, lock.rule)
+	lock.RUnlock()
+	snap := rec.snapshot()
+	snap.requireClean(t)
+	if free, _ := snap.locksFree(); free {
+		t.Error("probe missed a reader that predates observation")
+	}
+	barrier.releaseAndWait()
+	if free, held := rec.snapshot().locksFree(); !free {
+		t.Errorf("probe after reader release: %s still held", held)
+	}
+	snap = rec.snapshot()
+	snap.requireClean(t)
+	if got := snap.acquired[lock.rule]; got != 2 {
+		t.Errorf("recorded %d acquisitions, want one read and one successful write probe", got)
 	}
 }
 
@@ -1295,8 +1365,7 @@ func TestLockOrderReleaseOfHoldBeforeObservation(t *testing.T) {
 func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
-	rec := newLockRecorder()
-	rec.observe(t, tracer)
+	rec := newLockRecorder().observe(t, tracer)
 
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(m.mu.Lock, m.mu.Unlock)
@@ -1328,8 +1397,7 @@ func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 func TestLockOrderConcurrentReaders(t *testing.T) {
 	t.Parallel()
 	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
-	rec := newLockRecorder()
-	rec.observe(t, lock.tracer)
+	rec := newLockRecorder().observe(t, lock.tracer)
 	barrier := newJoinBarrier(t, 2)
 	for range 2 {
 		barrier.spawn(lock.RLock, lock.RUnlock)
@@ -1361,8 +1429,7 @@ func TestLockOrderReadUnderWrite(t *testing.T) {
 	t.Parallel()
 	s := &Session{lockTracer: &lockTracer{}}
 	s.nameLocks()
-	rec := newLockRecorder()
-	rec.observe(t, s.lockTracer)
+	rec := newLockRecorder().observe(t, s.lockTracer)
 	s.attentionMu.Lock()
 	s.mu.RLock()
 	snap := rec.snapshot()
@@ -1391,8 +1458,7 @@ func TestLockOrderRepeatedRead(t *testing.T) {
 	t.Parallel()
 	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
 	other := tracedRWMutex{rule: "other", tracer: lock.tracer}
-	rec := newLockRecorder()
-	rec.observe(t, lock.tracer)
+	rec := newLockRecorder().observe(t, lock.tracer)
 	// No writer competes with the second read.
 	other.Lock()
 	lock.RLock()
@@ -1416,8 +1482,7 @@ func TestLockOrderRepeatedRead(t *testing.T) {
 func TestLockOrderReadHandoff(t *testing.T) {
 	t.Parallel()
 	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
-	rec := newLockRecorder()
-	rec.observe(t, lock.tracer)
+	rec := newLockRecorder().observe(t, lock.tracer)
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(lock.RLock, nil)
 	barrier.waitArrived()
@@ -1431,6 +1496,7 @@ func TestLockOrderReadHandoff(t *testing.T) {
 
 func BenchmarkLockOrder(b *testing.B) {
 	b.Run("sync.RWMutex", func(b *testing.B) {
+		b.ReportAllocs()
 		var lock sync.RWMutex
 		var count int
 		for b.Loop() {
@@ -1443,6 +1509,7 @@ func BenchmarkLockOrder(b *testing.B) {
 		}
 	})
 	b.Run("tracedRWMutex", func(b *testing.B) {
+		b.ReportAllocs()
 		var lock tracedRWMutex
 		lock.name("Session.mu", &lockTracer{})
 		var count int
