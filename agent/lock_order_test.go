@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // lockOrderRule names one pair of locks whose acquisition order is fixed: a
@@ -37,9 +39,12 @@ type lockOrderPair struct {
 //
 // Go's mutex rules hold: a lock may be released by a goroutine other than its
 // acquirer, which is recorded as a handoff, and a release of a lock no
-// goroutine holds is recorded as an imbalance. The recorder cannot observe a
-// goroutine ending, so the tests check that every held set is empty once every
-// goroutine has joined.
+// goroutine holds is recorded as an imbalance. A handoff is not attributed to
+// the receiving goroutine: the recorder does not put the lock in that
+// goroutine's held set, so an outer acquire by that goroutine is not reported.
+// A handoff on a monitored path is therefore a finding to investigate, and the
+// tests expect none. The recorder cannot observe a goroutine ending, so the
+// tests check that every held set is empty once every goroutine has joined.
 type lockRecorder struct {
 	mu         sync.Mutex
 	goroutines map[string]bool                  // every goroutine identity attributed a lock
@@ -52,7 +57,8 @@ type lockRecorder struct {
 	faults     []error // goroutine headers the recorder could not read
 }
 
-// lockRecorderSnapshot is the recorder's state at one moment.
+// lockRecorderSnapshot is the recorder's state at one moment. A test reads it
+// for its assertions and does not keep it past the scenario it describes.
 type lockRecorderSnapshot struct {
 	goroutines int                       // distinct goroutines attributed a lock
 	held       map[string][]*tracedMutex // goroutine -> the locks it holds; empty sets omitted
@@ -71,10 +77,31 @@ func newLockRecorder() *lockRecorder {
 	}
 }
 
-// observe installs the recorder as the observer of every lock built against tracer.
-func (r *lockRecorder) observe(tracer *lockTracer) {
+// observe installs the recorder as the observer of every lock built against
+// tracer and fails the test when the tracer already holds an observer. An
+// observer is installed once, before any goroutine touches such a lock.
+func (r *lockRecorder) observe(t *testing.T, tracer *lockTracer) {
+	t.Helper()
 	var observer lockObserver = r
-	tracer.observer.Store(&observer)
+	if !tracer.observer.CompareAndSwap(nil, &observer) {
+		t.Fatal("the tracer already holds an observer")
+	}
+}
+
+// reset drops what the recorder remembers about finished scenarios, so a
+// recorder shared by several scenarios does not grow: the ordered pairs, the
+// violations, the attribution faults, the goroutine set and the held sets.
+// The handoff and imbalance counters keep their counts. Every goroutine of the
+// finished scenarios has joined, so the held sets are empty.
+func (r *lockRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.goroutines = map[string]bool{}
+	r.held = map[string]map[*tracedMutex]bool{}
+	r.holder = map[*tracedMutex]string{}
+	r.ordered = nil
+	r.violations = nil
+	r.faults = nil
 }
 
 func (r *lockRecorder) lockAcquired(lock *tracedMutex) {
@@ -172,6 +199,34 @@ func (s lockRecorderSnapshot) requireClean(t *testing.T) {
 	}
 }
 
+// heldTogether reports whether exactly one goroutine holds exactly the given
+// locks, and no other, at the moment of the snapshot.
+func (s lockRecorderSnapshot) heldTogether(want ...*tracedMutex) bool {
+	for _, held := range s.held {
+		if len(held) != len(want) {
+			continue
+		}
+		every := true
+		for _, lock := range want {
+			every = every && slices.Contains(held, lock)
+		}
+		if every {
+			return true
+		}
+	}
+	return false
+}
+
+// heldLocks lists every lock held at the moment of the snapshot, once per
+// goroutine holding it.
+func (s lockRecorderSnapshot) heldLocks() []*tracedMutex {
+	var locks []*tracedMutex
+	for _, held := range s.held {
+		locks = append(locks, held...)
+	}
+	return locks
+}
+
 // matchesLockOrderRule reports whether a rule names outer and inner as a pair.
 func matchesLockOrderRule(outer, inner string) bool {
 	return slices.ContainsFunc(lockOrderRules, func(rule lockOrderRule) bool {
@@ -204,6 +259,19 @@ func newLockOrderManager(limit int) (*subagentManager, *lockTracer) {
 	return newSubagentManager(limit, tracer), tracer
 }
 
+// newObservedSession returns a session whose subagent manager reports to the
+// session's own tracer, with rec installed on that tracer before the manager
+// exists, so no lock built against the tracer is touched before the observer
+// is in place. The session runs no goroutines of its own; the test drives its
+// manager directly.
+func newObservedSession(t *testing.T, rec *lockRecorder, id string) *Session {
+	t.Helper()
+	s := &Session{id: id}
+	rec.observe(t, &s.lockTracer)
+	s.subagents = newSubagentManager(1, &s.lockTracer)
+	return s
+}
+
 // newNamedChild returns a tracked terminal child whose lock reports to m's
 // tracer, and removes it again when the test ends so the owner's close never
 // sees a child without a session.
@@ -216,16 +284,32 @@ func newNamedChild(t *testing.T, m *subagentManager, id string) *subagent {
 }
 
 // joinBarrier is a rendezvous the lock-order tests use so their goroutines
-// hold their locks at the same moment. Each goroutine runs body, reports its
-// arrival, waits for the release and then runs afterRelease.
+// hold their locks at the same moment. Each worker runs body, reports its
+// arrival, waits for the release and then runs afterRelease. Every wait on
+// the barrier is bounded, and a cleanup releases the workers and joins them
+// when a test fails between the two.
 type joinBarrier struct {
-	arrived chan struct{}
-	release chan struct{}
-	wg      sync.WaitGroup
+	t         *testing.T
+	workers   int
+	arrived   chan struct{}
+	release   chan struct{}
+	released  sync.Once
+	watched   sync.Once
+	wg        sync.WaitGroup
+	allExited chan struct{}
 }
 
-func newJoinBarrier(n int) *joinBarrier {
-	return &joinBarrier{arrived: make(chan struct{}, n), release: make(chan struct{})}
+func newJoinBarrier(t *testing.T, workers int) *joinBarrier {
+	t.Helper()
+	b := &joinBarrier{
+		t:         t,
+		workers:   workers,
+		arrived:   make(chan struct{}, workers),
+		release:   make(chan struct{}),
+		allExited: make(chan struct{}),
+	}
+	t.Cleanup(b.releaseAndWait)
+	return b
 }
 
 func (b *joinBarrier) spawn(body, afterRelease func()) {
@@ -241,27 +325,25 @@ func (b *joinBarrier) spawn(body, afterRelease func()) {
 	}()
 }
 
-// waitArrived blocks until n goroutines have arrived at the barrier.
-func (b *joinBarrier) waitArrived(n int) {
-	for range n {
-		<-b.arrived
+// waitArrived blocks until every worker has reached the barrier.
+func (b *joinBarrier) waitArrived() {
+	for range b.workers {
+		testwait.Receive(b.t, "a lock-order worker to reach the barrier", b.arrived)
 	}
 }
 
-// releaseAndWait lets every goroutine exit and waits for all of them.
+// releaseAndWait lets every worker exit and waits for all of them. Calling it
+// again, from the cleanup after a failing test or after a successful wait,
+// returns at once.
 func (b *joinBarrier) releaseAndWait() {
-	close(b.release)
-	b.wg.Wait()
-}
-
-// heldLocks lists every lock held at the moment of the snapshot, once per
-// goroutine holding it.
-func (s lockRecorderSnapshot) heldLocks() []*tracedMutex {
-	var locks []*tracedMutex
-	for _, held := range s.held {
-		locks = append(locks, held...)
-	}
-	return locks
+	b.released.Do(func() { close(b.release) })
+	b.watched.Do(func() {
+		go func() {
+			b.wg.Wait()
+			close(b.allExited)
+		}()
+	})
+	testwait.Receive(b.t, "the lock-order workers to exit", b.allExited)
 }
 
 // TestLockOrderReserveSlotNestsChildLockUnderManagerLock drives the real
@@ -273,7 +355,7 @@ func TestLockOrderReserveSlotNestsChildLockUnderManagerLock(t *testing.T) {
 	m, tracer := newLockOrderManager(1)
 	children := []*subagent{newNamedChild(t, m, "older"), newNamedChild(t, m, "newer")}
 	rec := newLockRecorder()
-	rec.observe(tracer)
+	rec.observe(t, tracer)
 
 	if _, err := m.reserveSlot(); err != nil {
 		t.Fatalf("reserveSlot with reclaimable children: %v", err)
@@ -294,27 +376,29 @@ func TestLockOrderInvertedAcquisitionIsReported(t *testing.T) {
 	m, tracer := newLockOrderManager(0)
 	child := newNamedChild(t, m, "child")
 	rec := newLockRecorder()
-	rec.observe(tracer)
+	rec.observe(t, tracer)
 
-	barrier := newJoinBarrier(1)
+	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(func() {
 		child.mu.Lock()
 		m.mu.Lock()
 		m.mu.Unlock()
 	}, child.mu.Unlock)
-	barrier.waitArrived(1)
-	atBarrier := rec.snapshot()
+	barrier.waitArrived()
+	{
+		atBarrier := rec.snapshot()
+		if len(atBarrier.violations) != 1 {
+			t.Fatalf("recorded %d violations for one inverted acquisition, want 1", len(atBarrier.violations))
+		}
+		if got := atBarrier.violations[0]; got.outer != &m.mu || got.inner != &child.mu {
+			t.Errorf("violation names outer %p inner %p, want the manager mutex %p and the child mutex %p", got.outer, got.inner, &m.mu, &child.mu)
+		}
+		if held := atBarrier.heldLocks(); !slices.Equal(held, []*tracedMutex{&child.mu}) {
+			t.Errorf("at the barrier the goroutine holds %v, want only the child mutex", held)
+		}
+	}
 	barrier.releaseAndWait()
 
-	if len(atBarrier.violations) != 1 {
-		t.Fatalf("recorded %d violations for one inverted acquisition, want 1", len(atBarrier.violations))
-	}
-	if got := atBarrier.violations[0]; got.outer != &m.mu || got.inner != &child.mu {
-		t.Errorf("violation names outer %p inner %p, want the manager mutex %p and the child mutex %p", got.outer, got.inner, &m.mu, &child.mu)
-	}
-	if held := atBarrier.heldLocks(); !slices.Equal(held, []*tracedMutex{&child.mu}) {
-		t.Errorf("at the barrier the goroutine holds %v, want only the child mutex", held)
-	}
 	after := rec.snapshot()
 	if after.handoffs != 0 || after.imbalances != 0 || len(after.faults) != 0 || len(after.held) != 0 {
 		t.Errorf("after the goroutine exited the recorder holds %d handoffs, %d imbalances, %d faults and %d held sets, want none", after.handoffs, after.imbalances, len(after.faults), len(after.held))
@@ -330,49 +414,72 @@ func TestLockOrderRecorderKeepsGoroutinesSeparate(t *testing.T) {
 	m, tracer := newLockOrderManager(0)
 	child := newNamedChild(t, m, "child")
 	rec := newLockRecorder()
-	rec.observe(tracer)
+	rec.observe(t, tracer)
 
-	barrier := newJoinBarrier(2)
+	barrier := newJoinBarrier(t, 2)
 	barrier.spawn(func() { child.mu.Lock() }, child.mu.Unlock)
 	barrier.spawn(func() { m.mu.Lock(); m.mu.Unlock() }, nil)
-	barrier.waitArrived(2)
-	atBarrier := rec.snapshot()
-	barrier.releaseAndWait()
-
-	if atBarrier.goroutines != 2 {
-		t.Errorf("recorder attributed locks to %d goroutines, want 2", atBarrier.goroutines)
-	}
-	if len(atBarrier.held) != 1 {
-		t.Fatalf("at the barrier %d goroutines hold a lock, want only the child's holder: %v", len(atBarrier.held), atBarrier.held)
-	}
-	for _, held := range atBarrier.held {
-		if !slices.Equal(held, []*tracedMutex{&child.mu}) {
-			t.Errorf("at the barrier a goroutine holds %v, want only the child mutex", held)
+	barrier.waitArrived()
+	{
+		atBarrier := rec.snapshot()
+		if atBarrier.goroutines != 2 {
+			t.Errorf("recorder attributed locks to %d goroutines, want 2", atBarrier.goroutines)
+		}
+		if !atBarrier.heldTogether(&child.mu) {
+			t.Errorf("at the barrier the goroutines hold %v, want one goroutine holding only the child mutex", atBarrier.held)
 		}
 	}
+	barrier.releaseAndWait()
 	rec.snapshot().requireClean(t)
 }
 
 // TestLockOrderRecorderServesTwoSessions shares one recorder between two
-// sessions, runs their manager paths at the same time, and then takes the
-// second session's manager mutex while holding a child lock of the first
-// session. The two sessions' locks belong to different tracers, so nothing is
-// reported.
+// sessions, each with its own tracer. First both sessions hold their manager
+// mutex and one child mutex at the same moment; then both run reserveSlot
+// concurrently; then one goroutine holds a child lock of the first session
+// while taking the second session's manager mutex. The sessions' locks belong
+// to different tracers, so nothing is reported.
 func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 	t.Parallel()
 	rec := newLockRecorder()
-	sessions := []*Session{newTestSession(t), newTestSession(t)}
+	sessions := []*Session{newObservedSession(t, rec, "first"), newObservedSession(t, rec, "second")}
 	children := make([]*subagent, len(sessions))
 	for i, s := range sessions {
-		rec.observe(&s.lockTracer)
 		children[i] = newNamedChild(t, s.subagents, "terminal")
 	}
 
-	barrier := newJoinBarrier(len(sessions))
+	barrier := newJoinBarrier(t, len(sessions))
+	for i, s := range sessions {
+		child := children[i]
+		barrier.spawn(func() {
+			s.subagents.mu.Lock()
+			child.mu.Lock()
+		}, func() {
+			child.mu.Unlock()
+			s.subagents.mu.Unlock()
+		})
+	}
+	barrier.waitArrived()
+	{
+		atBarrier := rec.snapshot()
+		if len(atBarrier.held) != len(sessions) {
+			t.Errorf("at the barrier %d goroutines hold a lock, want one per session: %v", len(atBarrier.held), atBarrier.held)
+		}
+		for i, s := range sessions {
+			if !atBarrier.heldTogether(&s.subagents.mu, &children[i].mu) {
+				t.Errorf("at the barrier no goroutine holds session %s's manager mutex and child mutex together: %v", s.id, atBarrier.held)
+			}
+		}
+	}
+	barrier.releaseAndWait()
+	rec.snapshot().requireClean(t)
+	rec.reset()
+
+	barrier = newJoinBarrier(t, len(sessions))
 	for _, s := range sessions {
 		barrier.spawn(func() { _, _ = s.subagents.reserveSlot() }, nil)
 	}
-	barrier.waitArrived(len(sessions))
+	barrier.waitArrived()
 	barrier.releaseAndWait()
 	snap := rec.snapshot()
 	for i, s := range sessions {
@@ -380,14 +487,16 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 			t.Errorf("recorder did not observe session %s's child lock under its manager mutex", s.id)
 		}
 	}
+	snap.requireClean(t)
+	rec.reset()
 
-	barrier = newJoinBarrier(1)
+	barrier = newJoinBarrier(t, 1)
 	barrier.spawn(func() {
 		children[0].mu.Lock()
 		sessions[1].subagents.mu.Lock()
 		sessions[1].subagents.mu.Unlock()
 	}, children[0].mu.Unlock)
-	barrier.waitArrived(1)
+	barrier.waitArrived()
 	barrier.releaseAndWait()
 	snap = rec.snapshot()
 
@@ -397,14 +506,7 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 	if len(snap.violations) != 0 {
 		t.Errorf("recorded %d violations across two sessions' tracers, want none: %v", len(snap.violations), snap.violations)
 	}
-	if snap.imbalances != 0 {
-		t.Errorf("recorded %d imbalances across two sessions, want none", snap.imbalances)
-	}
-	for _, lock := range snap.heldLocks() {
-		if lock == &children[0].mu || lock == &sessions[1].subagents.mu {
-			t.Errorf("a test goroutine still holds lock %s %p after it exited", lock.rule, lock)
-		}
-	}
+	snap.requireClean(t)
 }
 
 // TestLockOrderTwoChildrenOneManager has two goroutines each take the manager
@@ -415,9 +517,9 @@ func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 	m, tracer := newLockOrderManager(0)
 	children := []*subagent{newNamedChild(t, m, "first"), newNamedChild(t, m, "second")}
 	rec := newLockRecorder()
-	rec.observe(tracer)
+	rec.observe(t, tracer)
 
-	barrier := newJoinBarrier(len(children))
+	barrier := newJoinBarrier(t, len(children))
 	for _, child := range children {
 		barrier.spawn(func() {
 			m.mu.Lock()
@@ -425,47 +527,46 @@ func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 			m.mu.Unlock()
 		}, child.mu.Unlock)
 	}
-	barrier.waitArrived(len(children))
-	atBarrier := rec.snapshot()
-	barrier.releaseAndWait()
-
-	if atBarrier.goroutines != len(children) {
-		t.Errorf("recorder attributed locks to %d goroutines, want %d", atBarrier.goroutines, len(children))
-	}
-	var held []*tracedMutex
-	for goroutine, locks := range atBarrier.held {
-		if len(locks) != 1 {
-			t.Errorf("goroutine %s holds %d locks at the barrier, want one child lock", goroutine, len(locks))
+	barrier.waitArrived()
+	{
+		atBarrier := rec.snapshot()
+		if atBarrier.goroutines != len(children) {
+			t.Errorf("recorder attributed locks to %d goroutines, want %d", atBarrier.goroutines, len(children))
 		}
-		held = append(held, locks...)
+		for goroutine, locks := range atBarrier.held {
+			if len(locks) != 1 {
+				t.Errorf("goroutine %s holds %d locks at the barrier, want one child lock", goroutine, len(locks))
+			}
+		}
+		want := []*tracedMutex{&children[0].mu, &children[1].mu}
+		held := atBarrier.heldLocks()
+		if len(held) != len(want) || !slices.Contains(held, want[0]) || !slices.Contains(held, want[1]) {
+			t.Errorf("at the barrier the goroutines hold %v, want one goroutine on each of %v", held, want)
+		}
+		if len(atBarrier.ordered) != len(children) {
+			t.Errorf("recorder observed %d child locks taken under the manager mutex, want %d", len(atBarrier.ordered), len(children))
+		}
 	}
-	want := []*tracedMutex{&children[0].mu, &children[1].mu}
-	oneOnEach := len(held) == 2 && slices.Contains(held, want[0]) && slices.Contains(held, want[1])
-	if !oneOnEach {
-		t.Errorf("at the barrier the goroutines hold %v, want one goroutine on each of %v", held, want)
-	}
-	if len(atBarrier.ordered) != len(children) {
-		t.Errorf("recorder observed %d child locks taken under the manager mutex, want %d", len(atBarrier.ordered), len(children))
-	}
+	barrier.releaseAndWait()
 	rec.snapshot().requireClean(t)
 }
 
 // TestLockOrderHandoffReleasesOnAnotherGoroutine has one goroutine acquire a
-// child's lock and a second release it. The recorder records one handoff and
-// nothing else.
+// child's lock and the test goroutine release it. The recorder records one
+// handoff and nothing else.
 func TestLockOrderHandoffReleasesOnAnotherGoroutine(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
 	child := newNamedChild(t, m, "child")
 	rec := newLockRecorder()
-	rec.observe(tracer)
+	rec.observe(t, tracer)
 
 	arrived := make(chan struct{})
 	go func() {
 		child.mu.Lock()
 		close(arrived)
 	}()
-	<-arrived
+	testwait.Receive(t, "the acquiring goroutine to lock the child mutex", arrived)
 	child.mu.Unlock()
 
 	snap := rec.snapshot()
@@ -487,7 +588,7 @@ func TestLockOrderReleaseOfUnheldLockIsImbalance(t *testing.T) {
 	t.Parallel()
 	tracer := &lockTracer{}
 	rec := newLockRecorder()
-	rec.observe(tracer)
+	rec.observe(t, tracer)
 	lock := &tracedMutex{rule: subagentLockRule, tracer: tracer}
 
 	rec.lockReleased(lock)
@@ -509,10 +610,12 @@ func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
 	rec := newLockRecorder()
-	rec.observe(tracer)
+	rec.observe(t, tracer)
 
 	held := make(chan struct{})
 	release := make(chan struct{})
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
 	holderDone := make(chan struct{})
 	go func() {
 		defer close(holderDone)
@@ -521,7 +624,7 @@ func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 		<-release
 		m.mu.Unlock()
 	}()
-	<-held
+	testwait.Receive(t, "the holder goroutine to lock the manager mutex", held)
 	if m.mu.TryLock() {
 		m.mu.Unlock()
 		t.Fatal("TryLock succeeded on a lock another goroutine holds")
@@ -533,8 +636,8 @@ func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 	if len(snap.ordered) != 0 || snap.handoffs != 0 || snap.imbalances != 0 || len(snap.faults) != 0 {
 		t.Errorf("the failed TryLock reported something: %d ordered, %d handoffs, %d imbalances, %d faults", len(snap.ordered), snap.handoffs, snap.imbalances, len(snap.faults))
 	}
-	close(release)
-	<-holderDone
+	released.Do(func() { close(release) })
+	testwait.Receive(t, "the holder goroutine to release the manager mutex and exit", holderDone)
 
 	if !m.mu.TryLock() {
 		t.Fatal("TryLock failed on a free lock")
