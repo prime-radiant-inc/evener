@@ -112,36 +112,6 @@ test("codec accepts the offline source marker on a session row", () => {
   expect(() => decodeNavigationResponse(key, undefined, snapshotResponse(key, malformed))).toThrow();
 });
 
-// approval_pending is an optional boolean like ask_pending: a non-boolean value
-// is a schema error. The value-records fixture test proves a valid one is kept.
-test("codec refuses a non-boolean approval flag on a session row", () => {
-  const snapshot = liveSnapshot();
-  const first = snapshot.entities[0];
-  if (!first) throw new Error("missing entity");
-  first.value = { ...(first.value as object), approval_pending: "private-body-value" };
-  expectContentFreeRejection(key, snapshot);
-});
-
-// awaiting_answer is an optional boolean like ask_pending: a true survives
-// into the rendered rows and a non-boolean is a schema error.
-test("codec keeps the awaited-answer flag on a session row and refuses a non-boolean", () => {
-  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField("awaiting_answer", true)))
-    .sessions as Array<Record<string, unknown>>;
-  expect(rows[0]?.awaiting_answer).toBe(true);
-  expectContentFreeRejection(key, snapshotWithSessionField("awaiting_answer", "private-body-value"));
-});
-
-// The Manager role is an optional boolean row fact: a valid one survives into
-// the rendered rows and a non-boolean value is a schema error.
-test("codec keeps the Manager role marker on a session row and refuses a non-boolean", () => {
-  const withManager = (manager: unknown) => snapshotWithSessionField("manager", manager);
-  const rows = materializeSnapshot(key, decodedSnapshot(key, withManager(true))).sessions as Array<
-    Record<string, unknown>
-  >;
-  expect(rows[0]?.manager).toBe(true);
-  expectContentFreeRejection(key, withManager("private-body-value"));
-});
-
 // awaiting_answer is an optional boolean like ask_pending: a true survives
 // into the rendered rows and a non-boolean is a schema error.
 // The Manager role is an optional boolean row fact: a valid one survives into
