@@ -87,7 +87,6 @@ export interface ThreadSendDeps extends OutboxWriteDeps {
   armDispatchableRef: (ref: string) => void;
   deleteDispatchableRef: (ref: string) => void;
   publishDirectSendAdmission: (admission: { clientMutationId: string; createdAt: number }) => void;
-  threadInstanceId: (model: ThreadModel | undefined) => string | undefined;
 }
 
 function attachmentBlob(attachment: InputAttachment): Blob {
@@ -223,7 +222,7 @@ export async function sendMutationIntent(
   // The marker must exist before the durable enqueue, because Retry can look
   // at an empty projection while that write is still in flight. A submission
   // the composer already marked owns the marker, so this call does not end it.
-  const release = markInputSubmission(intent.targetRef, deps);
+  const release = markInputSubmission(intent.targetRef, deps.beginSharedSubmission, deps.endSharedSubmission);
   try {
     const record = await enqueueMutationIntent(deps, intent, undefined, "enqueue", stopBarrier);
     if (deps.sendResumesModel(intent.targetRef)) deps.resumeFencedForSend(intent.targetRef);
@@ -236,9 +235,13 @@ export async function sendMutationIntent(
 // Returns the release for a submission marker this call owns, or a no-op when
 // an enclosing submission (submitWithPendingTracking, or Retry's own begin)
 // already holds the ref's shared guard.
-export function markInputSubmission(ref: string, deps: ThreadSendDeps): () => void {
-  if (!deps.beginSharedSubmission(ref)) return () => {};
-  return () => deps.endSharedSubmission(ref);
+export function markInputSubmission(
+  ref: string,
+  beginSharedSubmission: (ref: string) => boolean,
+  endSharedSubmission: (ref: string) => void,
+): () => void {
+  if (!beginSharedSubmission(ref)) return () => {};
+  return () => endSharedSubmission(ref);
 }
 
 export interface ComposerSubmission {
@@ -444,12 +447,13 @@ function waitsForConnection(client: AppwireClientLike, intent: MutationIntent): 
 function admitDirectSend(
   ref: string,
   intent: MutationIntent,
-  deps: ThreadSendDeps,
+  currentDispatchClient: ThreadSendDeps["currentDispatchClient"],
+  hasUndeliveredMutation: ThreadSendDeps["hasUndeliveredMutation"],
+  inflightDurableEnqueues: ReadonlyMap<string, number>,
   options?: { storageBlockedAdmissible?: boolean },
 ): AppwireClientLike | null {
-  const client = deps.currentDispatchClient(ref, intent.method, false, options);
-  if (client === null || deps.hasUndeliveredMutation(ref) || (deps.inflightDurableEnqueues.get(ref) ?? 0) > 0)
-    return null;
+  const client = currentDispatchClient(ref, intent.method, false, options);
+  if (client === null || hasUndeliveredMutation(ref) || (inflightDurableEnqueues.get(ref) ?? 0) > 0) return null;
   return client;
 }
 
@@ -543,9 +547,14 @@ export async function trackOutboxWrite<T>(
 // the mutation pins is NOT read here either: it is a retention pin, and a ref
 // whose only row is canceled (which leaves only on an explicit Retry or the
 // thread going away) stays pinned forever.
-export function disarmQuiescedMutationArm(ref: string, deps: ThreadSendDeps): void {
-  if (!deps.hasUndeliveredMutation(ref) && (deps.inflightDurableEnqueues.get(ref) ?? 0) === 0) {
-    deps.deleteDispatchableRef(ref);
+export function disarmQuiescedMutationArm(
+  ref: string,
+  hasUndeliveredMutation: (ref: string) => boolean,
+  inflightDurableEnqueues: ReadonlyMap<string, number>,
+  deleteDispatchableRef: (ref: string) => void,
+): void {
+  if (!hasUndeliveredMutation(ref) && (inflightDurableEnqueues.get(ref) ?? 0) === 0) {
+    deleteDispatchableRef(ref);
   }
 }
 
@@ -599,11 +608,25 @@ export async function enqueueMutationIntent(
     // refuses to dispatch - a Send-resumes local session whose obligation still
     // stands, say - is refused here too, just as the storage-failure fallback
     // below refuses it.
-    const dispatchClient = directSendEligible(intent.method, durableWrite) ? admitDirectSend(ref, intent, deps) : null;
+    const dispatchClient = directSendEligible(intent.method, durableWrite)
+      ? admitDirectSend(
+          ref,
+          intent,
+          deps.currentDispatchClient,
+          deps.hasUndeliveredMutation,
+          deps.inflightDurableEnqueues,
+        )
+      : null;
     if (dispatchClient === null) {
       throw new Error(deps.indexedDBUnavailable);
     }
-    await dispatchMutationDirectly(dispatchClient, intent, deps);
+    await dispatchMutationDirectly(
+      dispatchClient,
+      intent,
+      deps.requireClient,
+      deps.requireReadyClient,
+      deps.publishDirectSendAdmission,
+    );
     return undefined;
   }
   // §4's stop barrier, the click-time half: the capture's read transaction is
@@ -662,7 +685,12 @@ export async function enqueueMutationIntent(
     // disarmQuiescedMutationArm. (A Stop therefore lands here, not in the
     // fallback below, so its fail-closed decision lives with its invariant.)
     if (!directSendEligible(intent.method, durableWrite) || !isStorageFailure(error)) {
-      disarmQuiescedMutationArm(ref, deps);
+      disarmQuiescedMutationArm(
+        ref,
+        deps.hasUndeliveredMutation,
+        deps.inflightDurableEnqueues,
+        deps.deleteDispatchableRef,
+      );
       throw error;
     }
     // Storage failed a composer send's durable write - timed out or refused
@@ -720,14 +748,31 @@ export async function enqueueMutationIntent(
     // the person just made, in order to wait on a reconcile that usually finds
     // nothing; getting the send out wins.
     deps.markStorageBlockedReconciliation(ref);
-    const dispatchClient = admitDirectSend(ref, intent, deps, { storageBlockedAdmissible: true });
+    const dispatchClient = admitDirectSend(
+      ref,
+      intent,
+      deps.currentDispatchClient,
+      deps.hasUndeliveredMutation,
+      deps.inflightDurableEnqueues,
+      { storageBlockedAdmissible: true },
+    );
     if (dispatchClient === null) {
-      disarmQuiescedMutationArm(ref, deps);
+      disarmQuiescedMutationArm(
+        ref,
+        deps.hasUndeliveredMutation,
+        deps.inflightDurableEnqueues,
+        deps.deleteDispatchableRef,
+      );
       throw error;
     }
     // The admission above proved the ref has no undelivered work and no enqueue
     // in flight, so it is idle: drop the arm - see disarmQuiescedMutationArm.
-    disarmQuiescedMutationArm(ref, deps);
+    disarmQuiescedMutationArm(
+      ref,
+      deps.hasUndeliveredMutation,
+      deps.inflightDurableEnqueues,
+      deps.deleteDispatchableRef,
+    );
     //
     // The forfeited cross-tab Stop fence: this send carries no click-time stop
     // epoch - whether the capture read failed, or the capture succeeded and only
@@ -738,7 +783,13 @@ export async function enqueueMutationIntent(
     // window therefore cannot be honoured for it; the composer's draft is
     // untouched (it lives in localStorage), and a send is retryable by hand -
     // the trade the fallback makes against failing closed.
-    await dispatchMutationDirectly(dispatchClient, intent, deps);
+    await dispatchMutationDirectly(
+      dispatchClient,
+      intent,
+      deps.requireClient,
+      deps.requireReadyClient,
+      deps.publishDirectSendAdmission,
+    );
     return undefined;
   }
   // The success path releases exactly once, here, BEFORE the post-commit
@@ -834,7 +885,9 @@ const MUTATION_FALLBACK_SEND_READY_WAIT_MS = 10_000;
 async function dispatchMutationDirectly(
   client: AppwireClientLike,
   intent: MutationIntent,
-  deps: ThreadSendDeps,
+  requireClient: ThreadSendDeps["requireClient"],
+  requireReadyClient: ThreadSendDeps["requireReadyClient"],
+  publishDirectSendAdmission: ThreadSendDeps["publishDirectSendAdmission"],
 ): Promise<void> {
   const clientMutationId = createSecureUUID();
   // The fallback carries a dehydrated composer payload just like the durable
@@ -862,7 +915,7 @@ async function dispatchMutationDirectly(
       await request.call(target, intent.method, payload);
       // Provenance for the id no durable row records: see pendingTurns'
       // recordDirectSend.
-      deps.publishDirectSendAdmission({ clientMutationId, createdAt: Date.now() });
+      publishDirectSendAdmission({ clientMutationId, createdAt: Date.now() });
       return;
     } catch (err) {
       if (err instanceof WireError || attempt >= MUTATION_FALLBACK_SEND_ATTEMPTS) throw mapConflict(err);
@@ -876,7 +929,7 @@ async function dispatchMutationDirectly(
       if (target.state === "closed" || target.terminalReason !== null) {
         let replacement: AppwireClientLike | null = null;
         try {
-          const current = deps.requireClient();
+          const current = requireClient();
           if (current !== target) replacement = current;
         } catch {
           replacement = null;
@@ -884,7 +937,7 @@ async function dispatchMutationDirectly(
         if (replacement === null) throw mapConflict(err);
         if (replacement.state !== "ready") {
           try {
-            replacement = await deps.requireReadyClient(MUTATION_FALLBACK_SEND_READY_WAIT_MS);
+            replacement = await requireReadyClient(MUTATION_FALLBACK_SEND_READY_WAIT_MS);
           } catch {
             throw mapConflict(err);
           }
@@ -893,7 +946,7 @@ async function dispatchMutationDirectly(
         continue;
       }
       try {
-        target = await deps.requireReadyClient(MUTATION_FALLBACK_SEND_READY_WAIT_MS);
+        target = await requireReadyClient(MUTATION_FALLBACK_SEND_READY_WAIT_MS);
       } catch {
         throw mapConflict(err);
       }
