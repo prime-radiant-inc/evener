@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // testHostManager builds a manager over hubHosts with an empty (memory-only)
@@ -1715,11 +1716,7 @@ func served(t *testing.T, name string, call func() error) error {
 func (pr *parkedRemoval) waitRemovalDone(t *testing.T) removeOutcome {
 	t.Helper()
 	pr.drainOnce.Do(func() {
-		select {
-		case pr.outcome = <-pr.removeDone:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the removal never finished after its teardown was released")
-		}
+		pr.outcome = testwait.Receive(t, "the removal to finish after its teardown was released", pr.removeDone)
 	})
 	return pr.outcome
 }
