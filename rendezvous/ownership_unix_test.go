@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // flockProbe replaces ownershipFlock to observe and pace LOCK_EX
@@ -38,11 +40,7 @@ func installFlockProbe(t *testing.T) *flockProbe {
 
 func (p *flockProbe) awaitAcquired(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-p.acquired:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s never acquired the ownership lock", what)
-	}
+	testwait.Receive(t, what+" to acquire the ownership lock", p.acquired)
 }
 
 // assertBlocked fails if a lock acquisition lands within the grace window —
