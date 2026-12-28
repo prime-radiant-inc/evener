@@ -45,6 +45,17 @@ import { NOTIFICATION_NAMES } from "./types.gen";
 import { RAW_WARNING_FRAME_MAX_CHARS } from "./warningFold";
 import { WarningCodeContextBudget } from "./warnings";
 
+type HistoryUpdateParams = Parameters<typeof applyHistory>[1];
+type FoldItem = NonNullable<HistoryUpdateParams["items"]>[number];
+
+function startTurn(model: ThreadModel): ThreadModel {
+  return applyHistory(model, { turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }] }, 1001);
+}
+
+function foldItem(model: ThreadModel, item: FoldItem): ThreadModel {
+  return applyHistory(model, { items: [{ ...item, turnId: "turn_1" }] }, 1002);
+}
+
 test("recorded history rejects equal-version explicit empty fields but accepts a newer clear", () => {
   const heldImages = [{ type: "image", url: "data:image/png;base64,AA==", mediaType: "image/png" }];
   let model = testHydrateV6({
@@ -404,27 +415,16 @@ test("item/completed inserts an item that had no preceding item/started", () => 
   // turn emits turn/started with an empty turn, then item/completed for the
   // userMessage — item/started is never sent for it).
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
   expect(turnAt(model, 0).items).toHaveLength(0);
 
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{ type: "userMessage", id: "item_user", turnId: "turn_1", text: "Hi there", status: "completed" },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "Hi there",
+    status: "completed",
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.type).toBe("userMessage");
@@ -554,13 +554,7 @@ test("evener/jobs/treeUpdated updates only jobsTreeRevision and jobsUpdatedAt, n
 
 test("turn/completed applies with authoritative ref and thread identity", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
   const beforeCompletion = model;
   const turnCompleted: AnyNotification = {
     method: "history/updated",
@@ -727,32 +721,15 @@ test("item/completed resolves a data-carrying user image to a data: URI src", ()
   // src the browser 404s on, so ImageGallery's onError dropped the
   // thumbnail and the transcript showed no image at all.
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "[image 1]what is this?",
-            status: "completed",
-            images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "tiny.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "[image 1]what is this?",
+    status: "completed",
+    images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "tiny.png" }],
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.images).toEqual([{ src: "data:image/png;base64,iVBORw0KGgo=", name: "tiny.png" }]);
@@ -760,32 +737,15 @@ test("item/completed resolves a data-carrying user image to a data: URI src", ()
 
 test("item/completed preserves an input image's name alongside a src resolved from a different field", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "look at this",
-            status: "completed",
-            images: [{ type: "image", path: "uploads/photo.jpg", name: "photo.jpg" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "look at this",
+    status: "completed",
+    images: [{ type: "image", path: "uploads/photo.jpg", name: "photo.jpg" }],
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   // path (not name) wins the src fallback here — name survives regardless.
@@ -794,33 +754,16 @@ test("item/completed preserves an input image's name alongside a src resolved fr
 
 test("item/completed preserves an output image's name/path/source alongside a src resolved from yet another field", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "shell",
-            callId: "call_1",
-            status: "completed",
-            outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "shell",
+    callId: "call_1",
+    status: "completed",
+    outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   // path (not name, not source) wins the src fallback — name AND source both
@@ -836,42 +779,25 @@ test("item/completed preserves an output image's name/path/source alongside a sr
 // own name as an image.
 test("item/completed resolves a sha-routed tool-result image's src from its url", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_shot",
-            turnId: "turn_1",
-            toolName: "screenshot",
-            callId: "call_shot",
-            status: "completed",
-            outputImages: [
-              {
-                source: "tool-result",
-                name: "screenshot",
-                mediaType: "image/png",
-                size: 11,
-                sha: "abc",
-                url: "/s/02wMz5Txv733WHFsVy66SR/images/abc",
-              },
-            ],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_shot",
+    turnId: "turn_1",
+    toolName: "screenshot",
+    callId: "call_shot",
+    status: "completed",
+    outputImages: [
+      {
+        source: "tool-result",
+        name: "screenshot",
+        mediaType: "image/png",
+        size: 11,
+        sha: "abc",
+        url: "/s/02wMz5Txv733WHFsVy66SR/images/abc",
+      },
+    ],
+  });
 
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([
     {
@@ -917,32 +843,15 @@ test("a non-hex metadata sha falls back to the inline data-URI, never a hub-400 
 
 test("a live item/completed with sha but no stamped url resolves to the hydrated session's route", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "look at this",
-            status: "completed",
-            images: [{ type: "image", name: "photo.png", metadata: { sha: SHA_IMAGE } }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "look at this",
+    status: "completed",
+    images: [{ type: "image", name: "photo.png", metadata: { sha: SHA_IMAGE } }],
+  });
 
   expect(itemAt(turnAt(model, 0), 0).images).toEqual([
     { src: `/s/sess_t/images/${SHA_IMAGE}`, name: "photo.png", path: undefined },
@@ -1440,33 +1349,16 @@ test("item lifecycle never clobbers the wire's thread-level askPending", () => {
 // denied/errored ask is distinguishable from a clean completion.
 test("item/completed maps the wire item's error onto the model (live path)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "ask_user",
-            callId: "call_1",
-            error: "denied: user rejected",
-            status: "completed",
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "ask_user",
+    callId: "call_1",
+    error: "denied: user rejected",
+    status: "completed",
+  });
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.error).toBe("denied: user rejected");
   // Status is "completed" even for the errored call - error presence, not
@@ -1480,34 +1372,17 @@ test("item/completed maps the wire item's error onto the model (live path)", () 
 // footer text.
 test("item/completed maps the wire item's exitCode onto the model (live path)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "shell",
-            callId: "call_1",
-            output: "boom",
-            exitCode: 2,
-            status: "completed",
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "shell",
+    callId: "call_1",
+    output: "boom",
+    exitCode: 2,
+    status: "completed",
+  });
   expect(itemAt(turnAt(model, 0), 0).exitCode).toBe(2);
 });
 
@@ -2482,33 +2357,16 @@ test("a message-less warning with a title leaves text blank instead of falling b
 
 test("item/completed with its own argumentsJson replaces the old value (wire truth wins)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "bash",
-            callId: "call_1",
-            argumentsJson: '{"command":"ls"}',
-            status: "inProgress",
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "bash",
+    callId: "call_1",
+    argumentsJson: '{"command":"ls"}',
+    status: "inProgress",
+  });
 
   model = applyHistory(
     model,
@@ -2537,26 +2395,15 @@ test("item/completed with its own argumentsJson replaces the old value (wire tru
 
 test("item/completed inserting a never-started item has no argumentsJSON (no crash, no fabrication)", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
 
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{ type: "userMessage", id: "item_user", turnId: "turn_1", text: "hi", status: "completed" },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "hi",
+    status: "completed",
+  });
 
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.argumentsJSON).toBeUndefined();
@@ -3069,26 +2916,15 @@ test("item/completed without a failure count leaves the model's figure alone", (
     status: { type: "active" },
     evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 3 },
   });
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
 
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{ type: "userMessage", id: "item_user", turnId: "turn_1", text: "Hi there", status: "completed" },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "Hi there",
+    status: "completed",
+  });
 
   expect(turnAt(model, 0).items.map((item) => item.id)).toEqual(["item_user"]);
   expect(model.failedToolCalls).toBe(3);
@@ -3150,13 +2986,7 @@ test("collectAuthoritativeMutationIds uses pending, queue, and transcript identi
 // render calmer than it does today, which is the opposite of the point.
 test("evener/thread/modelRetry records retry state and leaves lastFrameAt alone", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
   expect(turnAt(model, 0).status).toBe("inProgress");
   const frameAtBeforeRetry = model.lastFrameAt;
 
@@ -4012,32 +3842,15 @@ test("thread/status/changed carries askPending, and absence leaves it alone", ()
 // stale attachment silently wins — this case is what turns that red.
 test("item/completed carrying a different images list overrides the images the item already had", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "userMessage",
-            id: "item_user",
-            turnId: "turn_1",
-            text: "look",
-            status: "completed",
-            images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "shot.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "userMessage",
+    id: "item_user",
+    turnId: "turn_1",
+    text: "look",
+    status: "completed",
+    images: [{ type: "image", mediaType: "image/png", data: "iVBORw0KGgo=", name: "shot.png" }],
+  });
   expect(itemAt(turnAt(model, 0), 0).images).toEqual([{ src: "data:image/png;base64,iVBORw0KGgo=", name: "shot.png" }]);
 
   // Same item, and this settle's own image is the one that must win.
@@ -4065,33 +3878,16 @@ test("item/completed carrying a different images list overrides the images the i
 
 test("item/completed carrying a different outputImages list overrides the output images the item already had", () => {
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-  model = applyHistory(
-    model,
-    {
-      items: [
-        {
-          ...{
-            type: "commandExecution",
-            id: "item_tool",
-            turnId: "turn_1",
-            toolName: "shell",
-            callId: "call_1",
-            status: "completed",
-            outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-    1002,
-  );
+  model = startTurn(model);
+  model = foldItem(model, {
+    type: "commandExecution",
+    id: "item_tool",
+    turnId: "turn_1",
+    toolName: "shell",
+    callId: "call_1",
+    status: "completed",
+    outputImages: [{ source: "written-file", name: "plot.png", path: "out/plot.png" }],
+  });
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([
     { src: "out/plot.png", name: "plot.png", path: "out/plot.png", source: "written-file" },
   ]);
@@ -4159,13 +3955,7 @@ test("item/completed carrying an explicit empty outputImages list clears the ima
     );
 
   let model = testHydrateV6();
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
+  model = startTurn(model);
   model = settle([{ source: "written-file", name: "plot.png", path: "out/plot.png" }], 1002, model);
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([
     { src: "out/plot.png", name: "plot.png", path: "out/plot.png", source: "written-file" },
