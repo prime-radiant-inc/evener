@@ -916,7 +916,6 @@ type cellRun struct {
 	startTime    time.Time
 	res          CellResult
 
-	explicitTimeout    bool
 	timeoutMS          int
 	effectiveTimeoutMS atomic.Int64
 	maxOutputTokens    int
@@ -987,7 +986,6 @@ type cellRun struct {
 	outerCanceled bool
 	hookStopped   bool
 	hookReason    string
-	discardWorker bool
 }
 
 // prepareCellExecution validates the request, derives the per-cell budget,
@@ -1021,7 +1019,6 @@ func prepareCellExecution(outerTurnCtx context.Context, req CellRequest) (*cellR
 		return run, false
 	}
 
-	explicitTimeout := req.TimeoutMS > 0
 	timeoutMS := req.TimeoutMS
 	if timeoutMS <= 0 {
 		timeoutMS = limits.DefaultTimeoutMS
@@ -1047,7 +1044,6 @@ func prepareCellExecution(outerTurnCtx context.Context, req CellRequest) (*cellR
 	// as the cell stops, times out, or a hook asks it to stop.
 	reacquireCtx, reacquireCancel := context.WithCancel(cellCtx)
 
-	run.explicitTimeout = explicitTimeout
 	run.timeoutMS = timeoutMS
 	run.maxOutputTokens = maxOutputTokens
 	run.cellGen = cellGen
@@ -1071,8 +1067,6 @@ func (r *cellRun) failCell(code, msg string, discard bool) {
 }
 
 func (r *cellRun) startEvalFrame() bool {
-	r.hookStopCh = make(chan string, 1)
-
 	evalFrame, err := codemodewire.NewFrame(codemodewire.FrameEvalCell, r.epoch, r.cellGen, r.evalReqID, codemodewire.EvalCellPayload{
 		Code: r.req.Code,
 	})
@@ -1171,6 +1165,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 func (r *cellRun) initHostCallState() {
 	r.replyCh = make(chan hostReply, r.limits.MaxOutstandingHostCalls+8)
 	r.loopDone = make(chan struct{})
+	r.hookStopCh = make(chan string, 1)
 	r.phaseRing = make([]schema.CodePhaseRecord, 0, maxRecordedPhases)
 	r.mediaHandles = make(map[string]*BridgeMedia)
 	r.llmSem = make(chan struct{}, r.limits.MaxLLMConcurrency)
@@ -1282,7 +1277,7 @@ func (r *cellRun) settleCell() []string {
 	// send cancel_cell and drain up to CancelDrainTimeout; discard the worker on
 	// any timeout/cancel/hookStop so partial mutations to pre-existing workspace
 	// keys can never leak into a later cell.
-	r.discardWorker = r.timedOut || r.outerCanceled || r.hookStopped
+	r.res.DiscardWorker = r.timedOut || r.outerCanceled || r.hookStopped
 	var cancelWriteDone chan struct{}
 	if !r.gotCellDone && r.pipeErr == nil {
 		reason := "canceled"
@@ -1304,7 +1299,7 @@ func (r *cellRun) settleCell() []string {
 			select {
 			case fr := <-r.frameCh:
 				if fr.err != nil {
-					r.discardWorker = true
+					r.res.DiscardWorker = true
 					break drain
 				}
 				if fr.frame.Type == codemodewire.FrameCellDone && fr.frame.WorkerEpoch == r.epoch && fr.frame.CellGen == r.cellGen {
@@ -1313,7 +1308,7 @@ func (r *cellRun) settleCell() []string {
 					break drain
 				}
 			case <-drainTimer.C():
-				r.discardWorker = true
+				r.res.DiscardWorker = true
 				break drain
 			}
 		}
@@ -1325,12 +1320,12 @@ func (r *cellRun) settleCell() []string {
 	close(r.stopRead)
 
 	if r.pipeErr != nil || r.req.Lease.RSSKilled() || !r.gotCellDone {
-		r.discardWorker = true
+		r.res.DiscardWorker = true
 	}
 
 	// Unblock reader goroutine (stdout) and any blocked cancel_cell write (stdin)
 	// by discarding the worker before joining.
-	if r.discardWorker {
+	if r.res.DiscardWorker {
 		r.req.Lease.Discard()
 	}
 
@@ -1344,8 +1339,8 @@ func (r *cellRun) settleCell() []string {
 	if !r.hookStopped && r.hookStoppedFlag.Load() {
 		r.hookStopped = true
 		r.hookReason = r.readHookStopReason()
-		if !r.discardWorker {
-			r.discardWorker = true
+		if !r.res.DiscardWorker {
+			r.res.DiscardWorker = true
 			r.req.Lease.Discard()
 		}
 	}
@@ -1355,10 +1350,8 @@ func (r *cellRun) settleCell() []string {
 func (r *cellRun) applyOutcome(cancelledInFlight []string) {
 	durMS := max(r.clk.Now().Sub(r.startTime).Milliseconds(), 0)
 	r.res.DurationMS = durMS
-	r.res.DiscardWorker = r.discardWorker
 	r.res.HookStopped = r.hookStopped
 	r.res.HookStopReason = r.hookReason
-	r.res.OutputCappedAtIngress = r.outputCapped
 
 	r.res.Evidence.Phases, r.res.Evidence.OmittedCalls = r.snapshotPhases()
 	r.stateMu.Lock()
@@ -1885,7 +1878,7 @@ func (r *cellRun) handleToolHostCall(frame codemodewire.Frame, hc codemodewire.H
 	r.nestedToolCount++
 	r.inFlight++
 	extendTimeout := func(minRemaining time.Duration) {
-		if r.explicitTimeout || minRemaining <= 0 {
+		if r.req.TimeoutMS > 0 || minRemaining <= 0 {
 			return
 		}
 		elapsed := max(r.clk.Now().Sub(r.startTime), 0)
