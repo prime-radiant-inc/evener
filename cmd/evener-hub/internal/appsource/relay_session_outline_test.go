@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -205,14 +206,10 @@ func TestRelaySessionPostCaptureFailureRollsBackNewDemand(t *testing.T) {
 	if demands := relayLeaseDemands(t, session, lease); len(demands) != 0 {
 		t.Fatalf("failed read left demand behind: %+v", demands)
 	}
-	select {
-	case request := <-daemon.unsubscribes:
-		forwarded := relayRequestParams[appwire.ThreadUnsubscribeParams](t, request)
-		if forwarded.Ref != "local:thread-1" {
-			t.Fatalf("withdrawal ref = %q, want local:thread-1", forwarded.Ref)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("failed read never withdrew its new subscription")
+	request := testwait.Receive(t, "the subscription withdrawal", daemon.unsubscribes)
+	forwarded := relayRequestParams[appwire.ThreadUnsubscribeParams](t, request)
+	if forwarded.Ref != "local:thread-1" {
+		t.Fatalf("withdrawal ref = %q, want local:thread-1", forwarded.Ref)
 	}
 }
 
