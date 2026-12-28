@@ -1480,9 +1480,9 @@ func TestHubRPCSavedDelegateReadDoesNotClaimMutationAuthority(t *testing.T) {
 	}
 }
 
-// TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource pins that every
-// sibling thread action is pre-flight gated by the source's ThreadRead
-// capabilities: a source whose caps omit the action's capability (e.g. codex
+// TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource pins /par A6:
+// goal/set is pre-flight gated like every sibling thread action. A source
+// whose ThreadRead capabilities omit the action's capability (e.g. codex
 // without Goal, or shared-notes without SharedNotes) must have the call
 // rejected with a structured Unavailable BEFORE it reaches the source's
 // handler.
