@@ -7,14 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // writeGitAdministration lays out the minimum a real .git directory holds for
 // looksLikeGitAdministration to classify it as Git administration.
 func writeGitAdministration(t *testing.T, dir string) {
 	t.Helper()
-	writeTestFile(t, filepath.Join(dir, "HEAD"), "ref: refs/heads/main\n")
-	writeTestFile(t, filepath.Join(dir, "config"), "[core]\n\trepositoryformatversion = 0\n")
+	testfs.WriteFile(t, filepath.Join(dir, "HEAD"), "ref: refs/heads/main\n")
+	testfs.WriteFile(t, filepath.Join(dir, "config"), "[core]\n\trepositoryformatversion = 0\n")
 	if err := os.MkdirAll(filepath.Join(dir, "objects", "info"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -26,13 +28,13 @@ func TestManagedMetadataMigrationMovesOnlyGitEntries(t *testing.T) {
 	cache := m.cacheDir()
 	rev := filepath.Join(cache, "acme", "widget", "aaa")
 	writeGitAdministration(t, filepath.Join(rev, ".git"))
-	writeTestFile(t, filepath.Join(rev, "README.md"), "plugin")
-	writeTestFile(t, filepath.Join(rev, "docs", "guide.md"), "guide")
+	testfs.WriteFile(t, filepath.Join(rev, "README.md"), "plugin")
+	testfs.WriteFile(t, filepath.Join(rev, "docs", "guide.md"), "guide")
 	if err := os.Symlink("docs", filepath.Join(rev, "docs-link")); err != nil {
 		t.Fatal(err)
 	}
 	external := t.TempDir()
-	writeTestFile(t, filepath.Join(external, "private.txt"), "user data")
+	testfs.WriteFile(t, filepath.Join(external, "private.txt"), "user data")
 	if err := os.MkdirAll(filepath.Join(rev, "linked"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +45,8 @@ func TestManagedMetadataMigrationMovesOnlyGitEntries(t *testing.T) {
 	// A pointer into an ordinary directory: moving that target would relocate
 	// content, so the pointer stays and the store remains unverified.
 	unsafeRev := filepath.Join(cache, "acme", "widget", "bbb")
-	writeTestFile(t, filepath.Join(unsafeRev, ".git"), "gitdir: ../metadata\n")
-	writeTestFile(t, filepath.Join(cache, "acme", "widget", "metadata", "object"), "metadata")
+	testfs.WriteFile(t, filepath.Join(unsafeRev, ".git"), "gitdir: ../metadata\n")
+	testfs.WriteFile(t, filepath.Join(cache, "acme", "widget", "metadata", "object"), "metadata")
 	symlinkUnsafeRev := filepath.Join(cache, "acme", "widget", "ccc")
 	if err := os.MkdirAll(symlinkUnsafeRev, 0o755); err != nil {
 		t.Fatal(err)
@@ -158,7 +160,7 @@ func TestManagedMetadataMigrationCleanStoreIsStable(t *testing.T) {
 	if !m.managedContentClean() {
 		t.Fatal("empty store did not complete its audit")
 	}
-	writeTestFile(t, filepath.Join(m.cacheDir(), "acme", "widget", "aaa", "README.md"), "content")
+	testfs.WriteFile(t, filepath.Join(m.cacheDir(), "acme", "widget", "aaa", "README.md"), "content")
 	m.ensureManagedContentMigrated(context.Background())
 	if !m.managedContentClean() {
 		t.Fatal("ordinary content invalidated the clean state")
@@ -228,7 +230,7 @@ func TestManagedMetadataMigrationResolvesPointerThroughASymlinkedRoot(t *testing
 	}
 	m := NewManager(linkedRoot)
 	metadata := filepath.Join(realRoot, "cache", "acme", "widget", "metadata")
-	writeTestFile(t, filepath.Join(metadata, "object"), "metadata")
+	testfs.WriteFile(t, filepath.Join(metadata, "object"), "metadata")
 	pointer := filepath.Join(linkedRoot, "cache", "acme", "widget", "aaa", ".git")
 	if err := os.MkdirAll(filepath.Dir(pointer), 0o755); err != nil {
 		t.Fatal(err)
@@ -270,8 +272,8 @@ func TestManagedMetadataMigrationPreservesGitNamespaceDirectories(t *testing.T) 
 	m := NewManager(t.TempDir())
 	marketplace := filepath.Join(m.cacheDir(), ".git", "acme", "rev")
 	plugin := filepath.Join(m.cacheDir(), "acme", ".git", "rev")
-	writeTestFile(t, filepath.Join(marketplace, "README.md"), "marketplace content")
-	writeTestFile(t, filepath.Join(plugin, "README.md"), "plugin content")
+	testfs.WriteFile(t, filepath.Join(marketplace, "README.md"), "marketplace content")
+	testfs.WriteFile(t, filepath.Join(plugin, "README.md"), "plugin content")
 
 	m.ensureManagedContentMigrated(context.Background())
 	if m.managedContentClean() {
@@ -296,10 +298,10 @@ func TestManagedMetadataMigrationPreservesNestedGitNamespace(t *testing.T) {
 		namespace := filepath.Join(m.cacheDir(), "a", "b", ".git")
 		revOne := filepath.Join(namespace, "rev-one")
 		revTwo := filepath.Join(namespace, "rev-two")
-		writeTestFile(t, filepath.Join(revOne, ".claude-plugin", "plugin.json"), `{"name":"widget"}`)
-		writeTestFile(t, filepath.Join(revOne, "companion.bin"), "rev-one companion")
-		writeTestFile(t, filepath.Join(revTwo, ".claude-plugin", "plugin.json"), `{"name":"widget","version":"old"}`)
-		writeTestFile(t, filepath.Join(revTwo, "companion.bin"), "rev-two companion")
+		testfs.WriteFile(t, filepath.Join(revOne, ".claude-plugin", "plugin.json"), `{"name":"widget"}`)
+		testfs.WriteFile(t, filepath.Join(revOne, "companion.bin"), "rev-one companion")
+		testfs.WriteFile(t, filepath.Join(revTwo, ".claude-plugin", "plugin.json"), `{"name":"widget","version":"old"}`)
+		testfs.WriteFile(t, filepath.Join(revTwo, "companion.bin"), "rev-two companion")
 		one := snapshotMigrationTree(t, revOne)
 		two := snapshotMigrationTree(t, revTwo)
 		if err := SaveRegistry(m.registryPath(), Registry{Plugins: map[string][]InstallEntry{
@@ -389,7 +391,7 @@ func TestManagedMetadataMigrationArchiveJournal(t *testing.T) {
 			setup: func(t *testing.T, source, base, pending string) {
 				writePartial(t, source)
 				writeGitAdministration(t, base)
-				writeTestFile(t, filepath.Join(base, "marker.txt"), "archived bytes")
+				testfs.WriteFile(t, filepath.Join(base, "marker.txt"), "archived bytes")
 				writePending(t, pending, source)
 			},
 			check: func(t *testing.T, m *Manager, source, base, pending string) {
@@ -561,7 +563,7 @@ func writeArchivedRefs(t *testing.T, archive string) (refs []string, commitID st
 		filepath.Join(archive, "refs", "heads", "topic.evener-pending"),
 	}
 	for _, ref := range refs {
-		writeTestFile(t, ref, id)
+		testfs.WriteFile(t, ref, id)
 	}
 	return refs, id
 }
