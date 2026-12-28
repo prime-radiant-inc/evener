@@ -1291,6 +1291,16 @@ func delegateEntryRequiresReport(kind EntryKind) bool {
 	}
 }
 
+// inputTurnState carries the state shared across the stages of one input turn.
+type inputTurnState struct {
+	skillSelection *schema.SkillInputRecord
+	skillBatch     *skillActivationBatch
+	skillRouteErr  error
+
+	queuedIdentity    queuedClientMutationIdentity
+	carrierAnswersAsk bool
+}
+
 func (s *Session) processOneInput(ctx context.Context, input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) (out string, progressed bool, err error) {
 	communicatePreviewCalls := map[string]struct{}{}
 	// The accepted input's own attachments ride its requests even when the
@@ -1373,37 +1383,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		panic(fault)
 	}
 
-	// Slash-command interception (design §10, P3). Gated on EntryUserInput so
-	// only genuine user-typed text can invoke a plugin command: a queued
-	// follow-up is still EntryUserInput once the drain loop dequeues it (so it
-	// is expanded too), but a goal continuation's or notification's synthesized
-	// text never is.
-	//
-	// A durable client skill selection owns this input's skill route instead:
-	// it was prepared at claim time against the input's durable identity, the
-	// prose stays the user's own text, and slash expansion is skipped so a
-	// slash-looking prose token cannot execute a command while a structured
-	// selection rides the same input.
-	//
-	// Skill routes keep the original input as the turn's text; their prepared
-	// activations admit below, after the input turn is recorded. A known skill
-	// failure is a visible failed input, never ordinary chat fall-through.
-	var skillSelection *schema.SkillInputRecord
-	var skillBatch *skillActivationBatch
-	var skillRouteErr error
-	if durable := durableSkillSelectionFromContext(ctx); durable != nil && kind == EntryUserInput {
-		skillSelection = durable.Selection
-		skillBatch = durable.Batch
-		skillRouteErr = durable.Err
-	} else if kind == EntryUserInput {
-		result := s.expandSlashCommand(ctx, input)
-		if result.Handled {
-			input = result.Text
-			skillSelection = result.Selection
-			skillBatch = result.Activations
-			skillRouteErr = result.Err
-		}
-	}
+	st := &inputTurnState{}
+	input = s.resolveInputSkillRoute(ctx, input, kind, st)
 
 	// Derive a context that cancels when either the caller's ctx or the session
 	// ctx cancels, or the session fails closed.
@@ -1418,84 +1399,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	}()
 	defer cancel()
 
-	// A steering-carrier entry (a queued human-note or answering steer with
-	// no turn of its own) only resolves the pending ask when the steer it is
-	// about to carry actually answers it: computed before the lock below
-	// since it reads the client-mutation journal, not session state.
-	queuedIdentity := queuedClientMutationFromContext(ctx)
-	carrierAnswersAsk := s.steeringCarrierClaimAnswersAsk(queuedIdentity)
-	carrierAskResolution := s.clientMutationAskResolution(queuedIdentity.ClientMutationID)
-
-	s.delegateDeliveryMu.Lock()
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		s.delegateDeliveryMu.Unlock()
-		return "", false, errors.New("session is closed")
-	}
-	s.restBeforeInput = s.state
-	s.setStateIfOpenLocked(SessionProcessing)
-	s.turnStartedAt = s.sclock().Now()
-	// A housekeeping input — a job notification, a goal continuation, or the
-	// runtime recovery — runs inside the same delegate generation as the
-	// non-terminal update it follows. Preserve that evidence so a later
-	// missing-report reminder still knows the delegate reached its parent; a new
-	// caller input or attention generation starts fresh.
-	preserveUpdate := kind != EntryUserInput && kind != EntryDelegateAttention
-	updated := s.comm.updated
-	s.comm = communicateResult{}
-	s.contGoalIdentity = goalIdentity{}
-	s.contStoodDown = false
-	s.contLoopBefore = s.loopDetectionCount
-	s.contLoopTracked = kind.isContinuation()
-	if preserveUpdate {
-		s.comm.updated = updated
-	}
-	// stop_hook_active is per turn: a continuation a Stop hook blocked into this
-	// turn must not leak into the next one.
-	s.stopHookActive.Store(false)
-	// A tool post-hook's continue:false belongs to the round that raised it; the
-	// round loop consumes it, and a new turn must not inherit an unconsumed one.
-	s.toolHookStop = false
-	s.toolHookStopReason = ""
-	// Likewise a UserPromptSubmit stop belongs to the input that raised it.
-	s.promptHookStop = ""
-	// A new turn is new work; the previous turn's interrupt no longer says
-	// anything about this session's idleness.
-	s.turnInterrupted = false
-	// The stopped-input marker belongs to the input whose prompt the hook
-	// stopped. The drain reads it for that input; the next input starts clean.
-	s.hookStoppedInput = false
-	s.hookStopReason = ""
-	// A Stop hook's replacement reply and any post-tool batch stop belong to
-	// the turn that raised them.
-	s.stopHookReplacedReply = false
-	s.batchHookStoppedTurn = false
-	// A claimed answering steering carrier has already crossed its durable
-	// admission boundary before this carrier turn runs, so preserve its
-	// established entry-clear behavior. Ordinary user input clears only after
-	// acceptUserInputWithSkillSelection has durably admitted its user turn;
-	// failed MaxTurns, environment, or transcript admission must leave the
-	// pending ask available for the next real reply and for restore.
-	if carrierAnswersAsk && queuedIdentity.SteeringCarrier {
-		s.clearAskPendingResolutionLocked(carrierAskResolution)
-	}
-	s.mu.Unlock()
-	s.delegateDeliveryMu.Unlock()
-
-	// Attention coverage credits only what this turn's requests present.
-	// Clear a previous turn's marks before any path below can finish this one.
-	s.resetAttentionCoverage()
-
-	select {
-	case <-ctx.Done():
-		s.emit(errorDataFromError(ctx.Err()))
-		// Leave the processing boundary for the outer cancellation handler. It
-		// must first admit the interrupt marker, then settle Awaiting when a
-		// pending ask survives a rejected marker; settling Idle here would make
-		// finishProcessingAtFailureBoundary a no-op and diverge from restore.
-		return "", false, ctx.Err()
-	default:
+	if err := s.beginInputProcessing(ctx, kind, st); err != nil {
+		return "", false, err
 	}
 
 	// The running turn's durable name, handed back on every exit from here.
@@ -1611,7 +1516,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// name its durable claim reserved, anything else under a fresh id.
 	executionName := runningTurnID
 	if executionName == "" {
-		executionName = queuedIdentity.StableTurnID
+		executionName = st.queuedIdentity.StableTurnID
 	}
 	s.beginExecution(executionName)
 
@@ -1641,11 +1546,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.acceptDelegateAttentionInput()
 	} else if kind == EntryRuntime {
 		s.acceptRuntimeInput(inputProvenance)
-	} else if err := s.acceptUserInputWithSkillSelection(ctx, input, images, inputProvenance, kind == EntryUserInput, skillSelection); err != nil {
+	} else if err := s.acceptUserInputWithSkillSelection(ctx, input, images, inputProvenance, kind == EntryUserInput, st.skillSelection); err != nil {
 		if errors.Is(err, errSteeringCarrierStoodDown) {
 			// A carrier that stood down ran no model turn. Record it so the
 			// claim's caller can report ran=false truthfully (issue #185 item 3).
-			s.markSteeringCarrierStoodDown(queuedIdentity.StableTurnID)
+			s.markSteeringCarrierStoodDown(st.queuedIdentity.StableTurnID)
 			return "", false, nil
 		}
 		return "", false, err
@@ -1688,16 +1593,16 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.finishProcessingAtBoundary(ctx, SessionIdle)
 		return "", false, nil
 	}
-	if skillRouteErr != nil {
+	if st.skillRouteErr != nil {
 		// A known but failed skill route is a visible failed input: the
 		// original request is recorded above for correction and explicit
 		// retry, and no dependent model work dispatches.
-		s.emitTurnFailure(errorDataFromError(skillRouteErr))
+		s.emitTurnFailure(errorDataFromError(st.skillRouteErr))
 		s.finishProcessingAtBoundary(ctx, SessionIdle)
 		return "", false, nil
 	}
-	if skillBatch != nil {
-		if err := s.admitSkillActivationBatch(skillBatch); err != nil {
+	if st.skillBatch != nil {
+		if err := s.admitSkillActivationBatch(st.skillBatch); err != nil {
 			s.emitTurnFailure(errorDataFromError(err))
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
 			return "", false, nil
@@ -2079,7 +1984,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				bareQuiet = !bareReply && ((workErr == nil && drainable) ||
 					(kind == EntryDelegateAttention && s.canQuietlyYield(roundCtx) == nil))
 			} else if kind == EntryUserInput && s.usesDefaultCommunicateOutputEnvelope() {
-				noteAckWhileAwaiting := queuedIdentity.SteeringCarrier && !carrierAnswersAsk && s.AwaitingAnswer()
+				noteAckWhileAwaiting := st.queuedIdentity.SteeringCarrier && !st.carrierAnswersAsk && s.AwaitingAnswer()
 				bareReply = !noteAckWhileAwaiting
 				bareQuiet = noteAckWhileAwaiting
 			} else {
@@ -2465,6 +2370,123 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		Limit:     s.cfg.MaxToolRoundsPerInput,
 		Resumable: true,
 	}
+}
+
+// Slash-command interception (design §10, P3). Gated on EntryUserInput so
+// only genuine user-typed text can invoke a plugin command: a queued
+// follow-up is still EntryUserInput once the drain loop dequeues it (so it
+// is expanded too), but a goal continuation's or notification's synthesized
+// text never is.
+//
+// A durable client skill selection owns this input's skill route instead:
+// it was prepared at claim time against the input's durable identity, the
+// prose stays the user's own text, and slash expansion is skipped so a
+// slash-looking prose token cannot execute a command while a structured
+// selection rides the same input.
+//
+// Skill routes keep the original input as the turn's text; their prepared
+// activations admit below, after the input turn is recorded. A known skill
+// failure is a visible failed input, never ordinary chat fall-through.
+func (s *Session) resolveInputSkillRoute(ctx context.Context, input string, kind EntryKind, st *inputTurnState) string {
+	if durable := durableSkillSelectionFromContext(ctx); durable != nil && kind == EntryUserInput {
+		st.skillSelection = durable.Selection
+		st.skillBatch = durable.Batch
+		st.skillRouteErr = durable.Err
+	} else if kind == EntryUserInput {
+		result := s.expandSlashCommand(ctx, input)
+		if result.Handled {
+			input = result.Text
+			st.skillSelection = result.Selection
+			st.skillBatch = result.Activations
+			st.skillRouteErr = result.Err
+		}
+	}
+	return input
+}
+
+// beginInputProcessing transitions the session into processing for this input
+// and clears the per-turn state that belongs to the previous turn.
+func (s *Session) beginInputProcessing(ctx context.Context, kind EntryKind, st *inputTurnState) error {
+	// A steering-carrier entry (a queued human-note or answering steer with
+	// no turn of its own) only resolves the pending ask when the steer it is
+	// about to carry actually answers it: computed before the lock below
+	// since it reads the client-mutation journal, not session state.
+	st.queuedIdentity = queuedClientMutationFromContext(ctx)
+	st.carrierAnswersAsk = s.steeringCarrierClaimAnswersAsk(st.queuedIdentity)
+	carrierAskResolution := s.clientMutationAskResolution(st.queuedIdentity.ClientMutationID)
+
+	s.delegateDeliveryMu.Lock()
+	s.mu.Lock()
+	if s.closingOrClosedLocked() {
+		s.mu.Unlock()
+		s.delegateDeliveryMu.Unlock()
+		return errors.New("session is closed")
+	}
+	s.restBeforeInput = s.state
+	s.setStateIfOpenLocked(SessionProcessing)
+	s.turnStartedAt = s.sclock().Now()
+	// A housekeeping input — a job notification, a goal continuation, or the
+	// runtime recovery — runs inside the same delegate generation as the
+	// non-terminal update it follows. Preserve that evidence so a later
+	// missing-report reminder still knows the delegate reached its parent; a new
+	// caller input or attention generation starts fresh.
+	preserveUpdate := kind != EntryUserInput && kind != EntryDelegateAttention
+	updated := s.comm.updated
+	s.comm = communicateResult{}
+	s.contGoalIdentity = goalIdentity{}
+	s.contStoodDown = false
+	s.contLoopBefore = s.loopDetectionCount
+	s.contLoopTracked = kind.isContinuation()
+	if preserveUpdate {
+		s.comm.updated = updated
+	}
+	// stop_hook_active is per turn: a continuation a Stop hook blocked into this
+	// turn must not leak into the next one.
+	s.stopHookActive.Store(false)
+	// A tool post-hook's continue:false belongs to the round that raised it; the
+	// round loop consumes it, and a new turn must not inherit an unconsumed one.
+	s.toolHookStop = false
+	s.toolHookStopReason = ""
+	// Likewise a UserPromptSubmit stop belongs to the input that raised it.
+	s.promptHookStop = ""
+	// A new turn is new work; the previous turn's interrupt no longer says
+	// anything about this session's idleness.
+	s.turnInterrupted = false
+	// The stopped-input marker belongs to the input whose prompt the hook
+	// stopped. The drain reads it for that input; the next input starts clean.
+	s.hookStoppedInput = false
+	s.hookStopReason = ""
+	// A Stop hook's replacement reply and any post-tool batch stop belong to
+	// the turn that raised them.
+	s.stopHookReplacedReply = false
+	s.batchHookStoppedTurn = false
+	// A claimed answering steering carrier has already crossed its durable
+	// admission boundary before this carrier turn runs, so preserve its
+	// established entry-clear behavior. Ordinary user input clears only after
+	// acceptUserInputWithSkillSelection has durably admitted its user turn;
+	// failed MaxTurns, environment, or transcript admission must leave the
+	// pending ask available for the next real reply and for restore.
+	if st.carrierAnswersAsk && st.queuedIdentity.SteeringCarrier {
+		s.clearAskPendingResolutionLocked(carrierAskResolution)
+	}
+	s.mu.Unlock()
+	s.delegateDeliveryMu.Unlock()
+
+	// Attention coverage credits only what this turn's requests present.
+	// Clear a previous turn's marks before any path below can finish this one.
+	s.resetAttentionCoverage()
+
+	select {
+	case <-ctx.Done():
+		s.emit(errorDataFromError(ctx.Err()))
+		// Leave the processing boundary for the outer cancellation handler. It
+		// must first admit the interrupt marker, then settle Awaiting when a
+		// pending ask survives a rejected marker; settling Idle here would make
+		// finishProcessingAtFailureBoundary a no-op and diverge from restore.
+		return ctx.Err()
+	default:
+	}
+	return nil
 }
 
 // acceptUserInput records a new user input at the start of an input turn: it
