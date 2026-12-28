@@ -258,7 +258,7 @@ func observeGoldenError(err error) *goldenWant {
 		Hint:     llm.ErrorHint(err) != "",
 		Image:    llm.IsImageNormalizationError(err),
 	}
-	if le, ok := err.(llm.Error); ok {
+	if le, ok := errors.AsType[llm.Error](err); ok {
 		obs.Retryable = le.Retryable()
 		obs.Status = le.StatusCode()
 		obs.Provider = le.Provider()
@@ -271,7 +271,7 @@ func observeGoldenError(err error) *goldenWant {
 	if reset, ok := llm.UsageLimitResetAt(err); ok {
 		obs.ResetAt = reset.UTC().Format(time.RFC3339Nano)
 	}
-	_, obs.Config = err.(*llm.ConfigurationError)
+	_, obs.Config = errors.AsType[*llm.ConfigurationError](err)
 	if cause := errors.Unwrap(err); cause != nil {
 		obs.Cause = observeGoldenError(cause)
 	}
@@ -300,7 +300,7 @@ func assertGoldenRaw(t *testing.T, err error, want *goldenWant, wantRaw string) 
 			t.Fatalf("layer %d (%T): error chain has an unexpected extra cause", layer, err)
 		}
 		var raw any
-		if le, ok := err.(llm.Error); ok {
+		if le, ok := errors.AsType[llm.Error](err); ok {
 			raw = le.Raw()
 		}
 		expected := wantRaw
@@ -1071,10 +1071,8 @@ var goldenCases = []goldenCase{
 			res.Transport.Vars = map[string]string{"GOOGLE_VERTEX_LOCATION": "us-central1", "GOOGLE_VERTEX_PROJECT": "p"}
 			res.HostDerivedByRule = true
 		},
-		want: goldenWant{Kind: llm.KindNotFound, Declared: llm.KindNotFound, Status: 404},
-		google: func(base goldenWant) goldenWant {
-			return googleRegionalWrapper(base)
-		},
+		want:   goldenWant{Kind: llm.KindNotFound, Declared: llm.KindNotFound, Status: 404},
+		google: googleRegionalWrapper,
 	},
 	{
 		name:   "fallback_vertex_global_404",
