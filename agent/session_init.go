@@ -565,6 +565,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	cfg.spawn.inheritedContext = nil
 	s := &Session{
 		id:                            sessionID,
+		lockTracer:                    &lockTracer{},
 		skillLifecycle:                schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
 		cfg:                           cfg,
 		descendantEvent:               cfg.spawn.descendantEvent,
@@ -645,7 +646,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			}
 		}()
 	}
-	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal, &s.lockTracer)
+	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal, s.lockTracer)
 	newJM := newJobManager
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
 		newJM = newJobManagerNoSync
@@ -1125,6 +1126,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	sessCtx, sessCancel, delegationAllowance := startRestoredSessionRuntime(&cfg, &meta)
 	s := &Session{
 		id:                       meta.ID,
+		lockTracer:               &lockTracer{},
 		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
 		cfg:                      cfg,
 		descendantEvent:          cfg.spawn.descendantEvent,
@@ -1762,7 +1764,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 }
 
 func (s *Session) createRestoredJobManager() (*jobManager, error) {
-	s.subagents = newSubagentManager(s.cfg.MaxRetainedTerminal, &s.lockTracer)
+	s.subagents = newSubagentManager(s.cfg.MaxRetainedTerminal, s.lockTracer)
 	newJM := newJobManager
 	if s.cfg.testOnly.noSyncJobStore || testSpeedIO(s.cfg) {
 		newJM = newJobManagerNoSync

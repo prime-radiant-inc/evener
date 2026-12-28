@@ -60,8 +60,9 @@ func (l *tracedMutex) observer() lockObserver {
 	return *observer
 }
 
-// lockTracer holds the observer that every tracedMutex built against this
-// tracer reports to. A tracer with no observer installed observes nothing.
+// lockTracer scopes lock comparisons to one session tree. The root and all
+// descendants share a controller and a tracer; unrelated trees have separate
+// tracers and their locks are never compared. Production installs no observer.
 // The observer is installed before any monitored activity starts, with no lock
 // held, and is never replaced while a lock built against the tracer is held;
 // the atomic pointer lets a lock read it without a lock of its own.

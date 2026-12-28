@@ -268,9 +268,9 @@ func newLockOrderManager(limit int) (*subagentManager, *lockTracer) {
 // manager directly.
 func newObservedSession(t *testing.T, rec *lockRecorder, id string) *Session {
 	t.Helper()
-	s := &Session{id: id}
-	rec.observe(t, &s.lockTracer)
-	s.subagents = newSubagentManager(1, &s.lockTracer)
+	s := &Session{id: id, lockTracer: &lockTracer{}}
+	rec.observe(t, s.lockTracer)
+	s.subagents = newSubagentManager(1, s.lockTracer)
 	return s
 }
 
@@ -359,7 +359,7 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 	}
 	t.Cleanup(root.Close)
 	rec := newLockRecorder()
-	rec.observe(t, &root.lockTracer)
+	rec.observe(t, root.lockTracer)
 
 	fixture.adapter.setSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("done")
@@ -372,6 +372,9 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 	sub := root.subagents.get(fixture.childID)
 	if sub == nil || sub.sess == nil {
 		t.Fatalf("delegate %s is not tracked after its cold restore", fixture.childID)
+	}
+	if sub.sess.lockTracer != root.lockTracer {
+		t.Error("the cold-restored child does not share the root's lock tracer")
 	}
 
 	root.retirementDelegateBlockers()
@@ -389,12 +392,15 @@ func TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock(t *testin
 	t.Parallel()
 	fixture := newOwnTimerFixture(t)
 	rec := newLockRecorder()
-	rec.observe(t, &fixture.root.lockTracer)
+	rec.observe(t, fixture.root.lockTracer)
 
 	result := fixture.rest(t, "")
 	sub := fixture.root.subagents.get(result.ChildSessionID)
-	if sub == nil {
+	if sub == nil || sub.sess == nil {
 		t.Fatalf("the spawned delegate %s is not tracked", result.ChildSessionID)
+	}
+	if sub.sess.lockTracer != fixture.root.lockTracer {
+		t.Error("the spawned child does not share the root's lock tracer")
 	}
 	fixture.root.retirementDelegateBlockers()
 

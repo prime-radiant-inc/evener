@@ -129,6 +129,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		sandboxProvisioned:        true,
 		spawn: spawnConfig{
 			delegateController:            s.delegateController,
+			lockTracer:                    s.lockTracer,
 			retirementController:          s.retirementController.Load(),
 			delegateRootSessionID:         s.delegateRootSessionID,
 			owningDelegateID:              started.lease.delegateID,
