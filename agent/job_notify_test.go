@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -678,12 +679,8 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	}
 	// wake fires off the session's own notify callback once the requeue
 	// schedules its retry (jobNotificationRetryInitialDelay is 250ms).
-	select {
-	case <-wake:
 	// TRIPWIRE: this only fires on a genuine hang, not scheduling delay.
-	case <-time.After(5 * time.Second):
-		t.Fatal("requeued job notification did not schedule a retry wake")
-	}
+	testwait.Receive(t, "the requeued job notification's retry wake", wake)
 
 	reopened, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
