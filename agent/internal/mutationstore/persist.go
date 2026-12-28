@@ -12,10 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
@@ -62,7 +62,7 @@ func Load(fs afero.Fs, stateDir, sessionID string) (Snapshot, error) {
 	// authority at once (the session's store, the published committed cut, and
 	// ReadCanonicalHumanNote), and the next commit persists the cleaned value.
 	if snapshot.HumanNote != nil {
-		cleaned := StripTextControls(*snapshot.HumanNote)
+		cleaned := runetrim.StripTextControls(*snapshot.HumanNote)
 		snapshot.HumanNote = &cleaned
 	}
 	forgetRunningTurnNoOneOwns(&snapshot)
@@ -400,42 +400,6 @@ func saveClientMutationSnapshotFS(
 		}
 	}
 	return true, nil
-}
-
-// StripTextControls removes every control character except the newline that
-// gives paragraph structure from text bound for a terminal or a display
-// surface. Stored human note authority is normalized with the same rule at
-// load, so a journal written before the write-path strip reads back clean.
-func StripTextControls(text string) string {
-	if !strings.ContainsFunc(text, isTextControl) {
-		return text
-	}
-	var stripped strings.Builder
-	stripped.Grow(len(text))
-	for _, r := range text {
-		switch {
-		case r == '\n':
-			stripped.WriteRune(r)
-		case r == '\r':
-			// Dropped rather than spaced: a CRLF pair must not leave a trailing
-			// space behind on the line.
-		case unicode.IsControl(r) && unicode.IsSpace(r):
-			// A whitespace control (tab, NEL (U+0085), vertical tab) keeps words
-			// apart as a space instead of gluing them together.
-			stripped.WriteByte(' ')
-		case unicode.IsControl(r):
-			// Every other control goes.
-		default:
-			stripped.WriteRune(r)
-		}
-	}
-	return stripped.String()
-}
-
-// isTextControl reports whether r is a control character that must not survive
-// into re-served text: every control except the newline.
-func isTextControl(r rune) bool {
-	return unicode.IsControl(r) && r != '\n'
 }
 
 // forgetRunningTurnNoOneOwns drops an ActiveTurnID that no pending turn/start

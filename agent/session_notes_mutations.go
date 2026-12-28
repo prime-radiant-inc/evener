@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -94,7 +95,7 @@ func replayNotesHumanSetResponse(sessionID, clientMutationID string, lookup muta
 	if err := mutationstore.ReplayResult(lookup.Record, &response); err != nil {
 		return response, NormalizeClientMutationError(clientMutationID, err)
 	}
-	response.Note = mutationstore.StripTextControls(response.Note)
+	response.Note = runetrim.StripTextControls(response.Note)
 	disposition := appwire.MutationDispositionApplied
 	if lookup.Disposition == mutationstore.DispositionReplayed {
 		disposition = appwire.MutationDispositionReplayed

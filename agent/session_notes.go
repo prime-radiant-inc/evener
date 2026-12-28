@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/lineend"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -195,7 +196,7 @@ func ReadPersistedHumanNote(stateDir, sessionID string) (note string, present bo
 			}
 			// The roster renders what this returns and never goes through a
 			// Session, so the load-path strip has to happen here too.
-			return mutationstore.StripTextControls(*value), true, nil
+			return runetrim.StripTextControls(*value), true, nil
 		}
 		if err := skipValue(); err != nil {
 			return "", false, fmt.Errorf("decode client mutation snapshot: %w", err)
@@ -307,7 +308,7 @@ func sanitizeRestoredURLs(urls []schema.SessionURL) []schema.SessionURL {
 		entry.ID = stripDisplayControls(entry.ID)
 		// Only controls are removed on the way in: the load path must not reshape
 		// what was persisted (a label already carries the write path's collapse).
-		entry.Label = mutationstore.StripTextControls(entry.Label)
+		entry.Label = runetrim.StripTextControls(entry.Label)
 		sanitized = append(sanitized, entry)
 	}
 	return sanitized
@@ -333,7 +334,7 @@ func stripDisplayControls(text string) string {
 // client that renders notes text — the hub's past-session projection, whose
 // payload the TUI prints directly. It is the same rule the agent's own load paths
 // apply, exported so the hub uses one definition instead of a copy.
-func SanitizeNoteTextForDisplay(text string) string { return mutationstore.StripTextControls(text) }
+func SanitizeNoteTextForDisplay(text string) string { return runetrim.StripTextControls(text) }
 
 // SanitizeURLValueForDisplay is the same rule for a single-token URL value: an
 // entry id and a URL never went through the note collapse, so every control goes.

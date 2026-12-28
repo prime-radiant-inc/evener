@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -326,7 +327,7 @@ func rebuiltSteeringText(origin steeringOrigin, text string) string {
 	if !origin.isHumanNoteSteer(text) {
 		return text
 	}
-	return mutationstore.StripTextControls(text)
+	return runetrim.StripTextControls(text)
 }
 
 // steeringKind returns the kind a rebuilt entry carries. The recorded kind
@@ -398,7 +399,7 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			// The copy is still the harness's machinery text, as the live
 			// projection's is, so only the text parts are rewritten.
 			out[i].Message, _ = rewriteTextParts(out[i].Message, func(p llm.ContentPart) string {
-				return escapeNotesContextBlock(mutationstore.StripTextControls(p.Text))
+				return escapeNotesContextBlock(runetrim.StripTextControls(p.Text))
 			})
 			// The model copy's bytes no longer match the persisted raw block,
 			// so the seed range (if any) cannot restore this turn.
@@ -426,7 +427,7 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			// image-bearing input drained as steer), which is data loss on
 			// restore or fork. The stored turn keeps its bytes.
 			if rewritten, changed := rewriteTextParts(out[i].Message, func(p llm.ContentPart) string {
-				return mutationstore.StripTextControls(p.Text)
+				return runetrim.StripTextControls(p.Text)
 			}); changed {
 				out[i].Message = rewritten
 				// The text parts no longer match the persisted turn, so the

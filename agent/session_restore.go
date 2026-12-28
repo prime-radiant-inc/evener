@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -984,7 +985,7 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// Strip rather than normalize: the persisted value already carries the write
 	// path's collapse and clamp, and re-normalizing could reshape it (a clamped
 	// note can end in a space that a second collapse would drop).
-	s.agentNote = mutationstore.StripTextControls(meta.AgentNote)
+	s.agentNote = runetrim.StripTextControls(meta.AgentNote)
 	s.sessionURLs = sanitizeRestoredURLs(meta.SessionURLs)
 	// Seed the notes-projection record from the raw form captured above, so the
 	// change-gated projection (maybeAppendNotesContext) does not re-emit a

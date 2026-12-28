@@ -6,7 +6,6 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/llm"
 )
@@ -42,7 +41,7 @@ func warningDataFromError(label string, err error) events.WarningData {
 	// lone carriage return, which would let the cause overwrite the label on
 	// a terminal, reads as a space; other whitespace controls (tab, NEL) read
 	// as a space and every other control (an ANSI sequence's ESC, backspace,
-	// DEL) is dropped, as text re-served to a terminal is (mutationstore.StripTextControls).
+	// DEL) is dropped, as text re-served to a terminal is (runetrim.StripTextControls).
 	if cause := sanitizeWarningText(err.Error()); cause != "" {
 		data.Message += ": " + cause
 	}
@@ -52,7 +51,7 @@ func warningDataFromError(label string, err error) events.WarningData {
 func sanitizeWarningText(raw string) string {
 	var lines []string
 	for line := range strings.SplitSeq(raw, "\n") {
-		if line = strings.TrimSpace(mutationstore.StripTextControls(strings.ReplaceAll(line, "\r", " "))); line != "" {
+		if line = strings.TrimSpace(runetrim.StripTextControls(strings.ReplaceAll(line, "\r", " "))); line != "" {
 			lines = append(lines, line)
 		}
 	}
