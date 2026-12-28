@@ -1,12 +1,9 @@
 // Publishing accepted thread snapshots: the model indexes behind the store's
-// two maps, held-snapshot merging and background pruning, and the publication
-// of tracked and watched hydrations. This module never imports threads.ts at
-// runtime; the store supplies itself, the pending reads and narrow callbacks.
+// two maps, held-snapshot merging, background pruning and notification replay.
+// The store coordinates publication for tracked and watched hydrations.
 
 import {
   type AnyNotification,
-  type AppwireClientLike,
-  type CurrentTranscriptAdmission,
   collectAuthoritativeMutationIds,
   itemIsIdentityOnly,
   notificationRoutingKey,
@@ -18,71 +15,13 @@ import {
 import { transcriptMutationIds } from "@evener/appwire-client/state/mutation";
 import type { StoreApi } from "zustand/vanilla";
 import { normalizeItemToOutline } from "./bodyHydrator";
-import { isEntryTranscriptBackgroundOnly } from "./entryTranscriptRoutes";
-import {
-  captureOutlineHistory,
-  hasIdentityOnlyRows,
-  hasOutlineSession,
-  hydrateOmittedAskUser,
-} from "./outlineTranscriptSync";
+import { captureOutlineHistory, hasIdentityOnlyRows, hasOutlineSession } from "./outlineTranscriptSync";
 import { filterOverlayNotices } from "./overlayNotices";
 import { shardedMap } from "./shardedMap";
-import { canonicalThreadOwnerActive } from "./threadOwners";
 import type { ThreadsStoreState } from "./threads";
-import { appendFrameTime } from "./threadsErrors";
-import type { HydrationOwnerKind, PendingThreadHydration } from "./threadsHydration";
 import type { ReceivedTranscriptUpdate } from "./transcriptResidency";
-import { getReadyEpoch, getWiredClient } from "./wiredClient";
 
 type PublicationStore = StoreApi<ThreadsStoreState>;
-
-export interface PublishThreadDeps {
-  store: PublicationStore;
-  pendingHydrations: Map<string, PendingThreadHydration>;
-  retirePendingHydration: (
-    ref: string,
-    pending: PendingThreadHydration,
-    pendingHydrations: Map<string, PendingThreadHydration>,
-  ) => void;
-  hydrationAttemptOwnsRef: (ref: string, pending: PendingThreadHydration, tracked: boolean) => boolean;
-  adoptThreadSourceBootGeneration: (
-    client: AppwireClientLike,
-    ref: string,
-    bootGeneration: string | undefined,
-    heldBootGeneration: string | undefined,
-  ) => void;
-  putThreadModel: (ref: string, model: ThreadModel) => void;
-  refreshTrackedThread: (client: AppwireClientLike, epoch: number, ref: string) => void;
-  currentAdmissions: Map<string, CurrentTranscriptAdmission>;
-  currentAppliedSequences: Map<string, number>;
-  setCurrentThreadId: (ref: string, threadId: string) => void;
-  settleCacheLifetimeAfterHydration: (ref: string) => void;
-  invalidateGoalResponseFallback: (ref: string) => void;
-  invalidateNotesResponseFallback: (ref: string) => void;
-  settleOwnedHydration: (kind: HydrationOwnerKind, ref: string, model: ThreadModel) => void;
-  foldNotification: (model: ThreadModel, n: AnyNotification, now: number) => { model: ThreadModel };
-}
-
-export interface PublishWatchedDeps {
-  store: PublicationStore;
-  pendingHydrations: Map<string, PendingThreadHydration>;
-  retirePendingHydration: (
-    ref: string,
-    pending: PendingThreadHydration,
-    pendingHydrations: Map<string, PendingThreadHydration>,
-  ) => void;
-  hydrationAttemptOwnsRef: (ref: string, pending: PendingThreadHydration, tracked: boolean) => boolean;
-  adoptThreadSourceBootGeneration: (
-    client: AppwireClientLike,
-    ref: string,
-    bootGeneration: string | undefined,
-    heldBootGeneration: string | undefined,
-  ) => void;
-  storeWatchedModel: (ref: string, model: ThreadModel, includeTurns: boolean, generation: number) => void;
-  settleOwnedHydration: (kind: HydrationOwnerKind, ref: string, model: ThreadModel) => void;
-  refreshWatchedThread: (client: AppwireClientLike, epoch: number, ref: string) => void;
-  foldNotification: (model: ThreadModel, n: AnyNotification, now: number) => { model: ThreadModel };
-}
 
 // Returns notices withheld while a pruned display restored its recorded
 // bodies. The restoring paint consumes the hold itself; this covers a lookup
@@ -400,7 +339,7 @@ export function threadInstanceID(model: ThreadModel | undefined): string | undef
   return model?.instanceId ?? model?.threadId;
 }
 
-function preserveLiveActiveTurn(snapshot: ThreadModel, live: ThreadModel | undefined): ThreadModel {
+export function preserveLiveActiveTurn(snapshot: ThreadModel, live: ThreadModel | undefined): ThreadModel {
   const activeTurnId = snapshot.activeTurnId;
   if (
     activeTurnId === undefined ||
@@ -415,7 +354,7 @@ function preserveLiveActiveTurn(snapshot: ThreadModel, live: ThreadModel | undef
   return { ...snapshot, turns: [...snapshot.turns, liveTurn] };
 }
 
-function replayHydrationNotifications(
+export function replayHydrationNotifications(
   model: ThreadModel,
   notifications: ReceivedTranscriptUpdate[],
   foldNotification: (model: ThreadModel, n: AnyNotification, now: number) => { model: ThreadModel },
@@ -453,7 +392,7 @@ export function statusLeavesWaitUnread(n: AnyNotification, before: ThreadModel, 
 // The outline cache takes a read at the read's own cut. Rows replayed onto it
 // are written like any live update, or the next one would advance the saved
 // snapshot past them.
-function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
+export function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
   if (replayed.history !== read.history) captureOutlineHistory(ref, replayed, read, true);
 }
 
@@ -473,158 +412,4 @@ export function authoritativeMutationIds(response: ThreadReadResponse, published
     for (const id of heldTranscriptMutationIds(published)) ids.add(id);
   }
   return ids;
-}
-
-// A snapshot may publish only for the client and ready generation that own
-// its hydration. Retired connections cannot overwrite replacement state.
-export function publishThreadHydration(
-  ref: string,
-  pending: PendingThreadHydration,
-  model: ThreadModel,
-  sourceBootGeneration: string | undefined,
-  deps: PublishThreadDeps,
-): ThreadModel | null {
-  if (deps.pendingHydrations.get(ref) !== pending) return null;
-  if (getReadyEpoch() !== pending.epoch || getWiredClient() !== pending.client) return null;
-  if (pending.backgroundInvalidated) {
-    deps.retirePendingHydration(ref, pending, deps.pendingHydrations);
-    return null;
-  }
-  if (!canonicalThreadOwnerActive(ref)) {
-    deps.retirePendingHydration(ref, pending, deps.pendingHydrations);
-    return null;
-  }
-  // A deletion that landed while this read was on the wire is terminal: the
-  // response may not republish the ref or its cache rows.
-  if (deps.store.getState().deletedRefs.has(ref)) {
-    deps.retirePendingHydration(ref, pending, deps.pendingHydrations);
-    return null;
-  }
-  // The attempt that owns the ref is the only one whose read may name the
-  // source serving it. Adopted HERE, past every ownership check above and
-  // before the model this read built is published, so a replaced daemon's
-  // held rows leave in the same step the replacement's history lands - and a
-  // superseded read's late response, which returned null above, adopts
-  // nothing and retires nothing.
-  if (deps.hydrationAttemptOwnsRef(ref, pending, true)) {
-    deps.adoptThreadSourceBootGeneration(
-      pending.client,
-      ref,
-      sourceBootGeneration,
-      pending.baseModel?.history?.bootGeneration,
-    );
-  }
-
-  const live = deps.store.getState().threads.get(ref);
-  const read = preserveLiveActiveTurn(model, live);
-  const {
-    model: hydrated,
-    appliedAt,
-    waitUnread,
-  } = replayHydrationNotifications(read, pending.notifications, deps.foldNotification);
-  cacheReplayedHistory(ref, read, hydrated);
-  // Normalize recorded items into outline rows and remember resident bodies
-  // before background pruning strips them, matching the live-frame path so
-  // captureOutlineHistory never composes display rows from a pruned model.
-  const captured = captureOutlineHistory(ref, hydrated);
-  const outlineModel = isEntryTranscriptBackgroundOnly(ref)
-    ? normalizeBackgroundHistoryBodies(ref, captured)
-    : captured;
-  // A frame buffered across this read's cut can invalidate the history it
-  // replayed onto. The store's ordinary fold does not see a pending ref's
-  // frames, so this publish is the one place that reacts: publish the
-  // invalidated display, then issue the replacement read.
-  const replayInvalidated =
-    hydrated.history?.invalidatedAtGeneration !== undefined &&
-    hydrated.history.invalidatedAtGeneration !== live?.history?.invalidatedAtGeneration;
-  deps.retirePendingHydration(ref, pending, deps.pendingHydrations);
-  if (replayInvalidated) {
-    deps.putThreadModel(ref, outlineModel);
-    deps.refreshTrackedThread(pending.client, pending.epoch, ref);
-    return null;
-  }
-  deps.currentAdmissions.set(ref, {
-    capabilities: hydrated.capabilities,
-    capabilitySource: hydrated.capabilitySource,
-    instanceId: hydrated.instanceId,
-    ...(hydrated.harness === undefined ? {} : { harness: hydrated.harness }),
-    resumeRequired: hydrated.resumeRequired,
-    resumeOnlyFoldable: hydrated.resumeOnlyFoldable,
-  });
-  deps.currentAppliedSequences.set(ref, deps.currentAppliedSequences.get(ref) ?? 0);
-  deps.putThreadModel(ref, outlineModel);
-  deps.setCurrentThreadId(ref, outlineModel.threadId);
-  hydrateOmittedAskUser(ref, outlineModel);
-  // The first authoritative publish ends the cached-shell window: the flag
-  // and the gap rule's anchor live only from the shell's arming until this
-  // read's publish (spec, "The load seam"); the lease outlives
-  // the window — until the ref's final release — for the clear's suppression
-  // (Task 10).
-  deps.settleCacheLifetimeAfterHydration(ref);
-  deps.invalidateGoalResponseFallback(ref);
-  deps.invalidateNotesResponseFallback(ref);
-  deps.store.setState((s) => {
-    const hydrations = new Map(s.hydrations);
-    hydrations.set(ref, (hydrations.get(ref) ?? 0) + 1);
-    if (appliedAt.length === 0) return { hydrations };
-    const nextFrameTimes = new Map(s.frameTimes);
-    let times = nextFrameTimes.get(ref) ?? [];
-    for (const now of appliedAt) times = appendFrameTime(times, now);
-    nextFrameTimes.set(ref, times);
-    return { frameTimes: nextFrameTimes, hydrations };
-  });
-  deps.settleOwnedHydration("thread", ref, outlineModel);
-  // The live fold sees none of the frames replayed here, so their read starts
-  // from this publication.
-  if (waitUnread) deps.refreshTrackedThread(pending.client, pending.epoch, ref);
-  return outlineModel;
-}
-
-export function publishWatchedHydration(
-  ref: string,
-  pending: PendingThreadHydration,
-  model: ThreadModel,
-  includeTurns: boolean,
-  generation: number,
-  sourceBootGeneration: string | undefined,
-  deps: PublishWatchedDeps,
-): ThreadModel | null {
-  // Same ready-generation gate as publishThreadHydration, for the same reason.
-  // No owner check beside it: unlike a pinned thread ref, a watched ref cannot
-  // outlive its claim while holding a pending entry — releaseWatchedThread is
-  // the only decrementer and deletes the pending entry in the same block, and
-  // the generation only advances while the count is zero, i.e. while no pending
-  // entry exists. storeWatchedModel re-decides both a call later regardless.
-  if (deps.pendingHydrations.get(ref) !== pending) return null;
-  if (getReadyEpoch() !== pending.epoch) return null;
-  // Same gate on the adoption, for the same reason as publishThreadHydration:
-  // a watched read superseded by a newer one may not name the source.
-  //
-  // A watched attempt and a tracked attempt hold separate pending entries, so
-  // the entry check above does not prove this read is the ref's newest. A late
-  // watched read from the daemon a tracked read has already replaced would
-  // otherwise adopt that older generation back and retire the replacement's
-  // hold - which nothing corrects, because an unchanged hold emits no update of
-  // its own. `hydrationAttemptOwnsRef` spans both maps through `readSequence`,
-  // so a tracked read issued since does retire this attempt's say.
-  if (deps.hydrationAttemptOwnsRef(ref, pending, false)) {
-    deps.adoptThreadSourceBootGeneration(
-      pending.client,
-      ref,
-      sourceBootGeneration,
-      pending.baseModel?.history?.bootGeneration,
-    );
-  }
-
-  const live = deps.store.getState().watchedThreads.get(ref);
-  const read = preserveLiveActiveTurn(model, live);
-  const replayed = replayHydrationNotifications(read, pending.notifications, deps.foldNotification);
-  cacheReplayedHistory(ref, read, replayed.model);
-  deps.retirePendingHydration(ref, pending, deps.pendingHydrations);
-  deps.storeWatchedModel(ref, replayed.model, includeTurns, generation);
-  deps.settleOwnedHydration("watched", ref, replayed.model);
-  if (replayed.waitUnread && getWiredClient() === pending.client) {
-    deps.refreshWatchedThread(pending.client, pending.epoch, ref);
-  }
-  return replayed.model;
 }

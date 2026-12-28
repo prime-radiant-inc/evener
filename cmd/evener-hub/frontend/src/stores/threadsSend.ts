@@ -28,7 +28,6 @@ import {
 } from "./attachmentHydration";
 import type {
   MutationAttachment,
-  MutationCommit,
   MutationIntent,
   MutationOutbox,
   MutationOutboxRecord,
@@ -36,10 +35,9 @@ import type {
   MutationStopBarrier,
 } from "./mutationOutbox";
 import type { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { isRecoveryFenced } from "./recoveryFence";
 import { createSecureUUID } from "./secureUUID";
-import type { ComposerMutationRoute, ThreadsStoreState } from "./threads";
-import { isStorageFailure, isStorageTimeout, mapConflict } from "./threadsErrors";
+import type { ComposerMutationRoute, DirectSendAdmission, ThreadsStoreState } from "./threads";
+import { isStorageTimeout, mapConflict } from "./threadsErrors";
 
 type SendStore = StoreApi<ThreadsStoreState>;
 
@@ -59,34 +57,6 @@ export interface OutboxWriteDeps {
   noteMutationStateChange: (ref: string) => void;
   noteUndeliveredMutation: (ref: string, clientMutationId: string) => void;
   inflightDurableEnqueues: Map<string, number>;
-}
-
-export interface ThreadSendDeps extends OutboxWriteDeps {
-  store: SendStore;
-  indexedDBUnavailable: string;
-  getMutationRuntime: () => MutationRuntime | null;
-  requireClient: () => AppwireClientLike;
-  requireReadyClient: (timeoutMs?: number) => Promise<AppwireClientLike>;
-  currentDispatchClient: (
-    ref: string,
-    method: string,
-    requireArmed: boolean,
-    options?: { storageBlockedAdmissible?: boolean },
-  ) => AppwireClientLike | null;
-  dispatchReplayGateOpen: (ref: string) => boolean;
-  hasUndeliveredMutation: (ref: string) => boolean;
-  sendDrivenModel: (ref: string) => boolean;
-  sendResumesModel: (ref: string) => boolean;
-  resumeFencedForSend: (ref: string) => void;
-  beginSharedSubmission: (ref: string) => boolean;
-  endSharedSubmission: (ref: string) => void;
-  pinMutationRef: (ref: string) => void;
-  notifyMutationPersistence: (refs: Iterable<string>, committed?: MutationCommit) => void;
-  wakeForegroundDuringRecovery: (ref: string) => void;
-  markStorageBlockedReconciliation: (ref: string) => void;
-  armDispatchableRef: (ref: string) => void;
-  deleteDispatchableRef: (ref: string) => void;
-  publishDirectSendAdmission: (admission: { clientMutationId: string; createdAt: number }) => void;
 }
 
 function attachmentBlob(attachment: InputAttachment): Blob {
@@ -194,42 +164,6 @@ export function captureComposerStopBarrier(
   // enqueue that does await it.
   captured?.catch(() => {});
   return captured;
-}
-
-// Resolves to the id of the durable row it wrote; a send that went out directly
-// has none.
-export async function sendMutationIntent(
-  deps: ThreadSendDeps,
-  intent: MutationIntent,
-  stopBarrier?: Promise<number>,
-): Promise<string | undefined> {
-  // The recovery fence is enforced at the shared admission every durable
-  // action funnels through (enqueueMutationIntent's central check), so the
-  // alternate send paths - the palette's slash fallthrough, the ask dock's
-  // batch send, a failed turn's Retry - hear the same refusal the surfaces
-  // render, with nothing parked behind it.
-  //
-  // The Send-resumes face is the one shape the fence admits: its send parks
-  // (no RPC leaves while the obligation stands). After the durable write the
-  // store runs the resume the standalone button used to, and the deferred
-  // dispatch tails drain the parked row once the resume reconciles. The face
-  // is read AFTER the write: a hydration that landed while the write was in
-  // flight is the snapshot the admission saw, and re-reading here keeps the
-  // drive from being skipped (or spuriously started) across that window.
-  // Mark the composer's shared per-session submission guard for every ordinary
-  // send path, not only the ones wrapped by submitWithPendingTracking: the
-  // command palette's slash fallthrough and the ask dock call send() directly.
-  // The marker must exist before the durable enqueue, because Retry can look
-  // at an empty projection while that write is still in flight. A submission
-  // the composer already marked owns the marker, so this call does not end it.
-  const release = markInputSubmission(intent.targetRef, deps.beginSharedSubmission, deps.endSharedSubmission);
-  try {
-    const record = await enqueueMutationIntent(deps, intent, undefined, "enqueue", stopBarrier);
-    if (deps.sendResumesModel(intent.targetRef)) deps.resumeFencedForSend(intent.targetRef);
-    return record?.clientMutationId;
-  } finally {
-    release();
-  }
 }
 
 // Returns the release for a submission marker this call owns, or a no-op when
@@ -386,7 +320,7 @@ export async function composerMutationIntent(
 // store's resume. A live Stop drain or a restartRequired daemon is neither and
 // still refuses it. turn/queue is carved out for the Send-resumes face alone: a
 // message behind a waiting one parks and drives that resume too.
-const RECOVERY_FENCE_REFUSALS: Record<string, string> = {
+export const RECOVERY_FENCE_REFUSALS: Record<string, string> = {
   "turn/start": "Send isn't available until this session is resumed",
   "turn/steer": "Steer isn't available until this session is resumed",
   "turn/queue": "Queue isn't available until this session is resumed",
@@ -408,7 +342,7 @@ const RECOVERY_FENCE_REFUSALS: Record<string, string> = {
 // durable row: an ordinary enqueue of one of the four composer send verbs.
 // turn/interrupt's cancel transaction and every non-send durable write keep
 // their own contracts, so they never qualify.
-function directSendEligible(method: string, durableWrite: "enqueue" | "interruptAndCancel"): boolean {
+export function directSendEligible(method: string, durableWrite: "enqueue" | "interruptAndCancel"): boolean {
   return durableWrite === "enqueue" && DIRECT_FALLBACK_METHODS.has(method);
 }
 
@@ -430,7 +364,7 @@ export function connectsByItself(client: AppwireClientLike): boolean {
 // one. A failed turn's Retry (preserveComposer) is no message of the person's,
 // and it judges a turn this client cannot see now, so it is refused like the
 // controls.
-function waitsForConnection(client: AppwireClientLike, intent: MutationIntent): boolean {
+export function waitsForConnection(client: AppwireClientLike, intent: MutationIntent): boolean {
   return connectsByItself(client) && MESSAGE_METHODS.has(intent.method) && intent.preserveComposer !== true;
 }
 
@@ -444,11 +378,16 @@ function waitsForConnection(client: AppwireClientLike, intent: MutationIntent): 
 // whose write has not settled yet. Returns the client to dispatch against, or
 // null when a fence or either ordering guard refuses it - the caller decides
 // what a refusal raises.
-function admitDirectSend(
+export function admitDirectSend(
   ref: string,
   intent: MutationIntent,
-  currentDispatchClient: ThreadSendDeps["currentDispatchClient"],
-  hasUndeliveredMutation: ThreadSendDeps["hasUndeliveredMutation"],
+  currentDispatchClient: (
+    ref: string,
+    method: string,
+    requireArmed: boolean,
+    options?: { storageBlockedAdmissible?: boolean },
+  ) => AppwireClientLike | null,
+  hasUndeliveredMutation: (ref: string) => boolean,
   inflightDurableEnqueues: ReadonlyMap<string, number>,
   options?: { storageBlockedAdmissible?: boolean },
 ): AppwireClientLike | null {
@@ -463,7 +402,7 @@ function admitDirectSend(
 // matching acquire is a bookkeeping bug, not a normal case, so it throws rather
 // than defaulting the missing entry to 1 - that default would also hide a
 // double release or a mid-flight reset.
-function releaseInflightDurableEnqueue(ref: string, inflightDurableEnqueues: Map<string, number>): void {
+export function releaseInflightDurableEnqueue(ref: string, inflightDurableEnqueues: Map<string, number>): void {
   const current = inflightDurableEnqueues.get(ref);
   if (current === undefined) {
     throw new Error(`threads store: released an in-flight durable enqueue for ${ref} that was never acquired`);
@@ -558,271 +497,6 @@ export function disarmQuiescedMutationArm(
   }
 }
 
-export async function enqueueMutationIntent(
-  deps: ThreadSendDeps,
-  intent: MutationIntent,
-  onCommitted?: (record: MutationOutboxRecord) => void,
-  durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
-  capturedStopBarrier?: Promise<number>,
-  takenBack?: MutationIntent,
-): Promise<MutationOutboxRecord | undefined> {
-  const ref = intent.targetRef;
-  // The recovery fence, enforced at the one funnel every durable action
-  // passes through: a fenced local session's durable intent could only park
-  // (the hub refuses these methods for the obligation's whole window), so it
-  // is refused here - before any durable write, so every caller shape hears
-  // the same admission refusal.
-  const fenceRefusal = RECOVERY_FENCE_REFUSALS[intent.method];
-  const admissionState = deps.store.getState();
-  if (
-    fenceRefusal !== undefined &&
-    // The obligation, OR an in-flight Stop of our own: a stale thread refresh
-    // can clear restartBlockingObligations while the forceStop RPC still
-    // drains, and the hub holds Stopping > 0 (refusing even turn/start) for
-    // that whole window - so stopInFlight is an independent fence here, not
-    // only a blocker of the resume-only carve-out below.
-    isRecoveryFenced(admissionState.restartBlockingObligations.has(ref) || admissionState.stoppingRefs.has(ref)) &&
-    // Two shapes admit turn/start at this funnel. A merely-resumable session
-    // folds its resume into the send - the hub admits it (cmd/evener-hub's
-    // sessionActionRecoveryError turn/start carve-out). The Send-resumes face
-    // (isSendResumes) is the broad complement: its only recovery action
-    // used to be the standalone Resume button, and a send now drives that
-    // resume in the store (resumeFencedForSend) with the button's protections,
-    // so its intent must be admitted to park rather than refused. There a
-    // message behind a waiting one is a turn/queue, which parks and drives the
-    // same resume. turn/start on a live Stop drain or a restartRequired daemon
-    // is neither; every other fenced verb keeps the refusal unchanged.
-    !(intent.method === "turn/start" && deps.sendDrivenModel(ref)) &&
-    !(intent.method === "turn/queue" && deps.sendResumesModel(ref))
-  )
-    throw new Error(fenceRefusal);
-  const client = deps.requireClient();
-  const runtime = deps.getMutationRuntime();
-  if (client.state !== "ready" && (runtime === null || !waitsForConnection(client, intent)))
-    throw new Error(`threads store: cannot enqueue mutation while ${client.state}`);
-  if (runtime === null) {
-    // No IndexedDB at all: no durable row can be written, so the click-time
-    // capture, the reconcile bookkeeping and the dispatcher do not exist either.
-    // A composer send still goes out directly (see admitDirectSend); every other
-    // durable write keeps its fail-closed contract. A ref the recovery fence
-    // refuses to dispatch - a Send-resumes local session whose obligation still
-    // stands, say - is refused here too, just as the storage-failure fallback
-    // below refuses it.
-    const dispatchClient = directSendEligible(intent.method, durableWrite)
-      ? admitDirectSend(
-          ref,
-          intent,
-          deps.currentDispatchClient,
-          deps.hasUndeliveredMutation,
-          deps.inflightDurableEnqueues,
-        )
-      : null;
-    if (dispatchClient === null) {
-      throw new Error(deps.indexedDBUnavailable);
-    }
-    await dispatchMutationDirectly(
-      dispatchClient,
-      intent,
-      deps.requireClient,
-      deps.requireReadyClient,
-      deps.publishDirectSendAdmission,
-    );
-    return undefined;
-  }
-  // §4's stop barrier, the click-time half: the capture's read transaction is
-  // REQUESTED here, at true click time — inside the click's own synchronous
-  // prefix, before `await runtime.start` and every other wait in the enqueue
-  // chain — so nothing can take the queue position ahead of it. On a warm
-  // connection the read's transaction is the click's first; on a cold one the
-  // request itself issues the open, and the capture is the first transaction
-  // the reopened connection creates. A Stop whose durable write is created
-  // after this request lands either before the enqueue's own write — the
-  // comparison reads its bump, and the row commits born-"canceled" — or after
-  // it, where the Stop's cancel scan cancels the row directly. The one
-  // unfenceable order is a Stop whose write is created before the capture's
-  // transaction can exist at all (§4's honest boundary). The Stop's own
-  // interrupt record passes no barrier (it IS the click the epoch records).
-  const barrierRead =
-    durableWrite === "enqueue" ? (capturedStopBarrier ?? runtime.storage.readStopEpoch(ref)) : undefined;
-  await runtime.start;
-  // Enqueue schedules discovery before returning; preserve the hydrated replay
-  // gate now, but only a durable commit may pin this ref after its pane closes.
-  // The click arms the ref for dispatch; a matching pending hydration keeps the
-  // replay gate closed instead. Whether this click added the value or found it
-  // already set no longer matters - the disarm is quiescence-based, not
-  // ownership-based (see disarmQuiescedMutationArm).
-  if (deps.dispatchReplayGateOpen(ref)) {
-    deps.armDispatchableRef(ref);
-  }
-  // Register this click's durable write as in flight for the ordering guard
-  // below. It stays counted until the write settles, so a concurrent enqueue
-  // the fallback must not jump stays visible even though it has not committed
-  // (and so has not pinned, and its arm a refresh can clear).
-  deps.inflightDurableEnqueues.set(ref, (deps.inflightDurableEnqueues.get(ref) ?? 0) + 1);
-  let record: MutationOutboxRecord;
-  try {
-    // The click-time capture, awaited at the write it fences, and the durable
-    // enqueue behind it, retried once on a storage timeout (see
-    // enqueueDurableMutation).
-    record = await enqueueDurableMutation(runtime, intent, onCommitted, durableWrite, barrierRead, takenBack);
-  } catch (error) {
-    // This click's write has settled; only OTHER enqueues remain counted.
-    releaseInflightDurableEnqueue(ref, deps.inflightDurableEnqueues);
-    // The direct fallback answers ONLY a durable enqueue whose method is one of
-    // the composer's four send verbs (DIRECT_FALLBACK_METHODS). Every other
-    // durable write keeps its own contract and fails closed here:
-    // turn/interrupt is Stop - its enqueue is enqueueInterruptAndCancel, the
-    // one transaction in which the ref's cancelable rows turn "canceled" AND
-    // the interrupt record is written, both land or neither does, so falling
-    // back would dispatch the interrupt while writing no cancels and leave the
-    // queued messages the click was cancelling still queued for a later
-    // dispatch. thread/clear needs its response applied locally
-    // (applyClearResponse) and notes/human/set needs its onCommitted to mark
-    // the draft saved; turn/promoteQueuedAsSteer is a queue action, not a send.
-    // A storage failure on any of those propagates exactly as every other
-    // submission failure: the caller sees the refusal. This click's own write
-    // has settled, so drop the ref's arm if it is now idle - see
-    // disarmQuiescedMutationArm. (A Stop therefore lands here, not in the
-    // fallback below, so its fail-closed decision lives with its invariant.)
-    if (!directSendEligible(intent.method, durableWrite) || !isStorageFailure(error)) {
-      disarmQuiescedMutationArm(
-        ref,
-        deps.hasUndeliveredMutation,
-        deps.inflightDurableEnqueues,
-        deps.deleteDispatchableRef,
-      );
-      throw error;
-    }
-    // Storage failed a composer send's durable write - timed out or refused
-    // outright (see isStorageFailure) - so send it as a plain
-    // RPC right now, exactly as the non-durable operations do (setModel,
-    // rename, compact, ...). The outbox row, the dispatcher, the
-    // receipt/settle machinery and the recovery list are all skipped - there
-    // is nothing durable to settle or replay.
-    //
-    // It must still re-earn the admission the dispatcher would grant, because
-    // it is NOT the ref's durable FIFO head. currentDispatchClient is that
-    // exact admission (the dispatcher asks it per ref and method), so re-run
-    // it: it re-checks the wired client and readyEpoch - both may have changed
-    // across the failed write - the client's ready state, and the ref's fences (a
-    // pending reconciliation, a reconciliation failure, a Stop drain via
-    // stoppingRefs, the restart obligation with turn/start's resume-only
-    // carve-out, and restartRequired). requireArmed is off: the fallback's own
-    // ordering guard is not the dispatcher's arm but the checks admitDirectSend
-    // applies.
-    // A reconcile the same storage wedge failed is admissible here and nowhere
-    // else: storage-blocked is the one fence whose cause cannot be waited out
-    // inside the wedge, so the fallback waives it (and the reconcile still
-    // pending on that wedge) rather than strand the send. The pending record
-    // is classified below when the fallback's own timeout observes the wedge,
-    // so the waiver does not wait for the reconcile's own watchdog.
-    //
-    // A fallback send must not jump an earlier durable send for the ref, and
-    // two in-memory facts cover what this tab can see. undeliveredMutationIds
-    // holds the ref's committed rows this tab has not proven delivered. (Not
-    // the mutation pins: that is a retention pin, and a canceled row keeps a
-    // ref pinned with nothing left to deliver, so reading it would refuse the
-    // fallback for a ref whose only row a Stop already canceled.) And
-    // inflightDurableEnqueues counts durable enqueues whose write has not
-    // settled yet - the CONCURRENT case a committed row cannot show: this
-    // click's own was just released, so a nonzero count is another enqueue for
-    // this ref still in flight, one that has not committed (so not undelivered
-    // work yet) and whose dispatch arm a background refresh can clear. The
-    // precise answer - whether the ref's nextDispatchable head is this send -
-    // lives in storage, which just failed this send; these two are what the
-    // in-memory state proves, and the fallback refuses on either rather than
-    // reorder.
-    // The storage that failed this write is the storage the reconcile reads,
-    // so a reconcile still pending for the ref sits on the same failure:
-    // classify it now rather than wait for it to reject. Without this, a send
-    // whose fallback decision lands while the reconcile has not yet rejected
-    // meets the pending fence and dies with the storage error - the exact
-    // window the fallback exists to close. A reconcile that later succeeds
-    // (a full origin's reads still answer) clears the record, so a read that
-    // was healthy after all self-corrects.
-    //
-    // A full origin's QuotaExceededError refuses only writes, so its pending
-    // reconcile may still finish and find an undelivered row this send then
-    // jumps. That reorder is accepted on purpose (friction C13's per-ref
-    // ordering gap). Keeping the pending fence for quota would fail the send
-    // the person just made, in order to wait on a reconcile that usually finds
-    // nothing; getting the send out wins.
-    deps.markStorageBlockedReconciliation(ref);
-    const dispatchClient = admitDirectSend(
-      ref,
-      intent,
-      deps.currentDispatchClient,
-      deps.hasUndeliveredMutation,
-      deps.inflightDurableEnqueues,
-      { storageBlockedAdmissible: true },
-    );
-    if (dispatchClient === null) {
-      disarmQuiescedMutationArm(
-        ref,
-        deps.hasUndeliveredMutation,
-        deps.inflightDurableEnqueues,
-        deps.deleteDispatchableRef,
-      );
-      throw error;
-    }
-    // The admission above proved the ref has no undelivered work and no enqueue
-    // in flight, so it is idle: drop the arm - see disarmQuiescedMutationArm.
-    disarmQuiescedMutationArm(
-      ref,
-      deps.hasUndeliveredMutation,
-      deps.inflightDurableEnqueues,
-      deps.deleteDispatchableRef,
-    );
-    //
-    // The forfeited cross-tab Stop fence: this send carries no click-time stop
-    // epoch - whether the capture read failed, or the capture succeeded and only
-    // the enqueue failed. The epoch is a commit-order comparison
-    // against the durable row the enqueue would have written, not a wire
-    // parameter (the dispatcher sends record.payload alone), so a send with no
-    // row carries none either way. A Stop landing in another tab during that
-    // window therefore cannot be honoured for it; the composer's draft is
-    // untouched (it lives in localStorage), and a send is retryable by hand -
-    // the trade the fallback makes against failing closed.
-    await dispatchMutationDirectly(
-      dispatchClient,
-      intent,
-      deps.requireClient,
-      deps.requireReadyClient,
-      deps.publishDirectSendAdmission,
-    );
-    return undefined;
-  }
-  // The success path releases exactly once, here, BEFORE the post-commit
-  // bookkeeping and its listeners run: a listener that consults
-  // inflightDurableEnqueues sees this click already decremented, which is the
-  // ordering the previous structure had. Keeping the bookkeeping OUTSIDE the
-  // try means a throw from it can no longer re-enter a release (the
-  // double-release bug), and this release is unreachable from an error path
-  // because the only other exit from the try is the catch above.
-  releaseInflightDurableEnqueue(ref, deps.inflightDurableEnqueues);
-  // Every commit bumps the generation refreshes check against: a born-canceled
-  // row's pin must survive a stale refresh just as an undelivered row's markers
-  // must.
-  deps.noteMutationStateChange(ref);
-  deps.pinMutationRef(ref);
-  // A committed row is undelivered work unless the stop barrier committed it
-  // born-canceled.
-  const committedUndelivered = record.state !== "canceled";
-  if (committedUndelivered) deps.noteUndeliveredMutation(ref, record.clientMutationId);
-  // A background pin refresh can clear the ref's arm while this write was in
-  // flight (it reads the outbox empty before the commit), so re-arm on a
-  // successful non-canceled commit rather than wait for the next hydration's
-  // re-arm in publishAndReconcileThreadHydration. Gated by the same replay-gate
-  // predicate as the click's own arming: a pending hydration still keeps the
-  // gate closed.
-  if (committedUndelivered && deps.dispatchReplayGateOpen(ref)) {
-    deps.armDispatchableRef(ref);
-    deps.wakeForegroundDuringRecovery(ref);
-  }
-  deps.notifyMutationPersistence([ref], { record });
-  return record;
-}
-
 // A durable write that timed out may mean only that storage is slow to
 // answer, so try it a second time before giving up. The click-time capture is
 // awaited ONCE here, before the ladder, and every attempt reuses that same
@@ -835,7 +509,7 @@ export async function enqueueMutationIntent(
 const MUTATION_DURABLE_WRITE_ATTEMPTS = 2;
 const MUTATION_DURABLE_WRITE_RETRY_DELAY_MS = 50;
 
-async function enqueueDurableMutation(
+export async function enqueueDurableMutation(
   runtime: MutationRuntime,
   intent: MutationIntent,
   onCommitted: ((record: MutationOutboxRecord) => void) | undefined,
@@ -882,12 +556,12 @@ const MUTATION_FALLBACK_SEND_READY_WAIT_MS = 10_000;
 // action mints a different id and the daemon cannot recognise the duplicate
 // (the same gap Jesse's ruling documents in issue #3313). A rejection maps a
 // conflict the same way the non-durable operations do.
-async function dispatchMutationDirectly(
+export async function dispatchMutationDirectly(
   client: AppwireClientLike,
   intent: MutationIntent,
-  requireClient: ThreadSendDeps["requireClient"],
-  requireReadyClient: ThreadSendDeps["requireReadyClient"],
-  publishDirectSendAdmission: ThreadSendDeps["publishDirectSendAdmission"],
+  requireClient: () => AppwireClientLike,
+  requireReadyClient: (timeoutMs?: number) => Promise<AppwireClientLike>,
+  publishDirectSendAdmission: (admission: DirectSendAdmission) => void,
 ): Promise<void> {
   const clientMutationId = createSecureUUID();
   // The fallback carries a dehydrated composer payload just like the durable
@@ -952,54 +626,6 @@ async function dispatchMutationDirectly(
       }
     }
   }
-}
-
-// A non-send durable write (thread/clear, notes/human/set,
-// turn/promoteQueuedAsSteer) can never take the direct fallback, so
-// enqueueMutationIntent always resolves with its committed record. This asserts
-// that contract instead of casting it: a cast would hand the caller an
-// undefined record its type called present, where a violation here throws. The
-// union stays enqueueMutationIntent's own return; this is the honest narrow for
-// a caller whose method is never one of the composer send verbs.
-export async function enqueueCommittedMutation(
-  deps: ThreadSendDeps,
-  intent: MutationIntent,
-  onCommitted?: (record: MutationOutboxRecord) => void,
-  durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
-  takenBack?: MutationIntent,
-): Promise<MutationOutboxRecord> {
-  const record = await enqueueMutationIntent(deps, intent, onCommitted, durableWrite, undefined, takenBack);
-  if (record === undefined) {
-    throw new Error(`threads store: ${intent.method} unexpectedly took the direct send fallback`);
-  }
-  return record;
-}
-
-export async function enqueueMutation(
-  deps: ThreadSendDeps,
-  ref: string,
-  method: MutationIntent["method"],
-  payload: Record<string, unknown>,
-  optimisticDisplay: unknown,
-  attachments?: readonly MutationAttachment[],
-  durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
-  onCommitted?: (record: MutationOutboxRecord) => void,
-): Promise<void> {
-  await enqueueCommittedMutation(
-    deps,
-    {
-      targetRef: ref,
-      threadId: deps.store.getState().threads.get(ref)?.threadId,
-      instanceId: deps.store.getState().threads.get(ref)?.instanceId,
-      method,
-      payload,
-      attachments: [...(attachments ?? [])],
-      optimisticDisplay,
-    },
-    onCommitted,
-    durableWrite,
-  );
-  deps.notifyMutationPersistence([ref]);
 }
 
 export function clearMutationIntent(
