@@ -1291,7 +1291,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// hooks to the first user turn, so nothing has been recorded yet — but
 	// attachTranscript still runs on both branches so the readiness gate that
 	// writeTranscript consults is closed exactly once, on every path.
-	tw, resumeTranscript, err := s.attachRestoredTranscript(meta, resumeTranscript, failures, transcriptEntries)
+	tw, err := s.attachRestoredTranscript(meta, &resumeTranscript, failures, transcriptEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -1979,17 +1979,17 @@ func (s *Session) restoreContextUsage(meta schema.SessionMeta) {
 	}
 }
 
-func (s *Session) attachRestoredTranscript(meta schema.SessionMeta, resumeTranscript *transcript.Writer, failures *transcript.FailureCounter, transcriptEntries *transcript.Entries) (*transcript.Writer, *transcript.Writer, error) {
+func (s *Session) attachRestoredTranscript(meta schema.SessionMeta, resumeTranscript **transcript.Writer, failures *transcript.FailureCounter, transcriptEntries *transcript.Entries) (*transcript.Writer, error) {
 	var tw *transcript.Writer
 	if s.stateDir != "" {
-		tw = resumeTranscript
+		tw = *resumeTranscript
 		if tw == nil {
 			var twErr error
 			tw, twErr = s.createTranscript("restore_new_transcript", s.transcriptHeader(meta.CreatedAt))
 			if twErr != nil {
-				return nil, resumeTranscript, fmt.Errorf("create transcript for resume: %w", twErr)
+				return nil, fmt.Errorf("create transcript for resume: %w", twErr)
 			}
-			resumeTranscript = tw
+			*resumeTranscript = tw
 		}
 		if tw != nil {
 			tw.SyncInterval = 1 * time.Second
@@ -2005,7 +2005,7 @@ func (s *Session) attachRestoredTranscript(meta schema.SessionMeta, resumeTransc
 	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
 		observe(s)
 	}
-	return tw, resumeTranscript, nil
+	return tw, nil
 }
 
 func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntries *transcript.Entries) (*transcript.Entries, error) {
