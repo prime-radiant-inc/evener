@@ -669,11 +669,7 @@ func testHostAdminFanOutLeavesReconnectToTheSupervisorWhileOffline(t *testing.T)
 	}
 
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("fanOut did not return after its context was canceled")
-	}
+	testwait.Receive(t, "the fan-out exit after cancellation", done)
 }
 
 func TestHostAdminFanOutReEmitsOnlyConfigNotifications(t *testing.T) {
@@ -700,30 +696,26 @@ func TestHostAdminFanOutReEmitsOnlyConfigNotifications(t *testing.T) {
 	emit(appwire.NotifyThreadStatusChanged, map[string]any{"threadId": "t1"})
 	emit(appwire.NotifyEvenerAuthUpdated, appwire.EvenerAuthUpdatedParams{Provider: "openai", ActiveSource: "store"})
 
-	select {
-	case record := <-recorder.ch:
-		if record.method != appwire.NotifyEvenerHostNotification {
-			t.Fatalf("broadcast method = %q, want %q", record.method, appwire.NotifyEvenerHostNotification)
-		}
-		envelope, ok := record.params.(appwire.HostNotificationParams)
-		if !ok {
-			t.Fatalf("broadcast params = %T, want appwire.HostNotificationParams", record.params)
-		}
-		if envelope.Host != "m4" {
-			t.Errorf("envelope host = %q, want m4", envelope.Host)
-		}
-		if envelope.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Errorf("envelope method = %q, want %q", envelope.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-		var payload appwire.EvenerAuthUpdatedParams
-		if err := json.Unmarshal(envelope.Params, &payload); err != nil {
-			t.Fatalf("decode envelope params %s: %v", envelope.Params, err)
-		}
-		if payload.Provider != "openai" || payload.ActiveSource != "store" {
-			t.Errorf("envelope params = %+v, want the remote's payload unchanged", payload)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the host-tagged fan-out")
+	record := testwait.Receive(t, "the host-tagged fan-out broadcast", recorder.ch)
+	if record.method != appwire.NotifyEvenerHostNotification {
+		t.Fatalf("broadcast method = %q, want %q", record.method, appwire.NotifyEvenerHostNotification)
+	}
+	envelope, ok := record.params.(appwire.HostNotificationParams)
+	if !ok {
+		t.Fatalf("broadcast params = %T, want appwire.HostNotificationParams", record.params)
+	}
+	if envelope.Host != "m4" {
+		t.Errorf("envelope host = %q, want m4", envelope.Host)
+	}
+	if envelope.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Errorf("envelope method = %q, want %q", envelope.Method, appwire.NotifyEvenerAuthUpdated)
+	}
+	var payload appwire.EvenerAuthUpdatedParams
+	if err := json.Unmarshal(envelope.Params, &payload); err != nil {
+		t.Fatalf("decode envelope params %s: %v", envelope.Params, err)
+	}
+	if payload.Provider != "openai" || payload.ActiveSource != "store" {
+		t.Errorf("envelope params = %+v, want the remote's payload unchanged", payload)
 	}
 
 	// Exactly one broadcast: the thread-status notification was not wrapped.
@@ -962,11 +954,7 @@ func testHostAdminAttachWakesBackoffSleepingFanOut(t *testing.T) {
 	}
 
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("fanOut did not return after its context was canceled")
-	}
+	testwait.Receive(t, "the fan-out exit after cancellation", done)
 }
 
 // TestHostAdminFanOutExitClearSparesReplacementWake pins the round-4 M5
@@ -1027,11 +1015,7 @@ func testHostAdminFanOutExitClearSparesReplacementWake(t *testing.T) {
 	// makes the ordering exact: the deferred wake clear has run before the
 	// attach event below fires.
 	cancel1()
-	select {
-	case <-done1:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the cancelled fan-out did not exit")
-	}
+	testwait.Receive(t, "the cancelled fan-out exit", done1)
 
 	// The attach flips the host online and wakes the replacement through the
 	// wake entry the REPLACEMENT registered. The replacement must subscribe
@@ -1051,11 +1035,7 @@ func testHostAdminFanOutExitClearSparesReplacementWake(t *testing.T) {
 	}
 
 	cancel2()
-	select {
-	case <-done2:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the replacement fan-out did not return after its context was canceled")
-	}
+	testwait.Receive(t, "the replacement fan-out exit", done2)
 }
 
 // TestHostAdminFanOutLateCancelledPredecessorCannotOrphanReplacementWake pins
@@ -1213,11 +1193,7 @@ func TestHostAdminFanOutStopSparesWakeRegisteredMidTeardown(t *testing.T) {
 		defer close(stopped)
 		controller.stopFanOut("m4")
 	}()
-	select {
-	case <-inTeardown:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stopFanOut never reached the removed generation's cancel handle")
-	}
+	testwait.Receive(t, "stopFanOut reaching the removed generation's cancel handle", inTeardown)
 
 	// The re-add's launch runs entirely while the removal is mid-teardown —
 	// the interleaving the registry permits and the old unlock-to-delete
@@ -1230,22 +1206,14 @@ func TestHostAdminFanOutStopSparesWakeRegisteredMidTeardown(t *testing.T) {
 	defer cancel2()
 	sources.Add(source)
 	controller.launchFanOut(ctx2, source)
-	select {
-	case <-onlineChecks:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the replacement fan-out never reached its first Online() check")
-	}
+	testwait.Receive(t, "the replacement fan-out's first Online check", onlineChecks)
 
 	// The removal's teardown completes only now, with the replacement already
 	// registered: the old code's wake delete ran here and took the
 	// replacement's entry; the fixed critical section dropped the removed
 	// generation's entry before the launch could register.
 	close(release)
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stopFanOut did not finish after its cancel handle returned")
-	}
+	testwait.Receive(t, "stopFanOut completion", stopped)
 
 	// The attach flips the host online and must wake the replacement through
 	// the wake entry the re-add registered. The replacement's first backoff
@@ -1328,11 +1296,7 @@ func TestHostAdminFanOutStaleRemovalCallbackSparesReplacement(t *testing.T) {
 	second, secondOnline, secondChecks := newSource()
 	sources.Add(second)
 	controller.launchFanOut(ctx, second) // the re-add's add callback body
-	select {
-	case <-secondChecks:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the replacement fan-out never reached its first Online() check")
-	}
+	testwait.Receive(t, "the replacement fan-out's first Online check", secondChecks)
 	waitHostSubscribers(t, first, 0) // the replaced loop stood down
 
 	// The delayed removal callback for the removed generation runs now, with
