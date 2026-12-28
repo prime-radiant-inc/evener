@@ -140,6 +140,74 @@ func pageWindowTestTurns(selected []appwire.Turn, window appwire.ThreadTurnWindo
 	return selected[start:], selected[:start]
 }
 
+// newWindowReadHub serves handler from a test HTTP server, points a local
+// daemon source at it, and builds the source registry, hub config, server,
+// session operations and manager caller the window-read tests invoke.
+func newWindowReadHub(t *testing.T, handler http.Handler, sessionID, ref string) (*sessionOperations, appwire.ManagerView) {
+	t.Helper()
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+
+	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{
+			Entry: rendezvous.Entry{
+				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
+				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
+				WorkspaceRef: ref, InstanceID: sessionID,
+			},
+			SessionID:         sessionID,
+			CapabilitiesKnown: true,
+			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
+		}}
+	}, httpServer.Client())
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	cfg := testWebConfig(t, hubcore.WebConfig{})
+	server := appserver.NewServer(appserver.ServerConfig{})
+	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
+	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
+	return owner, caller
+}
+
+// managerWindowRead sends one turn-window read for ref and returns the
+// response's turns page.
+func managerWindowRead(t *testing.T, owner *sessionOperations, caller appwire.ManagerView, ref string, window appwire.ThreadTurnWindow, itemTypes []string, budget int) *appwire.ThreadHistoryTurnsListResponse {
+	t.Helper()
+	return managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
+		Turns: &appwire.ThreadTurnsListParams{
+			Ref:               ref,
+			TurnWindow:        &window,
+			ItemTypes:         itemTypes,
+			WindowBudgetBytes: budget,
+		},
+	}).Turns
+}
+
+// assertWithinBudget checks that the response reports the requested window
+// budget and that its encoded turns fit in that budget.
+func assertWithinBudget(t *testing.T, page *appwire.ThreadHistoryTurnsListResponse, budget int) {
+	t.Helper()
+	if page.Window == nil || page.Window.EffectiveBudgetBytes != budget {
+		t.Fatalf("window result = %+v, want the requested %d-byte budget", page.Window, budget)
+	}
+	encoded, err := json.Marshal(page.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > page.Window.EffectiveBudgetBytes {
+		t.Fatalf("served page is %d bytes, budget %d", len(encoded), page.Window.EffectiveBudgetBytes)
+	}
+}
+
+// assertWithinUpstreamCap checks that the largest upstream response stayed
+// within the transfer cap.
+func assertWithinUpstreamCap(t *testing.T, responseBytes, capBytes int) {
+	t.Helper()
+	if responseBytes > capBytes {
+		t.Fatalf("upstream page response is %d bytes, transfer cap %d", responseBytes, capBytes)
+	}
+}
+
 func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	const sessionID = "bounded-window-upstream"
 	const ref = "local:" + sessionID
@@ -412,55 +480,17 @@ func TestManagerWindowReadResumesInsideAnOversizedTurn(t *testing.T) {
 			Text: strings.Repeat(strconv.Itoa(i), 4<<10), Position: &position, Version: 1,
 		})
 	}
-	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
-	t.Cleanup(httpServer.Close)
+	owner, caller := newWindowReadHub(t, daemon.handler(sessionID, ref), sessionID, ref)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
-				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
-				WorkspaceRef: ref, InstanceID: sessionID,
-			},
-			SessionID:         sessionID,
-			CapabilitiesKnown: true,
-			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
-		}}
-	}, httpServer.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{})
-	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
-
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
-		Turns: &appwire.ThreadTurnsListParams{
-			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Latest: 1},
-			ItemTypes:         []string{"messages"},
-			WindowBudgetBytes: budget,
-		},
-	}).Turns
+	page := managerWindowRead(t, owner, caller, ref, appwire.ThreadTurnWindow{Latest: 1}, []string{"messages"}, budget)
 	if page == nil {
 		t.Fatal("Manager windowed read returned no turns page")
 	}
 	if daemon.pageCalls < 2 || daemon.resumeCalls < 1 {
 		t.Fatalf("hub read %d page(s) with %d intra-turn resume(s), want the rest of the oversized turn", daemon.pageCalls, daemon.resumeCalls)
 	}
-	if daemon.maxResponseBytes > upstreamCap {
-		t.Fatalf("upstream page response is %d bytes, transfer cap %d", daemon.maxResponseBytes, upstreamCap)
-	}
-	if page.Window == nil || page.Window.EffectiveBudgetBytes != budget {
-		t.Fatalf("window result = %+v, want the requested %d-byte budget", page.Window, budget)
-	}
-	encoded, err := json.Marshal(page.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(encoded) > page.Window.EffectiveBudgetBytes {
-		t.Fatalf("served page is %d bytes, budget %d", len(encoded), page.Window.EffectiveBudgetBytes)
-	}
+	assertWithinUpstreamCap(t, daemon.maxResponseBytes, upstreamCap)
+	assertWithinBudget(t, page, budget)
 	if len(page.Data) != 1 || page.Data[0].ID != "turn-1" {
 		t.Fatalf("served turns = %v, want the one selected turn", turnIDsFromTurns(page.Data))
 	}
@@ -495,36 +525,9 @@ func TestManagerWindowReadKeepsGatheredPageWhenDaemonRefusesResume(t *testing.T)
 			Text: strings.Repeat("x", 2<<10), Position: &position, Version: 1,
 		})
 	}
-	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
-	t.Cleanup(httpServer.Close)
+	owner, caller := newWindowReadHub(t, daemon.handler(sessionID, ref), sessionID, ref)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
-				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
-				WorkspaceRef: ref, InstanceID: sessionID,
-			},
-			SessionID:         sessionID,
-			CapabilitiesKnown: true,
-			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
-		}}
-	}, httpServer.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{})
-	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
-
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
-		Turns: &appwire.ThreadTurnsListParams{
-			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Latest: 1},
-			ItemTypes:         []string{"messages"},
-			WindowBudgetBytes: budget,
-		},
-	}).Turns
+	page := managerWindowRead(t, owner, caller, ref, appwire.ThreadTurnWindow{Latest: 1}, []string{"messages"}, budget)
 	if page == nil {
 		t.Fatal("Manager windowed read returned no turns page")
 	}
@@ -607,35 +610,9 @@ func TestManagerWindowReadGathersPagesUnderFencedSnapshots(t *testing.T) {
 			}},
 		})
 	}
-	httpServer := httptest.NewServer(daemon.fencedWindowHandler(t, sessionID, ref))
-	t.Cleanup(httpServer.Close)
+	owner, caller := newWindowReadHub(t, daemon.fencedWindowHandler(t, sessionID, ref), sessionID, ref)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
-				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
-				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
-				WorkspaceRef: ref, InstanceID: sessionID,
-			},
-			SessionID:         sessionID,
-			CapabilitiesKnown: true,
-			Capabilities:      appwire.ThreadCapabilities{WindowRead: true},
-		}}
-	}, httpServer.Client())
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{})
-	server := appserver.NewServer(appserver.ServerConfig{})
-	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	caller := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
-
-	page := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{
-		Turns: &appwire.ThreadTurnsListParams{
-			Ref:               ref,
-			TurnWindow:        &appwire.ThreadTurnWindow{Latest: 12},
-			WindowBudgetBytes: budget,
-		},
-	}).Turns
+	page := managerWindowRead(t, owner, caller, ref, appwire.ThreadTurnWindow{Latest: 12}, nil, budget)
 	if page == nil {
 		t.Fatal("Manager windowed read returned no turns page")
 	}
