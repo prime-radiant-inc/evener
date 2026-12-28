@@ -127,7 +127,9 @@ describe("model toggles", () => {
     credentialsStore.setState({ instances: [entry()], availableProviders: [] });
     const modelToggleErrors = new Map([["work/gpt-5.5", "MODEL_TOGGLE_FAILURE"]]);
     render(<InstanceSheet name="work" {...handlers()} modelToggleErrors={modelToggleErrors} />);
-    const failedRow = screen.getByRole("switch", { name: "gpt-5.5" }).closest("[data-model]");
+    const failedRow = screen
+      .getByRole("switch", { name: "gpt-5.5", description: modelToggleErrors.get("work/gpt-5.5") })
+      .closest("[data-model]");
     const otherRow = screen.getByRole("switch", { name: "gpt-4o" }).closest("[data-model]");
     expect(failedRow).not.toBeNull();
     expect(otherRow).not.toBeNull();
@@ -596,7 +598,9 @@ describe("per-model summary rows and drill-in editor", () => {
     await user.click(screen.getByRole("button", { name: "Configure gpt-5.5" }));
     await screen.findByLabelText("Auto-compact threshold");
 
-    const row = screen.getByRole("switch", { name: "Enabled" }).closest("[data-model]");
+    const row = screen
+      .getByRole("switch", { name: "Enabled", description: modelToggleErrors.get("work/gpt-5.5") })
+      .closest("[data-model]");
     expect(row).not.toBeNull();
     expect(row?.querySelector('[role="alert"][data-reason="model-toggle-failed"]')).toBeTruthy();
   });

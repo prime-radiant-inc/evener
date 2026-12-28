@@ -1573,6 +1573,31 @@ test("an instance availability switch writes only that instance and applies the 
 });
 
 describe("model toggles", () => {
+  test("a replacement connection inherits neither visible nor late model errors for the same rows", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/instance/list", () => LIST);
+    fake.on("evener/instance/setModelDisabled", () => {
+      throw new Error("boom");
+    });
+    const refresh = deferred<InstanceListResponse>();
+    fake.on("evener/instance/refreshModels", () => refresh.promise);
+    renderWithToasts(<CredentialsSection sectionId="credentials" />);
+    const user = userEvent.setup();
+    const inspector = await openSheet(user, "work");
+    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    await waitFor(() => expect(modelToggleAlert("claude-opus-4-6")).not.toBeNull());
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    expect(credentialsStore.getState().refreshingInstances.has("work")).toBe(true);
+
+    const replacement = new FakeClient("ready");
+    replacement.on("evener/instance/list", () => LIST);
+    await act(async () => connectionStore.getState().connect(replacement));
+    await waitFor(() => expect(credentialsStore.getState().listingFromPreviousConnection).toBe(false));
+    await act(async () => refresh.reject(new Error("boom")));
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    expect(refreshAlert()).toBeNull();
+  });
+
   test("flipping a switch calls setModelDisabled and applies the returned list", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);

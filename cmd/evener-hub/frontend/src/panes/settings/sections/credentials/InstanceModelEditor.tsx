@@ -24,6 +24,7 @@ import {
   Switch,
   useFocusRehome,
   useToasts,
+  VisuallyHidden,
 } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import type { FormError } from "./formError";
@@ -510,9 +511,12 @@ export function InstanceModelEditor({
                 pending={pendingToggles?.has(toggleKey) ?? false}
                 disabled={busy || writesRefused}
                 description={
-                  detail.disabledLockstepTarget
-                    ? `Toggles with ${detail.disabledLockstepTarget} (alias target).`
-                    : undefined
+                  detail.disabledLockstepTarget || toggleError ? (
+                    <>
+                      {detail.disabledLockstepTarget && `Toggles with ${detail.disabledLockstepTarget} (alias target).`}
+                      {toggleError && <VisuallyHidden>{toggleError}</VisuallyHidden>}
+                    </>
+                  ) : undefined
                 }
                 onChange={(checked) => (renameGap ? onRefuseDuringRename() : onToggleModel(detail.model, !checked))}
               />

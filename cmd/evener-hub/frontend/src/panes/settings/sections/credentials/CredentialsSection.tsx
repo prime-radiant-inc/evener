@@ -165,6 +165,7 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
   // Each retry clears only its own control's inline failure.
   const [modelToggleErrors, setModelToggleErrors] = useState<ReadonlyMap<string, string>>(new Map());
   const [modelRefreshErrors, setModelRefreshErrors] = useState<ReadonlyMap<string, string>>(new Map());
+  const modelConnection = useRef(0);
   // pendingToggleKeys is the synchronous half of the same guard: React may
   // defer the state updater below past the next click, so the check has to
   // read a ref that this handler has already written. The state copy is what
@@ -173,10 +174,13 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
   const oauthStartGeneration = useRef(0);
 
   async function handleRefreshModels(name: string): Promise<void> {
+    const connection = modelConnection.current;
     try {
       await credentialsStore.getState().refreshModels(name);
+      if (connection !== modelConnection.current) return;
       setModelRefreshErrors((current) => withoutError(current, name));
     } catch (err) {
+      if (connection !== modelConnection.current) return;
       setModelRefreshErrors((current) =>
         new Map(current).set(name, `Live refresh failed: ${friendlyErrorMessage(err)}`),
       );
@@ -204,15 +208,20 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
     return true;
   }
 
-  // A pending test was issued against the listing a replacement took away, so
-  // its answer describes rows of a connection that is gone. Until the new
-  // listing lands nothing else clears it: the row would sit in "Testing
-  // credentials…", and an answer arriving in that window would be shown as a
-  // result for rows this connection never read. The listing read that lands next
-  // is what makes a test runnable again.
-  useEffect(() => {
-    if (listingFromPreviousConnection) setCredentialTests({});
-  }, [listingFromPreviousConnection]);
+  // Pending credential tests and model errors belong to one connection. Observe
+  // its replacement directly: a fast listing can land before React renders the
+  // stale rows. Ordinary saves also replace the list but must keep other switches' errors.
+  useEffect(
+    () =>
+      credentialsStore.subscribe((current, previous) => {
+        if (!current.listingFromPreviousConnection || previous.listingFromPreviousConnection) return;
+        modelConnection.current += 1;
+        setCredentialTests({});
+        setModelToggleErrors(new Map());
+        setModelRefreshErrors(new Map());
+      }),
+    [],
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: instances is a deliberate trigger-only dependency; each refreshed list invalidates results from the prior provider configuration
   useEffect(() => {
@@ -287,14 +296,17 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
 
   async function handleToggleModel(name: string, model: string, disabled: boolean): Promise<void> {
     const key = `${name}/${model}`;
+    const connection = modelConnection.current;
     try {
       if (
         !(await runPendingToggle(key, () => credentialsStore.getState().setModelDisabled({ name, model, disabled })))
       ) {
         return;
       }
+      if (connection !== modelConnection.current) return;
       setModelToggleErrors((current) => withoutError(current, key));
     } catch (err) {
+      if (connection !== modelConnection.current) return;
       if (recoverStaleListing(err)) {
         setModelToggleErrors((current) => withoutError(current, key));
         return;

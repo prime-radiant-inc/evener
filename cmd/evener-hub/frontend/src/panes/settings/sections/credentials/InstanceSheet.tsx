@@ -60,6 +60,7 @@ import {
   StatusDot,
   Switch,
   useToasts,
+  VisuallyHidden,
 } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { ConnectionFacts, ConnectionSettingsDisclosure, connectionSettingsFields } from "./ConnectionFacts";
@@ -1183,6 +1184,7 @@ export function InstanceSheet({
                               <Switch
                                 label={row.id}
                                 checked={!row.disabled}
+                                description={toggleError && <VisuallyHidden>{toggleError}</VisuallyHidden>}
                                 pending={pendingToggles?.has(toggleKey) ?? false}
                                 disabled={busy || writesRefused}
                                 onChange={(checked) =>
@@ -1239,7 +1241,7 @@ export function InstanceSheet({
                   </Button>
                   {safeTestResult && (
                     <InlineNotice data-state={safeTestResult.status}>
-                      {safeTestResult.status}: {safeCredentialTestMessage(safeTestResult.status)}
+                      {safeCredentialTestMessage(safeTestResult.status)}
                     </InlineNotice>
                   )}
                   {supportsApiKey && (

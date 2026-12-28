@@ -623,8 +623,10 @@ for the background queue.
   Copilot check with no usable models (`no_usable_models`) leaves guided setup open;
   `unsupported` means the provider has no way to run the check.
   A model switch sends `evener/instance/setModelDisabled` immediately,
-  separately from saving connection edits. The editor shows failures inline.
-  Refreshing the model list uses `evener/instance/refreshModels`.
+  separately from saving connection edits. Refreshing the model list uses
+  `evener/instance/refreshModels`. Each control shows its own errors inline.
+  A successful retry clears that control's error. Replacing the connection
+  clears its errors and discards its late replies.
 - **[Dictation](../../cmd/evener-hub/frontend/src/panes/settings/sections/hubSpeech.tsx).**
   Settings → Hub reads the saved provider, model and availability from
   `evener/settings/overview` and uses this Hub's provider connections.

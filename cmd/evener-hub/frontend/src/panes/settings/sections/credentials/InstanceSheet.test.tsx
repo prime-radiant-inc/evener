@@ -593,6 +593,7 @@ describe("action callbacks fire", () => {
     });
     const line = screen.getByRole("status");
     expect(line.getAttribute("data-state")).toBe("no_usable_models");
+    expect(line.textContent).not.toContain(line.getAttribute("data-state"));
     expect(line.textContent).not.toContain("raw provider prose");
   });
 });
