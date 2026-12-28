@@ -2959,6 +2959,18 @@ test("a sibling walk does not consume the delegates' eviction recovery", async (
   });
 });
 
+test("a comma fraction does not order against the projector's timestamps", async () => {
+  const client = pushClient();
+  servePushedDelegates(client, [delegateRow({ latestActivityAt: "2026-01-01T00:00:00.500Z" })]);
+  const { store } = await pushOwner(client);
+  client.emitNotification(
+    pushedFrame(
+      frameInfo({ projectionRevision: 2, status: "completed", latestActivityAt: "2026-01-01T00:00:01,500Z" }),
+    ),
+  );
+  expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-01-01T00:00:00.500Z");
+});
+
 test("a live context that becomes retained reconciles the observed delegates", async () => {
   const client = pushClient();
   const store = createOwnedStore(client);
