@@ -197,8 +197,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/transcript", "resumeDecodeBudget", "mu"}: lockUnclassified,
 }
 
-// TestLockFieldsAreInventoriedAndClassified pins every sync.Mutex,
-// sync.RWMutex and tracedMutex struct field in the agent module's production
+// TestLockFieldsAreInventoriedAndClassified pins every plain and traced
+// mutex and read-write mutex field in the agent module's production
 // code. Every lock field must have one inventory entry, and the classified
 // and unclassified counts are fixed.
 func TestLockFieldsAreInventoriedAndClassified(t *testing.T) {
@@ -257,7 +257,7 @@ func (k lockFieldKey) String() string {
 
 // scanAgentLockFields walks every production Go file in the agent module,
 // including files excluded by build constraints, and returns every struct
-// field whose type is sync.Mutex, sync.RWMutex or tracedMutex, including
+// field whose type is a plain or traced mutex or read-write mutex, including
 // embedded fields and pointers to those types. It skips test files, testdata, vendor,
 // node_modules, directories whose names start with "." or "_", and nested
 // modules.
@@ -384,7 +384,7 @@ func isWrappedMutex(owner string, field *ast.Field, lockName string, wrapperDecl
 
 // syncLockTypeName returns "Mutex" or "RWMutex" when expr names one of the
 // sync mutex types through the file's sync import, the wrapper's type name
-// when expr names tracedMutex and the file is in the package that declares
+// when expr names a traced lock and the file is in the package that declares
 // the wrapper, and "" otherwise.
 func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync, wrapperDeclared bool) string {
 	for {
@@ -403,7 +403,7 @@ func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync, wrapper
 			}
 			return ""
 		case *ast.Ident:
-			if e.Name == tracedMutexTypeName && wrapperDeclared {
+			if wrapperDeclared && (e.Name == tracedMutexTypeName || e.Name == tracedRWMutexTypeName) {
 				return e.Name
 			}
 			if dotSync && (e.Name == "Mutex" || e.Name == "RWMutex") {

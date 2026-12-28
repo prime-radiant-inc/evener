@@ -354,12 +354,13 @@ func callEnvelopeSamplingMethod(sess *Session, method string) {
 func mutexFieldNames(typ reflect.Type) []string {
 	mutex := reflect.TypeFor[sync.Mutex]()
 	rwMutex := reflect.TypeFor[sync.RWMutex]()
-	// A tracedMutex is a sync.Mutex that reports to a lock-order observer;
-	// blocking on it is blocking on the mutex it wraps.
+	// Blocking on a traced lock is blocking on the mutex it wraps.
 	traced := reflect.TypeFor[tracedMutex]()
+	tracedRW := reflect.TypeFor[tracedRWMutex]()
 	var names []string
 	for field := range typ.Fields() {
-		if field.Type == mutex || field.Type == rwMutex || field.Type == traced {
+		switch field.Type {
+		case mutex, rwMutex, traced, tracedRW:
 			names = append(names, field.Name)
 		}
 	}
