@@ -18,6 +18,7 @@ import (
 	agentprovider "primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	"primeradiant.com/evener/server"
@@ -216,11 +217,7 @@ func TestRunServeClearHoldsAutomaticInputAdmission(t *testing.T) {
 	if obs.clearErr != nil {
 		t.Fatalf("thread/clear: %v", obs.clearErr)
 	}
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("automatic input did not run after clear published the replacement")
-	}
+	testwait.Receive(t, "the automatic input to run after clear published the replacement", started)
 }
 
 func TestInputBelongsToSession_DiscardsPredecessorContinuation(t *testing.T) {

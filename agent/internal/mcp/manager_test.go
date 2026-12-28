@@ -1726,11 +1726,7 @@ func TestManager_HTTPTerminal403ReplacesBeforeNextCall(t *testing.T) {
 	if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 		t.Fatalf("RegisterTools = %+v", regOutcomes)
 	}
-	select {
-	case <-firstGETOpen:
-	case <-time.After(5 * time.Second):
-		t.Fatal("streamable standalone SSE stream never opened")
-	}
+	testwait.Receive(t, "the streamable standalone SSE stream to open", firstGETOpen)
 	mgr.conns[0].mu.Lock()
 	mgr.conns[0].backoffUntil = now.Add(reconnectBackoff)
 	mgr.conns[0].mu.Unlock()
@@ -1966,11 +1962,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 
 		secondCh := make(chan callResult, 1)
 		go func() { secondCh <- runCall() }()
-		select {
-		case <-secondWaiting:
-		case <-time.After(5 * time.Second):
-			t.Fatal("second SSE call did not wait on in-flight replacement")
-		}
+		testwait.Receive(t, "the second parallel SSE call to wait on the in-flight replacement", secondWaiting)
 		replacement.releaseHold()
 
 		first := <-firstCh

@@ -64,11 +64,7 @@ func TestDefaultBridgeRegistersAsTheAuthoritativeConsumer(t *testing.T) {
 	// here until the package timeout instead of naming the broken contract.
 	attached := make(chan struct{})
 	go func() { defer close(attached); attach() }()
-	select {
-	case <-attached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the bridge dep did not return once attached; the startup window is open again")
-	}
+	testwait.Receive(t, "the bridge dep to return once attached", attached)
 
 	// SetReasoningEffort emits exactly one REASONING_EFFORT_CHANGED per call,
 	// alternating so each one is a real change.

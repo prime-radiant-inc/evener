@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/selfupdate"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 // TestHubUpdateApplyUpgradesTheRunningPrefix proves a hub executing from a
@@ -18,9 +19,7 @@ import (
 func TestHubUpdateApplyUpgradesTheRunningPrefix(t *testing.T) {
 	setBuild(t, "3b1c5f8", "snapshot")
 	stubUpdateAvailable(t)
-	previousExe := hubExecutable
-	hubExecutable = func() (string, error) { return "/usr/local/share/evener/bin/evener", nil }
-	t.Cleanup(func() { hubExecutable = previousExe })
+	testswap.Swap(t, &hubExecutable, func() (string, error) { return "/usr/local/share/evener/bin/evener", nil })
 
 	var gotOpts selfupdate.Options
 	stubHubSelfUpgrade(t, func(_ context.Context, opts selfupdate.Options) (selfupdate.Result, error) {
@@ -73,9 +72,7 @@ func TestHubUpdateApplyResolvesBinSymlinkEntrypoint(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	previousExe := hubExecutable
-	hubExecutable = func() (string, error) { return link, nil }
-	t.Cleanup(func() { hubExecutable = previousExe })
+	testswap.Swap(t, &hubExecutable, func() (string, error) { return link, nil })
 
 	var gotOpts selfupdate.Options
 	stubHubSelfUpgrade(t, func(_ context.Context, opts selfupdate.Options) (selfupdate.Result, error) {
@@ -104,9 +101,7 @@ func TestHubUpdateApplyResolvesBinSymlinkEntrypoint(t *testing.T) {
 func TestHubUpdateApplyDefaultsInstallDirsForUnknownLayouts(t *testing.T) {
 	setBuild(t, "3b1c5f8", "snapshot")
 	stubUpdateAvailable(t)
-	previousExe := hubExecutable
-	hubExecutable = func() (string, error) { return "/tmp/worktree-evener-build/evener-hub", nil }
-	t.Cleanup(func() { hubExecutable = previousExe })
+	testswap.Swap(t, &hubExecutable, func() (string, error) { return "/tmp/worktree-evener-build/evener-hub", nil })
 
 	var gotOpts selfupdate.Options
 	stubHubSelfUpgrade(t, func(_ context.Context, opts selfupdate.Options) (selfupdate.Result, error) {
@@ -128,9 +123,7 @@ func TestHubUpdateApplyDefaultsInstallDirsForUnknownLayouts(t *testing.T) {
 // the older RPC installing into the wrong prefix.
 func TestHubUpgradeUpgradesTheRunningPrefix(t *testing.T) {
 	setBuild(t, "3b1c5f8", "snapshot")
-	previousExe := hubExecutable
-	hubExecutable = func() (string, error) { return "/usr/local/share/evener/bin/evener", nil }
-	t.Cleanup(func() { hubExecutable = previousExe })
+	testswap.Swap(t, &hubExecutable, func() (string, error) { return "/usr/local/share/evener/bin/evener", nil })
 
 	var gotOpts selfupdate.Options
 	stubHubSelfUpgrade(t, func(_ context.Context, opts selfupdate.Options) (selfupdate.Result, error) {

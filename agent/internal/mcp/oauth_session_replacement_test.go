@@ -79,11 +79,7 @@ func TestManager_AnonymousSessionReplacementTeardownDELETENeverColdAttaches(t *t
 	if out, err := managerDirectToolCall(ctx, t, reg, "anondel__echo"); err != nil || out != "ok" {
 		t.Fatalf("echo after sign-in = (%q, %v), want (ok, nil)", out, err)
 	}
-	select {
-	case <-deleteObserved:
-	case <-time.After(5 * time.Second):
-		t.Fatal("teardown DELETE for old anonymous session was never observed")
-	}
+	testwait.Receive(t, "the teardown DELETE for the old anonymous session", deleteObserved)
 	mu.Lock()
 	gotDeletes := slices.Clone(deleteAuthHeaders)
 	mu.Unlock()
@@ -1102,11 +1098,7 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 				// waits on the abandoned flight.done.
 				allowG3Dial.Store(false)
 				unblockG2Prepare()
-				select {
-				case <-g2WaitingAbandoned:
-				case <-time.After(2 * time.Second):
-					t.Fatal("G2 did not wait on abandoned flight in attemptReconnect")
-				}
+				testwait.Receive(t, "the retrying caller to wait on the abandoned replacement flight", g2WaitingAbandoned)
 
 				// Finish dial #2; G2 must loop and re-read state under lock instead of
 				// immediately dialing with a stale bypassBackoff boolean.

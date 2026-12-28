@@ -1275,13 +1275,9 @@ func TestServeACPDelegationInterruptSignalsParentBeforeChildDrain(t *testing.T) 
 		t.Fatalf("release the child cancel: %v", err)
 	}
 	released = true
-	select {
-	case err := <-interrupted:
-		if err != nil {
-			t.Fatalf("interrupt the held turn: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the interrupt never returned after the child answered its cancel")
+	err := testwait.Receive(t, "the interrupt to return after the child answered its cancel", interrupted)
+	if err != nil {
+		t.Fatalf("interrupt the held turn: %v", err)
 	}
 	stopped := waitDelegationSettled(t, session, 20, child.Run)
 	if stopped.Outcome != "cancelled" || stopped.Reason != "parent_interrupt" {

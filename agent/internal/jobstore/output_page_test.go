@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestOutputPageSelectsLatestAndBackwardRanges(t *testing.T) {
@@ -371,22 +371,12 @@ func (fs *pageMetadataGateFS) Open(name string) (afero.File, error) {
 
 func awaitPageReadGate(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("page read did not reach metadata gate")
-	}
+	testwait.Receive(t, "the page read to reach the metadata gate", entered)
 }
 
 func awaitPageReadResult(t *testing.T, done <-chan pageReadResult) pageReadResult {
 	t.Helper()
-	select {
-	case got := <-done:
-		return got
-	case <-time.After(3 * time.Second):
-		t.Fatal("page read did not finish")
-		return pageReadResult{}
-	}
+	return testwait.Receive(t, "the page read result", done)
 }
 
 func pageOffset(offset int64) *int64 { return new(offset) }

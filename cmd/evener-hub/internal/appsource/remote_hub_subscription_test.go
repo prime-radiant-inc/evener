@@ -2560,11 +2560,7 @@ func TestRemoteHubDiscardSubscriberRetiresUnrestorablePrevious(t *testing.T) {
 		_, err := source.SubscribeThread(t.Context(), appwire.ThreadReadParams{Ref: "host:S"})
 		replacement <- err
 	}()
-	select {
-	case <-replacementSeen:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the failing replacement's subscribe never reached the remote")
-	}
+	testwait.Receive(t, "the failing replacement's subscribe", replacementSeen)
 
 	// The third subscription installs itself at the same key and settles, so the
 	// failing replacement can no longer be restored over anything.

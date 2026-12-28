@@ -353,17 +353,9 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 
 	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
-	select {
-	case <-firstBindAttempt:
-	case <-time.After(5 * time.Second):
-		t.Fatal("RunSessionTools did not attempt the initial binding")
-	}
+	testwait.Receive(t, "the initial binding attempt", firstBindAttempt)
 	close(releaseFirstBind)
-	select {
-	case <-secondBindAttempt:
-	case <-time.After(5 * time.Second):
-		t.Fatal("RunSessionTools did not attempt recovery after the refusal")
-	}
+	testwait.Receive(t, "the recovery binding attempt", secondBindAttempt)
 	ref, err := appwire.ParseRef("local:thread")
 	if err != nil {
 		t.Fatal(err)
@@ -389,29 +381,17 @@ func TestSessionToolsRejectedBindRecoversThroughRunOwner(t *testing.T) {
 		t.Fatalf("human mutation should remain available: %v", err)
 	}
 	close(releaseSecondBind)
-	select {
-	case <-recoveredRead:
-	case <-time.After(5 * time.Second):
-		t.Fatal("RunSessionTools did not recover, publish, and read after the transient refusal")
-	}
+	testwait.Receive(t, "the recovered read", recoveredRead)
 	if got := daemon.bindRequests.Load(); got < 2 {
 		t.Fatalf("binding attempts = %d, want recovery attempt", got)
 	}
-	select {
-	case got := <-managerTurnBindingID:
-		if _, ok := recoveredBindingIDs.Load(got); !ok {
-			t.Fatalf("Manager proof binding = %q, which the daemon never recovered", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("recovered Manager mutation was not observed")
+	got := testwait.Receive(t, "the recovered Manager mutation", managerTurnBindingID)
+	if _, ok := recoveredBindingIDs.Load(got); !ok {
+		t.Fatalf("Manager proof binding = %q, which the daemon never recovered", got)
 	}
-	select {
-	case err := <-managerQueued:
-		if err != nil {
-			t.Fatalf("Manager mutation after delayed recovery: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Manager mutation parked on the delayed binding never completed")
+	err = testwait.Receive(t, "the parked Manager mutation", managerQueued)
+	if err != nil {
+		t.Fatalf("Manager mutation after delayed recovery: %v", err)
 	}
 }
 
@@ -460,11 +440,7 @@ func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
 
 	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
-	select {
-	case <-bindAttempted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("RunSessionTools did not reach the delayed binding")
-	}
+	testwait.Receive(t, "the delayed binding attempt", bindAttempted)
 
 	// The Manager queues input while the background binding is still gated
 	// mid-setup: the queue must wait for the binding, not be refused by it.
@@ -487,27 +463,14 @@ func TestManagerQueueInputAwaitsDelayedBinding(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 	close(releaseBind)
-	select {
-	case err := <-queued:
-		if err != nil {
-			t.Fatalf("Manager queue input against delayed binding: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Manager queue input never completed")
+	err := testwait.Receive(t, "the queued Manager input", queued)
+	if err != nil {
+		t.Fatalf("Manager queue input against delayed binding: %v", err)
 	}
-	var publishedBindingID string
-	select {
-	case publishedBindingID = <-boundBindingID:
-	case <-time.After(5 * time.Second):
-		t.Fatal("binding request was not observed")
-	}
-	select {
-	case got := <-queueProofBindingID:
-		if got != publishedBindingID {
-			t.Fatalf("queued proof binding = %q, published binding = %q", got, publishedBindingID)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("queued Manager input was not observed")
+	publishedBindingID := testwait.Receive(t, "the binding request", boundBindingID)
+	got := testwait.Receive(t, "the queued Manager input", queueProofBindingID)
+	if got != publishedBindingID {
+		t.Fatalf("queued proof binding = %q, published binding = %q", got, publishedBindingID)
 	}
 	if got := daemon.bindRequests.Load(); got == 0 {
 		t.Fatal("delayed binding setup never completed")
@@ -574,18 +537,8 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 
 	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
-	var originalBindingID string
-	select {
-	case originalBindingID = <-firstBindingID:
-	case <-time.After(5 * time.Second):
-		t.Fatal("RunSessionTools did not reach the first binding")
-	}
-	var firstConn *scriptedAppwireTransport
-	select {
-	case firstConn = <-relayConns:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first binding did not identify its relay connection")
-	}
+	originalBindingID := testwait.Receive(t, "the first binding", firstBindingID)
+	firstConn := testwait.Receive(t, "the first relay connection", relayConns)
 	// The relay's read loop observes a closed transport asynchronously, and
 	// the dialer publishes its entry before the connection is even installed,
 	// so "serving state unknown" alone cannot distinguish a registered
@@ -637,24 +590,16 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 	close(releaseSecondBind)
-	select {
-	case err := <-queued:
-		if err != nil {
-			t.Fatalf("Manager queue input after relay re-dial: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Manager queue input never completed")
+	err = testwait.Receive(t, "the queued Manager input", queued)
+	if err != nil {
+		t.Fatalf("Manager queue input after relay re-dial: %v", err)
 	}
-	select {
-	case got := <-queueProofBindingID:
-		if got == originalBindingID {
-			t.Fatal("queued input rode the binding canceled with the dead relay connection")
-		}
-		if got != liveBinding.Load().(string) {
-			t.Fatalf("queued proof binding = %q, live binding = %q", got, liveBinding.Load().(string))
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("queued Manager input was not observed")
+	got := testwait.Receive(t, "the queued Manager input", queueProofBindingID)
+	if got == originalBindingID {
+		t.Fatal("queued input rode the binding canceled with the dead relay connection")
+	}
+	if got != liveBinding.Load().(string) {
+		t.Fatalf("queued proof binding = %q, live binding = %q", got, liveBinding.Load().(string))
 	}
 	if got := daemon.bindRequests.Load(); got < 2 {
 		t.Fatalf("relay re-dial bindings = %d, want at least 2", got)
@@ -704,16 +649,8 @@ func TestSessionToolsRetainedRelayRetriesFirstDialFailure(t *testing.T) {
 
 	startSessionToolsOwner(t, source)
 	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
-	select {
-	case <-recoveredBind:
-	case <-time.After(5 * time.Second):
-		t.Fatal("RunSessionTools did not attempt recovery after the initial dial failed")
-	}
-	select {
-	case <-recoveredRead:
-	case <-time.After(5 * time.Second):
-		t.Fatal("recovery dial did not read the session it recovered")
-	}
+	testwait.Receive(t, "the recovery binding attempt", recoveredBind)
+	testwait.Receive(t, "the recovery read", recoveredRead)
 	if got := dials.Load(); got < 2 {
 		t.Fatalf("dial attempts = %d, want the failed dial and its recovery", got)
 	}

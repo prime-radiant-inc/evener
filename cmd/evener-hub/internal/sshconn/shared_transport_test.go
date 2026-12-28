@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // signalingStdin reports when a frame write reaches the bridge's stdin, before
@@ -160,11 +161,7 @@ func TestAttachWiresASharedStreamTransport(t *testing.T) {
 	go func() {
 		first <- transport.Send(callerCtx, appwire.NotificationMessage("noop", map[string]int{"seq": 1}))
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the frame never reached the bridge's stdin")
-	}
+	testwait.Receive(t, "the frame to reach the bridge's stdin", entered)
 
 	cancelCaller()
 	select {
@@ -176,25 +173,17 @@ func TestAttachWiresASharedStreamTransport(t *testing.T) {
 	// Let the bridge read the blocked frame: the admitted write completes and
 	// the transport stays usable.
 	close(resumed)
-	select {
-	case err := <-first:
-		if err != nil {
-			t.Fatalf("Send after its caller canceled: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the blocked Send never completed")
+	err = testwait.Receive(t, "the blocked Send to complete", first)
+	if err != nil {
+		t.Fatalf("Send after its caller canceled: %v", err)
 	}
 
 	second := make(chan error, 1)
 	go func() {
 		second <- transport.Send(context.Background(), appwire.NotificationMessage("noop", map[string]int{"seq": 2}))
 	}()
-	select {
-	case err := <-second:
-		if err != nil {
-			t.Fatalf("Send after another caller canceled: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the send after another caller canceled never completed")
+	err = testwait.Receive(t, "the send after another caller canceled to complete", second)
+	if err != nil {
+		t.Fatalf("Send after another caller canceled: %v", err)
 	}
 }

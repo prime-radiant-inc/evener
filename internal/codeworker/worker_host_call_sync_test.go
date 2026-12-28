@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // runSyncCell sends one eval_cell and drives frames until cell_done, letting
@@ -327,11 +328,7 @@ func TestWorker_HostCallSyncDuringShutdown(t *testing.T) {
 	if len(res.hostCalls) == 0 {
 		t.Fatal("expected host_call, got cell completion before shutdown")
 	}
-	select {
-	case <-h.doneCh:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("worker did not exit after shutdown unblocked the sync host call")
-	}
+	testwait.Receive(t, "the worker to exit after shutdown unblocked the sync host call", h.doneCh)
 	if err := h.waitErr(); err != nil {
 		t.Fatalf("worker Run returned %v, want nil after shutdown", err)
 	}
