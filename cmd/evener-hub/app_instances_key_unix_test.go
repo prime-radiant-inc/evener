@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // The write side keeps the read side's O_NOFOLLOW discipline: a symlink planted
@@ -306,16 +307,12 @@ func TestEndpointFingerprintKeyRepairWaitsForAnotherProcess(t *testing.T) {
 	}
 	releaseLock()
 
-	select {
-	case got := <-done:
-		if got.err != nil {
-			t.Fatalf("repairEndpointFingerprintKey: %v", got.err)
-		}
-		if !bytes.Equal(got.key, published) {
-			t.Fatalf("repair returned %q, want the key the other process published", got.key)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the repair did not return after the lock was released")
+	got := testwait.Receive(t, "the repair returning after the lock was released", done)
+	if got.err != nil {
+		t.Fatalf("repairEndpointFingerprintKey: %v", got.err)
+	}
+	if !bytes.Equal(got.key, published) {
+		t.Fatalf("repair returned %q, want the key the other process published", got.key)
 	}
 
 	raw, err := os.ReadFile(path)
