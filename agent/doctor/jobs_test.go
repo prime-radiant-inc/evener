@@ -22,11 +22,6 @@ const (
 	absentJobID    = "job_02wMz5TxvEMoJEDTDGOTi9"
 )
 
-var (
-	jobStartedAt = time.Date(2026, 7, 31, 18, 0, 0, 0, time.UTC)
-	jobEndedAt   = time.Date(2026, 7, 31, 18, 2, 0, 0, time.UTC)
-)
-
 // jobsFixtureEvents records the two job shapes a diagnostician meets: a shell
 // job that completed, a shell job the run timeout stopped with no output at all
 // (the 2026-07-31 diagnosis shape) whose terminal notification never landed.
@@ -500,16 +495,7 @@ func TestJobs_JobJournalTornTailDiagnostic(t *testing.T) {
 	writeJobsEvents(t, filepath.Join(bucket, "sessions", sidA, "jobs.jsonl"), []jobstore.Event{
 		{Kind: jobstore.EventJobStarted, JobID: completedJobID, Type: jobstore.JobShell},
 	})
-	f, err := os.OpenFile(filepath.Join(bucket, "sessions", sidA, "jobs.jsonl"), os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"kind":"job_finished","seq":2,`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, filepath.Join(bucket, "sessions", sidA, "jobs.jsonl"), `{"kind":"job_finished","seq":2,`)
 
 	r, err := Jobs(t.Context(), base, sidA, JobOpts{})
 	if err != nil {
@@ -586,16 +572,7 @@ func TestJobs_DelegateDiagnosticsTornTail(t *testing.T) {
 			AgentType: "worker", Task: "torn tail test", ToolNameCeiling: []string{"communicate"},
 		}}},
 	})
-	f, err := os.OpenFile(delPath, os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(`{"kind":"delegate_created","delegate_id":"dlg_torn`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, delPath, `{"kind":"delegate_created","delegate_id":"dlg_torn`)
 
 	r, err := Jobs(t.Context(), base, sidA, JobOpts{})
 	if err != nil {

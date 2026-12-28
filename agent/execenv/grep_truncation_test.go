@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/searchresult"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 // writeGrepTruncationTree lays out three files with one match each, a fourth
@@ -161,9 +162,7 @@ func TestGrepCapDisclosure(t *testing.T) {
 // megabytes.
 func stubGrepRetainedBytes(t *testing.T, n int) {
 	t.Helper()
-	orig := grepRetainedBytes
-	grepRetainedBytes = n
-	t.Cleanup(func() { grepRetainedBytes = orig })
+	testswap.Swap(t, &grepRetainedBytes, n)
 }
 
 // A search's retained output is bounded by bytes, not only by maxResults:

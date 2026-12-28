@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
 )
 
@@ -295,4 +297,53 @@ func dispatchAppwire[T any](ctx context.Context, t *testing.T, router *appserver
 		t.Fatalf("%s response type = %T, want %T", method, result, zero)
 	}
 	return response, nil
+}
+
+// newTestSessionOperations builds hub session operations over the test's
+// baseline config and sources.
+func newTestSessionOperations(t *testing.T, cfg hubcore.WebConfig, sources ...appsource.Source) *sessionOperations {
+	t.Helper()
+	cfg = testWebConfig(t, cfg)
+	registry := appsource.NewRegistry()
+	for _, source := range sources {
+		registry.Add(source)
+	}
+	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
+	return &sessionOperations{cfg: cfg, sources: registry, server: server, relays: newHubRelay(server, cfg, registry)}
+}
+
+// daemonWindowSource serves daemon over a fresh httptest WebSocket server and
+// returns a one-entry local daemon source for threadID whose capabilities are
+// caps.
+func daemonWindowSource(t *testing.T, daemon *appserver.Server, threadID string, caps appwire.ThreadCapabilities) appsource.Source {
+	t.Helper()
+	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	t.Cleanup(daemonHTTP.Close)
+	return appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{
+			Entry: rendezvous.Entry{
+				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
+				ThreadID: threadID, SessionID: threadID, WorkspaceRef: "local:" + threadID,
+			},
+			Capabilities: caps, CapabilitiesKnown: true,
+		}}
+	}, http.DefaultClient)
+}
+
+// remoteWindowHub scripts a remote hub whose roster lists threadID with caps
+// and answers every other method through handle.
+func remoteWindowHub(t *testing.T, threadID string, caps appwire.ThreadCapabilities, handle func(method string, raw json.RawMessage) any) (*appwire.Client, func() []remoteHubCall) {
+	t.Helper()
+	return newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadList:
+			return appwire.ThreadListResponse{Data: []appwire.Thread{{
+				ID: threadID, Source: "local", Evener: appwire.EvenerThread{Ref: "local:" + threadID, Capabilities: caps},
+			}}}
+		default:
+			return handle(method, raw)
+		}
+	})
 }

@@ -1,7 +1,6 @@
 package skill
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -9,11 +8,9 @@ import (
 	"primeradiant.com/evener/fuzz/edgeseeds"
 )
 
-// FuzzApSkillFileParse drives the SKILL.md discovery path — ScanSkillsDir →
+// FuzzSkillFileParse drives the SKILL.md discovery path — ScanSkillsDir →
 // parseSkillFile (frontmatter decode + required-field validation + the
 // allowed-tools scalar-vs-list coercion) → Load.
-// The whole skill package was fuzz-unreachable; only fixed-fixture unit tests
-// exercised this parser, so arbitrary SKILL.md bytes never hit it.
 //
 // The fuzzer owns SKILL.md bytes; a t.TempDir skill directory is the only I/O.
 //
@@ -26,7 +23,7 @@ import (
 //   - determinism: scanning the same bytes twice discovers the same skill set.
 //
 // SAFETY: pure parse over an in-TempDir file — no network, no spawn.
-func FuzzApSkillFileParse(f *testing.F) {
+func FuzzSkillFileParse(f *testing.F) {
 	seeds := []string{
 		"---\nname: tdd\ndescription: test first\nallowed-tools:\n  - read_file\n  - shell\n---\nbody text\n",
 		"---\nname: a\ndescription: d\n---\n",
@@ -50,13 +47,7 @@ func FuzzApSkillFileParse(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		dir := t.TempDir()
-		skillDir := filepath.Join(dir, "the-skill")
-		if err := os.MkdirAll(skillDir, 0o755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), data, 0o644); err != nil {
-			t.Fatalf("write: %v", err)
-		}
+		writeSkillFile(t, filepath.Join(dir, "the-skill"), "SKILL.md", string(data))
 
 		out := map[string]SkillMeta{}
 		ScanSkillsDir(dir, out)

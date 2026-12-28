@@ -840,23 +840,35 @@ func TestTombstoneValidationBoundsOversizedFields(t *testing.T) {
 	oversizedMessage := strings.Repeat("x", MaxOperationMessageBytes+1)
 	cases := map[string]struct {
 		mutate func(*Tombstone)
-		want   string
+		field  string
 	}{
-		"host name": {func(tm *Tombstone) { tm.Host = strings.Repeat("h", MaxHostNameBytes+1) }, "host name"},
-		"progress count": {func(tm *Tombstone) {
-			for range MaxProgressEntries + 1 {
-				tm.Progress = append(tm.Progress, ProgressEntry{TS: now, Message: "step"})
-			}
-		}, "progress entries"},
-		"progress message": {func(tm *Tombstone) { tm.Progress = []ProgressEntry{{TS: now, Message: oversizedMessage}} }, "progress message"},
-		"result message":   {func(tm *Tombstone) { tm.Result = &Result{OK: true, Message: oversizedMessage} }, "result message"},
+		"host name": {
+			mutate: func(tm *Tombstone) { tm.Host = strings.Repeat("h", MaxHostNameBytes+1) },
+			field:  "host name",
+		},
+		"progress count": {
+			mutate: func(tm *Tombstone) {
+				for range MaxProgressEntries + 1 {
+					tm.Progress = append(tm.Progress, ProgressEntry{TS: now, Message: "step"})
+				}
+			},
+			field: "progress entries",
+		},
+		"progress message": {
+			mutate: func(tm *Tombstone) { tm.Progress = []ProgressEntry{{TS: now, Message: oversizedMessage}} },
+			field:  "progress message",
+		},
+		"result message": {
+			mutate: func(tm *Tombstone) { tm.Result = &Result{OK: true, Message: oversizedMessage} },
+			field:  "result message",
+		},
 	}
 	for name, tc := range cases {
 		tombstone := base
 		tc.mutate(&tombstone)
 		err := validateTombstone(tombstone, 1)
-		if !errors.Is(err, ErrInvalidRecord) || !strings.Contains(err.Error(), tc.want) {
-			t.Fatalf("%s: err = %v, want ErrInvalidRecord naming %q", name, err, tc.want)
+		if !errors.Is(err, ErrInvalidRecord) || !strings.Contains(err.Error(), tombstone.ID) || !strings.Contains(err.Error(), tc.field) {
+			t.Fatalf("%s: err = %v, want ErrInvalidRecord naming tombstone %q and field %q", name, err, tombstone.ID, tc.field)
 		}
 	}
 }
@@ -871,8 +883,8 @@ func TestOpenRefusesAnOversizedTombstone(t *testing.T) {
 	path := StorePath(t.TempDir())
 	writeRawStore(t, path, 0o600, body)
 	_, err := Open(path, RetentionPolicy{})
-	if !errors.Is(err, ErrStoreCorrupt) || !strings.Contains(err.Error(), "host name") {
-		t.Fatalf("Open(oversized tombstone) = %v, want ErrStoreCorrupt naming the host name", err)
+	if !errors.Is(err, ErrStoreCorrupt) || !errors.Is(err, ErrInvalidRecord) || !strings.Contains(err.Error(), "00000000000000000001") || !strings.Contains(err.Error(), "host name") {
+		t.Fatalf("Open(oversized tombstone) = %v, want ErrStoreCorrupt wrapping ErrInvalidRecord for the tombstone and its host name field", err)
 	}
 }
 

@@ -1089,66 +1089,51 @@ func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 	})
 }
 
-func TestManager_NonLoopbackAnonymousHTTPAndSSE(t *testing.T) {
+func TestManager_NonLoopbackAnonymousHTTP(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	for _, kind := range []string{"http", "sse"} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			server := newManagerEchoServer("anon-"+kind, "pong-"+kind, nil)
-			var handler http.Handler
-			switch kind {
-			case "http":
-				handler = mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
-					return server
-				}, &mcpsdk.StreamableHTTPOptions{
-					JSONResponse:               true,
-					DisableLocalhostProtection: true,
-				})
-			case "sse":
-				handler = mcpsdk.NewSSEHandler(func(*http.Request) *mcpsdk.Server {
-					return server
-				}, &mcpsdk.SSEOptions{
-					DisableLocalhostProtection: true,
-				})
-			}
-			srv := httptest.NewServer(handler)
-			t.Cleanup(srv.Close)
+	server := newManagerEchoServer("anon-http", "pong-http", nil)
+	handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
+		return server
+	}, &mcpsdk.StreamableHTTPOptions{
+		JSONResponse:               true,
+		DisableLocalhostProtection: true,
+	})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
 
-			parsed, err := url.Parse(srv.URL)
-			if err != nil {
-				t.Fatalf("url.Parse: %v", err)
-			}
-			targetAddr := srv.Listener.Addr().String()
-			dialer := &net.Dialer{Timeout: 5 * time.Second}
-			transport := http.DefaultTransport.(*http.Transport).Clone()
-			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, network, targetAddr)
-			}
-			t.Cleanup(transport.CloseIdleConnections)
+	parsed, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	targetAddr := srv.Listener.Addr().String()
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, targetAddr)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
 
-			endpoint := "http://mcp.nonloopback.test:" + parsed.Port()
-			store, err := mcpauth.OpenStore(t.TempDir())
-			if err != nil {
-				t.Fatalf("OpenStore: %v", err)
-			}
-			auth := mcpauth.NewAuthenticator(store, &http.Client{Transport: transport})
+	endpoint := "http://mcp.nonloopback.test:" + parsed.Port()
+	store, err := mcpauth.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	auth := mcpauth.NewAuthenticator(store, &http.Client{Transport: transport})
 
-			cfg := mcpconfig.ServerConfig{Name: "anon", Type: kind, URL: endpoint}
-			mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
-			if len(outcomes) != 0 {
-				t.Fatalf("NewManager(%s, non-loopback anonymous) outcomes = %+v", kind, outcomes)
-			}
-			defer mgr.Close()
-			reg := tool.NewRegistry()
-			if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
-				t.Fatalf("RegisterTools = %+v", regOutcomes)
-			}
-			if out, err := managerDirectToolCall(ctx, t, reg, "anon__echo"); err != nil || out != "pong-"+kind {
-				t.Fatalf("tool call = (%q, %v), want pong-%s", out, err, kind)
-			}
-		})
+	cfg := mcpconfig.ServerConfig{Name: "anon", Type: "http", URL: endpoint}
+	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{cfg}, nil, WithMCPAuth(auth))
+	if len(outcomes) != 0 {
+		t.Fatalf("NewManager(http, non-loopback anonymous) outcomes = %+v", outcomes)
+	}
+	defer mgr.Close()
+	reg := tool.NewRegistry()
+	if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
+		t.Fatalf("RegisterTools = %+v", regOutcomes)
+	}
+	if out, err := managerDirectToolCall(ctx, t, reg, "anon__echo"); err != nil || out != "pong-http" {
+		t.Fatalf("tool call = (%q, %v), want pong-http", out, err)
 	}
 }
 

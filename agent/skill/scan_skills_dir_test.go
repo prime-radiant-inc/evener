@@ -6,21 +6,6 @@ import (
 	"testing"
 )
 
-// writeSkill lays out a skill directory <root>/<dir>/SKILL.md with the given
-// frontmatter + body.
-func writeSkill(t *testing.T, root, dir, content string) string {
-	t.Helper()
-	sd := filepath.Join(root, dir)
-	if err := os.MkdirAll(sd, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(sd, "SKILL.md")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 const validSkill = `---
 name: tdd
 description: Test-driven development discipline
@@ -33,9 +18,9 @@ Write the test first, watch it fail, then make it pass.
 
 func TestScanSkillsDir_ParsesValidSkillAndSkipsInvalid(t *testing.T) {
 	root := t.TempDir()
-	writeSkill(t, root, "tdd", validSkill)
+	writeSkillFile(t, filepath.Join(root, "tdd"), "SKILL.md", validSkill)
 	// Missing required fields → skipped.
-	writeSkill(t, root, "nope", "---\nname: only-name\n---\nbody\n")
+	writeSkillFile(t, filepath.Join(root, "nope"), "SKILL.md", "---\nname: only-name\n---\nbody\n")
 	// Not a directory-with-SKILL.md → skipped (a stray file).
 	if err := os.WriteFile(filepath.Join(root, "loose.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)

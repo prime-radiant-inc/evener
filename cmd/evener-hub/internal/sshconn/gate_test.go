@@ -95,11 +95,9 @@ func TestTryAcquireBusyRendersTheHolderClasses(t *testing.T) {
 	if !errors.As(err, &busy) {
 		t.Fatalf("second busy try-acquire = %T (%v), want *hostops.BusyError", err, err)
 	}
-	if busy.Holder.Kind != hostops.HolderPlan {
-		t.Fatalf("busy holder = %+v, want the plan holder", busy.Holder)
-	}
-	if !strings.Contains(busy.Error(), "plan in progress") {
-		t.Fatalf("busy message %q is not the typed transient form", busy.Error())
+	wantBusy := hostops.Busy(host.Name, hostops.Holder{Kind: hostops.HolderPlan})
+	if busy.Host != wantBusy.Host || busy.Holder != wantBusy.Holder {
+		t.Fatalf("busy error = %+v, want the plan form %+v", *busy, *wantBusy)
 	}
 	plan()
 }
@@ -282,14 +280,15 @@ func TestEnsureDeployHookRunsUnderTheGateBeforeAnyRemoteWrite(t *testing.T) {
 			return os.WriteFile(out, []byte("binary"), 0o755)
 		},
 	})
+	hookErr := errors.New("the operation store is not configured")
 	m.SetEnsureDeployHook(func(h hostreg.Host) (func(error), error) {
 		_, err := m.TryAcquire(h.Name, hostops.Holder{Kind: hostops.HolderPlan})
 		gateHeld <- err != nil
-		return nil, errors.New("the operation store is not configured")
+		return nil, hookErr
 	})
 
 	_, err := m.Ensure(context.Background(), "alpha")
-	if err == nil || !strings.Contains(err.Error(), "operation store is not configured") {
+	if !errors.Is(err, hookErr) {
 		t.Fatalf("Ensure error = %v, want the hook's refusal surfaced", err)
 	}
 	if held := <-gateHeld; !held {
@@ -460,10 +459,11 @@ func TestEnsureDeployKeepsTheRecordOpenThroughTheRestartLeg(t *testing.T) {
 // restart leg that fails must record the failure on the record the deploy kept
 // open — never a `complete` record for an operation that did not finish.
 func TestEnsureRestartLegFailureFailsTheStillOpenRecord(t *testing.T) {
-	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindDeploy, errors.New("relaunch failed"), "newsha")
+	restartErr := errors.New("relaunch failed")
+	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindDeploy, restartErr, "newsha")
 
 	_, err := m.Ensure(context.Background(), "alpha")
-	if err == nil || !strings.Contains(err.Error(), "relaunch failed") {
+	if !errors.Is(err, restartErr) {
 		t.Fatalf("Ensure error = %v, want the restart leg's failure surfaced", err)
 	}
 	restarts := restartSightings(*seen)
@@ -482,7 +482,7 @@ func TestEnsureRestartLegFailureFailsTheStillOpenRecord(t *testing.T) {
 	if record.State != hostops.StateFailed {
 		t.Fatalf("record state = %q, want failed after the restart leg failed", record.State)
 	}
-	if record.Result == nil || !strings.Contains(record.Result.Message, "relaunch failed") {
+	if record.Result == nil || !strings.Contains(record.Result.Message, restartErr.Error()) {
 		t.Fatalf("record result = %+v, want the restart leg's failure verbatim", record.Result)
 	}
 }
@@ -548,10 +548,11 @@ func TestEnsureRestartOnlyMintsRecordAndKeepsItOpen(t *testing.T) {
 // restart-only leg records `failed` on the record the hook minted, never a
 // `complete` record for an operation that did not finish.
 func TestEnsureRestartOnlyLegFailureRecordsFailed(t *testing.T) {
-	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindRestart, errors.New("relaunch failed"), "")
+	restartErr := errors.New("relaunch failed")
+	m, store, recordID, seen := ensureGateTestHarness(t, hostops.KindRestart, restartErr, "")
 
 	_, err := m.Ensure(context.Background(), "alpha")
-	if err == nil || !strings.Contains(err.Error(), "relaunch failed") {
+	if !errors.Is(err, restartErr) {
 		t.Fatalf("Ensure error = %v, want the restart leg's failure surfaced", err)
 	}
 	restarts := restartSightings(*seen)
@@ -565,7 +566,7 @@ func TestEnsureRestartOnlyLegFailureRecordsFailed(t *testing.T) {
 	if record.State != hostops.StateFailed {
 		t.Fatalf("record state = %q, want failed after the restart-only leg failed", record.State)
 	}
-	if record.Result == nil || !strings.Contains(record.Result.Message, "relaunch failed") {
+	if record.Result == nil || !strings.Contains(record.Result.Message, restartErr.Error()) {
 		t.Fatalf("record result = %+v, want the leg's failure verbatim", record.Result)
 	}
 }
@@ -597,7 +598,7 @@ func TestEnsureRestartOnlyRefusesWithoutARecorder(t *testing.T) {
 
 	m.setPendingStart(host.Name, "newsha", "", nil)
 	_, err := m.Ensure(context.Background(), "alpha")
-	if err == nil || !strings.Contains(err.Error(), "no restart recorder wired") {
+	if !errors.Is(err, ErrNoRestartRecorder) {
 		t.Fatalf("Ensure error = %v, want the no-recorder refusal", err)
 	}
 	requireNoRemoteOps(t, fr, "the refused attempt started a hub anyway", opRelaunch)
@@ -629,7 +630,7 @@ func TestEnsureDeployRefusesWithoutARecorder(t *testing.T) {
 	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
 
 	_, err := m.Ensure(context.Background(), "alpha")
-	if err == nil || !strings.Contains(err.Error(), "no deploy recorder wired") {
+	if !errors.Is(err, ErrNoDeployRecorder) {
 		t.Fatalf("Ensure error = %v, want the no-recorder refusal", err)
 	}
 	for _, command := range commands {

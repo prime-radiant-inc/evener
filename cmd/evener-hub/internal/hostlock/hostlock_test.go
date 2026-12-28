@@ -1,9 +1,12 @@
 package hostlock
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -49,7 +52,7 @@ func TestAcquireLock_FailsIfHeld(t *testing.T) {
 			t.Fatal("second AcquireLock should fail while first is held")
 		}
 		// H002: verify the error comes from the flock stage, not some other path.
-		if !strings.Contains(res.err.Error(), "flock") {
+		if !errors.Is(res.err, syscall.EWOULDBLOCK) {
 			t.Fatalf("expected flock error, got: %v", res.err)
 		}
 	case <-time.After(2 * time.Second):
@@ -85,7 +88,8 @@ func TestAcquireLock_MkdirAllError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when parent is a file")
 	}
-	if !strings.Contains(err.Error(), "mkdir lock parent") {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "mkdir" || pathErr.Path != blocker {
 		t.Fatalf("expected mkdir lock parent error, got: %v", err)
 	}
 }
@@ -103,7 +107,8 @@ func TestAcquireLock_OpenFileError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when lock path is a directory")
 	}
-	if !strings.Contains(err.Error(), "open lock") {
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "open" || pathErr.Path != path {
 		t.Fatalf("expected open lock error, got: %v", err)
 	}
 }

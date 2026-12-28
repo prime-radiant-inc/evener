@@ -405,6 +405,7 @@ func (f detachedRecordingCommandFactory) Shell(string) commandRuntime { return f
 func (f detachedRecordingCommandFactory) Argv(string, ...string) commandRuntime { return f.command }
 
 type detachedRecordingCommand struct {
+	inertCommandRuntime
 	args       []string
 	pid        int
 	startErr   error
@@ -433,9 +434,3 @@ func (c *detachedRecordingCommand) Wait() error {
 }
 
 func (c *detachedRecordingCommand) PID() int { return c.pid }
-
-func (c *detachedRecordingCommand) ExitCode(error) (int, bool) { return 0, false }
-
-func (c *detachedRecordingCommand) Terminate() {}
-
-func (c *detachedRecordingCommand) Kill() {}
