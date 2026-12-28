@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func TestAddListRemoveMarketplace(t *testing.T) {
@@ -314,7 +315,7 @@ func TestRemoveMarketplace_DirectorySourceKeepsContents(t *testing.T) {
 // catalog; one that has neither is refused and nothing is recorded.
 func TestAddMarketplace_ACatalogWithNoNameNeedsOneFromTheCaller(t *testing.T) {
 	dir := t.TempDir()
-	writeTestFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"), `{"owner":{"name":"o"},"plugins":[]}`)
+	testfs.WriteFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"), `{"owner":{"name":"o"},"plugins":[]}`)
 	src := Source{Kind: SourceDirectory, Path: dir}
 	m, ctx := newManagerCtx(t)
 

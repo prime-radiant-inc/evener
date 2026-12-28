@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // fifoDeadline bounds every probe below. The hazards pinned here all live in
@@ -101,7 +103,7 @@ func TestUnsafeGitEntryRefusesFIFOSwappedInAfterLstat(t *testing.T) {
 func TestCopyTreeRefusesFIFOWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
-	writeTestFile(t, filepath.Join(src, "README.md"), "content")
+	testfs.WriteFile(t, filepath.Join(src, "README.md"), "content")
 	mkfifoAt(t, filepath.Join(src, "pipe"))
 	dst := filepath.Join(t.TempDir(), "copied")
 
@@ -120,7 +122,7 @@ func TestCopyTreeKeepsSymlinkToFIFOWithoutBlocking(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	src := filepath.Join(root, "plugin")
-	writeTestFile(t, filepath.Join(src, "README.md"), "content")
+	testfs.WriteFile(t, filepath.Join(src, "README.md"), "content")
 	mkfifoAt(t, filepath.Join(root, "pipe"))
 	if err := os.Symlink(filepath.Join("..", "pipe"), filepath.Join(src, "companion.txt")); err != nil {
 		t.Fatal(err)
