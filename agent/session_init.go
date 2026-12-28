@@ -1103,64 +1103,18 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, fmt.Errorf("load client mutation state: %w", err)
 	}
 
-	// Validate and reserve the existing transcript before initialization can
-	// mutate any session artifacts. Missing transcripts are created later;
-	// every other open or parse error fails the resume closed.
-	var resumeTranscript *transcript.Writer
-	var transcriptEntries *transcript.Entries
-	// failures counts the failed tool calls of the entries a compaction replaced,
-	// which the scan drops once it has counted them.
-	failures := transcript.NewFailureCounter(meta.DivergenceTurn)
-	var resumeStored []schema.TurnStored
-	var restoredTranscriptHeader transcript.Header
-	if cfg.StateDir != "" {
-		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
-		var openErr error
-		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
-		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("open transcript for resume: %w", openErr)
-		}
-		if resumeTranscript != nil {
-			restoredTranscriptHeader = resumeTranscript.Header()
-		}
+	resumeTranscript, transcriptEntries, resumeStored, restoredTranscriptHeader, failures, err := openRestoredTranscript(cfg, meta, clientMutations)
+	if err != nil {
+		return nil, err
 	}
-	// A fork's copied prefix names turns this session's store never reserved;
-	// its own turns are named above them.
-	clientMutations.raiseTurnSequence(highestClientMutationTurnSequence(transcriptEntries.All()))
 	defer func() {
 		if !restoreComplete && resumeTranscript != nil {
 			_ = resumeTranscript.Close()
 		}
 	}()
-	// After the transcript is accepted, so a resume refused for a damaged
-	// transcript leaves the state dir exactly as it found it.
-	prepareSessionStateDirs(cfg)
-
-	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
-	// layer governs only a fresh session; on resume the persisted request is
-	// authoritative (immutable across restart) and is RE-RESOLVED against
-	// freshly-probed host facts against the restored cwd — so a host that can no
-	// longer enforce the mode fails closed here (a *sandbox.RefusalError) rather
-	// than resuming unconfined, and config drift can never widen an old session's
-	// box. An off/empty mode skips the probe and restores byte-identically.
-	if !restoreCfg.sandboxProvisioned {
-		if err := provisionRestoredSandbox(cfg, env); err != nil {
-			return nil, err
-		}
+	if err := prepareRestoredSessionState(cfg, env, restoreCfg, meta, transcriptEntries); err != nil {
+		return nil, err
 	}
-	if err := env.Initialize(); err != nil {
-		return nil, fmt.Errorf("env initialize: %w", err)
-	}
-
-	// Reconcile the typed compaction handoff receipts from ALL decoded
-	// transcript entries into the persisted lifecycle snapshot BEFORE
-	// ResumeHistory seeds the session's history: the receipts live on
-	// pre-marker entries the resume anchor would discard, and the snapshot
-	// may be staler than the transcript (a crash or failed save between a
-	// winning publication and its metadata write). A stale snapshot cannot
-	// repeat a delivered operation or attach a retired selection to another
-	// fold; nothing is inferred from old text or tool calls.
-	reconcileSkillCompactionReceipts(transcriptEntries.All(), meta.Skills, meta.ID)
 
 	// Recover history from transcript JSONL. No snapshot fallback.
 	var resumeHistory []schema.Turn
@@ -2044,6 +1998,67 @@ func resolveRestoredResources(cfg SessionConfig, env execenv.ExecutionEnvironmen
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
 	return store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool
+}
+
+func openRestoredTranscript(cfg SessionConfig, meta schema.SessionMeta, clientMutations *clientMutationStore) (*transcript.Writer, *transcript.Entries, []schema.TurnStored, transcript.Header, *transcript.FailureCounter, error) {
+	// Validate and reserve the existing transcript before initialization can
+	// mutate any session artifacts. Missing transcripts are created later;
+	// every other open or parse error fails the resume closed.
+	var resumeTranscript *transcript.Writer
+	var transcriptEntries *transcript.Entries
+	// failures counts the failed tool calls of the entries a compaction replaced,
+	// which the scan drops once it has counted them.
+	failures := transcript.NewFailureCounter(meta.DivergenceTurn)
+	var resumeStored []schema.TurnStored
+	var restoredTranscriptHeader transcript.Header
+	if cfg.StateDir != "" {
+		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
+		var openErr error
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
+		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
+			return nil, nil, nil, transcript.Header{}, nil, fmt.Errorf("open transcript for resume: %w", openErr)
+		}
+		if resumeTranscript != nil {
+			restoredTranscriptHeader = resumeTranscript.Header()
+		}
+	}
+	// A fork's copied prefix names turns this session's store never reserved;
+	// its own turns are named above them.
+	clientMutations.raiseTurnSequence(highestClientMutationTurnSequence(transcriptEntries.All()))
+	return resumeTranscript, transcriptEntries, resumeStored, restoredTranscriptHeader, failures, nil
+}
+
+func prepareRestoredSessionState(cfg SessionConfig, env execenv.ExecutionEnvironment, restoreCfg RestoreSessionConfig, meta schema.SessionMeta, transcriptEntries *transcript.Entries) error {
+	// After the transcript is accepted, so a resume refused for a damaged
+	// transcript leaves the state dir exactly as it found it.
+	prepareSessionStateDirs(cfg)
+
+	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
+	// layer governs only a fresh session; on resume the persisted request is
+	// authoritative (immutable across restart) and is RE-RESOLVED against
+	// freshly-probed host facts against the restored cwd — so a host that can no
+	// longer enforce the mode fails closed here (a *sandbox.RefusalError) rather
+	// than resuming unconfined, and config drift can never widen an old session's
+	// box. An off/empty mode skips the probe and restores byte-identically.
+	if !restoreCfg.sandboxProvisioned {
+		if err := provisionRestoredSandbox(cfg, env); err != nil {
+			return err
+		}
+	}
+	if err := env.Initialize(); err != nil {
+		return fmt.Errorf("env initialize: %w", err)
+	}
+
+	// Reconcile the typed compaction handoff receipts from ALL decoded
+	// transcript entries into the persisted lifecycle snapshot BEFORE
+	// ResumeHistory seeds the session's history: the receipts live on
+	// pre-marker entries the resume anchor would discard, and the snapshot
+	// may be staler than the transcript (a crash or failed save between a
+	// winning publication and its metadata write). A stale snapshot cannot
+	// repeat a delivered operation or attach a retired selection to another
+	// fold; nothing is inferred from old text or tool calls.
+	reconcileSkillCompactionReceipts(transcriptEntries.All(), meta.Skills, meta.ID)
+	return nil
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
