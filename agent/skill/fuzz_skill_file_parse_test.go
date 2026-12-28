@@ -8,7 +8,7 @@ import (
 	"primeradiant.com/evener/fuzz/edgeseeds"
 )
 
-// FuzzApSkillFileParse drives the SKILL.md discovery path — ScanSkillsDir →
+// FuzzSkillFileParse drives the SKILL.md discovery path — ScanSkillsDir →
 // parseSkillFile (frontmatter decode + required-field validation + the
 // allowed-tools scalar-vs-list coercion) → Load.
 // The whole skill package was fuzz-unreachable; only fixed-fixture unit tests
@@ -25,7 +25,7 @@ import (
 //   - determinism: scanning the same bytes twice discovers the same skill set.
 //
 // SAFETY: pure parse over an in-TempDir file — no network, no spawn.
-func FuzzApSkillFileParse(f *testing.F) {
+func FuzzSkillFileParse(f *testing.F) {
 	seeds := []string{
 		"---\nname: tdd\ndescription: test first\nallowed-tools:\n  - read_file\n  - shell\n---\nbody text\n",
 		"---\nname: a\ndescription: d\n---\n",
