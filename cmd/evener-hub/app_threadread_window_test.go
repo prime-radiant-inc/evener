@@ -1,12 +1,10 @@
 package hub
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
@@ -14,32 +12,12 @@ import (
 func TestSavedThreadReadExactWindowPreservesEmptyCheckpointTurn(t *testing.T) {
 	const id = "02wMz5Txv5aIxgf9yVdd0P"
 	root := t.TempDir()
-	state := filepath.Join(root, "projects", "project-empty-checkpoint")
-	if err := os.MkdirAll(filepath.Join(state, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.SaveSessionMeta(state, schema.SessionMeta{ID: id}); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(state, "sessions", id+".transcript.jsonl")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: id})
-	if err != nil {
-		t.Fatal(err)
-	}
+	state := filepath.Join(root, "projects", "project-empty-checkpoint-0000000000")
 	checkpoint := schema.Turn{
 		Format: schema.TurnFormatIdentity, TurnID: "turn_empty", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnCheckpoint,
 	}
-	if _, err := writer.Record(checkpoint, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, state, id)
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
+	seedPastJournal(t, state, id, "", schema.SessionMeta{}, checkpoint)
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 
 	response, ok, err := pastThreadReadResponse(t.Context(), hubcore.WebConfig{Past: past}, appwire.ThreadReadParams{
 		Ref: "local:" + id, IncludeTurns: true, TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn_empty"},

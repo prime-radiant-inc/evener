@@ -70,6 +70,23 @@ func installRepairSeam(t *testing.T) (feed func(func(path, refused string) error
 	return feed, completions, calls
 }
 
+// holdRepairLane asks for path's repair, feeds a blocking repair outcome that
+// signals when the lane has started it, and returns the function that releases
+// the held repair.
+func holdRepairLane(t *testing.T, feed func(func(path, refused string) error), path string) (release func()) {
+	t.Helper()
+	held := make(chan struct{})
+	releaseCh := make(chan struct{})
+	transcriptIndexRepairs.askFromRefresher(path, refusedBuildName(t, path))
+	feed(func(_, _ string) error {
+		close(held)
+		<-releaseCh
+		return nil
+	})
+	<-held
+	return func() { close(releaseCh) }
+}
+
 // captureRepairLog replaces the repair registry's log line for the test's
 // duration and returns the lines logged so far.
 func captureRepairLog(t *testing.T) func() []string {
@@ -347,8 +364,7 @@ func TestAStaleSidecarAnswersRebuildingAndRepairsInBackground(t *testing.T) {
 		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("first question"))),
 		execution("turn_m1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("first answer"))),
 	)
-	last := staleSidecarForTest(t, path)
-	_ = last
+	staleSidecarForTest(t, path)
 
 	// The first read answers the typed rebuilding error promptly — no inline
 	// rebuild ran, or the read would have returned data.
@@ -1081,15 +1097,7 @@ func TestARefresherFedRepairHoldsTheLaneToOneAtATime(t *testing.T) {
 	)
 	staleSidecarForTest(t, pathB)
 
-	held := make(chan struct{})
-	release := make(chan struct{})
-	transcriptIndexRepairs.askFromRefresher(pathA, refusedBuildName(t, pathA))
-	feed(func(_, _ string) error {
-		close(held)
-		<-release
-		return nil
-	})
-	<-held
+	release := holdRepairLane(t, feed, pathA)
 
 	// The lane is busy: the second path's ask skips.
 	transcriptIndexRepairs.askFromRefresher(pathB, refusedBuildName(t, pathB))
@@ -1102,7 +1110,7 @@ func TestARefresherFedRepairHoldsTheLaneToOneAtATime(t *testing.T) {
 	_, err := readStaleSession(t, cfgB, entryB)
 	requireTranscriptIndexRebuilding(t, err)
 
-	close(release)
+	release()
 	<-completions // the lane's repair retires
 	feed(func(_, _ string) error { return nil })
 	<-completions // the client read's own repair retires too
@@ -1131,20 +1139,12 @@ func TestARefresherAskWhileTheLaneIsBusyIsRetainedAndServeNext(t *testing.T) {
 
 	// The lane takes the first ask and holds it: the second path's ask —
 	// asked twice, to pin the dedupe — lands while the lane is busy.
-	heldA := make(chan struct{})
-	releaseA := make(chan struct{})
-	transcriptIndexRepairs.askFromRefresher(pathA, refusedBuildName(t, pathA))
-	feed(func(_, _ string) error {
-		close(heldA)
-		<-releaseA
-		return nil
-	})
-	<-heldA
+	releaseA := holdRepairLane(t, feed, pathA)
 	transcriptIndexRepairs.askFromRefresher(pathB, refusedBuildName(t, pathB))
 	transcriptIndexRepairs.askFromRefresher(pathB, refusedBuildName(t, pathB))
 	feed(repairTranscriptIndex) // the retained ask's outcome: the real recipe
 
-	close(releaseA)
+	releaseA()
 	<-completions // the lane's held repair retires, taking the retained ask
 	waitForRepairCalls(t, calls, 2)
 	<-completions // the retained ask's repair retires
@@ -1174,19 +1174,11 @@ func TestAForgetRetiresTheDeletedSessionsRetainedAsk(t *testing.T) {
 	)
 	staleSidecarForTest(t, pathB)
 
-	heldA := make(chan struct{})
-	releaseA := make(chan struct{})
-	transcriptIndexRepairs.askFromRefresher(pathA, refusedBuildName(t, pathA))
-	feed(func(_, _ string) error {
-		close(heldA)
-		<-releaseA
-		return nil
-	})
-	<-heldA
+	releaseA := holdRepairLane(t, feed, pathA)
 	transcriptIndexRepairs.askFromRefresher(pathB, refusedBuildName(t, pathB))
 	transcriptIndexRepairs.forget(pathB)
 
-	close(releaseA)
+	releaseA()
 	<-completions
 	transcriptIndexRepairs.mu.Lock()
 	queued := len(transcriptIndexRepairs.laneQueue)
@@ -1215,15 +1207,7 @@ func TestTheTakeOfARetainedAskHonorsTheExhaustionPacing(t *testing.T) {
 	)
 	staleSidecarForTest(t, pathB)
 
-	heldA := make(chan struct{})
-	releaseA := make(chan struct{})
-	transcriptIndexRepairs.askFromRefresher(pathA, refusedBuildName(t, pathA))
-	feed(func(_, _ string) error {
-		close(heldA)
-		<-releaseA
-		return nil
-	})
-	<-heldA
+	releaseA := holdRepairLane(t, feed, pathA)
 	// The retained ask sits queued while its path exhausts the repair budget
 	// through its own client-read repairs.
 	transcriptIndexRepairs.askFromRefresher(pathB, refusedBuildName(t, pathB))
@@ -1235,7 +1219,7 @@ func TestTheTakeOfARetainedAskHonorsTheExhaustionPacing(t *testing.T) {
 		<-completions
 	}
 
-	close(releaseA)
+	releaseA()
 	<-completions // the lane's held repair retires, taking the retained ask
 	feed(func(_, _ string) error { return boom })
 	waitForRepairCalls(t, calls, 5)
@@ -1270,22 +1254,14 @@ func TestTheTakeRetiresARetainedAskWhosePathIsInFlight(t *testing.T) {
 	)
 	staleSidecarForTest(t, pathB)
 
-	heldA := make(chan struct{})
-	releaseA := make(chan struct{})
-	transcriptIndexRepairs.askFromRefresher(pathA, refusedBuildName(t, pathA))
-	feed(func(_, _ string) error {
-		close(heldA)
-		<-releaseA
-		return nil
-	})
-	<-heldA
+	releaseA := holdRepairLane(t, feed, pathA)
 	// Retained while the lane holds A; then the path's own client read
 	// arms its repair, serving the path without the lane.
 	transcriptIndexRepairs.askFromRefresher(pathB, refusedBuildName(t, pathB))
 	_, err := readStaleSession(t, cfgB, entryB)
 	requireTranscriptIndexRebuilding(t, err)
 
-	close(releaseA)
+	releaseA()
 	<-completions // A retires; its take finds B in flight and retires the ask
 	feed(func(_, _ string) error { return nil })
 	<-completions // B's own repair retires
