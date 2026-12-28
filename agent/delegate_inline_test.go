@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1724,18 +1725,10 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 		sendDone <- sendErr
 	}()
 
-	select {
-	case <-childBlocked:
-	// TRIPWIRE: scripted in-process child emits progress and blocks immediately; 10s only fires on hang.
-	case <-time.After(10 * time.Second):
-		t.Fatal("follow-up generation did not reach round 2")
-	}
-	select {
-	case <-progressSeen:
-	// TRIPWIRE: progress event is already queued on root.Events() before round 2; 5s only fires if missing.
-	case <-time.After(5 * time.Second):
-		t.Fatal("follow-up progress event was not delivered on root.Events()")
-	}
+	// TRIPWIRE: scripted in-process child emits progress and blocks immediately; the wait budget only fires on hang.
+	testwait.Receive(t, "the follow-up generation to reach round 2", childBlocked)
+	// TRIPWIRE: progress event is already queued on root.Events() before round 2; the wait budget only fires if missing.
+	testwait.Receive(t, "the follow-up progress event on root.Events()", progressSeen)
 
 	mu.Lock()
 	gotProgress, gotWakes := progressEvents, parentWakes
@@ -2206,12 +2199,8 @@ func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agents.spawn: %v", err)
 	}
-	select {
-	case <-childBlocked:
-	// TRIPWIRE: scripted in-process child blocks immediately; 10s only fires on hang.
-	case <-time.After(10 * time.Second):
-		t.Fatal("spawned child did not reach blocking round")
-	}
+	// TRIPWIRE: scripted in-process child blocks immediately; the wait budget only fires on hang.
+	testwait.Receive(t, "the spawned child to reach its blocking round", childBlocked)
 
 	waitCtx, cancelWait := context.WithCancel(tripwireCtx(t))
 	defer cancelWait()
@@ -2289,14 +2278,10 @@ func TestInlineDelegate_ConcurrentWaitsShareSingleResult(t *testing.T) {
 	close(release)
 
 	for idx, ch := range []chan waitOut{ch1, ch2} {
-		select {
-		case out := <-ch:
-			if out.err != nil || out.res.Text != "shared-wait-ok" {
-				t.Fatalf("wait[%d] = (text:%q err:%v), want shared-wait-ok", idx, out.res.Text, out.err)
-			}
-		// TRIPWIRE: both parallel Wait calls settle immediately once child completes; 5s only fires on hang.
-		case <-time.After(5 * time.Second):
-			t.Fatalf("wait[%d] hung when two branches awaited the same handle", idx)
+		// TRIPWIRE: both parallel Wait calls settle immediately once child completes; the wait budget only fires on hang.
+		out := testwait.Receive(t, fmt.Sprintf("the shared wait result for wait[%d]", idx), ch)
+		if out.err != nil || out.res.Text != "shared-wait-ok" {
+			t.Fatalf("wait[%d] = (text:%q err:%v), want shared-wait-ok", idx, out.res.Text, out.err)
 		}
 	}
 }
