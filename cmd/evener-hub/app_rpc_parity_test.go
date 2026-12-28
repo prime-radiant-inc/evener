@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -70,6 +71,152 @@ func parityResumeFixture(t *testing.T, register func(daemon *appserver.Server)) 
 	}))
 	cfg = hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner, Past: past}
 	return cfg, sessionID, &calls
+}
+
+// handlePastThreadResume registers the resumed daemon's handler for a table
+// row's mutation, checks the request reference, and records the value the row
+// expects the daemon to receive.
+func handlePastThreadResume[P, R any](t *testing.T, daemon *appserver.Server, method, ref string, refOf func(P) string, valueOf func(P) string, received *string, reply R) {
+	t.Helper()
+	appserver.HandleTyped(daemon.Router(), method, func(_ context.Context, params P) (R, error) {
+		if got := refOf(params); got != ref {
+			t.Errorf("%s ref=%q", method, got)
+			var zero R
+			return zero, errCallbackCheckFailed
+		}
+		*received = valueOf(params)
+		return reply, nil
+	})
+}
+
+// TestHubRPCMutationsResumePastThreadOnce proves the session mutations that
+// share the managed resume path act on a cold local session by resuming it
+// exactly once, forwarding the request to the resumed daemon, and returning
+// the daemon's reply.
+func TestHubRPCMutationsResumePastThreadOnce(t *testing.T) {
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	const ref = "local:" + sessionID
+	cases := []struct {
+		name         string
+		capabilities appwire.ThreadCapabilities
+		instanceID   string
+		call         func(context.Context, *appwire.Client) (any, error)
+		handle       func(*testing.T, *appserver.Server, *string)
+		wantReply    any
+		wantReceived string
+	}{
+		{
+			// clear can act on a cold local session through the same managed
+			// resume path as the other session actions.
+			name:         "thread/clear resumes the past thread once and forwards the mutation id",
+			capabilities: appwire.ThreadCapabilities{Clear: true},
+			instanceID:   sessionID,
+			call: func(ctx context.Context, client *appwire.Client) (any, error) {
+				return client.ThreadClear(ctx, appwire.ThreadClearParams{Ref: ref, ClientMutationID: "clear-past", ExpectedInstanceID: sessionID})
+			},
+			handle: func(t *testing.T, daemon *appserver.Server, received *string) {
+				handlePastThreadResume(t, daemon, appwire.MethodThreadClear, ref,
+					func(params appwire.ThreadClearParams) string { return params.Ref },
+					func(params appwire.ThreadClearParams) string { return params.ClientMutationID },
+					received, appwire.ThreadClearResponse{Ref: ref})
+			},
+			wantReply:    appwire.ThreadClearResponse{Ref: ref},
+			wantReceived: "clear-past",
+		},
+		{
+			// Setting a goal on an exited session resumes the daemon and
+			// retries. This was the live user-reachable bug: the capability was
+			// advertised true on a past thread but no resume was wired, so the
+			// UI offered /goal and it failed (kata qp94/xr4x).
+			name:         "goal/set resumes the past thread once and forwards the objective",
+			capabilities: appwire.ThreadCapabilities{Goal: true},
+			call: func(ctx context.Context, client *appwire.Client) (any, error) {
+				return client.GoalSet(ctx, appwire.GoalSetParams{Ref: ref, Objective: "ship it"})
+			},
+			handle: func(t *testing.T, daemon *appserver.Server, received *string) {
+				handlePastThreadResume(t, daemon, appwire.MethodGoalSet, ref,
+					func(params appwire.GoalSetParams) string { return params.Ref },
+					func(params appwire.GoalSetParams) string { return params.Objective },
+					received, appwire.GoalSetResponse{Started: true})
+			},
+			wantReply:    appwire.GoalSetResponse{Started: true},
+			wantReceived: "ship it",
+		},
+		{
+			// Setting a human note on an exited session resumes the daemon and
+			// retries, mirroring the table's goal/set row (notes/human/set
+			// shares the same withSessionResume path as goal/set).
+			name:         "notes/human/set resumes the past thread once and forwards the note",
+			capabilities: appwire.ThreadCapabilities{SharedNotes: true},
+			call: func(ctx context.Context, client *appwire.Client) (any, error) {
+				return client.NotesHumanSet(ctx, appwire.NotesHumanSetParams{Ref: ref, ClientMutationID: "note-past", ExpectedInstanceID: sessionID, Note: "whiteboard note"})
+			},
+			handle: func(t *testing.T, daemon *appserver.Server, received *string) {
+				handlePastThreadResume(t, daemon, appwire.MethodNotesHumanSet, ref,
+					func(params appwire.NotesHumanSetParams) string { return params.Ref },
+					func(params appwire.NotesHumanSetParams) string { return params.Note },
+					received, appwire.NotesHumanSetResponse{Note: "whiteboard note"})
+			},
+			wantReply:    appwire.NotesHumanSetResponse{Note: "whiteboard note"},
+			wantReceived: "whiteboard note",
+		},
+		{
+			// Removing a URL on an exited session resumes the daemon and
+			// retries, mirroring the table's goal/set row (urls/remove shares
+			// the same withSessionResume path as goal/set).
+			name:         "urls/remove resumes the past thread once and forwards the removed id",
+			capabilities: appwire.ThreadCapabilities{SharedNotes: true},
+			call: func(ctx context.Context, client *appwire.Client) (any, error) {
+				return client.UrlsRemove(ctx, appwire.UrlsRemoveParams{Ref: ref, ClientMutationID: "url-rm-past", ExpectedInstanceID: sessionID, ID: "u1"})
+			},
+			handle: func(t *testing.T, daemon *appserver.Server, received *string) {
+				handlePastThreadResume(t, daemon, appwire.MethodUrlsRemove, ref,
+					func(params appwire.UrlsRemoveParams) string { return params.Ref },
+					func(params appwire.UrlsRemoveParams) string { return params.ID },
+					received, appwire.UrlsRemoveResponse{})
+			},
+			wantReply:    appwire.UrlsRemoveResponse{},
+			wantReceived: "u1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var received string
+			cfg, _, resumeCalls := parityResumeFixture(t, func(daemon *appserver.Server) {
+				appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+					return appwire.ThreadReadResponse{Thread: appwire.Thread{
+						ID:        sessionID,
+						SessionID: sessionID,
+						Source:    "local",
+						Evener: appwire.EvenerThread{
+							Ref:          params.Ref,
+							InstanceID:   tc.instanceID,
+							Capabilities: tc.capabilities,
+						},
+					}}, nil
+				})
+				tc.handle(t, daemon, &received)
+			})
+
+			hub := newHubRPCTestServer(t, cfg)
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+			reply, err := tc.call(context.Background(), client)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if !reflect.DeepEqual(reply, tc.wantReply) {
+				t.Fatalf("%s reply=%+v, want %+v", tc.name, reply, tc.wantReply)
+			}
+			if *resumeCalls != 1 {
+				t.Fatalf("%s resume calls=%d, want 1", tc.name, *resumeCalls)
+			}
+			if received != tc.wantReceived {
+				t.Fatalf("%s daemon received %q, want %q", tc.name, received, tc.wantReceived)
+			}
+		})
+	}
 }
 
 // TestHubRPCThreadClearResumesPastThread proves clear can act on a cold local
