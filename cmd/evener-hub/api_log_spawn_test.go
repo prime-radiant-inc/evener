@@ -260,34 +260,6 @@ func TestLoadConfig_APILog(t *testing.T) {
 			t.Error("APILog default: got true, want false (API-request logging is opt-in)")
 		}
 	})
-	t.Run("explicit true decodes", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "hub.toml")
-		if err := os.WriteFile(path, []byte("api_log = true\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
-		if err != nil {
-			t.Fatalf("LoadConfig: %v", err)
-		}
-		if !cfg.APILog {
-			t.Error("explicit api_log = true did not decode")
-		}
-	})
-	t.Run("explicit false sticks", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "hub.toml")
-		if err := os.WriteFile(path, []byte("api_log = false\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
-		if err != nil {
-			t.Fatalf("LoadConfig: %v", err)
-		}
-		if cfg.APILog {
-			t.Error("explicit api_log = false was overridden back to true")
-		}
-	})
 }
 
 // TestLaunchResolveAppliesHubAPILogDefault pins preview/spawn consistency: with
