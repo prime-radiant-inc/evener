@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -2363,7 +2364,7 @@ func TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn(t *
 	legacyNote.SteeringSource = events.SteeringSourceUser
 	legacyNote.ClientMutationID = "note-legacy"
 	history := append(append([]schema.Turn{}, sess.history...), legacyNote)
-	origins := map[string]steeringOrigin{"note-legacy": {method: clientMutationMethodNotesHumanSet}}
+	origins := map[string]steeringOrigin{"note-legacy": {method: mutationstore.MethodNotesHumanSet}}
 
 	pending, isAskRound := deriveRestoredAskPending(history, 0, origins)
 	if !isAskRound || len(pending) != 1 {
@@ -2424,7 +2425,7 @@ func TestAskUser_RestoreClassifiesAKindlessProvenancelessHumanNoteByItsTextShape
 	legacyNote.ClientMutationID = "note-legacy-inherited"
 	history := append(append([]schema.Turn{}, sess.history...), legacyNote)
 	divergenceTurn := len(history) + 1 // entirely inherited: steeringOriginBoundary nils origins for it
-	origins := map[string]steeringOrigin{"note-legacy-inherited": {method: clientMutationMethodNotesHumanSet}}
+	origins := map[string]steeringOrigin{"note-legacy-inherited": {method: mutationstore.MethodNotesHumanSet}}
 
 	pending, isAskRound := deriveRestoredAskPending(history, divergenceTurn, origins)
 	if !isAskRound || len(pending) != 1 {
@@ -2904,14 +2905,14 @@ func TestAskUser_ForkedChildDoesNotApplyItsOwnJournalToAnInheritedAnsweringSteer
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, collidingID, struct{ Note string }{Note: "the child's own, unrelated note"})
-		snapshot.Journal[collidingID] = clientMutationRecord{
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, collidingID, struct{ Note string }{Note: "the child's own, unrelated note"})
+		snapshot.Journal[collidingID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,

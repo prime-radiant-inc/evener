@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"testing"
 )
 
@@ -28,7 +29,7 @@ func TestReleaseRunningTurnIDRecoversFromARefusedWrite(t *testing.T) {
 	timersBefore := h.clock.BlockedCount()
 	h.sess.releaseRunningTurnID(turnID)
 
-	if got := h.sess.clientMutations.snapshot().ActiveTurnID; got != turnID {
+	if got := h.sess.clientMutations.Snapshot().ActiveTurnID; got != turnID {
 		t.Fatalf("ActiveTurnID = %q after a refused release, want the name %q still held: the strand is this test's premise", got, turnID)
 	}
 	if got := h.clock.BlockedCount(); got != timersBefore+1 {
@@ -37,11 +38,11 @@ func TestReleaseRunningTurnIDRecoversFromARefusedWrite(t *testing.T) {
 	}
 
 	// The store recovers, and the retry lands the write it lost.
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	h.clock.Advance(jobNotificationRetryInitialDelay)
 	<-h.woken
 
-	if got := h.sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := h.sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q once the store took writes again, want the retry to have cleared it", got)
 	}
 	// The acceptance the kata asks for: a later turn on this session, named
@@ -71,7 +72,7 @@ func TestReleaseRunningTurnIDGivesUpLoudlyWhenTheStoreNeverRecovers(t *testing.T
 	// the next timer is armed only after the write it just lost.
 	injected := errors.New("injected client mutation write failure")
 	writes := make(chan struct{}, 64)
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		writes <- struct{}{}
 		return injected
 	}
@@ -124,7 +125,7 @@ func TestReleaseRunningTurnIDGivesUpLoudlyWhenTheStoreNeverRecovers(t *testing.T
 	}
 	// The name is still held, and the session says so rather than pretending
 	// otherwise: nothing but a restart clears a write the store never took.
-	if got := h.sess.clientMutations.snapshot().ActiveTurnID; got != turnID {
+	if got := h.sess.clientMutations.Snapshot().ActiveTurnID; got != turnID {
 		t.Fatalf("ActiveTurnID = %q, want the unreleasable %q: the in-memory slot must not diverge from what the store holds", got, turnID)
 	}
 }
@@ -150,7 +151,7 @@ func TestReleaseRunningTurnIDResetsRetryBudgetOnExhaustion(t *testing.T) {
 	// Episode 1: exhaust the budget against a store that never recovers.
 	injected := errors.New("injected client mutation write failure")
 	writes := make(chan struct{}, 64)
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		writes <- struct{}{}
 		return injected
 	}
@@ -175,8 +176,8 @@ func TestReleaseRunningTurnIDResetsRetryBudgetOnExhaustion(t *testing.T) {
 	// The store recovers, and the slot is cleared -- the interrupt path lands a
 	// write that drops ActiveTurnID, the same thing forgetRunningTurnNoOneOwns
 	// does at load. Modelled directly: the point is the slot is free again.
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
-	if err := h.sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
+	if err := h.sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.ActiveTurnID = ""
 		return nil
 	}); err != nil {
@@ -190,7 +191,7 @@ func TestReleaseRunningTurnIDResetsRetryBudgetOnExhaustion(t *testing.T) {
 	}
 
 	// Episode 2: the store fails again, and the new turn's release hits it.
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return injected }
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return injected }
 
 	timersBefore2 := h.clock.BlockedCount()
 	if got := h.sess.releaseRunningTurnID(next); got != turnNameReleaseStoreFailed {

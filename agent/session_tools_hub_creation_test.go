@@ -204,7 +204,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 				if !ok || response.Start == nil || response.Start.Receipt.Disposition != appwire.MutationDispositionReplayed {
 					t.Fatalf("retry did not replay: %+v", value)
 				}
-				snapshot := worker.clientMutations.snapshot()
+				snapshot := worker.clientMutations.Snapshot()
 				if len(snapshot.PendingExecutions) != 1 || len(snapshot.Journal) != 1 {
 					t.Fatalf("retry duplicated work: pending=%d journal=%d", len(snapshot.PendingExecutions), len(snapshot.Journal))
 				}

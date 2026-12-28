@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -876,14 +877,14 @@ func TestAwaitAnswerRestorePreservesAcrossKindlessHumanNoteSteer(t *testing.T) {
 	// Record a legacy kindless human-note steer whose note origin lives only in
 	// the client-mutation journal, then persist it onto the transcript.
 	const noteID = "cm-legacy-note"
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "watch ingest"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "watch ingest"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,

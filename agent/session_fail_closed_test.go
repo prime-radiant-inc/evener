@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -588,7 +589,11 @@ func TestMessagesAcceptedDuringAStopRunOnceBehindItsTurn(t *testing.T) {
 			if err := s.ensureClientMutationStore(); err != nil {
 				t.Fatal(err)
 			}
-			s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}
+			store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}, s.stateDir, s.id, mutationstore.Faults{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.clientMutations = store
 			calls := 0
 			adapter.script(func(context.Context) (llm.Response, error) {
 				calls++
@@ -721,13 +726,13 @@ func (f fullDiskFile) Write(p []byte) (int, error) {
 }
 
 // messagesOnDisk is the client-mutation state s's state directory holds.
-func messagesOnDisk(t *testing.T, s *Session) clientMutationSnapshot {
+func messagesOnDisk(t *testing.T, s *Session) mutationstore.Snapshot {
 	t.Helper()
-	stored, err := newClientMutationStoreFS(afero.NewOsFs(), s.stateDir, s.ID(), clientMutationFaults{})
+	stored, err := mutationstore.New(afero.NewOsFs(), s.stateDir, s.ID(), mutationstore.Faults{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return stored.snapshot()
+	return stored.Snapshot()
 }
 
 // A turn whose final answer is recorded is over, whatever the disk refuses to
@@ -764,7 +769,11 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 			if err := s.ensureClientMutationStore(); err != nil {
 				t.Fatal(err)
 			}
-			s.clientMutations.fs = disk
+			store, err := mutationstore.New(disk, s.stateDir, s.id, mutationstore.Faults{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.clientMutations = store
 			if !tc.transcriptSpared {
 				useTranscriptDisk(t, s, disk)
 			}
@@ -845,7 +854,11 @@ func stopOnAFullDisk(t *testing.T, s *Session, adapter *executionAdapter) (trans
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: storeFull}
+	store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: storeFull}, s.stateDir, s.id, mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.clientMutations = store
 	useTranscriptDisk(t, s, fullDiskFs{Fs: afero.NewOsFs(), full: transcriptFull})
 	adapter.script(func(context.Context) (llm.Response, error) {
 		acceptQueued(t, s, "waiting")
@@ -976,7 +989,11 @@ func TestClosingSavesTheSettlementTheDiskRefused(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &full}
+	store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: &full}, s.stateDir, s.id, mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.clientMutations = store
 	adapter.script(func(context.Context) (llm.Response, error) {
 		full.Store(true)
 		return agenttest.CommunicateResponse(true, "the answer"), nil

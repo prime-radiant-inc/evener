@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -59,7 +60,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted := s.clientMutations.snapshot()
+	accepted := s.clientMutations.Snapshot()
 	if accepted.PendingExecutions[start.ClientMutationID].ExecutionState != "accepted" {
 		t.Fatal("start was not durably accepted before stop")
 	}
@@ -190,9 +191,9 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 
 func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.TurnStartParams, inputID string, incorporated bool) {
 	t.Helper()
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	record := snapshot.Journal[start.ClientMutationID]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "interrupted" || len(record.Payload) != 0 {
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "interrupted" || len(record.Payload) != 0 {
 		t.Fatalf("stopped start did not terminalize interrupted: %+v", record)
 	}
 	if len(snapshot.PendingExecutions) != 0 || snapshot.ActiveTurnID != "" || snapshot.InterruptFence != nil {

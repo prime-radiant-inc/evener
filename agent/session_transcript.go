@@ -239,7 +239,7 @@ func (s *Session) closeAttachedTranscript() error {
 	_ = s.recordOwedResultsLocked()
 	_ = s.recordOwedCompletionLocked()
 	if s.clientMutations != nil {
-		_ = s.clientMutations.saveUnsaved()
+		_ = s.clientMutations.SaveUnsaved()
 	}
 	return s.attachedTranscript().Close()
 }

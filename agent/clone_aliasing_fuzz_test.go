@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/fuzz/aliascheck"
 )
 
@@ -45,14 +46,14 @@ func FuzzAgentClonesShareNoMutableState(f *testing.F) {
 			normalizes bool
 		}{
 			{name: "client mutation record", run: func(d int) (any, any) {
-				var v clientMutationRecord
+				var v mutationstore.Record
 				aliascheck.Populate(reflect.ValueOf(&v).Elem(), d)
-				return v, cloneClientMutationRecord(v)
+				return v, mutationstore.CloneRecord(v)
 			}},
 			{name: "client mutation preconditions", run: func(d int) (any, any) {
-				var v clientMutationPreconditions
+				var v mutationstore.Preconditions
 				aliascheck.Populate(reflect.ValueOf(&v).Elem(), d)
-				return v, cloneClientMutationPreconditions(v)
+				return v, mutationstore.ClonePreconditions(v)
 			}},
 			{name: "delegate terminal packet", run: func(d int) (any, any) {
 				var v delegatestore.TerminalPacket
@@ -70,11 +71,11 @@ func FuzzAgentClonesShareNoMutableState(f *testing.F) {
 				return v, *cloneWatchSendArgs(&v)
 			}},
 			{name: "client mutation snapshot", normalizes: true, run: func(d int) (any, any) {
-				// cloneClientMutationInput rebuilds with make(len), turning a nil
+				// mutationstore.CloneInput rebuilds with make(len), turning a nil
 				// input slice into an empty one.
-				var v clientMutationSnapshot
+				var v mutationstore.Snapshot
 				aliascheck.Populate(reflect.ValueOf(&v).Elem(), d)
-				return v, cloneClientMutationSnapshot(v)
+				return v, mutationstore.CloneSnapshot(v)
 			}},
 			{name: "delegate start descriptor", normalizes: true, run: func(d int) (any, any) {
 				var v delegatestore.Descriptor

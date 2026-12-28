@@ -387,7 +387,7 @@ func TestQueuePersist_CrashBetweenClaimAndConsume_ReturnsRunnable(t *testing.T) 
 	if popped.Text != "alpha" {
 		t.Fatalf("popped = %q, want alpha", popped.Text)
 	}
-	claimedRevision := sess.clientMutations.snapshot().QueueRevision
+	claimedRevision := sess.clientMutations.Snapshot().QueueRevision
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
@@ -396,7 +396,7 @@ func TestQueuePersist_CrashBetweenClaimAndConsume_ReturnsRunnable(t *testing.T) 
 	if !reflect.DeepEqual(gotTexts, []string{"alpha", "bravo"}) {
 		t.Fatalf("restored QueueTexts = %#v, want [alpha bravo]", gotTexts)
 	}
-	if got := restored.clientMutations.snapshot().QueueRevision; got != claimedRevision+1 {
+	if got := restored.clientMutations.Snapshot().QueueRevision; got != claimedRevision+1 {
 		t.Fatalf("recovery queue revision = %d, want %d", got, claimedRevision+1)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -19,25 +20,25 @@ import (
 
 func TestClientMutationQueueConstants(t *testing.T) {
 	t.Parallel()
-	if clientMutationMethodQueue != "turn/queue" {
-		t.Fatalf("clientMutationMethodQueue = %q", clientMutationMethodQueue)
+	if mutationstore.MethodQueue != "turn/queue" {
+		t.Fatalf("mutationstore.MethodQueue = %q", mutationstore.MethodQueue)
 	}
-	if clientMutationMethodSteer != "turn/steer" {
-		t.Fatalf("clientMutationMethodSteer = %q", clientMutationMethodSteer)
+	if mutationstore.MethodSteer != "turn/steer" {
+		t.Fatalf("mutationstore.MethodSteer = %q", mutationstore.MethodSteer)
 	}
-	if clientMutationMethodDrain != "turn/drainAsSteer" {
-		t.Fatalf("clientMutationMethodDrain = %q", clientMutationMethodDrain)
+	if mutationstore.MethodDrain != "turn/drainAsSteer" {
+		t.Fatalf("mutationstore.MethodDrain = %q", mutationstore.MethodDrain)
 	}
-	if clientMutationMethodPromote != "turn/promoteQueuedAsSteer" {
-		t.Fatalf("clientMutationMethodPromote = %q", clientMutationMethodPromote)
+	if mutationstore.MethodPromote != "turn/promoteQueuedAsSteer" {
+		t.Fatalf("mutationstore.MethodPromote = %q", mutationstore.MethodPromote)
 	}
-	if clientMutationMethodCancel != "turn/cancelQueued" {
-		t.Fatalf("clientMutationMethodCancel = %q", clientMutationMethodCancel)
+	if mutationstore.MethodCancel != "turn/cancelQueued" {
+		t.Fatalf("mutationstore.MethodCancel = %q", mutationstore.MethodCancel)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// acceptedClientMutationProjection
+// mutationstore.AcceptedProjection
 // ---------------------------------------------------------------------------
 
 func TestAcceptedClientMutationProjection(t *testing.T) {
@@ -46,36 +47,36 @@ func TestAcceptedClientMutationProjection(t *testing.T) {
 		method string
 		want   appwire.MutationProjectionState
 	}{
-		{clientMutationMethodStart, appwire.MutationProjectionPending},
-		{clientMutationMethodSteer, appwire.MutationProjectionPending},
-		{clientMutationMethodQueue, appwire.MutationProjectionPending},
-		{clientMutationMethodDrain, appwire.MutationProjectionPending},
-		{clientMutationMethodPromote, appwire.MutationProjectionPending},
-		{clientMutationMethodInterrupt, appwire.MutationProjectionReflected},
-		{clientMutationMethodCancel, appwire.MutationProjectionRemoved},
+		{mutationstore.MethodStart, appwire.MutationProjectionPending},
+		{mutationstore.MethodSteer, appwire.MutationProjectionPending},
+		{mutationstore.MethodQueue, appwire.MutationProjectionPending},
+		{mutationstore.MethodDrain, appwire.MutationProjectionPending},
+		{mutationstore.MethodPromote, appwire.MutationProjectionPending},
+		{mutationstore.MethodInterrupt, appwire.MutationProjectionReflected},
+		{mutationstore.MethodCancel, appwire.MutationProjectionRemoved},
 		{"unknown_method", appwire.MutationProjectionPending},
 		{"", appwire.MutationProjectionPending},
 	}
 	for _, tc := range tests {
-		got := acceptedClientMutationProjection(tc.method)
+		got := mutationstore.AcceptedProjection(tc.method)
 		if got != tc.want {
-			t.Errorf("acceptedClientMutationProjection(%q) = %v, want %v", tc.method, got, tc.want)
+			t.Errorf("mutationstore.AcceptedProjection(%q) = %v, want %v", tc.method, got, tc.want)
 		}
 	}
 }
 
 // ---------------------------------------------------------------------------
-// mutationReceipt
+// mutationstore.Receipt
 // ---------------------------------------------------------------------------
 
 func TestMutationReceipt(t *testing.T) {
 	t.Parallel()
-	record := clientMutationRecord{
+	record := mutationstore.Record{
 		ClientMutationID:    "cm_123",
 		StableTurnID:        "turn_456",
 		StableQueueEntryIDs: []string{"queue_1", "queue_2"},
 	}
-	receipt := mutationReceipt("thread_abc", record, appwire.MutationDispositionApplied, appwire.MutationProjectionPending)
+	receipt := mutationstore.Receipt("thread_abc", record, appwire.MutationDispositionApplied, appwire.MutationProjectionPending)
 	if receipt.ClientMutationID != "cm_123" {
 		t.Fatalf("cmID = %q", receipt.ClientMutationID)
 	}
@@ -98,7 +99,7 @@ func TestMutationReceipt(t *testing.T) {
 
 func TestMutationReceiptEmpty(t *testing.T) {
 	t.Parallel()
-	receipt := mutationReceipt("t", clientMutationRecord{}, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected)
+	receipt := mutationstore.Receipt("t", mutationstore.Record{}, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected)
 	if receipt.ClientMutationID != "" || receipt.TurnID != "" {
 		t.Fatalf("expected empty fields")
 	}
@@ -108,15 +109,15 @@ func TestMutationReceiptEmpty(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// applyClientMutationRecord
+// mutationstore.ApplyRecord
 // ---------------------------------------------------------------------------
 
 func TestApplyClientMutationRecord(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "cm_1"}
+	record := &mutationstore.Record{ClientMutationID: "cm_1"}
 	result := json.RawMessage(`{"key":"val"}`)
-	applyClientMutationRecord(record, result, appwire.MutationProjectionPending)
-	if record.OperationState != clientMutationOperationApplied {
+	mutationstore.ApplyRecord(record, result, appwire.MutationProjectionPending)
+	if record.OperationState != mutationstore.OperationApplied {
 		t.Fatalf("operationState = %v", record.OperationState)
 	}
 	if record.ExecutionState != "accepted" {
@@ -131,15 +132,15 @@ func TestApplyClientMutationRecord(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// rejectClientMutation
+// mutationstore.Reject
 // ---------------------------------------------------------------------------
 
 func TestRejectClientMutationWithWireError(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "cm_1"}
+	record := &mutationstore.Record{ClientMutationID: "cm_1"}
 	wireErr := appwire.Conflict("some conflict")
-	rejectClientMutation(record, wireErr)
-	if record.OperationState != clientMutationOperationRejected {
+	mutationstore.Reject(record, wireErr)
+	if record.OperationState != mutationstore.OperationRejected {
 		t.Fatalf("operationState = %v", record.OperationState)
 	}
 	if record.ExecutionState != "rejected" {
@@ -161,9 +162,9 @@ func TestRejectClientMutationWithWireError(t *testing.T) {
 
 func TestRejectClientMutationWithNonWireError(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "cm_2"}
+	record := &mutationstore.Record{ClientMutationID: "cm_2"}
 	// A plain error (not a WireError) should be wrapped as Conflict
-	rejectClientMutation(record, errors.New("plain error"))
+	mutationstore.Reject(record, errors.New("plain error"))
 	if record.Rejection == nil {
 		t.Fatalf("expected rejection")
 	}
@@ -180,8 +181,8 @@ func TestRejectClientMutationWithNonWireError(t *testing.T) {
 // a rejection's data carries no cause.
 func TestRejectClientMutationKeepsTheMarkOfWrappedData(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "cm_wrapped"}
-	rejectClientMutation(record, appwire.InvalidHostField("hostname", "hostname is taken"))
+	record := &mutationstore.Record{ClientMutationID: "cm_wrapped"}
+	mutationstore.Reject(record, appwire.InvalidHostField("hostname", "hostname is taken"))
 	want := appwire.ErrorData{
 		EvenerErrorInfo:  appwire.ErrorInvalidHostField,
 		ClientMutationID: "cm_wrapped",
@@ -196,8 +197,8 @@ func TestRejectClientMutationKeepsTheMarkOfWrappedData(t *testing.T) {
 
 func TestRejectClientMutationDataHasClientMutationID(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "cm_3"}
-	rejectClientMutation(record, appwire.InvalidParams("bad params"))
+	record := &mutationstore.Record{ClientMutationID: "cm_3"}
+	mutationstore.Reject(record, appwire.InvalidParams("bad params"))
 	if record.Rejection.Data.ClientMutationID != "cm_3" {
 		t.Fatalf("expected ClientMutationID in rejection data, got %q", record.Rejection.Data.ClientMutationID)
 	}
@@ -210,20 +211,20 @@ func TestRejectClientMutationDataHasClientMutationID(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// clientMutationRejectionError
+// mutationstore.RejectionError
 // ---------------------------------------------------------------------------
 
 func TestClientMutationRejectionError(t *testing.T) {
 	t.Parallel()
 	t.Run("with rejection", func(t *testing.T) {
-		record := clientMutationRecord{
-			Rejection: &clientMutationRejection{
+		record := mutationstore.Record{
+			Rejection: &mutationstore.Rejection{
 				Code:    409,
 				Message: "conflict occurred",
 				Data:    appwire.ErrorData{ClientMutationID: "cm_1"},
 			},
 		}
-		err := clientMutationRejectionError(record)
+		err := mutationstore.RejectionError(record)
 		if err == nil {
 			t.Fatalf("expected error")
 		}
@@ -236,8 +237,8 @@ func TestClientMutationRejectionError(t *testing.T) {
 		}
 	})
 	t.Run("nil rejection", func(t *testing.T) {
-		record := clientMutationRecord{}
-		err := clientMutationRejectionError(record)
+		record := mutationstore.Record{}
+		err := mutationstore.RejectionError(record)
 		if err == nil {
 			t.Fatalf("expected error for nil rejection")
 		}
@@ -254,14 +255,14 @@ func TestClientMutationRejectionError(t *testing.T) {
 func TestReservedClientMutationTurns(t *testing.T) {
 	t.Parallel()
 	t.Run("empty", func(t *testing.T) {
-		snap := &clientMutationSnapshot{}
+		snap := &mutationstore.Snapshot{}
 		if n := reservedClientMutationTurns(snap); n != 0 {
 			t.Fatalf("expected 0, got %d", n)
 		}
 	})
 	t.Run("with reservations", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			BudgetReservations: map[string]clientMutationBudgetReservation{
+		snap := &mutationstore.Snapshot{
+			BudgetReservations: map[string]mutationstore.BudgetReservation{
 				"cm_1": {Slots: 2},
 				"cm_2": {Slots: 3},
 			},
@@ -280,7 +281,7 @@ func TestQueueResponseFromRecord(t *testing.T) {
 	t.Parallel()
 	t.Run("with result", func(t *testing.T) {
 		resultJSON := `{"receipt":{"client_mutation_id":"cm_1"}}`
-		record := clientMutationRecord{
+		record := mutationstore.Record{
 			ClientMutationID:    "cm_1",
 			StableQueueEntryIDs: []string{"queue_1"},
 			Result:              json.RawMessage(resultJSON),
@@ -307,7 +308,7 @@ func TestQueueResponseFromRecord(t *testing.T) {
 		}
 	})
 	t.Run("empty result", func(t *testing.T) {
-		record := clientMutationRecord{ClientMutationID: "cm_2"}
+		record := mutationstore.Record{ClientMutationID: "cm_2"}
 		resp, err := queueResponseFromRecord("t", record, appwire.MutationDispositionApplied)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -317,7 +318,7 @@ func TestQueueResponseFromRecord(t *testing.T) {
 		}
 	})
 	t.Run("invalid result json", func(t *testing.T) {
-		record := clientMutationRecord{Result: json.RawMessage(`invalid`)}
+		record := mutationstore.Record{Result: json.RawMessage(`invalid`)}
 		_, err := queueResponseFromRecord("t", record, appwire.MutationDispositionApplied)
 		if err == nil || !strings.Contains(err.Error(), "decode queue mutation result") {
 			t.Fatalf("expected decode error, got %v", err)
@@ -332,7 +333,7 @@ func TestQueueResponseFromRecord(t *testing.T) {
 func TestQueuedInputFromClientMutation(t *testing.T) {
 	t.Parallel()
 	t.Run("text only", func(t *testing.T) {
-		entry := clientMutationQueueEntry{
+		entry := mutationstore.QueueEntry{
 			ID:    "q_1",
 			Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
 		}
@@ -348,7 +349,7 @@ func TestQueuedInputFromClientMutation(t *testing.T) {
 		}
 	})
 	t.Run("image only", func(t *testing.T) {
-		entry := clientMutationQueueEntry{
+		entry := mutationstore.QueueEntry{
 			Input: []appwire.InputItem{
 				{Type: "image", MediaType: "image/png", Data: []byte("imgdata"), Name: "test.png"},
 			},
@@ -368,7 +369,7 @@ func TestQueuedInputFromClientMutation(t *testing.T) {
 		}
 	})
 	t.Run("text and image", func(t *testing.T) {
-		entry := clientMutationQueueEntry{
+		entry := mutationstore.QueueEntry{
 			Input: []appwire.InputItem{
 				{Type: "text", Text: "desc"},
 				{Type: "image", MediaType: "image/jpeg", Data: []byte("jpg"), Name: "photo.jpg"},
@@ -383,13 +384,13 @@ func TestQueuedInputFromClientMutation(t *testing.T) {
 		}
 	})
 	t.Run("empty input", func(t *testing.T) {
-		queued := queuedInputFromClientMutation(clientMutationQueueEntry{})
+		queued := queuedInputFromClientMutation(mutationstore.QueueEntry{})
 		if queued.Text != "" || len(queued.Images) != 0 {
 			t.Fatalf("expected empty queued input")
 		}
 	})
 	t.Run("unknown type ignored", func(t *testing.T) {
-		entry := clientMutationQueueEntry{
+		entry := mutationstore.QueueEntry{
 			Input: []appwire.InputItem{{Type: "unknown", Text: "ignored"}},
 		}
 		queued := queuedInputFromClientMutation(entry)
@@ -398,7 +399,7 @@ func TestQueuedInputFromClientMutation(t *testing.T) {
 		}
 	})
 	t.Run("multiple text items concatenated", func(t *testing.T) {
-		entry := clientMutationQueueEntry{
+		entry := mutationstore.QueueEntry{
 			Input: []appwire.InputItem{
 				{Type: "text", Text: "hello "},
 				{Type: "text", Text: "world"},
@@ -463,13 +464,13 @@ func TestClientMutationInput(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// cloneClientMutationInput
+// mutationstore.CloneInput
 // ---------------------------------------------------------------------------
 
 func TestCloneClientMutationInput(t *testing.T) {
 	t.Parallel()
 	t.Run("empty", func(t *testing.T) {
-		dst := cloneClientMutationInput(nil)
+		dst := mutationstore.CloneInput(nil)
 		if len(dst) != 0 {
 			t.Fatalf("expected 0 items")
 		}
@@ -478,7 +479,7 @@ func TestCloneClientMutationInput(t *testing.T) {
 		src := []appwire.InputItem{
 			{Type: "image", Data: []byte("original"), Metadata: map[string]string{"k": "v"}},
 		}
-		dst := cloneClientMutationInput(src)
+		dst := mutationstore.CloneInput(src)
 		if len(dst) != 1 {
 			t.Fatalf("expected 1 item")
 		}
@@ -495,7 +496,7 @@ func TestCloneClientMutationInput(t *testing.T) {
 	})
 	t.Run("nil metadata", func(t *testing.T) {
 		src := []appwire.InputItem{{Type: "text", Text: "hello"}}
-		dst := cloneClientMutationInput(src)
+		dst := mutationstore.CloneInput(src)
 		if dst[0].Text != "hello" {
 			t.Fatalf("text = %q", dst[0].Text)
 		}
@@ -518,7 +519,7 @@ func TestClientMutationQueueIDs(t *testing.T) {
 		}
 	})
 	t.Run("with entries", func(t *testing.T) {
-		entries := []clientMutationQueueEntry{
+		entries := []mutationstore.QueueEntry{
 			{ID: "q_1"},
 			{ID: "q_2"},
 			{ID: "q_3"},
@@ -534,83 +535,83 @@ func TestClientMutationQueueIDs(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// clientMutationQueueEntryIndex
+// mutationstore.QueueEntryIndex
 // ---------------------------------------------------------------------------
 
 func TestClientMutationQueueEntryIndex(t *testing.T) {
 	t.Parallel()
-	entries := []clientMutationQueueEntry{
+	entries := []mutationstore.QueueEntry{
 		{ID: "q_1"},
 		{ID: "q_2"},
 		{ID: "q_3"},
 	}
 	t.Run("found", func(t *testing.T) {
-		if i := clientMutationQueueEntryIndex(entries, "q_2"); i != 1 {
+		if i := mutationstore.QueueEntryIndex(entries, "q_2"); i != 1 {
 			t.Fatalf("index = %d, want 1", i)
 		}
 	})
 	t.Run("not found", func(t *testing.T) {
-		if i := clientMutationQueueEntryIndex(entries, "q_999"); i != -1 {
+		if i := mutationstore.QueueEntryIndex(entries, "q_999"); i != -1 {
 			t.Fatalf("index = %d, want -1", i)
 		}
 	})
 	t.Run("empty queue", func(t *testing.T) {
-		if i := clientMutationQueueEntryIndex(nil, "q_1"); i != -1 {
+		if i := mutationstore.QueueEntryIndex(nil, "q_1"); i != -1 {
 			t.Fatalf("index = %d, want -1", i)
 		}
 	})
 }
 
 // ---------------------------------------------------------------------------
-// clientMutationQueueEntryReserved
+// mutationstore.QueueEntryReserved
 // ---------------------------------------------------------------------------
 
 func TestClientMutationQueueEntryReserved(t *testing.T) {
 	t.Parallel()
 	t.Run("not reserved", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			Journal: map[string]clientMutationRecord{},
+		snap := &mutationstore.Snapshot{
+			Journal: map[string]mutationstore.Record{},
 		}
-		if clientMutationQueueEntryReserved(snap, "q_1") {
+		if mutationstore.QueueEntryReserved(snap, "q_1") {
 			t.Fatalf("expected not reserved")
 		}
 	})
 	t.Run("reserved by inFlight record", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			Journal: map[string]clientMutationRecord{
+		snap := &mutationstore.Snapshot{
+			Journal: map[string]mutationstore.Record{
 				"cm_1": {
-					OperationState:      clientMutationOperationInFlight,
+					OperationState:      mutationstore.OperationInFlight,
 					StableQueueEntryIDs: []string{"q_1"},
 				},
 			},
 		}
-		if !clientMutationQueueEntryReserved(snap, "q_1") {
+		if !mutationstore.QueueEntryReserved(snap, "q_1") {
 			t.Fatalf("expected reserved")
 		}
 	})
 	t.Run("not reserved by applied record", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			Journal: map[string]clientMutationRecord{
+		snap := &mutationstore.Snapshot{
+			Journal: map[string]mutationstore.Record{
 				"cm_1": {
-					OperationState:      clientMutationOperationApplied,
+					OperationState:      mutationstore.OperationApplied,
 					StableQueueEntryIDs: []string{"q_1"},
 				},
 			},
 		}
-		if clientMutationQueueEntryReserved(snap, "q_1") {
+		if mutationstore.QueueEntryReserved(snap, "q_1") {
 			t.Fatalf("expected not reserved (applied, not inFlight)")
 		}
 	})
 	t.Run("not reserved by terminal record", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			Journal: map[string]clientMutationRecord{
+		snap := &mutationstore.Snapshot{
+			Journal: map[string]mutationstore.Record{
 				"cm_1": {
-					OperationState:      clientMutationOperationTerminal,
+					OperationState:      mutationstore.OperationTerminal,
 					StableQueueEntryIDs: []string{"q_1"},
 				},
 			},
 		}
-		if clientMutationQueueEntryReserved(snap, "q_1") {
+		if mutationstore.QueueEntryReserved(snap, "q_1") {
 			t.Fatalf("expected not reserved (terminal)")
 		}
 	})
@@ -622,12 +623,12 @@ func TestClientMutationQueueEntryReserved(t *testing.T) {
 
 func TestTakeClientMutationQueueEntries(t *testing.T) {
 	t.Parallel()
-	queue := []clientMutationQueueEntry{
+	queue := []mutationstore.QueueEntry{
 		{ID: "q_1"},
 		{ID: "q_2"},
 		{ID: "q_3"},
 	}
-	ids := func(entries []clientMutationQueueEntry) []string {
+	ids := func(entries []mutationstore.QueueEntry) []string {
 		out := []string{}
 		for _, entry := range entries {
 			out = append(out, entry.ID)
@@ -635,7 +636,7 @@ func TestTakeClientMutationQueueEntries(t *testing.T) {
 		return out
 	}
 	for name, tc := range map[string]struct {
-		queue               []clientMutationQueueEntry
+		queue               []mutationstore.QueueEntry
 		take                []string
 		selected, remaining []string
 	}{
@@ -658,22 +659,22 @@ func TestTakeClientMutationQueueEntries(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// removeQueuedMutationSource
+// mutationstore.RemoveQueueSource
 // ---------------------------------------------------------------------------
 
 func TestRemoveQueuedMutationSource(t *testing.T) {
 	t.Parallel()
 	t.Run("existing record", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			BudgetReservations: map[string]clientMutationBudgetReservation{
+		snap := &mutationstore.Snapshot{
+			BudgetReservations: map[string]mutationstore.BudgetReservation{
 				"cm_1": {Slots: 1},
 			},
-			Journal: map[string]clientMutationRecord{
-				"cm_1": {OperationState: clientMutationOperationApplied},
+			Journal: map[string]mutationstore.Record{
+				"cm_1": {OperationState: mutationstore.OperationApplied},
 			},
 		}
-		entry := clientMutationQueueEntry{ClientMutationID: "cm_1"}
-		removeQueuedMutationSource(snap, entry, "transformed")
+		entry := mutationstore.QueueEntry{ClientMutationID: "cm_1"}
+		mutationstore.RemoveQueueSource(snap, entry, "transformed")
 		if _, exists := snap.BudgetReservations["cm_1"]; exists {
 			t.Fatalf("expected reservation to be deleted")
 		}
@@ -681,7 +682,7 @@ func TestRemoveQueuedMutationSource(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected record to still exist")
 		}
-		if record.OperationState != clientMutationOperationTerminal {
+		if record.OperationState != mutationstore.OperationTerminal {
 			t.Fatalf("expected terminal, got %v", record.OperationState)
 		}
 		if record.ExecutionState != "transformed" {
@@ -695,12 +696,12 @@ func TestRemoveQueuedMutationSource(t *testing.T) {
 		}
 	})
 	t.Run("non-existing record", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			BudgetReservations: map[string]clientMutationBudgetReservation{},
-			Journal:            map[string]clientMutationRecord{},
+		snap := &mutationstore.Snapshot{
+			BudgetReservations: map[string]mutationstore.BudgetReservation{},
+			Journal:            map[string]mutationstore.Record{},
 		}
-		entry := clientMutationQueueEntry{ClientMutationID: "cm_nonexistent"}
-		removeQueuedMutationSource(snap, entry, "canceled")
+		entry := mutationstore.QueueEntry{ClientMutationID: "cm_nonexistent"}
+		mutationstore.RemoveQueueSource(snap, entry, "canceled")
 		// Should just delete the (non-existent) reservation and return
 		if len(snap.BudgetReservations) != 0 {
 			t.Fatalf("expected empty reservations")
@@ -718,7 +719,7 @@ func TestRemoveQueuedMutationSource(t *testing.T) {
 func TestRemoveClientMutationSteeringOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("found and removed", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			SteeringOrder: []string{"cm_1", "cm_2", "cm_3"},
 		}
 		removeClientMutationSteeringOrder(snap, "cm_2")
@@ -730,7 +731,7 @@ func TestRemoveClientMutationSteeringOrder(t *testing.T) {
 		}
 	})
 	t.Run("not found", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			SteeringOrder: []string{"cm_1", "cm_2"},
 		}
 		removeClientMutationSteeringOrder(snap, "cm_999")
@@ -739,14 +740,14 @@ func TestRemoveClientMutationSteeringOrder(t *testing.T) {
 		}
 	})
 	t.Run("empty order", func(t *testing.T) {
-		snap := &clientMutationSnapshot{}
+		snap := &mutationstore.Snapshot{}
 		removeClientMutationSteeringOrder(snap, "cm_1")
 		if len(snap.SteeringOrder) != 0 {
 			t.Fatalf("expected 0 remaining")
 		}
 	})
 	t.Run("first element", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			SteeringOrder: []string{"cm_1", "cm_2"},
 		}
 		removeClientMutationSteeringOrder(snap, "cm_1")
@@ -755,7 +756,7 @@ func TestRemoveClientMutationSteeringOrder(t *testing.T) {
 		}
 	})
 	t.Run("last element", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			SteeringOrder: []string{"cm_1", "cm_2"},
 		}
 		removeClientMutationSteeringOrder(snap, "cm_2")
@@ -771,8 +772,8 @@ func TestRemoveClientMutationSteeringOrder(t *testing.T) {
 
 func TestReserveClientMutationTurnID(t *testing.T) {
 	t.Parallel()
-	snap := &clientMutationSnapshot{NextTurnSequence: 5}
-	record := &clientMutationRecord{ClientMutationID: "cm_1"}
+	snap := &mutationstore.Snapshot{NextTurnSequence: 5}
+	record := &mutationstore.Record{ClientMutationID: "cm_1"}
 	reserveClientMutationTurnID(snap, record)
 	if snap.NextTurnSequence != 6 {
 		t.Fatalf("NextTurnSequence = %d, want 6", snap.NextTurnSequence)
@@ -783,15 +784,15 @@ func TestReserveClientMutationTurnID(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// replayClientMutationResult
+// mutationstore.ReplayResult
 // ---------------------------------------------------------------------------
 
 func TestReplayClientMutationResult(t *testing.T) {
 	t.Parallel()
 	t.Run("valid result", func(t *testing.T) {
-		record := clientMutationRecord{Result: json.RawMessage(`{"key":"val"}`)}
+		record := mutationstore.Record{Result: json.RawMessage(`{"key":"val"}`)}
 		var dest map[string]any
-		err := replayClientMutationResult(record, &dest)
+		err := mutationstore.ReplayResult(record, &dest)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -800,17 +801,17 @@ func TestReplayClientMutationResult(t *testing.T) {
 		}
 	})
 	t.Run("empty result", func(t *testing.T) {
-		record := clientMutationRecord{}
+		record := mutationstore.Record{}
 		var dest map[string]any
-		err := replayClientMutationResult(record, &dest)
+		err := mutationstore.ReplayResult(record, &dest)
 		if err == nil || !strings.Contains(err.Error(), "result is missing") {
 			t.Fatalf("expected missing error, got %v", err)
 		}
 	})
 	t.Run("invalid json", func(t *testing.T) {
-		record := clientMutationRecord{Result: json.RawMessage(`invalid`)}
+		record := mutationstore.Record{Result: json.RawMessage(`invalid`)}
 		var dest map[string]any
-		err := replayClientMutationResult(record, &dest)
+		err := mutationstore.ReplayResult(record, &dest)
 		if err == nil || !strings.Contains(err.Error(), "decode client mutation result") {
 			t.Fatalf("expected decode error, got %v", err)
 		}
@@ -823,12 +824,12 @@ func TestReplayClientMutationResult(t *testing.T) {
 
 func TestAddPendingSteering(t *testing.T) {
 	t.Parallel()
-	snap := &clientMutationSnapshot{
+	snap := &mutationstore.Snapshot{
 		PendingExecutions: map[string]appwire.PendingMutation{},
 	}
-	record := &clientMutationRecord{
+	record := &mutationstore.Record{
 		ClientMutationID: "cm_1",
-		Method:           clientMutationMethodSteer,
+		Method:           mutationstore.MethodSteer,
 		StableTurnID:     "turn_1",
 	}
 	input := []appwire.InputItem{{Type: "text", Text: "steer msg"}}
@@ -837,7 +838,7 @@ func TestAddPendingSteering(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected pending execution to be added")
 	}
-	if pending.Method != clientMutationMethodSteer {
+	if pending.Method != mutationstore.MethodSteer {
 		t.Fatalf("method = %q", pending.Method)
 	}
 	if pending.ExecutionState != "accepted" {
@@ -861,17 +862,17 @@ func TestAddPendingSteering(t *testing.T) {
 func TestClientSteeringFromSnapshot(t *testing.T) {
 	t.Parallel()
 	t.Run("with accepted steering", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			SteeringOrder: []string{"cm_1", "cm_2"},
 			PendingExecutions: map[string]appwire.PendingMutation{
 				"cm_1": {
-					Method:         clientMutationMethodSteer,
+					Method:         mutationstore.MethodSteer,
 					ExecutionState: "accepted",
 					TurnID:         "turn_1",
 					Input:          []appwire.InputItem{{Type: "text", Text: "steer1"}},
 				},
 				"cm_2": {
-					Method:         clientMutationMethodSteer,
+					Method:         mutationstore.MethodSteer,
 					ExecutionState: "incorporated",
 					TurnID:         "turn_2",
 					Input:          []appwire.InputItem{{Type: "text", Text: "steer2"}},
@@ -896,7 +897,7 @@ func TestClientSteeringFromSnapshot(t *testing.T) {
 		}
 	})
 	t.Run("empty", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			SteeringOrder:     []string{},
 			PendingExecutions: map[string]appwire.PendingMutation{},
 		}
@@ -906,7 +907,7 @@ func TestClientSteeringFromSnapshot(t *testing.T) {
 		}
 	})
 	t.Run("non-existent pending", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			SteeringOrder:     []string{"cm_1"},
 			PendingExecutions: map[string]appwire.PendingMutation{},
 		}
@@ -924,11 +925,11 @@ func TestRestoredManagerSteeringKeepsAuthor(t *testing.T) {
 	// steering delivery must carry it: an actor-less restore would deliver the
 	// Manager's message as unattributed input.
 	manager := appwire.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
-	pending := clientMutationPendingExecutions{
+	pending := mutationstore.PendingExecutions{
 		"cm_steer": {
 			Actor:            manager,
 			ClientMutationID: "cm_steer",
-			Method:           clientMutationMethodSteer,
+			Method:           mutationstore.MethodSteer,
 			ExecutionState:   "accepted",
 			TurnID:           "turn_1",
 			Input:            []appwire.InputItem{{Type: "text", Text: "manager steer"}},
@@ -938,11 +939,11 @@ func TestRestoredManagerSteeringKeepsAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var restored clientMutationPendingExecutions
+	var restored mutationstore.PendingExecutions
 	if err := json.Unmarshal(encoded, &restored); err != nil {
 		t.Fatal(err)
 	}
-	snap := &clientMutationSnapshot{
+	snap := &mutationstore.Snapshot{
 		SteeringOrder:     []string{"cm_steer"},
 		PendingExecutions: restored,
 	}
@@ -962,7 +963,7 @@ func TestRestoredManagerSteeringKeepsAuthor(t *testing.T) {
 func TestCombineClientMutationInputs(t *testing.T) {
 	t.Parallel()
 	t.Run("entries only", func(t *testing.T) {
-		entries := []clientMutationQueueEntry{
+		entries := []mutationstore.QueueEntry{
 			{Input: []appwire.InputItem{{Type: "text", Text: "msg1"}}},
 			{Input: []appwire.InputItem{{Type: "text", Text: "msg2"}}},
 		}
@@ -988,7 +989,7 @@ func TestCombineClientMutationInputs(t *testing.T) {
 		}
 	})
 	t.Run("entries and extra", func(t *testing.T) {
-		entries := []clientMutationQueueEntry{
+		entries := []mutationstore.QueueEntry{
 			{Input: []appwire.InputItem{{Type: "text", Text: "queued"}}},
 		}
 		extra := []appwire.InputItem{{Type: "text", Text: "steered"}}
@@ -1001,7 +1002,7 @@ func TestCombineClientMutationInputs(t *testing.T) {
 		}
 	})
 	t.Run("with images", func(t *testing.T) {
-		entries := []clientMutationQueueEntry{
+		entries := []mutationstore.QueueEntry{
 			{Input: []appwire.InputItem{
 				{Type: "text", Text: "msg"},
 				{Type: "image", MediaType: "image/png", Data: []byte("img1"), Name: "a.png"},
@@ -1023,7 +1024,7 @@ func TestCombineClientMutationInputs(t *testing.T) {
 		}
 	})
 	t.Run("whitespace-only text skipped", func(t *testing.T) {
-		entries := []clientMutationQueueEntry{
+		entries := []mutationstore.QueueEntry{
 			{Input: []appwire.InputItem{{Type: "text", Text: "   "}}},
 			{Input: []appwire.InputItem{{Type: "text", Text: "real msg"}}},
 		}
@@ -1050,23 +1051,23 @@ func TestCombineClientMutationInputs(t *testing.T) {
 func TestReturnClaimedQueuedMutation(t *testing.T) {
 	t.Parallel()
 	t.Run("valid return", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			InputQueue: []clientMutationQueueEntry{
+		snap := &mutationstore.Snapshot{
+			InputQueue: []mutationstore.QueueEntry{
 				{ID: "q_other", ClientMutationID: "cm_other"},
 			},
 			AcceptedTurns:      5,
-			BudgetReservations: map[string]clientMutationBudgetReservation{},
+			BudgetReservations: map[string]mutationstore.BudgetReservation{},
 			PendingExecutions: map[string]appwire.PendingMutation{
 				"cm_1": {
 					QueueEntryIDs: []string{"q_1"},
 					TurnID:        "turn_1",
 					Input:         []appwire.InputItem{{Type: "text", Text: "msg"}},
-					Method:        clientMutationMethodQueue,
+					Method:        mutationstore.MethodQueue,
 				},
 			},
 			ActiveTurnID: "turn_1",
 		}
-		record := &clientMutationRecord{Method: clientMutationMethodQueue}
+		record := &mutationstore.Record{Method: mutationstore.MethodQueue}
 		err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1100,14 +1101,14 @@ func TestReturnClaimedQueuedMutation(t *testing.T) {
 		}
 	})
 	t.Run("wrong number of queue entry IDs", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			PendingExecutions: map[string]appwire.PendingMutation{
 				"cm_1": {
 					QueueEntryIDs: []string{"q_1", "q_2"}, // 2 IDs, should be 1
 				},
 			},
 		}
-		record := &clientMutationRecord{}
+		record := &mutationstore.Record{}
 		err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record)
 		if err == nil {
 			t.Fatalf("expected error")
@@ -1117,19 +1118,19 @@ func TestReturnClaimedQueuedMutation(t *testing.T) {
 		}
 	})
 	t.Run("returned entry keeps the manager author", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
-			BudgetReservations: map[string]clientMutationBudgetReservation{},
+		snap := &mutationstore.Snapshot{
+			BudgetReservations: map[string]mutationstore.BudgetReservation{},
 			PendingExecutions: map[string]appwire.PendingMutation{
 				"cm_1": {
 					QueueEntryIDs: []string{"q_1"},
 					TurnID:        "turn_1",
 					Input:         []appwire.InputItem{{Type: "text", Text: "steer"}},
-					Method:        clientMutationMethodQueue,
+					Method:        mutationstore.MethodQueue,
 				},
 			},
 		}
 		manager := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
-		record := &clientMutationRecord{Method: clientMutationMethodQueue, Actor: manager}
+		record := &mutationstore.Record{Method: mutationstore.MethodQueue, Actor: manager}
 		if err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record); err != nil {
 			t.Fatal(err)
 		}
@@ -1141,18 +1142,18 @@ func TestReturnClaimedQueuedMutation(t *testing.T) {
 		}
 	})
 	t.Run("zero accepted turns stays zero", func(t *testing.T) {
-		snap := &clientMutationSnapshot{
+		snap := &mutationstore.Snapshot{
 			AcceptedTurns:      0,
-			BudgetReservations: map[string]clientMutationBudgetReservation{},
+			BudgetReservations: map[string]mutationstore.BudgetReservation{},
 			PendingExecutions: map[string]appwire.PendingMutation{
 				"cm_1": {
 					QueueEntryIDs: []string{"q_1"},
 					Input:         []appwire.InputItem{{Type: "text", Text: "msg"}},
-					Method:        clientMutationMethodQueue,
+					Method:        mutationstore.MethodQueue,
 				},
 			},
 		}
-		record := &clientMutationRecord{Method: clientMutationMethodQueue}
+		record := &mutationstore.Record{Method: mutationstore.MethodQueue}
 		err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1226,9 +1227,9 @@ func TestRecoverClientMutationFailuresNilStore(t *testing.T) {
 
 func TestRejectClientMutationPreservesCode(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "cm_1"}
+	record := &mutationstore.Record{ClientMutationID: "cm_1"}
 	wireErr := appwire.Conflict("test")
-	rejectClientMutation(record, wireErr)
+	mutationstore.Reject(record, wireErr)
 	if record.Rejection.Code != wireErr.Code {
 		t.Fatalf("code = %d, want %d", record.Rejection.Code, wireErr.Code)
 	}
@@ -1267,13 +1268,13 @@ func TestQueuedEntryPreviewLineIntegration(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// fmt.Sprintf usage in rejectClientMutation
+// fmt.Sprintf usage in mutationstore.Reject
 // ---------------------------------------------------------------------------
 
 func TestRejectClientMutationWithInvalidParams(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "cm_invalid"}
-	rejectClientMutation(record, appwire.InvalidParams("bad input"))
+	record := &mutationstore.Record{ClientMutationID: "cm_invalid"}
+	mutationstore.Reject(record, appwire.InvalidParams("bad input"))
 	if record.Rejection == nil {
 		t.Fatalf("expected rejection")
 	}

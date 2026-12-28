@@ -112,8 +112,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent", "clientMutationStore", "mu"}:         lockUnclassified,
-	{"primeradiant.com/evener/agent", "clientMutationStore", "stateMu"}:    lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateAttentionCauses", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateShellReceipt", "mu"}:        lockUnclassified,
@@ -175,6 +173,9 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/internal/mcp", "authRefusalObserver", "mu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/mcp", "conn", "mu"}:                lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/mcp", "reconnectFlight", "mu"}:     lockUnclassified,
+	// primeradiant.com/evener/agent/internal/mutationstore
+	{"primeradiant.com/evener/agent/internal/mutationstore", "Store", "mu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/mutationstore", "Store", "stateMu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/sessionlog
 	{"primeradiant.com/evener/agent/internal/sessionlog", "SessionLog", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/singlecall

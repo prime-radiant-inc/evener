@@ -82,7 +82,7 @@ func TestDrainWakesAnIdleSessionToDeliverIt(t *testing.T) {
 	// Registering the callback wakes on its own when input is already queued,
 	// so measure the increase this drain causes, not the total.
 	before := notifies()
-	revision := s.clientMutations.snapshot().QueueRevision
+	revision := s.clientMutations.Snapshot().QueueRevision
 	if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "cm-drain-wake",
 		ExpectedQueueRevision: revision,
@@ -98,7 +98,7 @@ func TestDrainWakesAnIdleSessionToDeliverIt(t *testing.T) {
 	if depth := s.queueDepth(); depth != 0 {
 		t.Fatalf("queue depth after an idle drain = %d, want 0", depth)
 	}
-	if queued := s.clientMutations.snapshot().InputQueue; len(queued) != 0 {
+	if queued := s.clientMutations.Snapshot().InputQueue; len(queued) != 0 {
 		t.Fatalf("durable queue after an idle drain = %+v, want empty", queued)
 	}
 	steering := s.SteeringQueueSnapshot()
@@ -117,7 +117,7 @@ func TestPromoteWakesAnIdleSessionToDeliverIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationQueue: %v", err)
 	}
-	entryID := s.clientMutations.snapshot().InputQueue[0].ID
+	entryID := s.clientMutations.Snapshot().InputQueue[0].ID
 
 	notifies := countingWake(t, s)
 	// Same as the drain case: registration wakes on the already-queued message.

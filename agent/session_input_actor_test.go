@@ -37,7 +37,7 @@ func TestManagerInputActorRetryAndPendingQuestion(t *testing.T) {
 	if replay.Receipt.ClientMutationID != first.Receipt.ClientMutationID || replay.Turn.ID != first.Turn.ID {
 		t.Fatalf("retry created another input: first=%+v replay=%+v", first, replay)
 	}
-	snap := s.clientMutations.snapshot()
+	snap := s.clientMutations.Snapshot()
 	if len(snap.Journal) != 1 || snap.Journal[p.ClientMutationID].Actor != manager {
 		t.Fatalf("accepted actor or count changed on retry: %+v", snap.Journal)
 	}
@@ -48,7 +48,7 @@ func TestManagerInputActorRetryAndPendingQuestion(t *testing.T) {
 	s.Close()
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	if got := restored.clientMutations.snapshot().Journal[p.ClientMutationID].Actor; got != manager {
+	if got := restored.clientMutations.Snapshot().Journal[p.ClientMutationID].Actor; got != manager {
 		t.Fatalf("reloaded actor = %+v", got)
 	}
 }
@@ -199,7 +199,7 @@ func TestManagerInputQueueSteerAndHumanRace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	snap := s.clientMutations.snapshot()
+	snap := s.clientMutations.Snapshot()
 	if len(snap.InputQueue) != 1 || len(snap.Journal) != 1 {
 		t.Fatalf("concurrent queue duplicated: %+v", snap)
 	}
@@ -217,21 +217,21 @@ func TestManagerInputQueueSteerAndHumanRace(t *testing.T) {
 	if _, err := s.AcceptClientMutationQueueAs(q, other); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.clientMutations.snapshot().Journal[q.ClientMutationID].Actor; got != first {
+	if got := s.clientMutations.Snapshot().Journal[q.ClientMutationID].Actor; got != first {
 		t.Fatalf("retry replaced first actor: %+v", got)
 	}
 	steer := appwire.TurnSteerParams{ClientMutationID: "steer", Input: []appwire.InputItem{{Type: "text", Text: "redirect"}}}
 	if _, err := s.AcceptClientMutationSteerAs(steer, manager); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.clientMutations.snapshot().Journal["steer"].Actor; got != manager {
+	if got := s.clientMutations.Snapshot().Journal["steer"].Actor; got != manager {
 		t.Fatalf("steer actor = %+v", got)
 	}
 	id := s.ID()
 	s.Close()
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	reloaded := restored.clientMutations.snapshot()
+	reloaded := restored.clientMutations.Snapshot()
 	if reloaded.Journal[q.ClientMutationID].Actor != first || reloaded.Journal["steer"].Actor != manager {
 		t.Fatalf("reloaded queue/steer actors changed: %+v", reloaded.Journal)
 	}

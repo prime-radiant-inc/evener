@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -25,9 +26,9 @@ func TestClientMutationSteerCarriesThroughTheJournalRecordNotTheQueueEntry(t *te
 	}); err != nil {
 		t.Fatalf("accept steer: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	steerRecord, ok := snapshot.Journal["mutation-steer-carry"]
-	if !ok || steerRecord.Method != clientMutationMethodSteer {
+	if !ok || steerRecord.Method != mutationstore.MethodSteer {
 		t.Fatalf("steer journal record = %+v, want a durable steer record", steerRecord)
 	}
 	if len(steerRecord.Payload) == 0 {
@@ -44,9 +45,9 @@ func TestClientMutationSteerCarriesThroughTheJournalRecordNotTheQueueEntry(t *te
 	}); err != nil {
 		t.Fatalf("accept queue: %v", err)
 	}
-	snapshot = sess.clientMutations.snapshot()
+	snapshot = sess.clientMutations.Snapshot()
 	queueRecord, ok := snapshot.Journal["mutation-queue-carry"]
-	if !ok || queueRecord.Method != clientMutationMethodQueue {
+	if !ok || queueRecord.Method != mutationstore.MethodQueue {
 		t.Fatalf("queue journal record = %+v, want a durable queue record", queueRecord)
 	}
 	if len(snapshot.InputQueue) != 1 || snapshot.InputQueue[0].ClientMutationID != "mutation-queue-carry" {
@@ -57,20 +58,20 @@ func TestClientMutationSteerCarriesThroughTheJournalRecordNotTheQueueEntry(t *te
 	if _, ok := reflect.TypeFor[clientMutationRecord]().FieldByName("Preconditions"); !ok {
 		t.Fatal("clientMutationRecord lost its Preconditions field — the pair's landing zone moved")
 	}
-	if _, ok := reflect.TypeFor[clientMutationQueueEntry]().FieldByName("Preconditions"); ok {
-		t.Fatal("clientMutationQueueEntry gained a Preconditions field — re-evaluate the carry: the steer record must carry the pair too")
+	if _, ok := reflect.TypeFor[mutationstore.QueueEntry]().FieldByName("Preconditions"); ok {
+		t.Fatal("mutationstore.QueueEntry gained a Preconditions field — re-evaluate the carry: the steer record must carry the pair too")
 	}
 	// And the wire shapes agree: the record serializes its preconditions, the
 	// queue entry has no field for one.
 	rev := uint64(3)
-	record, err := json.Marshal(clientMutationRecord{Preconditions: clientMutationPreconditions{ExpectedQueueRevision: &rev}})
+	record, err := json.Marshal(mutationstore.Record{Preconditions: mutationstore.Preconditions{ExpectedQueueRevision: &rev}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(record), "preconditions") {
 		t.Fatalf("journal record does not serialize preconditions: %s", record)
 	}
-	entry, err := json.Marshal(clientMutationQueueEntry{ID: "queue_1", ClientMutationID: "mutation-queue-carry"})
+	entry, err := json.Marshal(mutationstore.QueueEntry{ID: "queue_1", ClientMutationID: "mutation-queue-carry"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func TestClientMutationSteerCarriesThroughTheJournalRecordNotTheQueueEntry(t *te
 	if err != nil {
 		t.Fatalf("reopen client mutation store: %v", err)
 	}
-	resnapshot := reopened.snapshot()
+	resnapshot := reopened.Snapshot()
 	if _, ok := resnapshot.Journal["mutation-steer-carry"]; !ok {
 		t.Fatal("reopened store lost the steer journal record — the steer has no other durable carry")
 	}

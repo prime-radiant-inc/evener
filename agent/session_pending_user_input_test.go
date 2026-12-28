@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -86,7 +87,7 @@ func TestProcessPendingUserInputReportsTheTurnItClaims(t *testing.T) {
 	if reported == "" {
 		t.Fatal("ProcessPendingUserInput ran a turn without reporting its id; the daemon cannot publish or cancel it")
 	}
-	if got := s.clientMutations.snapshot().Journal["cm-queued-reported"].StableTurnID; got != reported {
+	if got := s.clientMutations.Snapshot().Journal["cm-queued-reported"].StableTurnID; got != reported {
 		t.Fatalf("reported turn %q, but the mutation's durable turn is %q", reported, got)
 	}
 }
@@ -164,17 +165,17 @@ func TestSteeringWakeReachesTheDaemon(t *testing.T) {
 // it.
 func pendingInputJournalFixture(t *testing.T, s *Session, nAccepted int) {
 	t.Helper()
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		for i := range nAccepted {
 			id := fmt.Sprintf("cm-bulk-%05d", i)
 			payload := []byte(`{"input":[{"type":"text","text":"older message"}]}`)
 			sum := sha256.Sum256(payload)
-			snapshot.Journal[id] = clientMutationRecord{
+			snapshot.Journal[id] = mutationstore.Record{
 				ClientMutationID: id,
-				Method:           clientMutationMethodQueue,
+				Method:           mutationstore.MethodQueue,
 				Actor:            schema.SessionActor{Kind: "human"},
 				// Settled history: this is what makes the journal grow.
-				OperationState:    clientMutationOperationTerminal,
+				OperationState:    mutationstore.OperationTerminal,
 				ExecutionState:    "incorporated",
 				ProjectionState:   "reflected",
 				Payload:           payload,

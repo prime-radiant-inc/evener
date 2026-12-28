@@ -1,4 +1,4 @@
-package agent
+package mutationstore
 
 import (
 	"encoding/json"
@@ -12,7 +12,7 @@ import (
 	"primeradiant.com/evener/fuzz/reflectfill"
 )
 
-// evener-doctor's mutations reader cannot import clientMutationSnapshot — it is
+// evener-doctor's mutations reader cannot import mutationstore — it is
 // unexported — so it mirrors the persisted shape and decodes with
 // DisallowUnknownFields. That leaves exactly one way for the two to drift: a
 // field added here that the mirror has never heard of, which would make the
@@ -28,17 +28,17 @@ func TestClientMutationSnapshotStaysReadableByTheDoctor(t *testing.T) {
 	writeDoctorDriftFile(t, schema.SessionTranscriptPath(base, sid),
 		`{"kind":"header","session_id":"`+sid+`"}`+"\n")
 
-	var snapshot clientMutationSnapshot
+	var snapshot Snapshot
 	reflectfill.Fill(t, reflect.ValueOf(&snapshot).Elem(), "clientMutationSnapshot")
 	// The two fields the doctor checks against its caller, not against itself.
-	snapshot.Version = clientMutationSnapshotVersion
+	snapshot.Version = snapshotVersion
 	snapshot.SessionID = sid
 
 	data, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatalf("marshal snapshot: %v", err)
 	}
-	writeDoctorDriftFile(t, clientMutationFilePath(base, sid), string(data))
+	writeDoctorDriftFile(t, FilePath(base, sid), string(data))
 
 	report, err := doctor.Mutations(base, sid)
 	if err != nil {

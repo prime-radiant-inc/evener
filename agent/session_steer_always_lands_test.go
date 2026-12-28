@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -158,7 +159,7 @@ func TestSteerWakesEvenWhileATurnIsRunning(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -259,7 +260,7 @@ func TestReattachedSteerAppendsOneEntryPerAcceptedMutation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationSteer: %v", err)
 	}
-	carrier := crashed.clientMutations.snapshot().PendingExecutions[steerID]
+	carrier := crashed.clientMutations.Snapshot().PendingExecutions[steerID]
 	if carrier.TurnID == "" || carrier.ExecutionState != "accepted" {
 		t.Fatalf("steer pending = %#v, want an accepted steer holding a reserved carrier turn", carrier)
 	}

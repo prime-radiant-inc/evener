@@ -932,7 +932,7 @@ func TestHumanNoteSteerKindSurvivesDurableReconstruction(t *testing.T) {
 	if len(live) != 1 || live[0].Kind != events.SteeringKindHumanNote {
 		t.Fatalf("live steer kind = %+v, want one human-note entry", live)
 	}
-	rebuilt := clientSteeringFromSnapshot(s.clientMutations.snapshot())
+	rebuilt := clientSteeringFromSnapshot(s.clientMutations.Snapshot())
 	if len(rebuilt) != 1 {
 		t.Fatalf("rebuilt steering length = %d, want 1", len(rebuilt))
 	}

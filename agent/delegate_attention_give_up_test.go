@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -554,7 +555,7 @@ func TestAStoppedSessionIsNotWokenForAHelpersAttention(t *testing.T) {
 	root.SetNotifyFunc(func() { wakes.Add(1) })
 	hold := func(held bool) {
 		t.Helper()
-		if err := root.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		if err := root.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 			snapshot.QueueHeld = held
 			return nil
 		}); err != nil {

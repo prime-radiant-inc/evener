@@ -1,20 +1,16 @@
 package agent
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 )
 
 const (
-	clientMutationMethodSessionMessage = "evener/session/message"
-
 	// maxUnreadPeerMessages bounds the messages waiting for one session to
 	// read, so a busy or stopped session's next turn stays readable.
 	maxUnreadPeerMessages = 20
@@ -31,14 +27,6 @@ type PeerMessage struct {
 	FromProject string
 	Text        string
 	Provenance  *provenance.Causal
-}
-
-// peerMessagePayload is what a retry must repeat exactly. The sender's name and
-// project are left out: they may change between a send and its retry.
-type peerMessagePayload struct {
-	FromRef    string             `json:"from_ref"`
-	Text       string             `json:"text"`
-	Provenance *provenance.Causal `json:"provenance,omitempty"`
 }
 
 // peerReceiverState is what the live session knows that its journal does not.
@@ -79,8 +67,8 @@ func (s *HeadlessClientMutationStore) AcceptPeerMessage(m PeerMessage, askPendin
 	return acceptPeerMessage(s.store, m, peerReceiverState{askPending: askPending})
 }
 
-func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerReceiverState) (appwire.SessionMessageDelivery, error) {
-	request, err := newClientMutationRequest(clientMutationMethodSessionMessage, m.ID, peerMessagePayload{
+func acceptPeerMessage(store *mutationstore.Store, m PeerMessage, receiver peerReceiverState) (appwire.SessionMessageDelivery, error) {
+	request, err := mutationstore.NewRequest(mutationstore.MethodSessionMessage, m.ID, mutationstore.PeerMessagePayload{
 		FromRef: m.FromRef, Text: m.Text, Provenance: m.Provenance,
 	})
 	if err != nil {
@@ -88,7 +76,7 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 	}
 	// The whole acceptance is one write. A refusal or a crash leaves no
 	// unfinished record behind, which would block the session's retirement.
-	lookup, err := store.executeAtomic(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+	lookup, err := store.ExecuteAtomic(request, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if snapshot.InterruptFence != nil {
 			return appwire.Conflict("the session is being stopped").NotAccepted(m.ID)
 		}
@@ -114,14 +102,14 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 		reserveClientMutationTurnID(snapshot, record)
 		record.SteeringKind = events.SteeringKindSessionMessage
 		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: peerMessageFrame(m)}})
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
+		mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
 		return nil
 	}, nil)
 	if err != nil {
 		return "", NormalizeClientMutationError(m.ID, err)
 	}
 	var delivery appwire.SessionMessageDelivery
-	if err := replayClientMutationResult(lookup.Record, &delivery); err != nil {
+	if err := mutationstore.ReplayResult(lookup.Record, &delivery); err != nil {
 		return "", NormalizeClientMutationError(m.ID, err)
 	}
 	return delivery, nil
@@ -134,17 +122,17 @@ func (s *Session) RefuseClearWithUnreadPeerMessage() error {
 	if err := s.ensureClientMutationStore(); err != nil {
 		return err
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if unreadPeerMessages(&snapshot) > 0 {
 		return appwire.Conflict("a message from another session is waiting to be read; continue the session first")
 	}
 	return nil
 }
 
-func unreadPeerMessages(snapshot *clientMutationSnapshot) int {
+func unreadPeerMessages(snapshot *mutationstore.Snapshot) int {
 	unread := 0
 	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method == clientMutationMethodSessionMessage {
+		if pending.Method == mutationstore.MethodSessionMessage {
 			unread++
 		}
 	}
@@ -153,77 +141,15 @@ func unreadPeerMessages(snapshot *clientMutationSnapshot) int {
 
 // peerMessageProvenance returns the lineage a journaled peer message arrived
 // with, or nil for any other record.
-func peerMessageProvenance(record clientMutationRecord) *provenance.Causal {
-	if record.Method != clientMutationMethodSessionMessage {
+func peerMessageProvenance(record mutationstore.Record) *provenance.Causal {
+	if record.Method != mutationstore.MethodSessionMessage {
 		return nil
 	}
-	var payload peerMessagePayload
+	var payload mutationstore.PeerMessagePayload
 	if err := json.Unmarshal(record.Payload, &payload); err != nil {
 		return nil
 	}
 	return payload.Provenance
-}
-
-// peerMessagePayloadsMatch reports whether two recorded peer-message payloads
-// for id represent the same send across a remote sender's source-prefix change
-// (<hub-id>:<thread> versus <host-name>:<thread>).
-func peerMessagePayloadsMatch(id string, leftRaw, rightRaw json.RawMessage) bool {
-	left, ok := canonicalizePeerMessagePayload(id, leftRaw)
-	if !ok {
-		return false
-	}
-	right, ok := canonicalizePeerMessagePayload(id, rightRaw)
-	return ok && bytes.Equal(left, right)
-}
-
-func canonicalPeerMessagePayloadHash(id string, raw json.RawMessage) (string, bool) {
-	out, ok := canonicalizePeerMessagePayload(id, raw)
-	if !ok {
-		return "", false
-	}
-	sum := sha256.Sum256(out)
-	return hex.EncodeToString(sum[:]), true
-}
-
-func settlePeerMessagePayloadHash(record *clientMutationRecord) {
-	if record.Method != clientMutationMethodSessionMessage || len(record.Payload) == 0 {
-		return
-	}
-	if hash, ok := canonicalPeerMessagePayloadHash(record.ClientMutationID, record.Payload); ok {
-		record.PayloadHash = hash
-	}
-}
-
-func canonicalizePeerMessagePayload(id string, raw json.RawMessage) ([]byte, bool) {
-	var p peerMessagePayload
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, false
-	}
-	p.FromRef = canonicalPeerSenderRef(p.FromRef)
-	p.Provenance = canonicalPeerProvenance(id, p.Provenance)
-	out, err := json.Marshal(p)
-	return out, err == nil
-}
-
-func canonicalPeerSenderRef(raw string) string {
-	ref, err := appwire.ParseRef(raw)
-	if err != nil || ref.SourceID == appwire.LocalSourceID {
-		return raw
-	}
-	return "remote:" + ref.ThreadID
-}
-
-func canonicalPeerProvenance(id string, p *provenance.Causal) *provenance.Causal {
-	cloned := provenance.Clone(p)
-	if cloned == nil {
-		return nil
-	}
-	for i := range cloned.Chain {
-		if cloned.Chain[i].Kind == provenance.EntryKindSessionMessage && cloned.Chain[i].DeliveryID == id {
-			cloned.Chain[i].SessionID = canonicalPeerSenderRef(cloned.Chain[i].SessionID)
-		}
-	}
-	return cloned
 }
 
 func peerMessageFrame(m PeerMessage) string {

@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -65,7 +66,7 @@ func TestStopParksPendingUserSteering(t *testing.T) {
 	}
 
 	// The gate is set: the steer is parked behind SteeringHeld.
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("Stop did not set SteeringHeld; the steering rail is still open and the steer will be delivered anyway")
 	}
 
@@ -86,7 +87,7 @@ func TestStopParksPendingUserSteering(t *testing.T) {
 	if !sess.hasPendingUserSteering() {
 		t.Fatal("the Stop consumed the user's steering: they typed it, it never reached the model, and it is gone")
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if pending, ok := snapshot.PendingExecutions["steer-mid-round"]; !ok || pending.ExecutionState != "accepted" {
 		t.Fatalf("the parked steer is not still accepted in PendingExecutions: %#v", snapshot.PendingExecutions)
 	}
@@ -139,7 +140,7 @@ func TestTurnStartReleasesTheParkedSteer(t *testing.T) {
 	if cancels != 1 {
 		t.Fatalf("Stop cancelled %d times, want exactly 1", cancels)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("precondition: Stop did not set SteeringHeld")
 	}
 
@@ -153,7 +154,7 @@ func TestTurnStartReleasesTheParkedSteer(t *testing.T) {
 	}
 
 	// The gate is cleared.
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("turn/start did not clear SteeringHeld; the parked steer stays parked even after the user asked for a turn to run")
 	}
 
@@ -200,7 +201,7 @@ func TestStopParksPendingUserSteering_GuardMutation(t *testing.T) {
 	}, func() { cancels++ }); err != nil {
 		t.Fatalf("Stop with a steer in flight was refused: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("precondition: Stop did not set SteeringHeld")
 	}
 
@@ -251,7 +252,7 @@ func TestTurnStartClearMutation(t *testing.T) {
 	}, func() { cancels++ }); err != nil {
 		t.Fatalf("Stop with a steer in flight was refused: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("precondition: Stop did not set SteeringHeld")
 	}
 
@@ -262,7 +263,7 @@ func TestTurnStartClearMutation(t *testing.T) {
 		t.Fatalf("turn/start after the Stop: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("the SteeringHeld clear on turn/start is missing: the gate stays set after the user asked for a turn to run, so the parked steer is never delivered")
 	}
 }
@@ -292,7 +293,7 @@ func TestASecondSteerReleasesThePark(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() || !sess.clientMutations.queueHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld || !sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("precondition: Stop did not park both the steering and the queue")
 	}
 
@@ -318,10 +319,10 @@ func TestASecondSteerReleasesThePark(t *testing.T) {
 		t.Fatalf("second steer: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a second steer left SteeringHeld set: the user spoke again and the parked steering still waits on them")
 	}
-	if sess.clientMutations.queueHeld() {
+	if sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("a second steer left QueueHeld set: the message the Stop parked stays parked after the user re-engaged")
 	}
 	mu.Lock()
@@ -354,11 +355,11 @@ func TestDrainAsSteerReleasesTheParkedSteer(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() || !sess.clientMutations.queueHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld || !sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("precondition: Stop did not park both the queue and the steer")
 	}
 
-	revision := sess.clientMutations.snapshot().QueueRevision
+	revision := sess.clientMutations.Snapshot().QueueRevision
 	if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-after-stop",
 		ExpectedQueueRevision: revision,
@@ -366,7 +367,7 @@ func TestDrainAsSteerReleasesTheParkedSteer(t *testing.T) {
 		t.Fatalf("drainAsSteer: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("drainAsSteer left SteeringHeld set: the user asked for the queue to run, and the parked steer should release with it")
 	}
 }
@@ -392,7 +393,7 @@ func TestPromoteQueuedAsSteerReleasesTheParkedSteer(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() || !sess.clientMutations.queueHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld || !sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("precondition: Stop did not park both the queue and the steer")
 	}
 
@@ -403,7 +404,7 @@ func TestPromoteQueuedAsSteerReleasesTheParkedSteer(t *testing.T) {
 		t.Fatalf("promoteQueuedAsSteer: %v", err)
 	}
 
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("promoteQueuedAsSteer left SteeringHeld set: the user picked something to run now, and the parked steer should release with it")
 	}
 }
@@ -433,7 +434,7 @@ func TestAHeldSteerSurvivesRestart(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("precondition: Stop did not set SteeringHeld")
 	}
 	sess.Close()
@@ -441,7 +442,7 @@ func TestAHeldSteerSurvivesRestart(t *testing.T) {
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 
-	if !restored.clientMutations.steeringHeld() {
+	if !restored.clientMutations.Committed().SteeringHeld {
 		t.Fatal("SteeringHeld did NOT survive a restart: the parked steer will be delivered on the next wake after restore")
 	}
 	if !restored.hasPendingUserSteering() {
@@ -515,7 +516,7 @@ func TestDrainJobTreeDoesNotHangWithAHeldSteer(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("precondition: Stop did not set SteeringHeld")
 	}
 
@@ -571,7 +572,7 @@ func TestStopWithNothingToParkLeavesTheSteeringRailOpen(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if sess.clientMutations.steeringHeld() {
+	if sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a Stop with no pending user steering armed SteeringHeld: the gate now parks whatever the user steers next, which is not what the Stop cancelled")
 	}
 
@@ -618,7 +619,7 @@ func TestARestoredHoldOverAnEmptyRailIsReleased(t *testing.T) {
 	if err := sess.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.SteeringHeld = true
 		return nil
 	}); err != nil {
@@ -632,7 +633,7 @@ func TestARestoredHoldOverAnEmptyRailIsReleased(t *testing.T) {
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 
-	if restored.clientMutations.steeringHeld() {
+	if restored.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a persisted hold naming no pending steering survived restore: every steer this session accepts from here is parked behind it and never delivered")
 	}
 
@@ -677,7 +678,7 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	if msg.ClientMutationID != "steer-mid-round" {
 		t.Fatalf("popSteeringHead took %q, want the user's steer", msg.ClientMutationID)
 	}
-	if state := sess.clientMutations.snapshot().PendingExecutions["steer-mid-round"].ExecutionState; state != "accepted" {
+	if state := sess.clientMutations.Snapshot().PendingExecutions["steer-mid-round"].ExecutionState; state != "accepted" {
 		t.Fatalf("the popped steer reads %q, want accepted; this test is not in the window it means to be", state)
 	}
 
@@ -686,7 +687,7 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("a Stop landing while the steer was popped but not yet incorporated armed no hold: the steer the user stopped is delivered on the next wake anyway")
 	}
 	sess.Close()
@@ -697,7 +698,7 @@ func TestStopParksSteeringPoppedButNotYetIncorporated(t *testing.T) {
 	if !restored.hasPendingUserSteering() {
 		t.Fatal("restore did not queue the never-appended steer; this test no longer covers the window it names")
 	}
-	if !restored.clientMutations.steeringHeld() {
+	if !restored.clientMutations.Committed().SteeringHeld {
 		t.Fatal("the hold did not survive the restart, so the steer is delivered on the next wake")
 	}
 	if claimedID, ok := restored.claimSteeringCarrierTurn(); ok {
@@ -743,7 +744,7 @@ func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 	// store at finalization: the Stop parks it (reconcileClientSteering rule
 	// 2). The hold names that steer -- it is not the hold naming nothing
 	// that #710 forbids.
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if state := snapshot.PendingExecutions["steer-with-no-turn"].ExecutionState; state != "accepted" {
 		t.Fatalf("the carrier's steer reads %q after the Stop, want accepted", state)
 	}
@@ -784,7 +785,7 @@ func steerThenStop(t *testing.T, s *Session, queued ...string) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if !s.clientMutations.steeringHeld() {
+	if !s.clientMutations.Committed().SteeringHeld {
 		t.Fatal("precondition: the Stop did not hold the steer")
 	}
 }
@@ -803,7 +804,7 @@ func requireSteerParked(t *testing.T, s *Session) {
 	if owner, delivered := steeringTurnOwner(s, "steer-parked"); delivered {
 		t.Fatalf("turn %q took the parked steer", owner)
 	}
-	if !s.clientMutations.steeringHeld() {
+	if !s.clientMutations.Committed().SteeringHeld {
 		t.Fatal("the Stop's hold is gone although the person has not written again")
 	}
 	_, pending := s.ClientMutationProjection()
@@ -912,7 +913,7 @@ func TestWritingDuringANoticeTurnReleasesTheParkedSteer(t *testing.T) {
 			return err
 		}, []string{"steer-parked", "wrote"}},
 		{"promote", func(s *Session) error {
-			snapshot := s.clientMutations.snapshot()
+			snapshot := s.clientMutations.Snapshot()
 			_, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
 				ClientMutationID: "wrote", ExpectedEntryID: snapshot.InputQueue[0].ID,
 			})

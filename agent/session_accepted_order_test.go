@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -92,7 +93,7 @@ func assertRanInOrder(t *testing.T, sess *Session, want ...string) {
 	if !slices.Equal(ran, want) {
 		t.Fatalf("messages ran in the order %q, want the order they were accepted in %q", ran, want)
 	}
-	if snapshot := sess.clientMutations.snapshot(); snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
+	if snapshot := sess.clientMutations.Snapshot(); snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
 		t.Fatalf("accepted input is left over: active=%q queue=%d pending=%d", snapshot.ActiveTurnID, len(snapshot.InputQueue), len(snapshot.PendingExecutions))
 	}
 }
@@ -229,7 +230,7 @@ func assertTurnsSaid(t *testing.T, sess *Session, want ...[]string) {
 	if !slices.EqualFunc(said, want, slices.Equal[[]string]) {
 		t.Fatalf("turns took the messages %q, want %q", said, want)
 	}
-	if snapshot := sess.clientMutations.snapshot(); snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
+	if snapshot := sess.clientMutations.Snapshot(); snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
 		t.Fatalf("accepted input is left over: active=%q queue=%d pending=%d", snapshot.ActiveTurnID, len(snapshot.InputQueue), len(snapshot.PendingExecutions))
 	}
 }
@@ -246,7 +247,7 @@ func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 			queueOneMutation(t, sess, "cm-waiting", "waiting")
 			if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 				ClientMutationID:      "cm-drain",
-				ExpectedQueueRevision: sess.clientMutations.snapshot().QueueRevision,
+				ExpectedQueueRevision: sess.clientMutations.Snapshot().QueueRevision,
 			}); err != nil {
 				t.Errorf("drain the queue: %v", err)
 			}
@@ -326,13 +327,13 @@ func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 
 	// A store an older daemon wrote does not always say when a message was
 	// accepted. The queued message then goes first, as it did for that daemon.
-	for side, forget := range map[string]func(*clientMutationSnapshot){
-		"queued message": func(snapshot *clientMutationSnapshot) {
+	for side, forget := range map[string]func(*mutationstore.Snapshot){
+		"queued message": func(snapshot *mutationstore.Snapshot) {
 			record := snapshot.Journal["cm-queued"]
 			record.StableTurnID = ""
 			snapshot.Journal["cm-queued"] = record
 		},
-		"steer": func(snapshot *clientMutationSnapshot) {
+		"steer": func(snapshot *mutationstore.Snapshot) {
 			record, pending := snapshot.Journal["cm-steer"], snapshot.PendingExecutions["cm-steer"]
 			record.StableTurnID, pending.TurnID = "turn_legacy", "turn_legacy"
 			snapshot.Journal["cm-steer"], snapshot.PendingExecutions["cm-steer"] = record, pending
@@ -343,7 +344,7 @@ func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 			sess := newOrderTestSession(t, t.TempDir(), nil)
 			steerMutation(t, sess, "steer")
 			queueOneMutation(t, sess, "cm-queued", "queued")
-			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+			if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 				forget(snapshot)
 				return nil
 			}); err != nil {
@@ -418,7 +419,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 		queueOneMutation(t, sess, "cm-before", "before")
 		startMutation(t, sess, "start")
 		queueOneMutation(t, sess, "cm-between", "between")
-		receipt := drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+		receipt := drainMutation(t, sess, sess.clientMutations.Snapshot().QueueRevision, "steer")
 		if want := []string{"cm-before", "cm-start", "cm-between"}; !slices.Equal(receipt.ConsumedClientMutationIDs, want) {
 			t.Errorf("the drain reports %q as taken, want %q", receipt.ConsumedClientMutationIDs, want)
 		}
@@ -459,7 +460,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 		sess := newOrderTestSession(t, t.TempDir(), nil)
 		startMutation(t, sess, "start")
 		queueOneMutation(t, sess, "cm-after", "after")
-		drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+		drainMutation(t, sess, sess.clientMutations.Snapshot().QueueRevision, "steer")
 
 		runServeProbes(t, sess)
 		assertTurnsSaid(t, sess, []string{"start", "after\n\nsteer"})
@@ -493,7 +494,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 				t.Errorf("answer: %v", err)
 			}
 			queueOneMutation(t, s, "cm-after", "after")
-			drainMutation(t, s, s.clientMutations.snapshot().QueueRevision, "steer")
+			drainMutation(t, s, s.clientMutations.Snapshot().QueueRevision, "steer")
 		}
 		startMutation(t, sess, "asks")
 
@@ -507,7 +508,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
 			queueOneMutation(t, sess, "cm-before", "before")
 			startMutation(t, sess, "start")
-			drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "")
+			drainMutation(t, sess, sess.clientMutations.Snapshot().QueueRevision, "")
 			return agenttest.FinalResponse("done")
 		})
 		startMutation(t, sess, "running")
@@ -529,7 +530,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 				t.Errorf("speak: %v", err)
 			}
 			queueOneMutation(t, sess, "cm-after", "after")
-			drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+			drainMutation(t, sess, sess.clientMutations.Snapshot().QueueRevision, "steer")
 			return agenttest.FinalResponse("done")
 		})
 		startMutation(t, sess, "running")
@@ -561,7 +562,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 		var restored *Session
 		restored = restoreOrderTestSession(t, dir, crashed.ID(), func(llm.Request) llm.Response {
 			queueOneMutation(t, restored, "cm-after", "after")
-			drainMutation(t, restored, restored.clientMutations.snapshot().QueueRevision, "steer")
+			drainMutation(t, restored, restored.clientMutations.Snapshot().QueueRevision, "steer")
 			return agenttest.FinalResponse("done")
 		})
 		markServed(t, restored)
@@ -588,17 +589,17 @@ func TestADrainCutOffWithItsDaemonIsCarriedOutWhenItIsSentAgain(t *testing.T) {
 	startMutation(t, crashed, "start")
 	drain := appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "cm-drain",
-		ExpectedQueueRevision: crashed.clientMutations.snapshot().QueueRevision,
+		ExpectedQueueRevision: crashed.clientMutations.Snapshot().QueueRevision,
 		Input:                 []appwire.InputItem{{Type: "text", Text: "steer"}},
 	}
-	crashed.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	crashed.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		copyCrashImage(t, dir, image)
 		return errors.New("the daemon died")
 	}
 	if _, err := crashed.AcceptClientMutationDrainAsSteer(drain); err == nil {
 		t.Fatal("the drain was applied, want it cut off")
 	}
-	crashed.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	crashed.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	crashed.Close()
 
 	restored := restoreOrderTestSession(t, image, crashed.ID(), nil)
@@ -635,7 +636,7 @@ func TestAStartTakenByADrainIsSettledForItsClientAfterARestart(t *testing.T) {
 			crashed := newOrderTestSession(t, dir, nil)
 			queueOneMutation(t, crashed, "cm-queued", "queued")
 			startMutation(t, crashed, "start")
-			drainMutation(t, crashed, crashed.clientMutations.snapshot().QueueRevision, "steer")
+			drainMutation(t, crashed, crashed.clientMutations.Snapshot().QueueRevision, "steer")
 			if ran {
 				runServeProbes(t, crashed)
 			}
@@ -845,7 +846,7 @@ func TestHeadlessStartWaitsBehindWhatAStopParked(t *testing.T) {
 		t.Fatal(err)
 	}
 	acceptHeadlessStart(t, store, "start", "start", false)
-	if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld, snapshot.ActiveTurnID = true, ""
 		return nil
 	}); err != nil {

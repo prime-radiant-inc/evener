@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -52,7 +53,7 @@ func TestClaimedQueuedTurnIsReturnedWhenItNeverRan(t *testing.T) {
 	if claimed.ClientMutationID != "queue-behind-stop" {
 		t.Fatalf("popQueueHead claimed %#v, want the queued message", claimed)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got == "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got == "" {
 		t.Fatal("the claim did not take an ActiveTurnID; this test is not in the state it means to be")
 	}
 
@@ -67,11 +68,11 @@ func TestClaimedQueuedTurnIsReturnedWhenItNeverRan(t *testing.T) {
 		t.Fatal("returning a claimed queued turn reported a Stop-finalized fence; there was no fence to finalize")
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.InputQueue[0].ClientMutationID != "queue-behind-stop" {
 		t.Fatalf("the message did not return to the queue: %#v", snapshot.InputQueue)
 	}
-	if record := snapshot.Journal["queue-behind-stop"]; record.OperationState == clientMutationOperationTerminal {
+	if record := snapshot.Journal["queue-behind-stop"]; record.OperationState == mutationstore.OperationTerminal {
 		t.Fatalf("a message that never ran was settled as terminal: %#v", record)
 	}
 
@@ -111,7 +112,7 @@ func TestStopIsHonestAboutAQueuedMessage(t *testing.T) {
 
 	queueOneMutation(t, sess, "queue-behind-stop", "please still run me")
 
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID before the stop = %q, want empty (no turn running)", got)
 	}
 	if got := sess.WireState(); got != string(SessionProcessing) {
@@ -124,7 +125,7 @@ func TestStopIsHonestAboutAQueuedMessage(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("the stop consumed the queued message: queue=%#v", snapshot.InputQueue)
 	}
@@ -326,12 +327,12 @@ func TestStopOnMidTurnMutationParksTheQueuedMessage(t *testing.T) {
 
 	// The queued message is still on the queue, durably and process-locally,
 	// with its accepted (not settled, not claimed) state intact.
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.InputQueue[0].ClientMutationID != "queued-behind-stop" {
 		t.Fatalf("durable queue after the stop = %#v, want the queued message parked", snapshot.InputQueue)
 	}
 	queuedRecord := snapshot.Journal["queued-behind-stop"]
-	if queuedRecord.OperationState == clientMutationOperationTerminal || queuedRecord.ExecutionState != "accepted" {
+	if queuedRecord.OperationState == mutationstore.OperationTerminal || queuedRecord.ExecutionState != "accepted" {
 		t.Fatalf("queued message record after the stop = %#v, want accepted and not terminal", queuedRecord)
 	}
 	if got := sess.queueDepth(); got != 1 {
@@ -341,7 +342,7 @@ func TestStopOnMidTurnMutationParksTheQueuedMessage(t *testing.T) {
 	// The interrupted turn settled, and settled clean: fence finalized, no
 	// stranded turn id.
 	turnOne := snapshot.Journal["turn-one"]
-	if turnOne.OperationState != clientMutationOperationTerminal || turnOne.ExecutionState != "interrupted" {
+	if turnOne.OperationState != mutationstore.OperationTerminal || turnOne.ExecutionState != "interrupted" {
 		t.Fatalf("interrupted turn record = %#v, want terminal interrupted", turnOne)
 	}
 	if snapshot.InterruptFence != nil {
@@ -368,7 +369,7 @@ func TestQueueClaimRespectsAPendingInterruptFence(t *testing.T) {
 	if claimed := sess.popQueueHead(); claimed.ClientMutationID != "" {
 		t.Fatalf("popQueueHead claimed %q while an interrupt was pending", claimed.ClientMutationID)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("input queue depth = %d, want the message still queued", len(snapshot.InputQueue))
 	}
@@ -465,7 +466,7 @@ func TestStopKeepsAQueuedMessageDurable(t *testing.T) {
 	if got := sess.queueDepth(); got != 1 {
 		t.Fatalf("QueueDepth after the Stop = %d, want 1: the queued message was consumed rather than kept for delivery", got)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("durable input queue after the Stop = %#v, want the message still there", snapshot.InputQueue)
 	}
@@ -505,8 +506,8 @@ func TestCompletingAClaimedTurnReportsTheStopThatEndedIt(t *testing.T) {
 
 	// The state a Stop leaves between acceptance and the runner's completion: a
 	// fence naming the turn the drain loop just claimed.
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{
 			ClientMutationID: "stop-at-the-boundary",
 			ExpectedTurnID:   claimed.StableTurnID,
 		}
@@ -525,7 +526,7 @@ func TestCompletingAClaimedTurnReportsTheStopThatEndedIt(t *testing.T) {
 
 	// And the message is still the user's: back on the queue, payload intact,
 	// exactly as the mid-turn ruling leaves it.
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.InputQueue[0].ClientMutationID != "queued-then-stopped" {
 		t.Fatalf("the stopped message is not back on the queue: %#v", snapshot.InputQueue)
 	}
@@ -653,7 +654,7 @@ func TestSendingAgainReleasesTheParkedQueue(t *testing.T) {
 		// reverting either clear leaves the whole suite green while a promoted
 		// message strands its siblings parked forever.
 		{"turn/drainAsSteer", func(t *testing.T, sess *Session) {
-			revision := sess.clientMutations.snapshot().QueueRevision
+			revision := sess.clientMutations.Snapshot().QueueRevision
 			if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 				ClientMutationID:      "drain-after-stop",
 				ExpectedQueueRevision: revision,
@@ -680,13 +681,13 @@ func TestSendingAgainReleasesTheParkedQueue(t *testing.T) {
 			}, func() {}); err != nil {
 				t.Fatalf("stop: %v", err)
 			}
-			if !sess.clientMutations.queueHeld() {
+			if !sess.clientMutations.Committed().QueueHeld {
 				t.Fatal("the Stop did not park the queue; this test is not in the state it means to be")
 			}
 
 			tc.release(t, sess)
 
-			if sess.clientMutations.queueHeld() {
+			if sess.clientMutations.Committed().QueueHeld {
 				t.Fatalf("%s left the queue parked: the user asked for work to run and it will not", tc.name)
 			}
 		})
@@ -717,7 +718,7 @@ func TestARejectedPromoteLeavesTheQueueParked(t *testing.T) {
 	}); err == nil {
 		t.Fatal("the stale promote was accepted; this test needs a refusal to be meaningful")
 	}
-	if !sess.clientMutations.queueHeld() {
+	if !sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("a REJECTED promote unparked the queue, so the next wake runs the message the user stopped")
 	}
 }
@@ -730,16 +731,16 @@ func TestQueueHeldIsReadableWithoutCloningTheSnapshot(t *testing.T) {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
 
-	if sess.clientMutations.queueHeld() {
+	if sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("a fresh store reports the queue held")
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {
 		t.Fatalf("mutate: %v", err)
 	}
-	if !sess.clientMutations.queueHeld() {
+	if !sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("queueHeld did not see the durable flag")
 	}
 }

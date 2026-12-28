@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -87,7 +88,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 				if err := s.SteerFromUser("please continue"); err != nil {
 					t.Fatal(err)
 				}
-				if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+				if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 					snapshot.SteeringHeld = true
 					return nil
 				}); err != nil {

@@ -92,13 +92,13 @@ func TestAskFenceSteerCaptureSurvivesJournalReopenAndCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := reopened.snapshot().Journal[params.ClientMutationID]
+	record := reopened.Snapshot().Journal[params.ClientMutationID]
 	p := record.Preconditions
 	if p.ExpectedAskRevision == nil || *p.ExpectedAskRevision != pair.Revision || p.ExpectedAskBootGeneration != pair.BootGeneration || len(p.AskCaptures) != 1 || !reflect.DeepEqual(p.AskCaptures[0].Resolution.Calls, pair.Calls) {
 		t.Fatalf("reopened capture=%+v", p)
 	}
 	p.AskCaptures[0].Resolution.Calls[0].CallID = "mutated-snapshot"
-	if got := reopened.snapshot().Journal[params.ClientMutationID].Preconditions.AskCaptures[0].Resolution.Calls; !reflect.DeepEqual(got, pair.Calls) {
+	if got := reopened.Snapshot().Journal[params.ClientMutationID].Preconditions.AskCaptures[0].Resolution.Calls; !reflect.DeepEqual(got, pair.Calls) {
 		t.Fatalf("capture aliases snapshot=%+v", got)
 	}
 	s.clearAskPending()

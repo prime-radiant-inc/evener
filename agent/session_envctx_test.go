@@ -294,7 +294,7 @@ func TestEnvironmentContextWriteFailureAbortsUserAcceptance(t *testing.T) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if snapshot := s.clientMutations.snapshot(); snapshot.AcceptedTurns != uint64(s.turns) {
+	if snapshot := s.clientMutations.Snapshot(); snapshot.AcceptedTurns != uint64(s.turns) {
 		t.Fatalf("accepted turns after environment write failure = %d, want %d", snapshot.AcceptedTurns, s.turns)
 	}
 	if len(s.history) != before {
@@ -347,7 +347,7 @@ func TestEnvironmentContextFailureRestoresPublicMutationClaimsForRetry(t *testin
 			if err := run(); err == nil {
 				t.Fatal("first attempt unexpectedly succeeded")
 			}
-			failed := s.clientMutations.snapshot()
+			failed := s.clientMutations.Snapshot()
 			if failed.AcceptedTurns != uint64(s.turns) {
 				t.Fatalf("accepted turns after failed %s = %d, want %d", kind, failed.AcceptedTurns, s.turns)
 			}

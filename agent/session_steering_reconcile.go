@@ -1,6 +1,9 @@
 package agent
 
-import "slices"
+import (
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"slices"
+)
 
 // reconcileClientSteering is the one place that settles the durable state of
 // client steering no turn is delivering: the interrupt's finalization (a Stop,
@@ -35,7 +38,7 @@ import "slices"
 // The active-turn slot is not this function's: a carrier claim the process
 // died under is released at load by forgetRunningTurnNoOneOwns, and in this
 // process by the claimant's own deferred release.
-func reconcileClientSteering(snapshot *clientMutationSnapshot, recorded func(clientMutationID string) string, stopping bool) {
+func reconcileClientSteering(snapshot *mutationstore.Snapshot, recorded func(clientMutationID string) string, stopping bool) {
 	for _, id := range slices.Clone(snapshot.SteeringOrder) {
 		if _, ok := snapshot.PendingExecutions[id]; !ok {
 			removeClientMutationSteeringOrder(snapshot, id)

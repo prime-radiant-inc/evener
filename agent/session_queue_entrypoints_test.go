@@ -86,7 +86,7 @@ func (s *Session) DrainAsSteerWithInput(_ context.Context, text string, images [
 	_, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		Ref:                   s.ID(),
 		ClientMutationID:      "legacy_" + newQueueEntryID(),
-		ExpectedQueueRevision: s.clientMutations.snapshot().QueueRevision,
+		ExpectedQueueRevision: s.clientMutations.Snapshot().QueueRevision,
 		Input:                 clientMutationInput(text, images, nil),
 	})
 	return err

@@ -73,7 +73,7 @@ func (s *Session) retryDisk() (again bool) {
 	if stopped && s.inputsInFlight.Load() > 0 {
 		return true
 	}
-	if s.clientMutations != nil && s.clientMutations.saveUnsaved() != nil {
+	if s.clientMutations != nil && s.clientMutations.SaveUnsaved() != nil {
 		return true
 	}
 	goalDue := false

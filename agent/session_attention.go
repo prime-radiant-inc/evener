@@ -2161,7 +2161,7 @@ func (s *Session) rootAttentionRailParked() bool {
 	if s == nil || s.clientMutations == nil {
 		return false
 	}
-	return s.clientMutations.queueHeld() || s.clientMutations.steeringHeld()
+	return s.clientMutations.Committed().QueueHeld || s.clientMutations.Committed().SteeringHeld
 }
 
 func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
@@ -2295,7 +2295,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 	// transient provider failure re-opens the paced retry over a queue the
 	// user parked.
 	holdsStand := s.clientMutations != nil &&
-		(s.clientMutations.queueHeld() || s.clientMutations.steeringHeld())
+		(s.clientMutations.Committed().QueueHeld || s.clientMutations.Committed().SteeringHeld)
 	s.attentionMu.Lock()
 	s.mu.Lock()
 	ready := s.recorder.ready

@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -15,7 +16,7 @@ func TestClaimOrdersALegacyInheritedTurnBeforeTheFollowUp(t *testing.T) {
 	restored, _, deadMutationID := recoveredTurnSession(t)
 
 	const legacy = "turn_11"
-	if err := restored.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := restored.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending := snapshot.PendingExecutions[deadMutationID]
 		pending.TurnID = legacy
 		snapshot.PendingExecutions[deadMutationID] = pending
@@ -75,7 +76,7 @@ func TestClaimOrdersTheOlderFollowUpWhenANewerOneIsCapturedAsInherited(t *testin
 	// The recovered turn finished and released the slot; a crash before the claim
 	// re-named it left the NEWER follow-up holding the slot, so restore captures
 	// it as the inherited turn.
-	if err := restored.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := restored.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		delete(snapshot.PendingExecutions, deadMutationID)
 		delete(snapshot.Journal, deadMutationID)
 		snapshot.ActiveTurnID = newer.Turn.ID
@@ -125,7 +126,7 @@ func TestRunnableNamesTheIncorporatedQueueTurnTheClaimTakesWhenAStartIsAlsoClaim
 	if queueTurnID == "" {
 		t.Fatal("fixture: the claimed queued message has no stable turn id")
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending := snapshot.PendingExecutions["cm-incorporated-queue"]
 		pending.ExecutionState = "incorporated"
 		snapshot.PendingExecutions["cm-incorporated-queue"] = pending

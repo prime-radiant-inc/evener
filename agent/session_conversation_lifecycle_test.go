@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -68,7 +69,7 @@ func TestConversationProvenance_FailedSelectionLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				id := s.clientMutations.snapshot().Journal[params.ClientMutationID].ConversationInputIDs[0]
+				id := s.clientMutations.Snapshot().Journal[params.ClientMutationID].ConversationInputIDs[0]
 				state := s.ConversationProvenance()
 				if slices.Contains(state.RetiredInputs, id) || appwire.ConversationOutputEligible(state, old) {
 					t.Fatal("accepted selection was retired or failed to fence old output")
@@ -79,9 +80,9 @@ func TestConversationProvenance_FailedSelectionLifecycle(t *testing.T) {
 				}
 				check := func() {
 					t.Helper()
-					journal := s.clientMutations.snapshot()
+					journal := s.clientMutations.Snapshot()
 					record := journal.Journal[params.ClientMutationID]
-					if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" || len(record.Payload) != 0 || len(journal.PendingExecutions) != 0 {
+					if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" || len(record.Payload) != 0 || len(journal.PendingExecutions) != 0 {
 						t.Fatalf("selection did not terminalize: %+v", record)
 					}
 					canonical, failures := 0, 0
@@ -328,7 +329,7 @@ func TestConversationProvenance_FailedIncorporatedInputRemainsRequired(t *testin
 				if !conversationRequestContains(req, "opaque-incorporated-173") {
 					t.Error("failed provider request never consumed admitted input")
 				}
-				record := s.clientMutations.snapshot().Journal[params.ClientMutationID]
+				record := s.clientMutations.Snapshot().Journal[params.ClientMutationID]
 				if record.ExecutionState != "incorporated" || slices.Contains(s.ConversationProvenance().RetiredInputs, record.ConversationInputIDs[0]) {
 					t.Fatal("pending or retryable incorporated input was retired")
 				}
@@ -342,8 +343,8 @@ func TestConversationProvenance_FailedIncorporatedInputRemainsRequired(t *testin
 			}
 			check := func() {
 				t.Helper()
-				record := s.clientMutations.snapshot().Journal[params.ClientMutationID]
-				if record.ExecutionState != "failed" || record.OperationState != clientMutationOperationTerminal {
+				record := s.clientMutations.Snapshot().Journal[params.ClientMutationID]
+				if record.ExecutionState != "failed" || record.OperationState != mutationstore.OperationTerminal {
 					t.Fatalf("canonical input did not terminalize failed: %+v", record)
 				}
 				id := record.ConversationInputIDs[0]
@@ -395,15 +396,15 @@ func TestConversationProvenance_UnsettledAndRejectedAdmission(t *testing.T) {
 		if _, err := s.AcceptClientMutationSteer(refused); err == nil {
 			t.Fatal("input accepted while interrupt fence was pending")
 		}
-		before := s.clientMutations.snapshot()
-		if before.Journal["inflight-stop"].OperationState != clientMutationOperationInFlight || before.Journal[refused.ClientMutationID].OperationState != clientMutationOperationRejected || before.Journal["pending-start"].ExecutionState != "accepted" {
+		before := s.clientMutations.Snapshot()
+		if before.Journal["inflight-stop"].OperationState != mutationstore.OperationInFlight || before.Journal[refused.ClientMutationID].OperationState != mutationstore.OperationRejected || before.Journal["pending-start"].ExecutionState != "accepted" {
 			t.Fatal("real unsettled/rejected admission states not reached")
 		}
 		state := s.ConversationProvenance()
 		if !state.Authoritative || slices.Contains(state.RetiredInputs, "client:pending-start") || slices.Contains(state.AdmittedInputs, "client:"+refused.ClientMutationID) || len(state.RetiredInputs) != 0 || appwire.ConversationOutputEligible(state, old) {
 			t.Fatalf("unsettled input retired or rejected input reclassified: %+v", state)
 		}
-		if !reflect.DeepEqual(before, s.clientMutations.snapshot()) {
+		if !reflect.DeepEqual(before, s.clientMutations.Snapshot()) {
 			t.Fatal("provenance projection mutated the admission journal")
 		}
 	}); err != nil {

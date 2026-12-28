@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -39,7 +40,7 @@ func recoveredTurnSession(t *testing.T) (restored *Session, inheritedTurnID, dea
 	if got := restored.recoveredTurnID; got != started.Turn.ID {
 		t.Fatalf("recoveredTurnID = %q, want the inherited turn %q", got, started.Turn.ID)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != started.Turn.ID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != started.Turn.ID {
 		t.Fatalf("restored ActiveTurnID = %q, want the inherited turn %q", got, started.Turn.ID)
 	}
 	return restored, started.Turn.ID, deadMutationID
@@ -114,7 +115,7 @@ func TestAcceptBehindRecoveredTurnBeforeItIsClaimed(t *testing.T) {
 	t.Parallel()
 	restored, inheritedTurnID, deadMutationID := recoveredTurnSession(t)
 
-	pending := restored.clientMutations.snapshot().PendingExecutions[deadMutationID]
+	pending := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID]
 	if pending.ExecutionState != "accepted" {
 		t.Fatalf("inherited pending state = %q, want it merely accepted before any claim", pending.ExecutionState)
 	}
@@ -122,7 +123,7 @@ func TestAcceptBehindRecoveredTurnBeforeItIsClaimed(t *testing.T) {
 	if response.Receipt.Disposition != appwire.MutationDispositionApplied {
 		t.Fatalf("receipt disposition = %q, want applied", response.Receipt.Disposition)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != inheritedTurnID {
 		t.Fatalf("ActiveTurnID after the follow-up = %q, want the inherited turn %q untouched", got, inheritedTurnID)
 	}
 
@@ -141,7 +142,7 @@ func TestAcceptBehindRecoveredTurnAdmittedOnceItRuns(t *testing.T) {
 	t.Parallel()
 	restored, inheritedTurnID, deadMutationID := recoveredIncorporatedTurnSession(t)
 
-	pending := restored.clientMutations.snapshot().PendingExecutions[deadMutationID]
+	pending := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID]
 	if pending.ExecutionState != "incorporated" {
 		t.Fatalf("inherited pending state = %q, want incorporated", pending.ExecutionState)
 	}
@@ -149,7 +150,7 @@ func TestAcceptBehindRecoveredTurnAdmittedOnceItRuns(t *testing.T) {
 	if response.Receipt.Disposition != appwire.MutationDispositionApplied {
 		t.Fatalf("receipt disposition = %q, want applied", response.Receipt.Disposition)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != inheritedTurnID {
 		t.Fatalf("ActiveTurnID after the follow-up was admitted = %q, want the inherited running turn %q", got, inheritedTurnID)
 	}
 }
@@ -169,7 +170,7 @@ func TestAcceptBehindRecoveredTurnKeepsTheRunningName(t *testing.T) {
 	if response.Turn.ID == inheritedTurnID {
 		t.Fatalf("the follow-up reused the inherited turn id %q", inheritedTurnID)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != inheritedTurnID {
 		t.Fatalf("ActiveTurnID after accepting the follow-up = %q, want the inherited running turn %q", got, inheritedTurnID)
 	}
 }
@@ -232,7 +233,7 @@ func TestClaimAfterRecoveredTurnReleasedNamesTheClaimedTurnActive(t *testing.T) 
 	if err := restored.completeClientMutationTurn(deadMutationID); err != nil {
 		t.Fatalf("complete inherited turn: %v", err)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID after the inherited turn settled = %q, want the slot released", got)
 	}
 
@@ -240,7 +241,7 @@ func TestClaimAfterRecoveredTurnReleasedNamesTheClaimedTurnActive(t *testing.T) 
 	// rule names it.
 	newerResponse := acceptFollowUp(t, restored, "cm-newer-follow-up", "the newer follow-up")
 	newerTurnID := newerResponse.Turn.ID
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != newerTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != newerTurnID {
 		t.Fatalf("ActiveTurnID after the free-slot grab = %q, want %q", got, newerTurnID)
 	}
 
@@ -253,7 +254,7 @@ func TestClaimAfterRecoveredTurnReleasedNamesTheClaimedTurnActive(t *testing.T) 
 	if claimed.StableTurnID != olderTurnID {
 		t.Fatalf("claim = %q, want the OLDEST pending start %q", claimed.StableTurnID, olderTurnID)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != olderTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != olderTurnID {
 		t.Fatalf("ActiveTurnID after the claim = %q, want the claimed turn %q (the free-slot grab named %q)",
 			got, olderTurnID, newerTurnID)
 	}
@@ -268,7 +269,7 @@ func TestClaimAfterRecoveredTurnReleasedNamesTheClaimedTurnActive(t *testing.T) 
 	if interrupt.Receipt.TurnID != olderTurnID {
 		t.Fatalf("Stop fenced %q, want the claimed running turn %q", interrupt.Receipt.TurnID, olderTurnID)
 	}
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if record := snapshot.Journal["cm-older-follow-up"]; record.ExecutionState != "interrupted" {
 		t.Fatalf("older follow-up after the Stop = %#v, want it interrupted", record)
 	}
@@ -308,7 +309,7 @@ func TestInterruptWhileRecoveredTurnRunsFencesTheInheritedTurn(t *testing.T) {
 		t.Fatalf("Stop fenced %q, want the inherited running turn %q (the follow-up is %q)",
 			interrupt.Receipt.TurnID, inheritedTurnID, followUpTurnID)
 	}
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if record := snapshot.Journal["cm-dead-turn"]; record.ExecutionState != "interrupted" {
 		t.Fatalf("inherited turn record after the Stop = %#v, want it interrupted", record)
 	}
@@ -320,7 +321,7 @@ func TestInterruptWhileRecoveredTurnRunsFencesTheInheritedTurn(t *testing.T) {
 		t.Fatalf("follow-up pending after the Stop = %#v ok=%v, want it still accepted", followUp, ok)
 	}
 	if record := snapshot.Journal["cm-follow-up"]; record.ExecutionState == "interrupted" ||
-		record.OperationState == clientMutationOperationTerminal {
+		record.OperationState == mutationstore.OperationTerminal {
 		t.Fatalf("the Stop retired the follow-up's pending start: %#v", record)
 	}
 }
@@ -378,7 +379,7 @@ func TestClaimDuringInterruptFenceLeavesTheFollowUpPending(t *testing.T) {
 		t.Fatalf("claim during the interrupt fence claimed %q, want nothing claimed", claimed.StableTurnID)
 	}
 
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if snapshot.InterruptFence == nil {
 		t.Fatal("the fence was not set when the claim ran; the race was not reached")
 	}
@@ -396,7 +397,7 @@ func TestClaimDuringInterruptFenceLeavesTheFollowUpPending(t *testing.T) {
 	if err := <-stopDone; err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
-	snapshot = restored.clientMutations.snapshot()
+	snapshot = restored.clientMutations.Snapshot()
 	if snapshot.InterruptFence != nil {
 		t.Fatalf("fence after the Stop finalized = %#v, want nil", snapshot.InterruptFence)
 	}
@@ -412,7 +413,7 @@ func TestClaimDuringInterruptFenceLeavesTheFollowUpPending(t *testing.T) {
 	if claimed.StableTurnID != followUpTurnID {
 		t.Fatalf("claim after the fence finalized = %q, want the follow-up %q", claimed.StableTurnID, followUpTurnID)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != followUpTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != followUpTurnID {
 		t.Fatalf("ActiveTurnID after the follow-up is claimed = %q, want %q", got, followUpTurnID)
 	}
 }
@@ -502,8 +503,8 @@ func TestInterruptFenceHoldsTheFollowUpOutOfTheRunnableCheck(t *testing.T) {
 
 	// A Stop fences the inherited turn, which is still running. The follow-up is
 	// a different turn, so the fence does not name it.
-	if err := restored.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{
+	if err := restored.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{
 			ClientMutationID: "cm-stop",
 			ExpectedTurnID:   inheritedTurnID,
 		}
@@ -611,12 +612,12 @@ func TestFailedRecoveredTurnGivesItsClaimBackSoTheFollowUpCannotJumpAhead(t *tes
 	// The claim is back as accepted: left claimed instead, the follow-up
 	// admitted behind it is claimed next and ActiveTurnID moves off the
 	// recovered turn, which restart recovery then replays out of order.
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
+	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
 		t.Fatalf("recovered pending after its prompt failed to record = %q, want it handed back as accepted; left claimed, the follow-up %q is claimed first", got, followUp.Turn.ID)
 	}
 	// The slot still names the recovered turn, and a later prompt waits behind
 	// it too.
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != inheritedTurnID {
 		t.Fatalf("ActiveTurnID after the failed recovered turn = %q, want the recovered turn %q", got, inheritedTurnID)
 	}
 	acceptFollowUp(t, restored, "cm-later", "another prompt")
@@ -658,7 +659,7 @@ func TestTranscriptRefusalDoesNotSpendTheRecoveredOneShotRetry(t *testing.T) {
 	if restored.recoveredTurnClaimReturned {
 		t.Fatal("a transcript refusal spent the recovered turn's one-shot retry on an already-returned claim")
 	}
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
+	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
 		t.Fatalf("recovered pending after the transcript refusal = %q, want the pre-existing give-back to have returned it", got)
 	}
 
@@ -671,7 +672,7 @@ func TestTranscriptRefusalDoesNotSpendTheRecoveredOneShotRetry(t *testing.T) {
 	if !restored.recoveredTurnClaimReturned {
 		t.Fatal("the genuine pre-incorporation failure did not use the retry the transcript refusal left unspent")
 	}
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
+	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
 		t.Fatalf("recovered pending after the genuine failure = %q, want it handed back as accepted", got)
 	}
 }
@@ -691,8 +692,8 @@ func TestAGiveBackTheDiskRefusesStillHolds(t *testing.T) {
 	restored.cfg.testOnly.clientMutationStartAnnounced = func() {
 		announceOnce.Do(func() {
 			acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
-			restored.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
-				restored.clientMutations.faults.BeforeEffectSnapshotRename = nil
+			restored.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
+				restored.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 				return errors.New("store write failed")
 			}
 		})
@@ -706,7 +707,7 @@ func TestAGiveBackTheDiskRefusesStillHolds(t *testing.T) {
 	if !restored.recoveredTurnClaimReturned {
 		t.Fatal("the give-back did not spend the one-shot retry")
 	}
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
+	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
 		t.Fatalf("recovered pending after the give-back = %q, want it handed back as accepted", got)
 	}
 	claimed, ok, err := restored.claimClientMutationStart()
@@ -750,7 +751,7 @@ func TestRecordedRecoveredTurnIsNotHandedBackEvenWhenTheMarkWriteFailed(t *testi
 	if _, processed, runErr := restored.ProcessClientMutationStart(t.Context(), func(string, ClientMutationStartPhase) {}); runErr == nil || !processed {
 		t.Fatalf("the recovered turn's run: processed=%v err=%v, want the claim committed and the run failed", processed, runErr)
 	}
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "claimed" {
+	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "claimed" {
 		t.Fatalf("recovered pending after a failure whose user entry already landed = %q, want it left claimed: handing it back would append the prompt twice", got)
 	}
 	if restored.recoveredTurnClaimReturned {
@@ -801,7 +802,7 @@ func TestFailedRecoveredTurnGivesItsClaimBackOnlyOnce(t *testing.T) {
 	if _, processed, runErr := restored.ProcessClientMutationStart(t.Context(), func(string, ClientMutationStartPhase) {}); runErr == nil || !processed {
 		t.Fatalf("first run of the recovered turn: processed=%v err=%v", processed, runErr)
 	}
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
+	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
 		t.Fatalf("recovered pending after the first failure = %q, want it handed back as accepted", got)
 	}
 	if !restored.recoveredTurnClaimReturned {
@@ -813,10 +814,10 @@ func TestFailedRecoveredTurnGivesItsClaimBackOnlyOnce(t *testing.T) {
 	if _, processed, runErr := restored.ProcessClientMutationStart(t.Context(), func(string, ClientMutationStartPhase) {}); runErr == nil || !processed {
 		t.Fatalf("second run of the recovered turn: processed=%v err=%v", processed, runErr)
 	}
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "claimed" {
+	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "claimed" {
 		t.Fatalf("recovered pending after the SECOND failure = %q, want it left claimed: the give-back is bounded to one retry", got)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != inheritedTurnID {
 		t.Fatalf("ActiveTurnID after the second failure = %q, want the recovered turn %q still claimed", got, inheritedTurnID)
 	}
 
@@ -831,7 +832,7 @@ func TestFailedRecoveredTurnGivesItsClaimBackOnlyOnce(t *testing.T) {
 		t.Fatalf("claim after the bounded second failure = %q, want the follow-up %q claimed ahead of the stuck recovered turn %q (the known cost of the bound)",
 			claimed.StableTurnID, followUp.Turn.ID, inheritedTurnID)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != followUp.Turn.ID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != followUp.Turn.ID {
 		t.Fatalf("ActiveTurnID once the follow-up is claimed = %q, want %q", got, followUp.Turn.ID)
 	}
 }
@@ -859,7 +860,7 @@ func TestFailedOrdinaryTurnKeepsItsClaim(t *testing.T) {
 	if runErr == nil || !processed {
 		t.Fatalf("ordinary turn: processed=%v err=%v, want the claim committed and the run failed", processed, runErr)
 	}
-	if got := sess.clientMutations.snapshot().PendingExecutions["cm-ordinary-turn"].ExecutionState; got != "claimed" {
+	if got := sess.clientMutations.Snapshot().PendingExecutions["cm-ordinary-turn"].ExecutionState; got != "claimed" {
 		t.Fatalf("ordinary turn pending after the failure = %q, want it still claimed as today", got)
 	}
 }
@@ -900,7 +901,7 @@ func TestQueueOriginInheritedTurnLeavesNoRecoveredTurn(t *testing.T) {
 	if got := restored.recoveredTurnID; got != "" {
 		t.Fatalf("recoveredTurnID = %q, want empty for a queue-origin inherited turn", got)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != queueTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != queueTurnID {
 		t.Fatalf("restored ActiveTurnID = %q, want the inherited queue turn %q", got, queueTurnID)
 	}
 	acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")

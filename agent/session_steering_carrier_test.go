@@ -143,7 +143,7 @@ func TestSteeringOnlyCarrierInterruptCancelsTheModelRequestAndMatchesTurnAuthori
 	if reportedTurnID != wantTurnID {
 		t.Fatalf("onRunnable reported turn %q, want the steer's own reserved turn %q -- the projected turn id does not match mutation authority", reportedTurnID, wantTurnID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != wantTurnID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != wantTurnID {
 		t.Fatalf("ActiveTurnID = %q while the carrier is running, want %q", got, wantTurnID)
 	}
 
@@ -164,7 +164,7 @@ func TestSteeringOnlyCarrierInterruptCancelsTheModelRequestAndMatchesTurnAuthori
 	if !errors.Is(procErr, context.Canceled) {
 		t.Fatalf("ProcessPendingUserInput error after interrupt = %v, want context.Canceled", procErr)
 	}
-	if got := sess.clientMutations.snapshot().InterruptFence; got != nil {
+	if got := sess.clientMutations.Snapshot().InterruptFence; got != nil {
 		t.Fatalf("interrupt fence left set: %#v", got)
 	}
 }
@@ -224,7 +224,7 @@ func TestSteeringOnlyCarrierHandsBackAClaimTheTurnNeverUsed(t *testing.T) {
 				t.Fatal("the wake reported success; this case is meant to fail before the turn runs")
 			}
 
-			if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+			if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 				t.Fatalf("ActiveTurnID = %q after a wake whose turn never ran: the claim was never handed back, "+
 					"and a pending steer owns it so nothing at load will clear it -- nothing sent later runs", got)
 			}

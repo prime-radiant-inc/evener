@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -51,7 +52,7 @@ func TestHeadlessInputQueueAcceptReplayAndProjection(t *testing.T) {
 		t.Fatalf("queue projection payload = %+v", queue)
 	}
 	if len(pending) != 1 || pending[0].ClientMutationID != "queue-1" ||
-		pending[0].Method != clientMutationMethodQueue || pending[0].QueueEntryIDs[0] != "queue_1" {
+		pending[0].Method != mutationstore.MethodQueue || pending[0].QueueEntryIDs[0] != "queue_1" {
 		t.Fatalf("pending projection = %+v, want the queued mutation", pending)
 	}
 
@@ -69,8 +70,8 @@ func TestHeadlessInputQueueAcceptReplayAndProjection(t *testing.T) {
 
 	mismatch := params
 	mismatch.Input = headlessTextInput("different payload")
-	if _, err := store.AcceptTurnQueue(mismatch, actor); !errors.Is(err, errClientMutationMismatch) {
-		t.Fatalf("mismatched replay err = %v, want errClientMutationMismatch", err)
+	if _, err := store.AcceptTurnQueue(mismatch, actor); !errors.Is(err, mutationstore.ErrMismatch) {
+		t.Fatalf("mismatched replay err = %v, want mutationstore.ErrMismatch", err)
 	}
 
 	// The durable snapshot carries the queue into the next owner generation.
@@ -143,7 +144,7 @@ func TestHeadlessInputDrainPromoteAndCancelQueued(t *testing.T) {
 			drainPending = &pending[i]
 		}
 	}
-	if drainPending == nil || drainPending.Method != clientMutationMethodDrain {
+	if drainPending == nil || drainPending.Method != mutationstore.MethodDrain {
 		t.Fatalf("pending after drain = %+v, want drain-1 pending steering", pending)
 	}
 	if text := drainPending.Input[0].Text; text != "one\n\ntwo\n\nalso" {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -69,7 +70,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 	// crash between the transcript append and the store's own mark.
 	setState := func(t *testing.T, sess *Session, id, state string) {
 		t.Helper()
-		if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 			pending := snapshot.PendingExecutions[id]
 			pending.ExecutionState = state
 			pending.ProjectionState = appwire.MutationProjectionPending
@@ -137,20 +138,20 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 			acceptStart(t, sess)
 			acceptQueue(t, sess)
 			turnID := claim(t, sess).StableTurnID
-			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+			if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 				payload := json.RawMessage(`{"clientMutationId":"cold-stop"}`)
 				hash := sha256.Sum256(payload)
-				snapshot.Journal["cold-stop"] = clientMutationRecord{
+				snapshot.Journal["cold-stop"] = mutationstore.Record{
 					ClientMutationID:  "cold-stop",
-					Method:            clientMutationMethodInterrupt,
-					OperationState:    clientMutationOperationInFlight,
+					Method:            mutationstore.MethodInterrupt,
+					OperationState:    mutationstore.OperationInFlight,
 					ExecutionState:    "interruptRequested",
 					ProjectionState:   appwire.MutationProjectionReflected,
 					Payload:           payload,
 					PayloadHash:       hex.EncodeToString(hash[:]),
 					AttemptGeneration: 1,
 				}
-				snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "cold-stop", ExpectedTurnID: turnID}
+				snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "cold-stop", ExpectedTurnID: turnID}
 				return nil
 			}); err != nil {
 				t.Fatalf("arm the interrupt fence: %v", err)
@@ -161,7 +162,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: steer, Input: text}); err != nil {
 				t.Fatalf("AcceptClientMutationSteer: %v", err)
 			}
-			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+			if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 				snapshot.SteeringHeld = true
 				return nil
 			}); err != nil {
@@ -171,7 +172,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 		{"start behind a message parked by a Stop", func(t *testing.T, sess *Session) {
 			acceptQueue(t, sess)
 			acceptStart(t, sess)
-			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+			if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 				snapshot.QueueHeld = true
 				return nil
 			}); err != nil {

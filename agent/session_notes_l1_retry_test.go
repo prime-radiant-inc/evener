@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -12,8 +13,8 @@ import (
 func TestSetHumanNoteFreshIDAfterRefusal(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop"}
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -24,7 +25,7 @@ func TestSetHumanNoteFreshIDAfterRefusal(t *testing.T) {
 	if note, _ := s.notesSnapshot(); note != "" {
 		t.Fatalf("refusal stored %q", note)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error { snapshot.InterruptFence = nil; return nil }); err != nil {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.InterruptFence = nil; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SetHumanNote("first", "sentinel"); !isHumanNoteConflict(err) {
@@ -36,7 +37,7 @@ func TestSetHumanNoteFreshIDAfterRefusal(t *testing.T) {
 	if _, err := s.SetHumanNote("third", "sentinel"); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.clientMutations.snapshot().SteeringOrder; len(got) != 1 || got[0] != "second" {
+	if got := s.clientMutations.Snapshot().SteeringOrder; len(got) != 1 || got[0] != "second" {
 		t.Fatalf("notification = %v", got)
 	}
 }
@@ -44,7 +45,7 @@ func TestSetHumanNoteFreshIDAfterRefusal(t *testing.T) {
 func TestSetHumanNoteFreshIDAfterUncertainCommit(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	s.clientMutations.faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
+	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
 	if _, err := s.SetHumanNote("first", "sentinel"); err == nil {
 		t.Fatal("missing fault")
 	}
@@ -56,7 +57,7 @@ func TestSetHumanNoteFreshIDAfterUncertainCommit(t *testing.T) {
 	if response.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
 		t.Fatalf("noop = %+v", response)
 	}
-	if got := s.clientMutations.snapshot().SteeringOrder; len(got) != 1 || got[0] != "first" {
+	if got := s.clientMutations.Snapshot().SteeringOrder; len(got) != 1 || got[0] != "first" {
 		t.Fatalf("notification = %v", got)
 	}
 }
@@ -80,7 +81,7 @@ func TestSetHumanNoteFreshIDDifferentValueKeepsNewer(t *testing.T) {
 	if note, _ := s.notesSnapshot(); note != "A" {
 		t.Fatalf("new write did not win: %q", note)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 3 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 3 {
 		t.Fatal("distinct transition lost notification")
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -45,13 +46,13 @@ func TestFinalizeInterruptHoldsNoSessionLock(t *testing.T) {
 		t.Fatalf("record the user-input turn: %v", err)
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	const stopID = "stop-over-the-recorded-queue-claim"
-	snapshot.InterruptFence = &clientMutationInterruptFence{
+	snapshot.InterruptFence = &mutationstore.InterruptFence{
 		ClientMutationID: stopID,
 		ExpectedTurnID:   claimed.StableTurnID,
 	}
-	snapshot.Journal[stopID] = clientMutationRecord{ClientMutationID: stopID, Method: clientMutationMethodInterrupt}
+	snapshot.Journal[stopID] = mutationstore.Record{ClientMutationID: stopID, Method: mutationstore.MethodInterrupt}
 	claimedRecorded := map[string]bool{claimed.ClientMutationID: true}
 
 	// Held across the call: a finalizer that took Session.mu could not finish.
@@ -127,12 +128,12 @@ func armPoisonAtStoreCommitAfter(t *testing.T, sess *Session, skip int) {
 	t.Helper()
 	fs := attachEnvironmentFailureFS(t, sess)
 	armEnvironmentPartialWrite(fs)
-	sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		if skip > 0 {
 			skip--
 			return nil
 		}
-		sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
+		sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 		if err := sess.writeTranscript(schema.NewTurn(schema.TurnAssistant, llm.Assistant("stops partway"))); err == nil {
 			t.Error("partial transcript write reported success")
 		}
@@ -176,7 +177,7 @@ func TestStartClaimDoesNotPublishWhenPoisonLandsAtTheCommit(t *testing.T) {
 	if ran || slices.Contains(phases, ClientMutationStartClaimed) || len(announced) != 0 {
 		t.Fatalf("published a running turn for a transcript poisoned at the claim commit: phases=%v announced=%v ran=%v", phases, announced, ran)
 	}
-	pending, still := sess.clientMutations.snapshot().PendingExecutions["start-poisoned-at-commit"]
+	pending, still := sess.clientMutations.Snapshot().PendingExecutions["start-poisoned-at-commit"]
 	if !still || pending.ExecutionState != "accepted" {
 		t.Fatalf("pending = %#v still = %v, want the claim handed back as accepted for recovery", pending, still)
 	}
@@ -227,7 +228,7 @@ func TestQueuedRecoveryClaimPoisonedAtTheCommitIsReturned(t *testing.T) {
 	if err := sess.pushQueueHead(claimed); err != nil {
 		t.Fatalf("pushQueueHead: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if snapshot.ActiveTurnID != claimed.StableTurnID || len(snapshot.InputQueue) != 1 {
 		t.Fatalf("setup: active = %q queue = %d, want the entry at the head with its turn active", snapshot.ActiveTurnID, len(snapshot.InputQueue))
 	}
@@ -239,7 +240,7 @@ func TestQueuedRecoveryClaimPoisonedAtTheCommitIsReturned(t *testing.T) {
 	if got := sess.queueDepth(); got != 1 {
 		t.Fatalf("queue depth after the refused queued claim = %d, want the message returned to the queue rather than left claimed", got)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the refused queued claim, want the active turn released", got)
 	}
 }
@@ -273,7 +274,7 @@ func TestCarrierAnnouncementPoisonedAtTheCommitReleasesTheSlot(t *testing.T) {
 	if ran || len(announced) != 0 {
 		t.Fatalf("published %v (ran=%v) for a poisoned carrier announcement", announced, ran)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the refused announcement, want the carrier's slot released", got)
 	}
 	if !sess.hasPendingUserSteering() {
@@ -301,13 +302,13 @@ func TestStopReturnsAClaimedQueuedMessageRatherThanLosingIt(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop over the claimed queue entry: %v", err)
 	}
-	if pending, still := sess.clientMutations.snapshot().PendingExecutions["stopped-during-claim"]; still && pending.ExecutionState == "interrupted" {
+	if pending, still := sess.clientMutations.Snapshot().PendingExecutions["stopped-during-claim"]; still && pending.ExecutionState == "interrupted" {
 		t.Fatal("the Stop retired a claimed-but-unrun message as interrupted: it is lost")
 	}
 	if got := sess.queueDepth(); got != 1 {
 		t.Fatalf("queue depth after the Stop = %d, want the claimed-but-unrun message returned to the queue", got)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the Stop, want the claim's turn released", got)
 	}
 }
@@ -388,7 +389,7 @@ func TestClosedTranscriptClaimIsRefusedBeforeItCommits(t *testing.T) {
 	if err := sess.attachedTranscript().Close(); err != nil {
 		t.Fatalf("close writer: %v", err)
 	}
-	before := sess.clientMutations.snapshot().QueueRevision
+	before := sess.clientMutations.Snapshot().QueueRevision
 
 	var announced []string
 	result, ran, err := sess.ProcessPendingUserInput(t.Context(), func(turnID string) {
@@ -400,10 +401,10 @@ func TestClosedTranscriptClaimIsRefusedBeforeItCommits(t *testing.T) {
 	if ran || len(announced) != 0 {
 		t.Fatalf("published %v (ran=%v) for a closed transcript", announced, ran)
 	}
-	if after := sess.clientMutations.snapshot().QueueRevision; after != before {
+	if after := sess.clientMutations.Snapshot().QueueRevision; after != before {
 		t.Fatalf("QueueRevision moved %d -> %d: the claim committed durable state before the closed-writer refusal, so every wake claims, hands back and wakes again", before, after)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the refusal, want no claim taken", got)
 	}
 	if got := sess.queueDepth(); got != 1 {
@@ -459,7 +460,7 @@ func TestStartClaimGoesBackWhenTheTranscriptClosesAfterTheAnnounce(t *testing.T)
 	if !errors.Is(err, transcript.ErrWriterClosed) {
 		t.Fatalf("start whose transcript closed after the announce = %v, want transcript.ErrWriterClosed", err)
 	}
-	pending, still := sess.clientMutations.snapshot().PendingExecutions["start-closed-after-announce"]
+	pending, still := sess.clientMutations.Snapshot().PendingExecutions["start-closed-after-announce"]
 	if !still || pending.ExecutionState != "accepted" {
 		t.Fatalf("pending = %#v still = %v, want the claim given back as accepted; left claimed, the active turn stays pinned", pending, still)
 	}
@@ -538,10 +539,10 @@ func TestCompletionDoesNotRequeueAClaimedQueuedMessageAlreadyInTheTranscript(t *
 	// Not requeued is only half of it: left claimed, the execution keeps the
 	// active turn pinned on a message the session already ran, wedging every
 	// later turn until a restart.
-	if pending, still := sess.clientMutations.snapshot().PendingExecutions[claimed.ClientMutationID]; still {
+	if pending, still := sess.clientMutations.Snapshot().PendingExecutions[claimed.ClientMutationID]; still {
 		t.Fatalf("pending = %#v after completion, want the recorded claim settled; left claimed, it wedges the session", pending)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after completion, want it cleared; left set, every later turn/start is refused until a restart", got)
 	}
 }
@@ -604,7 +605,7 @@ func TestWakeStandsDownWhenAStopParksTheSteerBeforeTheClaim(t *testing.T) {
 	var carrierClaimOnce sync.Once
 	sess.cfg.testOnly.steeringCarrierClaiming = func() {
 		carrierClaimOnce.Do(func() {
-			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+			if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 				snapshot.SteeringHeld = true
 				return nil
 			}); err != nil {
@@ -626,7 +627,7 @@ func TestWakeStandsDownWhenAStopParksTheSteerBeforeTheClaim(t *testing.T) {
 	if !sess.hasPendingUserSteering() {
 		t.Fatal("the stand-down consumed the parked steer")
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("the stand-down released the Stop's hold on the steering rail")
 	}
 }
@@ -653,7 +654,7 @@ func TestPoisonedTranscriptRefusesTheQueueHeadClaim(t *testing.T) {
 	if got := sess.queueDepth(); got != 1 {
 		t.Fatalf("queue depth after the refused claim = %d, want the message still queued", got)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the refused claim, want empty", got)
 	}
 }
@@ -788,7 +789,7 @@ func TestStartClaimRefusesAnIncorporatedStartRecoveryWhenPoisoned(t *testing.T) 
 	sess := newQueuePersistTestSession(t, t.TempDir())
 	defer sess.Close()
 	runningStartTurn(t, sess, "incorporated-start-recovery", "already on disk")
-	pending := sess.clientMutations.snapshot().PendingExecutions["incorporated-start-recovery"]
+	pending := sess.clientMutations.Snapshot().PendingExecutions["incorporated-start-recovery"]
 	if pending.ExecutionState != "incorporated" {
 		t.Fatalf("setup: pending state = %q, want incorporated", pending.ExecutionState)
 	}
@@ -801,7 +802,7 @@ func TestStartClaimRefusesAnIncorporatedStartRecoveryWhenPoisoned(t *testing.T) 
 	if ok || claimed.ClientMutationID != "" {
 		t.Fatalf("claimed = (%#v, ok=%v), want nothing claimed", claimed, ok)
 	}
-	if _, still := sess.clientMutations.snapshot().PendingExecutions["incorporated-start-recovery"]; !still {
+	if _, still := sess.clientMutations.Snapshot().PendingExecutions["incorporated-start-recovery"]; !still {
 		t.Fatal("the refusal dropped the incorporated recovery entry; recovery can no longer run it")
 	}
 }
@@ -824,7 +825,7 @@ func TestStartClaimRefusesAnIncorporatedQueuedRecoveryWhenPoisoned(t *testing.T)
 	if err := sess.acceptUserInput(withQueuedClientMutation(t.Context(), queued), queued.Text, queued.Images, nil, false); err != nil {
 		t.Fatalf("incorporate queued turn: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	pending := snapshot.PendingExecutions["incorporated-queued-recovery"]
 	if pending.ExecutionState != "incorporated" || snapshot.ActiveTurnID != pending.TurnID {
 		t.Fatalf("setup: state = %q active = %q, want the incorporated turn named active", pending.ExecutionState, snapshot.ActiveTurnID)
@@ -870,7 +871,7 @@ func TestRefusedTurnGateReturnsADrainClaimedQueuedMessage(t *testing.T) {
 	if got := sess.queueDepth(); got != 1 {
 		t.Fatalf("queue depth after the refused gate = %d, want the message returned to the queue", got)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the refused gate, want empty", got)
 	}
 }
@@ -884,7 +885,7 @@ func TestRefusedTurnGateKeepsAnIncorporatedClaim(t *testing.T) {
 	sess := newQueuePersistTestSession(t, t.TempDir())
 	defer sess.Close()
 	runningStartTurn(t, sess, "incorporated-start", "already on disk")
-	pending := sess.clientMutations.snapshot().PendingExecutions["incorporated-start"]
+	pending := sess.clientMutations.Snapshot().PendingExecutions["incorporated-start"]
 	if pending.ExecutionState != "incorporated" {
 		t.Fatalf("setup: pending state = %q, want incorporated", pending.ExecutionState)
 	}
@@ -900,7 +901,7 @@ func TestRefusedTurnGateKeepsAnIncorporatedClaim(t *testing.T) {
 	if _, err := sess.ProcessInputKind(ctx, "already on disk", nil, EntryUserInput); !errors.Is(err, transcript.ErrWriterPoisoned) {
 		t.Fatalf("refused gate over an incorporated claim = %v, want transcript.ErrWriterPoisoned", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["incorporated-start"]; !still {
 		t.Fatal("the refused gate settled an incorporated claim: the durably recorded turn is dropped and recovery can no longer run it")
 	}

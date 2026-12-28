@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -139,13 +140,13 @@ func (h *standDownHarness) awaitWarning(t *testing.T, substr string) {
 // leaves behind: a name, and a pending execution that claims it.
 func (h *standDownHarness) seedOwnedRunningTurn(t *testing.T) {
 	t.Helper()
-	if err := h.sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := h.sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		snapshot.ActiveTurnID = turnID
 		snapshot.PendingExecutions["cm-owner"] = appwire.PendingMutation{
 			ClientMutationID: "cm-owner",
-			Method:           clientMutationMethodStart,
+			Method:           mutationstore.MethodStart,
 			ExecutionState:   "accepted",
 			TurnID:           turnID,
 			ProjectionState:  appwire.MutationProjectionPending,
@@ -164,7 +165,7 @@ func (h *standDownHarness) seedOwnedRunningTurn(t *testing.T) {
 func (h *standDownHarness) failWrites(t *testing.T) error {
 	t.Helper()
 	injected := errors.New("injected client mutation write failure")
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return injected }
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return injected }
 	return injected
 }
 
@@ -232,7 +233,7 @@ func TestNotificationStandDownRetriesAfterAStorageFailure(t *testing.T) {
 	h.failWrites(t)
 
 	// No name is held: only the failing write stops this turn being named.
-	if got := h.sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := h.sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q, want empty: this path is about the store, not the name", got)
 	}
 
@@ -262,7 +263,7 @@ func TestNotificationStandDownRetriesAfterAStorageFailure(t *testing.T) {
 func TestNotificationStandDownStillRefusesToWaitOnAnOwnerlessName(t *testing.T) {
 	t.Parallel()
 	h := newStandDownHarness(t)
-	if err := h.sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := h.sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -303,8 +304,8 @@ func TestNotificationStandDownStillRefusesToWaitOnAnOwnerlessName(t *testing.T) 
 func TestNotificationStandDownRetriesUnderAnInterruptFence(t *testing.T) {
 	t.Parallel()
 	h := newStandDownHarness(t)
-	if err := h.sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{
+	if err := h.sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{
 			ClientMutationID: "cm-stop",
 			// Empty: the interrupted turn had no durable name.
 			ExpectedTurnID: "",
@@ -313,7 +314,7 @@ func TestNotificationStandDownRetriesUnderAnInterruptFence(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed an interrupt fence over an unnamed turn: %v", err)
 	}
-	if got := h.sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := h.sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q, want empty: this path is a fence with no name behind it", got)
 	}
 	if h.sess.runningTurnNameHasOwner() {
@@ -368,7 +369,7 @@ func TestNotificationStandDownWarnsOncePerStorageEpisode(t *testing.T) {
 
 	// A new episode still speaks. The latch tracks the condition, not the
 	// process: once the store takes a write again, the next failure is news.
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	turnID, refusal := h.sess.mintRunningTurnID()
 	if refusal != turnNameMinted || turnID == "" {
 		t.Fatalf("recovered mint = (%q, %v), want a name", turnID, refusal)
@@ -410,7 +411,7 @@ func TestNotificationStandDownDoesNotSpendAnOwedCompletionsRetry(t *testing.T) {
 		t.Fatal("job A is no longer owed after a wake that stood down")
 	}
 
-	h.sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	if _, err := h.sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("notification turn after the store recovered: %v", err)
 	}

@@ -61,7 +61,7 @@ func TestSteeringArrivingMidTurnIsDeliveredByTheWakeAfterABareTextEnd(t *testing
 						ClientMutationID: "cm-steer-mid-turn",
 						Input:            []appwire.InputItem{{Type: "text", Text: "steer mid turn"}},
 					})
-					steerStableTurnID = sess.clientMutations.snapshot().PendingExecutions["cm-steer-mid-turn"].TurnID
+					steerStableTurnID = sess.clientMutations.Snapshot().PendingExecutions["cm-steer-mid-turn"].TurnID
 				})
 			}
 			if calls <= maxBareTextRetries+1 {
@@ -119,7 +119,7 @@ func TestSteeringArrivingMidTurnIsDeliveredByTheWakeAfterABareTextEnd(t *testing
 	// The premise: the turn's own delivery paths did not drain it, and it was
 	// genuinely a running, durably-claimed turn while the steer landed. If
 	// either fails, the test is not exercising the shape the kata describes.
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the first turn ended, want it released (this assertion runs after the turn returns, so it only confirms cleanup -- see the mid-turn check inside the adapter for the live claim)", got)
 	}
 	if !sess.hasPendingSteering() {

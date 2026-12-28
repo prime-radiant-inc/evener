@@ -47,7 +47,7 @@ func resumeStoppedSession(t *testing.T) (*Session, *fakeAdapter) {
 func requireBothHeld(t *testing.T, s *Session) {
 	t.Helper()
 	requireSteerParked(t, s)
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if !snapshot.QueueHeld || len(snapshot.InputQueue) != 1 {
 		t.Fatalf("queue held = %t with %d messages, want the one parked message held", snapshot.QueueHeld, len(snapshot.InputQueue))
 	}
@@ -81,7 +81,7 @@ func TestDirectPromptTakesTheParkedSteer(t *testing.T) {
 	if !requestContainsText(turns[1], "text of queued-parked") {
 		t.Fatal("the parked message did not run after the prompt")
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if snapshot.SteeringHeld || snapshot.QueueHeld || len(snapshot.InputQueue) != 0 {
 		t.Fatalf("held steer = %t, held queue = %t, %d queued; want all released", snapshot.SteeringHeld, snapshot.QueueHeld, len(snapshot.InputQueue))
 	}
@@ -104,11 +104,11 @@ func TestAPromptNoPersonWroteLeavesTheHolds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, _ := resumeStoppedSession(t)
-			before := s.clientMutations.snapshot().AcceptedTurns
+			before := s.clientMutations.Snapshot().AcceptedTurns
 			if err := run(s); err != nil {
 				t.Fatalf("run: %v", err)
 			}
-			if got := s.clientMutations.snapshot().AcceptedTurns; got != before+1 {
+			if got := s.clientMutations.Snapshot().AcceptedTurns; got != before+1 {
 				t.Fatalf("accepted turns = %d, want %d: the input took no turn", got, before+1)
 			}
 			requireBothHeld(t, s)

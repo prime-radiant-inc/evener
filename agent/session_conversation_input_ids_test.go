@@ -25,7 +25,7 @@ func TestConversationInputIDsIsolation(t *testing.T) {
 		t.Fatalf("admitted input IDs: %v, %v", first, second)
 	}
 	first[0] = "changed-831"
-	if !slices.Equal(second, want) || !slices.Equal(s.conversationInputIDs("input-719"), want) || !slices.Equal(s.clientMutations.snapshot().Journal["input-719"].ConversationInputIDs, want) {
+	if !slices.Equal(second, want) || !slices.Equal(s.conversationInputIDs("input-719"), want) || !slices.Equal(s.clientMutations.Snapshot().Journal["input-719"].ConversationInputIDs, want) {
 		t.Fatal("caller mutation changed another read or the committed journal")
 	}
 	if got := s.conversationInputIDs("missing"); got != nil {

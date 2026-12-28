@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -157,7 +158,7 @@ func TestHeadlessRecoveryReturnsUnrecordedClaimedStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waiting := reopened.store.snapshot()
+	waiting := reopened.store.Snapshot()
 	// However often an owner dies in this moment, it leaves the start as it was
 	// accepted.
 	for range 2 {
@@ -175,7 +176,7 @@ func TestHeadlessRecoveryReturnsUnrecordedClaimedStart(t *testing.T) {
 		if len(recovery.Outcomes) != 0 {
 			t.Fatalf("recovery outcomes = %+v, want none for a start that was not sent", recovery.Outcomes)
 		}
-		left := reopened.store.snapshot()
+		left := reopened.store.Snapshot()
 		if !reflect.DeepEqual(left.PendingExecutions, waiting.PendingExecutions) || !reflect.DeepEqual(left.Journal, waiting.Journal) ||
 			!reflect.DeepEqual(left.BudgetReservations, waiting.BudgetReservations) || left.AcceptedTurns != waiting.AcceptedTurns {
 			t.Fatalf("after recovery the store holds %+v, want the start as it was accepted: %+v", left, waiting)
@@ -302,12 +303,12 @@ func TestHeadlessRecoveryLeavesAnUnrecordedStartWaiting(t *testing.T) {
 		t.Helper()
 		payload := []byte(`{"clientMutationId":"stop"}`)
 		hash := sha256.Sum256(payload)
-		if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 			snapshot.QueueHeld = true
-			snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop", ExpectedTurnID: turnID}
-			snapshot.Journal["stop"] = clientMutationRecord{
-				ClientMutationID: "stop", Method: clientMutationMethodInterrupt,
-				OperationState: clientMutationOperationInFlight, ExecutionState: "interruptRequested",
+			snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop", ExpectedTurnID: turnID}
+			snapshot.Journal["stop"] = mutationstore.Record{
+				ClientMutationID: "stop", Method: mutationstore.MethodInterrupt,
+				OperationState: mutationstore.OperationInFlight, ExecutionState: "interruptRequested",
 				ProjectionState: appwire.MutationProjectionReflected,
 				Payload:         payload, PayloadHash: hex.EncodeToString(hash[:]), AttemptGeneration: 1,
 			}

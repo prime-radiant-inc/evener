@@ -499,7 +499,7 @@ func (s *Session) turnsPendingWork() map[string]bool {
 	if s.clientMutations == nil {
 		return pending
 	}
-	for _, execution := range s.clientMutations.committed().PendingExecutions {
+	for _, execution := range s.clientMutations.Committed().PendingExecutions {
 		if execution.TurnID != "" {
 			pending[execution.TurnID] = true
 		}

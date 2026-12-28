@@ -286,12 +286,12 @@ func TestAskUser_AnswerLinkJournalCopyIsolation(t *testing.T) {
 	if err != nil || !claim.SteeringCarrier {
 		t.Fatalf("claim=%+v err=%v", claim, err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if !reflect.DeepEqual(snapshot.Journal["copy-link"].AnswerToTurnIDs, want) || len(want) == 0 {
 		t.Fatalf("claim lost question IDs: %+v", snapshot.Journal["copy-link"])
 	}
 	snapshot.Journal["copy-link"].AnswerToTurnIDs[0] = "unrelated"
-	if got := sess.clientMutations.snapshot().Journal["copy-link"].AnswerToTurnIDs; !reflect.DeepEqual(got, want) {
+	if got := sess.clientMutations.Snapshot().Journal["copy-link"].AnswerToTurnIDs; !reflect.DeepEqual(got, want) {
 		t.Fatalf("snapshot mutation changed committed journal: got=%v want=%v", got, want)
 	}
 }
