@@ -1187,56 +1187,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 	s.applyRestoredTranscriptState(transcriptEntries, artifactStoreErr, cfg)
-	s.initEnvContext(meta.EnvContext)
-	// The environment turn is durable before meta.EnvContext is checkpointed.
-	// Replay only the effective resumed history, not folded transcript prefix
-	// entries. Starting from zero also honors a compaction boundary: a retained
-	// post-compaction environment block is a full snapshot, while an absent one
-	// means the next turn must emit a fresh full block even if meta is stale.
-	restoredPrompt, ignoreLaunchBaseline := resolveEffectiveSavedSystemPrompt(
-		func(id string) (schema.SessionMeta, error) {
-			return loadSessionMetaForRestore(restoreCfg, cfg.StateDir, id)
-		},
-		meta, restoredTranscriptHeader.SystemPrompt,
-	)
-	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptHeader.SystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
-	s.envTracker = envctx.NewTracker(envctx.State{})
-	s.envContextState = nil
-	scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env))
-	scrubbedAppsDisclosure := scrubbed != restoredPrompt
-	restoredPrompt = scrubbed
-	if !ignoreLaunchBaseline {
-		s.launchEnvBaseline = meta.LaunchEnvBaseline // seed before replaying retained deltas
-		if restoredPrompt != "" {
-			s.launchEnvBaseline.GitBranch = cmp.Or(s.launchEnvBaseline.GitBranch, meta.EnvInfo.GitBranch)
-			if s.launchEnvBaseline.GitBranch == "" {
-				if _, afterGit, ok := strings.Cut(restoredPrompt, "\n<git>\n"); ok {
-					gitBlock, _, _ := strings.Cut(afterGit, "\n</git>")
-					if _, after, ok := strings.Cut(gitBlock, "\nBranch: "); ok {
-						s.launchEnvBaseline.GitBranch, _, _ = strings.Cut(after, "\n")
-					}
-				}
-			}
-		}
-		s.envTracker.SeedRuntime(s.launchEnvBaseline)
-	}
-	if restoredPrompt != "" && s.needsFullInventoryBaseline() {
-		s.envTracker.RequireFullInventory()
-	}
-	// Replay the projected text so the tracker never ingests stale surface rows.
-	scrubbedAppsDisclosure = projectRetainedAppsHistory(env, resumeHistory) || scrubbedAppsDisclosure
-	for _, turn := range resumeHistory {
-		if turn.Kind == schema.TurnEnvironment && s.envTracker.ReplayBlock(turn.Message.Text()) {
-			state := s.envTracker.State()
-			s.envContextState = &state
-		}
-	}
-	if scrubbedAppsDisclosure { // after ReplayBlock: a replayed baseline still lists the removed surface
-		s.envTracker.RequireFullInventory()
-	}
-	if !s.envTracker.State().HasSent && len(resumeHistory) > 0 { // resumed into a moved worktree
-		s.armEnvContext()
-	}
+	restoredPrompt, persistFallbackPrompt := s.restoreEnvironmentContext(env, meta, cfg, restoreCfg, restoredTranscriptHeader, resumeHistory)
 	if err := s.bootstrapDelegateResources(); err != nil {
 		return nil, err
 	}
@@ -1259,47 +1210,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// have dropped it — and the hub's launch preflight cannot run that
 	// judgment without executing a command-backed credential. An ordinary
 	// resume that supplies no model keeps the fail-open restore behavior.
-	modelChanged := meta.ProfileID != profile.ID() || meta.Model != profile.Model()
-	var selectedModels liveModelEnumeration
-	if restoreCfg.SelectedModel || modelChanged {
-		var resolveErr error
-		profile, selectedModels, resolveErr = resolveStartupModelProfile(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
-		if resolveErr != nil {
-			return nil, resolveErr
-		}
-	} else {
-		profile, selectedModels = resolveStartupModelProfileWithReuse(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
-	}
-	if err := validateVertexInteractionsModel(client, profile); err != nil {
+	profile, modelChanged, err := s.resolveRestoredModel(client, profile, meta, savedModelFallbacks, restoreCfg)
+	if err != nil {
 		return nil, err
 	}
-	s.profile = profile
-	// Restore the cheap/fast model routing from the persisted meta, pruning any
-	// retired provider (e.g. google-vertex-express) or unsupported Vertex model.
-	if meta.CheapModel != "" {
-		candidate := provider.WithCheapModel(s.profile, meta.CheapModel)
-		if err := s.googleMigrationCheapModelError(candidate); err != nil {
-			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-				Message: fmt.Sprintf("restore: ignored saved cheap_model %q: %v", meta.CheapModel, err),
-			})
-		} else {
-			s.profile = candidate
-		}
-	}
-	if savedModelFallbacks {
-		kept := make([]string, 0, len(s.cfg.ModelFallbacks))
-		for _, fbModel := range s.cfg.ModelFallbacks {
-			if err := s.googleMigrationFallbackError(fbModel); err != nil {
-				s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-					Message: fmt.Sprintf("restore: pruned saved model_fallbacks entry %q: %v", fbModel, err),
-				})
-				continue
-			}
-			kept = append(kept, fbModel)
-		}
-		s.cfg.ModelFallbacks = kept
-	}
-	s.captureModelAvailability(selectedModels)
 	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal)
 	newJM := newJobManager
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
@@ -2080,6 +1994,105 @@ func (s *Session) applyRestoredTranscriptState(transcriptEntries *transcript.Ent
 	s.reconcileCodeWorkspaceFromTranscript(transcriptEntries.All())
 	s.bufferArtifactStoreWarning(artifactStoreErr)
 	s.retirementController.Store(cfg.spawn.retirementController)
+}
+
+func (s *Session) restoreEnvironmentContext(env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg SessionConfig, restoreCfg RestoreSessionConfig, restoredTranscriptHeader transcript.Header, resumeHistory []schema.Turn) (string, bool) {
+	s.initEnvContext(meta.EnvContext)
+	// The environment turn is durable before meta.EnvContext is checkpointed.
+	// Replay only the effective resumed history, not folded transcript prefix
+	// entries. Starting from zero also honors a compaction boundary: a retained
+	// post-compaction environment block is a full snapshot, while an absent one
+	// means the next turn must emit a fresh full block even if meta is stale.
+	restoredPrompt, ignoreLaunchBaseline := resolveEffectiveSavedSystemPrompt(
+		func(id string) (schema.SessionMeta, error) {
+			return loadSessionMetaForRestore(restoreCfg, cfg.StateDir, id)
+		},
+		meta, restoredTranscriptHeader.SystemPrompt,
+	)
+	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptHeader.SystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
+	s.envTracker = envctx.NewTracker(envctx.State{})
+	s.envContextState = nil
+	scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env))
+	scrubbedAppsDisclosure := scrubbed != restoredPrompt
+	restoredPrompt = scrubbed
+	if !ignoreLaunchBaseline {
+		s.launchEnvBaseline = meta.LaunchEnvBaseline // seed before replaying retained deltas
+		if restoredPrompt != "" {
+			s.launchEnvBaseline.GitBranch = cmp.Or(s.launchEnvBaseline.GitBranch, meta.EnvInfo.GitBranch)
+			if s.launchEnvBaseline.GitBranch == "" {
+				if _, afterGit, ok := strings.Cut(restoredPrompt, "\n<git>\n"); ok {
+					gitBlock, _, _ := strings.Cut(afterGit, "\n</git>")
+					if _, after, ok := strings.Cut(gitBlock, "\nBranch: "); ok {
+						s.launchEnvBaseline.GitBranch, _, _ = strings.Cut(after, "\n")
+					}
+				}
+			}
+		}
+		s.envTracker.SeedRuntime(s.launchEnvBaseline)
+	}
+	if restoredPrompt != "" && s.needsFullInventoryBaseline() {
+		s.envTracker.RequireFullInventory()
+	}
+	// Replay the projected text so the tracker never ingests stale surface rows.
+	scrubbedAppsDisclosure = projectRetainedAppsHistory(env, resumeHistory) || scrubbedAppsDisclosure
+	for _, turn := range resumeHistory {
+		if turn.Kind == schema.TurnEnvironment && s.envTracker.ReplayBlock(turn.Message.Text()) {
+			state := s.envTracker.State()
+			s.envContextState = &state
+		}
+	}
+	if scrubbedAppsDisclosure { // after ReplayBlock: a replayed baseline still lists the removed surface
+		s.envTracker.RequireFullInventory()
+	}
+	if !s.envTracker.State().HasSent && len(resumeHistory) > 0 { // resumed into a moved worktree
+		s.armEnvContext()
+	}
+	return restoredPrompt, persistFallbackPrompt
+}
+
+func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta schema.SessionMeta, savedModelFallbacks bool, restoreCfg RestoreSessionConfig) (*provider.Profile, bool, error) {
+	modelChanged := meta.ProfileID != profile.ID() || meta.Model != profile.Model()
+	var selectedModels liveModelEnumeration
+	if restoreCfg.SelectedModel || modelChanged {
+		var resolveErr error
+		profile, selectedModels, resolveErr = resolveStartupModelProfile(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
+		if resolveErr != nil {
+			return nil, false, resolveErr
+		}
+	} else {
+		profile, selectedModels = resolveStartupModelProfileWithReuse(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
+	}
+	if err := validateVertexInteractionsModel(client, profile); err != nil {
+		return nil, false, err
+	}
+	s.profile = profile
+	// Restore the cheap/fast model routing from the persisted meta, pruning any
+	// retired provider (e.g. google-vertex-express) or unsupported Vertex model.
+	if meta.CheapModel != "" {
+		candidate := provider.WithCheapModel(s.profile, meta.CheapModel)
+		if err := s.googleMigrationCheapModelError(candidate); err != nil {
+			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
+				Message: fmt.Sprintf("restore: ignored saved cheap_model %q: %v", meta.CheapModel, err),
+			})
+		} else {
+			s.profile = candidate
+		}
+	}
+	if savedModelFallbacks {
+		kept := make([]string, 0, len(s.cfg.ModelFallbacks))
+		for _, fbModel := range s.cfg.ModelFallbacks {
+			if err := s.googleMigrationFallbackError(fbModel); err != nil {
+				s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
+					Message: fmt.Sprintf("restore: pruned saved model_fallbacks entry %q: %v", fbModel, err),
+				})
+				continue
+			}
+			kept = append(kept, fbModel)
+		}
+		s.cfg.ModelFallbacks = kept
+	}
+	s.captureModelAvailability(selectedModels)
+	return profile, modelChanged, nil
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
