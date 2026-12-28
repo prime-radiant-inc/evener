@@ -24,6 +24,22 @@ func (f *failingTB) Fatalf(format string, args ...any) {
 func TestWriteFileCreatesMissingParentsAndWritesContent(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	refDir := filepath.Join(root, "reference-dir")
+	if err := os.MkdirAll(refDir, 0o755); err != nil {
+		t.Fatalf("create reference directory: %v", err)
+	}
+	refDirInfo, err := os.Stat(refDir)
+	if err != nil {
+		t.Fatalf("stat reference directory: %v", err)
+	}
+	refFile := filepath.Join(root, "reference-file")
+	if err := os.WriteFile(refFile, []byte("mode"), 0o644); err != nil {
+		t.Fatalf("create reference file: %v", err)
+	}
+	refFileInfo, err := os.Stat(refFile)
+	if err != nil {
+		t.Fatalf("stat reference file: %v", err)
+	}
 	path := filepath.Join(root, "nested", "deeper", "file.txt")
 	WriteFile(t, path, "first")
 	for _, dir := range []string{filepath.Join(root, "nested"), filepath.Join(root, "nested", "deeper")} {
@@ -34,16 +50,16 @@ func TestWriteFileCreatesMissingParentsAndWritesContent(t *testing.T) {
 		if !info.IsDir() {
 			t.Fatalf("created parent %s is not a directory", dir)
 		}
-		if got := info.Mode().Perm(); got != 0o755 {
-			t.Fatalf("created parent %s mode = %04o, want %04o", dir, got, 0o755)
+		if got, want := info.Mode().Perm(), refDirInfo.Mode().Perm(); got != want {
+			t.Fatalf("created parent %s mode = %04o, want %04o", dir, got, want)
 		}
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("stat written file: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o644 {
-		t.Fatalf("written file mode = %04o, want %04o", got, 0o644)
+	if got, want := info.Mode().Perm(), refFileInfo.Mode().Perm(); got != want {
+		t.Fatalf("written file mode = %04o, want %04o", got, want)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
