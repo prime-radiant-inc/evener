@@ -165,15 +165,23 @@ func TestSessionActivityLiveProducerRelayAndIndependentSubscribers(t *testing.T)
 }
 
 type activityRelayFixture struct {
+	t                      *testing.T
 	ctx                    context.Context
 	cfg                    hubcore.WebConfig
 	stateDir               string
 	refs                   []string
 	open                   func() *appwire.Client
 	activity, child, grand *appwire.Client
+	transcript             *appwire.Client
 	adapter                *activityRelayAdapter
 	subscriberCount        func(string) int
 	stop                   func()
+	rootID, rootRef        string
+	childID, grandID       string
+	physical               <-chan events.SessionEvent
+	daemon                 *daemonserver.Server
+	web                    *WebServer
+	additive               *appwire.Client
 }
 
 func activityRelayRequestContext(ctx context.Context, t *testing.T) (context.Context, context.CancelFunc) {
@@ -184,6 +192,18 @@ func activityRelayRequestContext(ctx context.Context, t *testing.T) (context.Con
 func (f activityRelayFixture) requestContext(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
 	return activityRelayRequestContext(f.ctx, t)
+}
+
+// call invokes invoke with a request context bounded like every relay RPC and
+// fails the test when invoke returns an error.
+func (f activityRelayFixture) call(invoke func(context.Context) error) {
+	f.t.Helper()
+	callCtx, cancelCall := f.requestContext(f.t)
+	err := invoke(callCtx)
+	cancelCall()
+	if err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture)) {
@@ -247,30 +267,30 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	hubServer := newHubAppServerWithNavigation(cfg, sources, web.navigation, web.resolveTopLevelSessionRef)
 	hubHTTP := httptest.NewServer(http.HandlerFunc(hubServer.ServeWebSocket))
 	t.Cleanup(hubHTTP.Close)
+	f := activityRelayFixture{
+		t: t, ctx: ctx, cfg: cfg, stateDir: stateDir, adapter: adapter,
+		daemon: daemon, web: web, physical: physical,
+		rootID: rootID, rootRef: rootRef, subscriberCount: hubServer.SubscriberCount,
+	}
 	open := func() *appwire.Client {
 		c := dialHubRPC(t, hubHTTP)
 		t.Cleanup(func() { _ = c.Close() })
-		callCtx, cancelCall := activityRelayRequestContext(ctx, t)
-		_, err := c.Initialize(callCtx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion})
-		cancelCall()
-		if err != nil {
-			t.Fatal(err)
-		}
+		f.call(func(callCtx context.Context) error {
+			_, err := c.Initialize(callCtx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion})
+			return err
+		})
 		return c
 	}
-	activity, transcript := open(), open()
-	callCtx, cancelCall := activityRelayRequestContext(ctx, t)
-	_, err = activity.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	_, err = transcript.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.open = open
+	f.activity, f.transcript = open(), open()
+	f.call(func(callCtx context.Context) error {
+		_, err := f.activity.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true})
+		return err
+	})
+	f.call(func(callCtx context.Context) error {
+		_, err := f.transcript.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40})
+		return err
+	})
 	done := make(chan error, 1)
 	go func() { _, err := sess.ProcessInput(ctx, "activity-root-task", nil); done <- err }()
 	var stopOnce sync.Once
@@ -291,101 +311,115 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 		})
 	}
 	t.Cleanup(stop)
-	for _, ready := range []struct {
-		signal chan struct{}
-		name   string
-	}{{adapter.rootReady, "root watch"}, {adapter.childReady, "child watch"}, {adapter.grandReady, "grandchild"}} {
-		awaitActivityRelaySignal(ctx, t, ready.signal, ready.name)
-	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	initialWatches, initialErr := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef})
-	cancelCall()
-	if initialErr != nil || len(initialWatches.Watches) != 1 {
-		t.Fatalf("real initial root watch=%+v err=%v", initialWatches, initialErr)
-	}
-	for _, subscriber := range []*appwire.Client{activity, transcript} {
-		_ = awaitActivityRelayNotice(ctx, t, subscriber, rootID, rootID, appwire.SessionActivityResourceWatches)
-	}
-	if got := hubServer.SubscriberCount(rootRef); got != 2 {
-		t.Fatalf("root owners=%d, want 2", got)
-	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	subtree, err := activity.ThreadDelegatesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef, Scope: appwire.SessionActivityScopeSubtree})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(subtree.Delegates) != 2 {
-		t.Fatalf("live subtree=%+v", subtree)
-	}
-	var childID, grandID string
-	for _, row := range subtree.Delegates {
-		if row.ParentDelegateID == "" {
-			childID = strings.TrimPrefix(row.ChildRef, "local:")
-		} else {
-			grandID = strings.TrimPrefix(row.ChildRef, "local:")
-		}
-	}
-	if childID == "" || grandID == "" {
-		t.Fatal("missing real descendant identities")
-	}
+	f.stop = stop
+	awaitActivityRelayReady(t, &f)
 	inventoryMu.Lock()
-	for _, id := range []string{childID, grandID} {
+	for _, id := range []string{f.childID, f.grandID} {
 		inventory = append(inventory, appsource.LocalDaemonEntry{Entry: entry, SessionID: id, OwnerSessionID: rootID, ReadOnlyAlias: true})
 	}
 	inventoryMu.Unlock()
-	child, grand := open(), open()
+	openActivityRelayDescendants(t, &f)
+	if checkpoint != nil {
+		checkpoint(f)
+		return
+	}
+	relayOpenAdditiveViews(t, &f)
+	relayProjectNavigation(t, &f)
+	relayDeliverGrandchildNotice(t, &f)
+	relayObserveGrandchildJob(t, &f)
+	relayRetireRootWatch(t, &f)
+}
+
+func awaitActivityRelayReady(t *testing.T, f *activityRelayFixture) {
+	t.Helper()
+	for _, ready := range []struct {
+		signal chan struct{}
+		name   string
+	}{{f.adapter.rootReady, "root watch"}, {f.adapter.childReady, "child watch"}, {f.adapter.grandReady, "grandchild"}} {
+		awaitActivityRelaySignal(f.ctx, t, ready.signal, ready.name)
+	}
+	f.call(func(callCtx context.Context) error {
+		initialWatches, err := f.activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: f.rootRef})
+		if err != nil || len(initialWatches.Watches) != 1 {
+			t.Fatalf("real initial root watch=%+v err=%v", initialWatches, err)
+		}
+		return nil
+	})
+	for _, subscriber := range []*appwire.Client{f.activity, f.transcript} {
+		_ = awaitActivityRelayNotice(f.ctx, t, subscriber, f.rootID, f.rootID, appwire.SessionActivityResourceWatches)
+	}
+	if got := f.subscriberCount(f.rootRef); got != 2 {
+		t.Fatalf("root owners=%d, want 2", got)
+	}
+	var subtree appwire.SessionDelegatesResponse
+	var err error
+	f.call(func(callCtx context.Context) error {
+		subtree, err = f.activity.ThreadDelegatesList(callCtx, appwire.SessionActivityListParams{Ref: f.rootRef, Scope: appwire.SessionActivityScopeSubtree})
+		return err
+	})
+	if len(subtree.Delegates) != 2 {
+		t.Fatalf("live subtree=%+v", subtree)
+	}
+	for _, row := range subtree.Delegates {
+		if row.ParentDelegateID == "" {
+			f.childID = strings.TrimPrefix(row.ChildRef, "local:")
+		} else {
+			f.grandID = strings.TrimPrefix(row.ChildRef, "local:")
+		}
+	}
+	if f.childID == "" || f.grandID == "" {
+		t.Fatal("missing real descendant identities")
+	}
+}
+
+func openActivityRelayDescendants(t *testing.T, f *activityRelayFixture) {
+	t.Helper()
+	f.child, f.grand = f.open(), f.open()
 	for _, subscriber := range []struct {
 		client *appwire.Client
 		id     string
-	}{{child, childID}, {grand, grandID}} {
-		callCtx, cancelCall := activityRelayRequestContext(ctx, t)
-		_, err := subscriber.client.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: "local:" + subscriber.id, Subscribe: true})
-		cancelCall()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if checkpoint != nil {
-		checkpoint(activityRelayFixture{
-			ctx: ctx, cfg: cfg, stateDir: stateDir,
-			refs: []string{rootRef, "local:" + childID, "local:" + grandID},
-			open: open, activity: activity, child: child, grand: grand, adapter: adapter,
-			subscriberCount: hubServer.SubscriberCount, stop: stop,
+	}{{f.child, f.childID}, {f.grand, f.grandID}} {
+		f.call(func(callCtx context.Context) error {
+			_, err := subscriber.client.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: "local:" + subscriber.id, Subscribe: true})
+			return err
 		})
-		return
 	}
-	// One connection owns a rich root view and an additive lean child view.
-	// The lease explicitly keeps existing membership on both reads.
-	additive := open()
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	_, err = additive.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40, ReplaceSubscription: false})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	_, err = additive.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: "local:" + childID, Subscribe: true, ReplaceSubscription: false})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.refs = []string{f.rootRef, "local:" + f.childID, "local:" + f.grandID}
+}
+
+// relayOpenAdditiveViews gives one connection a rich root view and an additive
+// lean child view. The lease explicitly keeps existing membership on both
+// reads.
+func relayOpenAdditiveViews(t *testing.T, f *activityRelayFixture) {
+	t.Helper()
+	f.additive = f.open()
+	f.call(func(callCtx context.Context) error {
+		_, err := f.additive.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: f.rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40, ReplaceSubscription: false})
+		return err
+	})
+	f.call(func(callCtx context.Context) error {
+		_, err := f.additive.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: "local:" + f.childID, Subscribe: true, ReplaceSubscription: false})
+		return err
+	})
 	for _, selected := range []struct {
 		id, parent      string
 		direct, subtree int
-	}{{rootID, "", 1, 2}, {childID, rootID, 1, 1}, {grandID, childID, 0, 0}} {
+	}{{f.rootID, "", 1, 2}, {f.childID, f.rootID, 1, 1}, {f.grandID, f.childID, 0, 0}} {
 		for _, scope := range []appwire.SessionActivityScope{appwire.SessionActivityScopeSession, appwire.SessionActivityScopeSubtree} {
-			callCtx, cancelCall := activityRelayRequestContext(ctx, t)
-			page, err := activity.ThreadDelegatesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
-			cancelCall()
-			if err != nil {
-				t.Fatal(err)
-			}
+			var page appwire.SessionDelegatesResponse
+			var summary appwire.SessionActivitySummary
+			var jobs appwire.SessionJobsResponse
+			var watches appwire.SessionWatchesResponse
+			var err error
+			f.call(func(callCtx context.Context) error {
+				page, err = f.activity.ThreadDelegatesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+				return err
+			})
 			want := selected.direct
 			if scope == appwire.SessionActivityScopeSubtree {
 				want = selected.subtree
 			}
-			if len(page.Delegates) != want || !page.Context.AncestryKnown || page.Context.SessionID != selected.id || page.Context.RootRef != rootRef {
+			if len(page.Delegates) != want || !page.Context.AncestryKnown || page.Context.SessionID != selected.id || page.Context.RootRef != f.rootRef {
 				t.Fatalf("live %s/%s: %+v", selected.id, scope, page)
 			}
 			parent := ""
@@ -395,37 +429,35 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 			if page.Context.ParentRef != parent {
 				t.Fatalf("live parent=%+v", page.Context)
 			}
-			callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-			summary, err := activity.ThreadActivityRead(callCtx, appwire.SessionActivityReadParams{Ref: "local:" + selected.id, Scope: scope})
-			cancelCall()
-			if err != nil {
-				t.Fatal(err)
-			}
-			callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-			jobs, err := activity.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
-			cancelCall()
-			if err != nil {
-				t.Fatal(err)
-			}
-			callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-			watches, err := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
-			cancelCall()
-			if err != nil {
-				t.Fatal(err)
-			}
+			f.call(func(callCtx context.Context) error {
+				summary, err = f.activity.ThreadActivityRead(callCtx, appwire.SessionActivityReadParams{Ref: "local:" + selected.id, Scope: scope})
+				return err
+			})
+			f.call(func(callCtx context.Context) error {
+				jobs, err = f.activity.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+				return err
+			})
+			f.call(func(callCtx context.Context) error {
+				watches, err = f.activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+				return err
+			})
 			for _, context := range []appwire.SessionActivityContext{summary.Context, jobs.Context, watches.Context} {
-				if context.SessionID != selected.id || context.Ref != "local:"+selected.id || context.RootRef != rootRef || context.ParentRef != parent || !context.AncestryKnown {
+				if context.SessionID != selected.id || context.Ref != "local:"+selected.id || context.RootRef != f.rootRef || context.ParentRef != parent || !context.AncestryKnown {
 					t.Fatalf("live resource substituted owner: %+v", context)
 				}
 			}
 		}
 	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	navigation, err := (webNavigationSource{web: web}).Capture(callCtx, "activity-generation", time.Unix(1700000000, 0))
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
+}
+
+func relayProjectNavigation(t *testing.T, f *activityRelayFixture) {
+	t.Helper()
+	var navigation navigationSourceSnapshot
+	var err error
+	f.call(func(callCtx context.Context) error {
+		navigation, err = (webNavigationSource{web: f.web}).Capture(callCtx, "activity-generation", time.Unix(1700000000, 0))
+		return err
+	})
 	projection, err := buildNavigationProjection(t.Context(), navigation.Inputs)
 	if err != nil {
 		t.Fatal(err)
@@ -438,37 +470,41 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 				t.Fatal(err)
 			}
 			for _, row := range page.Sessions {
-				if row.SessionID == childID || row.SessionID == grandID {
+				if row.SessionID == f.childID || row.SessionID == f.grandID {
 					t.Fatal("live descendants leaked into navigation")
 				}
-				rootFound = rootFound || row.SessionID == rootID
+				rootFound = rootFound || row.SessionID == f.rootID
 			}
 		}
 	}
 	if !rootFound {
 		t.Fatal("navigation fixture did not project its live root")
 	}
+}
+
+func relayDeliverGrandchildNotice(t *testing.T, f *activityRelayFixture) {
+	t.Helper()
 	var watchCut uint64
-	for _, record := range daemon.AppNotificationsAfter(0, rootID) {
+	for _, record := range f.daemon.AppNotificationsAfter(0, f.rootID) {
 		watchCut = max(watchCut, record.Seq)
 	}
-	close(adapter.grandSend)
+	close(f.adapter.grandSend)
 	for _, subscriber := range []struct {
 		client *appwire.Client
 		target string
-	}{{activity, rootID}, {transcript, rootID}, {child, childID}} {
-		notice := awaitActivityRelayNotice(ctx, t, subscriber.client, subscriber.target, childID, appwire.SessionActivityResourceWatches)
+	}{{f.activity, f.rootID}, {f.transcript, f.rootID}, {f.child, f.childID}} {
+		notice := awaitActivityRelayNotice(f.ctx, t, subscriber.client, subscriber.target, f.childID, appwire.SessionActivityResourceWatches)
 		if notice.Ref != "local:"+subscriber.target {
 			t.Fatalf("routing ref=%+v", notice)
 		}
 	}
 	// Ancestor and exact-child notices may arrive in either order.
-	additiveTargets := map[string]bool{rootID: false, childID: false}
+	additiveTargets := map[string]bool{f.rootID: false, f.childID: false}
 	waitTimer := time.NewTimer(testwait.Budget(t))
 	defer waitTimer.Stop()
 	for remaining := 2; remaining > 0; {
 		select {
-		case note, ok := <-additive.Notifications():
+		case note, ok := <-f.additive.Notifications():
 			if !ok {
 				t.Fatal("additive notification channel closed")
 			}
@@ -480,34 +516,32 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 				t.Fatal(err)
 			}
 			seen, wanted := additiveTargets[change.ThreadID]
-			if wanted && !seen && change.SessionID == childID && slices.Contains(change.Resources, appwire.SessionActivityResourceWatches) {
+			if wanted && !seen && change.SessionID == f.childID && slices.Contains(change.Resources, appwire.SessionActivityResourceWatches) {
 				if change.Ref != "local:"+change.ThreadID {
 					t.Fatalf("additive routing ref=%+v", change)
 				}
 				additiveTargets[change.ThreadID] = true
 				remaining--
 			}
-		case <-ctx.Done():
-			t.Fatalf("additive memberships=%v: %v", additiveTargets, ctx.Err())
+		case <-f.ctx.Done():
+			t.Fatalf("additive memberships=%v: %v", additiveTargets, f.ctx.Err())
 		case <-waitTimer.C:
 			t.Fatalf("missing additive activity notices: %v", additiveTargets)
 		}
 	}
 	waitTimer.Stop()
-	if rootOwners, childOwners := hubServer.SubscriberCount(rootRef), hubServer.SubscriberCount("local:"+childID); rootOwners != 3 || childOwners != 2 {
+	if rootOwners, childOwners := f.subscriberCount(f.rootRef), f.subscriberCount("local:"+f.childID); rootOwners != 3 || childOwners != 2 {
 		t.Fatalf("additive root=%d child=%d", rootOwners, childOwners)
 	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	_, err = additive.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: "local:" + childID})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rootOwners, childOwners := hubServer.SubscriberCount(rootRef), hubServer.SubscriberCount("local:"+childID); rootOwners != 3 || childOwners != 1 {
+	f.call(func(callCtx context.Context) error {
+		_, err := f.additive.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: "local:" + f.childID})
+		return err
+	})
+	if rootOwners, childOwners := f.subscriberCount(f.rootRef), f.subscriberCount("local:"+f.childID); rootOwners != 3 || childOwners != 1 {
 		t.Fatalf("child release root=%d child=%d", rootOwners, childOwners)
 	}
 	watchChanges := 0
-	for _, record := range daemon.AppNotificationsAfter(watchCut, rootID) {
+	for _, record := range f.daemon.AppNotificationsAfter(watchCut, f.rootID) {
 		if record.Notification.Method != appwire.NotifyEvenerThreadActivityChanged {
 			continue
 		}
@@ -515,39 +549,43 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 		if err := json.Unmarshal(record.Notification.Params, &change); err != nil {
 			t.Fatal(err)
 		}
-		if change.SessionID == childID && slices.Contains(change.Resources, appwire.SessionActivityResourceWatches) {
+		if change.SessionID == f.childID && slices.Contains(change.Resources, appwire.SessionActivityResourceWatches) {
 			watchChanges++
 		}
 	}
 	if watchChanges != 1 {
 		t.Fatalf("receiver/ancestor watch notices=%d, want one", watchChanges)
 	}
-	_ = awaitActivityRelayNotice(ctx, t, grand, grandID, grandID, appwire.SessionActivityResourceJobs)
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	grandJobs, err := activity.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + grandID})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(grandJobs.Jobs) != 1 || grandJobs.Jobs[0].OwnerSessionID != grandID {
+	_ = awaitActivityRelayNotice(f.ctx, t, f.grand, f.grandID, f.grandID, appwire.SessionActivityResourceJobs)
+}
+
+func relayObserveGrandchildJob(t *testing.T, f *activityRelayFixture) {
+	t.Helper()
+	var grandJobs appwire.SessionJobsResponse
+	var err error
+	f.call(func(callCtx context.Context) error {
+		grandJobs, err = f.activity.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + f.grandID})
+		return err
+	})
+	if len(grandJobs.Jobs) != 1 || grandJobs.Jobs[0].OwnerSessionID != f.grandID {
 		t.Fatalf("real grandchild jobs=%+v", grandJobs)
 	}
-	waitTimer = time.NewTimer(testwait.Budget(t))
+	waitTimer := time.NewTimer(testwait.Budget(t))
 	defer waitTimer.Stop()
 	for {
 		select {
-		case event, ok := <-physical:
+		case event, ok := <-f.physical:
 			if !ok {
 				t.Fatal("physical event channel closed")
 			}
 			data := event.Data.(events.SessionActivityChangedData)
-			if data.SessionID == childID && slices.Contains(data.Resources, appwire.SessionActivityResourceWatches) {
-				if event.SessionID != grandID {
+			if data.SessionID == f.childID && slices.Contains(data.Resources, appwire.SessionActivityResourceWatches) {
+				if event.SessionID != f.grandID {
 					t.Fatalf("physical=%s logical=%s", event.SessionID, data.SessionID)
 				}
 				goto physicalConfirmed
 			}
-		case <-ctx.Done():
+		case <-f.ctx.Done():
 			t.Fatal("missing physical grandchild watch invalidation")
 		case <-waitTimer.C:
 			t.Fatal("missing physical grandchild watch invalidation")
@@ -555,46 +593,46 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	}
 physicalConfirmed:
 	waitTimer.Stop()
-	close(adapter.childSend)
-	_ = awaitActivityRelayNotice(ctx, t, activity, rootID, rootID, appwire.SessionActivityResourceWatches)
-	_ = awaitActivityRelayNotice(ctx, t, additive, rootID, rootID, appwire.SessionActivityResourceWatches)
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	watches, err := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(watches.Watches) != 1 || watches.Watches[0].ReceiverRef != rootRef || watches.Watches[0].Watch.Deliveries != 1 {
+}
+
+func relayRetireRootWatch(t *testing.T, f *activityRelayFixture) {
+	t.Helper()
+	close(f.adapter.childSend)
+	_ = awaitActivityRelayNotice(f.ctx, t, f.activity, f.rootID, f.rootID, appwire.SessionActivityResourceWatches)
+	_ = awaitActivityRelayNotice(f.ctx, t, f.additive, f.rootID, f.rootID, appwire.SessionActivityResourceWatches)
+	var watches appwire.SessionWatchesResponse
+	var childWatches appwire.SessionWatchesResponse
+	var ended appwire.SessionWatchesResponse
+	var err error
+	f.call(func(callCtx context.Context) error {
+		watches, err = f.activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: f.rootRef})
+		return err
+	})
+	if len(watches.Watches) != 1 || watches.Watches[0].ReceiverRef != f.rootRef || watches.Watches[0].Watch.Deliveries != 1 {
 		t.Fatalf("root receiver watches=%+v", watches)
 	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	childWatches, err := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + childID})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.call(func(callCtx context.Context) error {
+		childWatches, err = f.activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + f.childID})
+		return err
+	})
 	if len(childWatches.Watches) != 1 || childWatches.Watches[0].Watch.Deliveries != 1 {
 		t.Fatalf("child receiver watches=%+v", childWatches)
 	}
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	_, err = activity.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: rootRef})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := hubServer.SubscriberCount(rootRef); got != 2 {
+	f.call(func(callCtx context.Context) error {
+		_, err = f.activity.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: f.rootRef})
+		return err
+	})
+	if got := f.subscriberCount(f.rootRef); got != 2 {
 		t.Fatalf("disposing activity removed transcript owner: %d", got)
 	}
-	close(adapter.clearRootWatch)
-	awaitActivityRelaySignal(ctx, t, adapter.rootCleared, "root watch clear")
-	_ = awaitActivityRelayNotice(ctx, t, transcript, rootID, rootID, appwire.SessionActivityResourceWatches)
-	_ = awaitActivityRelayNotice(ctx, t, additive, rootID, rootID, appwire.SessionActivityResourceWatches)
-	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
-	ended, err := transcript.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef})
-	cancelCall()
-	if err != nil {
-		t.Fatal(err)
-	}
+	close(f.adapter.clearRootWatch)
+	awaitActivityRelaySignal(f.ctx, t, f.adapter.rootCleared, "root watch clear")
+	_ = awaitActivityRelayNotice(f.ctx, t, f.transcript, f.rootID, f.rootID, appwire.SessionActivityResourceWatches)
+	_ = awaitActivityRelayNotice(f.ctx, t, f.additive, f.rootID, f.rootID, appwire.SessionActivityResourceWatches)
+	f.call(func(callCtx context.Context) error {
+		ended, err = f.transcript.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: f.rootRef})
+		return err
+	})
 	if len(ended.Watches) != 1 || ended.Watches[0].State != appwire.SessionWatchStateEnded || ended.Watches[0].Watch.Deliveries != 1 {
 		t.Fatalf("ended receiver watch=%+v", ended)
 	}
@@ -606,12 +644,10 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 		shared := f.open()
 		admit := func(client *appwire.Client) {
 			for index, ref := range f.refs {
-				callCtx, cancelCall := f.requestContext(t)
-				_, err := client.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: ref, Subscribe: true, IncludeTurns: index != 1, ItemLimit: 40, ReplaceSubscription: false})
-				cancelCall()
-				if err != nil {
-					t.Fatal(err)
-				}
+				f.call(func(callCtx context.Context) error {
+					_, err := client.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: ref, Subscribe: true, IncludeTurns: index != 1, ItemLimit: 40, ReplaceSubscription: false})
+					return err
+				})
 			}
 		}
 		counts := func(root, child, grand int) bool {
@@ -619,27 +655,30 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 		}
 		admit(shared)
 		peek := f.open()
-		callCtx, cancelCall := f.requestContext(t)
-		_, err := peek.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: f.refs[1], Subscribe: true, ReplaceSubscription: false})
-		cancelCall()
-		if err != nil {
-			t.Fatal(err)
-		}
+		f.call(func(callCtx context.Context) error {
+			_, err := peek.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: f.refs[1], Subscribe: true, ReplaceSubscription: false})
+			return err
+		})
 		if !counts(3, 3, 2) {
 			t.Fatal("rich columns and lean sidebar/peek replaced another membership")
 		}
 		params := appwire.SessionActivityListParams{Ref: f.refs[0], Scope: appwire.SessionActivityScopeSubtree, Limit: 1}
-		callCtx, cancelCall = f.requestContext(t)
-		first, err := shared.ThreadDelegatesList(callCtx, params)
-		cancelCall()
-		if err != nil || len(first.Delegates) != 1 || first.Page.NextCursor == "" {
+		var first appwire.SessionDelegatesResponse
+		var err error
+		f.call(func(callCtx context.Context) error {
+			first, err = shared.ThreadDelegatesList(callCtx, params)
+			return err
+		})
+		if len(first.Delegates) != 1 || first.Page.NextCursor == "" {
 			t.Fatalf("first actual page: %+v, %v", first, err)
 		}
 		params.Cursor = first.Page.NextCursor
-		callCtx, cancelCall = f.requestContext(t)
-		second, err := shared.ThreadDelegatesList(callCtx, params)
-		cancelCall()
-		if err != nil || len(second.Delegates) != 1 || !second.Page.Complete {
+		var second appwire.SessionDelegatesResponse
+		f.call(func(callCtx context.Context) error {
+			second, err = shared.ThreadDelegatesList(callCtx, params)
+			return err
+		})
+		if len(second.Delegates) != 1 || !second.Page.Complete {
 			t.Fatalf("second actual page: %+v, %v", second, err)
 		}
 		retained := []appwire.SessionDelegate{first.Delegates[0], second.Delegates[0]}
@@ -657,10 +696,12 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 		}
 		params.Cursor = ""
 		params.Limit = len(retained)
-		callCtx, cancelCall = f.requestContext(t)
-		recovered, err := reconnected.ThreadDelegatesList(callCtx, params)
-		cancelCall()
-		if err != nil || len(recovered.Delegates) != len(retained) || !recovered.Page.Complete {
+		var recovered appwire.SessionDelegatesResponse
+		f.call(func(callCtx context.Context) error {
+			recovered, err = reconnected.ThreadDelegatesList(callCtx, params)
+			return err
+		})
+		if len(recovered.Delegates) != len(retained) || !recovered.Page.Complete {
 			t.Fatalf("observed page extent did not recover: %+v, %v", recovered, err)
 		}
 		for index, row := range recovered.Delegates {
@@ -668,12 +709,10 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 				t.Fatalf("reconnect substituted actual edge: %+v", row)
 			}
 		}
-		callCtx, cancelCall = f.requestContext(t)
-		_, err = peek.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: f.refs[1]})
-		cancelCall()
-		if err != nil {
-			t.Fatal(err)
-		}
+		f.call(func(callCtx context.Context) error {
+			_, err = peek.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: f.refs[1]})
+			return err
+		})
 		if !counts(3, 2, 2) {
 			t.Fatal("closing peek released a column or sidebar membership")
 		}
@@ -718,10 +757,12 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 				t.Fatalf("missing actual reconnected deliveries %v", pending)
 			}
 		}
-		callCtx, cancelCall = f.requestContext(t)
-		jobs, err := reconnected.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: f.refs[2]})
-		cancelCall()
-		if err != nil || len(jobs.Jobs) != 1 || jobs.Jobs[0].OwnerRef != f.refs[2] {
+		var jobs appwire.SessionJobsResponse
+		f.call(func(callCtx context.Context) error {
+			jobs, err = reconnected.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: f.refs[2]})
+			return err
+		})
+		if len(jobs.Jobs) != 1 || jobs.Jobs[0].OwnerRef != f.refs[2] {
 			t.Fatalf("real producer delivery after reconnect: %+v, %v", jobs, err)
 		}
 	})
