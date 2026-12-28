@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func startWebChecks(t *testing.T, launcher *fakeLauncher) *testGate {
@@ -264,11 +266,7 @@ func TestWebChecksInterruptTermsEveryCheck(t *testing.T) {
 	}
 	tg.signals <- syscall.SIGTERM
 	for _, g := range started {
-		select {
-		case <-g.terminated:
-		case <-time.After(tripwire):
-			t.Fatalf("the interrupted gate never TERMed web-%s", g.name)
-		}
+		testwait.Receive(t, "the interrupted check to be TERMed", g.terminated)
 		g.exit <- 143
 	}
 	if r := tg.await(t); r.status != 143 || !r.keep {
