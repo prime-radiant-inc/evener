@@ -8,7 +8,8 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-// SessionHubClient is the AppWire owner used by a session Manager.
+// SessionHubClient is the runtime-private transport used by hub-backed session
+// tools.
 type SessionHubClient = appwire.SessionHubClient
 
 // SetHubClient installs only a runtime-private connection. Spawn and fork
@@ -29,14 +30,14 @@ func (s *Session) HubBindingChanged() {
 	s.mu.Unlock()
 }
 
-// hubClientBindingWait bounds how long a Manager tool waits for the hub's
+// hubClientBindingWait bounds how long a hub-backed tool waits for the hub's
 // runtime-private binding. The hub installs the binding asynchronously once it
 // discovers a session, and a thread/clear replacement is discovered only after
 // the daemon publishes its new identity. A tool invoked from the replacement's
 // first turn can therefore run before the binding lands; waiting briefly keeps
-// that turn from refusing a Manager tool the session is about to own. The
-// budget matches the watch read budget, and only an operation that would
-// otherwise fail sees the delay.
+// that turn from refusing a Manager, peer, or spawning-root tool the session is
+// about to own. The budget matches the watch read budget, and only an operation
+// that would otherwise fail sees the delay.
 const hubClientBindingWait = 2 * time.Second
 
 // waitForHubClient returns the session's hub client, waiting up to budget for
@@ -47,7 +48,7 @@ func (s *Session) waitForHubClient(ctx context.Context, budget time.Duration) Se
 	deadline := time.Now().Add(budget)
 	for {
 		s.mu.Lock()
-		client, enabled, closing := s.hubClient, s.hubEnabled || s.peerMessagingEnabled(), s.closing
+		client, enabled, closing := s.hubClient, s.hubEnabled || s.peerMessagingEnabled() || s.cfg.SessionSpawning, s.closing
 		signal := s.hubWatchSignal
 		s.mu.Unlock()
 		if client != nil || !enabled || closing {

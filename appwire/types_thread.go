@@ -77,6 +77,16 @@ type EvenerThread struct {
 	// session itself. It is not a runtime setting: nothing can turn it on or
 	// off after the session starts.
 	Manager bool `json:"manager,omitempty"`
+	// SessionSpawning is the session's start-time allowance to start
+	// independent child sessions, reported by the session itself. It is not a
+	// runtime setting: nothing can turn it on or off after the session starts.
+	SessionSpawning bool `json:"sessionSpawning,omitempty"`
+	// DisableMemory is the session's persisted memory opt-out, reported by the
+	// session itself. It is a start-time property.
+	DisableMemory bool `json:"disableMemory,omitempty"`
+	// NonInteractive is the session's persisted headless/non-interactive
+	// setting, reported by the session itself. It is a start-time property.
+	NonInteractive bool `json:"nonInteractive,omitempty"`
 	// ResumeRequired means recovery stopped this session and automatic actions
 	// must wait for an explicit thread/resume. Saved transcripts remain readable.
 	ResumeRequired bool `json:"resumeRequired,omitempty"`

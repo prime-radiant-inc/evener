@@ -192,7 +192,7 @@ type clientMutationStoreDaemonSteering struct {
 
 type clientMutationStoreRecord struct {
 	ConversationInputIDs []string                      `json:"conversation_input_ids"`
-	Actor                clientMutationStoreActor      `json:"actor"`
+	Actor                schema.SessionActor           `json:"actor"`
 	ClientMutationID     string                        `json:"client_mutation_id"`
 	Method               string                        `json:"method"`
 	Payload              json.RawMessage               `json:"payload"`
@@ -228,19 +228,12 @@ type clientMutationStoreRejection struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-// The forensic reader mirrors the persisted actor shape, rather than dropping
-// a field whose identity distinguishes Manager input from human input.
-type clientMutationStoreActor struct {
-	Kind       string `json:"kind"`
-	ManagerRef string `json:"manager_ref"`
-}
-
 type clientMutationStoreQueueEntry struct {
-	Actor            clientMutationStoreActor `json:"actor"`
-	ID               string                   `json:"id"`
-	ClientMutationID string                   `json:"client_mutation_id"`
-	Input            []json.RawMessage        `json:"input"`
-	Files            []schema.AttachedFile    `json:"files"`
+	Actor            schema.SessionActor   `json:"actor"`
+	ID               string                `json:"id"`
+	ClientMutationID string                `json:"client_mutation_id"`
+	Input            []json.RawMessage     `json:"input"`
+	Files            []schema.AttachedFile `json:"files"`
 }
 
 type clientMutationStorePending struct {

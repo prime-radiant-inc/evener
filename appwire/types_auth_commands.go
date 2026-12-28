@@ -599,6 +599,7 @@ type LaunchConfigLayer struct {
 	ProviderIdleTimeout         string            `json:"providerIdleTimeout,omitempty"`
 	Sandbox                     string            `json:"sandbox,omitempty"`
 	CommitProvenance            string            `json:"commitProvenance,omitempty"`
+	SessionSpawning             *bool             `json:"sessionSpawning,omitempty"`
 	WorktreeDir                 string            `json:"worktreeDir,omitempty"`
 	SandboxNet                  *bool             `json:"sandboxNet,omitempty"`
 	MaxRounds                   *int              `json:"maxRounds,omitempty"`

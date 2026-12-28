@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import { sessionSpawningOption } from "../../../testing/launchOptionFixtures";
 import { Toast } from "../../../widgets";
 import { getToasts } from "../../../widgets/toast/store";
 import { ProjectSection } from "./project";
@@ -128,6 +129,18 @@ describe("3-state loaded contract", () => {
     render(<ProjectSection sectionId="project" />);
     await screen.findByLabelText("Agent");
     expect(screen.queryByTestId("diagnostics")).toBeNull();
+  });
+
+  test("a global-only option is not editable as a project setting", async () => {
+    setQueryCwd("/repo");
+    const fake = connectReadyFakeClient();
+    fake.on("evener/launch/schema", () => ({ options: [...SCHEMA.options, sessionSpawningOption] }));
+    fake.on("evener/launch/getLayer", () => ({}));
+    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    const { container } = render(<ProjectSection sectionId="project" />);
+    await waitFor(() => expect(container.querySelector("#launch-field-agent")).not.toBeNull());
+    expect(container.querySelector("#launch-field-agent")).toBeInstanceOf(HTMLInputElement);
+    expect(container.querySelector("#launch-field-session_spawning")).toBeNull();
   });
 });
 

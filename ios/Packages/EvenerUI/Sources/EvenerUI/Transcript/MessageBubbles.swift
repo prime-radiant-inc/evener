@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import EvenerMarkdown
@@ -11,6 +12,18 @@ private enum BubbleMetrics {
     /// The least room a bubble leaves on its leading side, so a short message
     /// still reads as the person's bubble at the trailing edge.
     static let leadingRoom: CGFloat = 44
+}
+
+private extension SessionActor {
+    var assigningAgent: String? { kind == "agent" ? agentRef : nil }
+
+    @MainActor @ViewBuilder var assignmentCaption: some View {
+        if let assigningAgent {
+            Text("Assigned by \(assigningAgent)", comment: "Under an assigned task. The placeholder is the assigning agent’s reference.")
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
+        }
+    }
 }
 
 struct ManagerSenderLink: View {
@@ -33,7 +46,7 @@ struct ManagerSenderLink: View {
     }
 }
 
-/// A message the person sent, as the thread recorded it.
+/// A message the person sent or a task another agent assigned.
 struct PersonBubble: View, Equatable {
     let message: UserMessage
     /// The words Find looks for, marked where they stand; "" for none.
@@ -51,22 +64,31 @@ struct PersonBubble: View, Equatable {
     }
 
     var body: some View {
-        SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill)
-            // Touch and hold belongs to the menu, whose Select text…
-            // opens a sheet to pick a range in.
-            .markdownSelectionDisabled()
-            .deliveredMessageBubble()
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
-            .messageMenu(text: message.text, fork: forkAction)
-            .padding(.leading, BubbleMetrics.leadingRoom)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(Text("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message."),
-                                isEnabled: message.actor?.managerSessionRef == nil)
-            .accessibilityIdentifier("transcript.row.user")
-            .alert("Couldn’t fork this message", isPresented: Binding(
-                get: { forkError != nil }, set: { if !$0 { forkError = nil } })
-            ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
+        VStack(alignment: .trailing, spacing: 4) {
+            SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill)
+                // Touch and hold belongs to the menu, whose Select text…
+                // opens a sheet to pick a range in.
+                .markdownSelectionDisabled()
+                .deliveredMessageBubble()
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+                .messageMenu(text: message.text, fork: forkAction)
+            message.actor?.assignmentCaption.accessibilityHidden(true)
+        }
+        .padding(.leading, BubbleMetrics.leadingRoom)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(voiceOverLabel), isEnabled: message.actor?.managerSessionRef == nil)
+        .accessibilityIdentifier("transcript.row.user")
+        .alert("Couldn’t fork this message", isPresented: Binding(
+            get: { forkError != nil }, set: { if !$0 { forkError = nil } })
+        ) { Button("OK") {} } message: { Text(verbatim: forkError ?? "") }
+    }
+
+    var voiceOverLabel: LocalizedStringResource {
+        if let assigningAgent = message.actor?.assigningAgent {
+            return LocalizedStringResource("Agent \(assigningAgent): \(message.text)", comment: "VoiceOver label of an assigned task. The placeholders are the assigning agent’s reference and the task.")
+        }
+        return LocalizedStringResource("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message.")
     }
 
     private var forkAction: (() -> Void)? {
@@ -125,6 +147,7 @@ struct PendingBubble: View, Equatable {
                         .accessibilityIdentifier("transcript.pending.discard")
                     }
                 }
+            pending.actor?.assignmentCaption
             Label {
                 state
             } icon: {

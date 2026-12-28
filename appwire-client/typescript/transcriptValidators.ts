@@ -117,8 +117,16 @@ function validPosition(value: unknown): value is ThreadItemPosition {
 }
 
 function validSessionActor(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (value.kind === "agent") {
+    // A turn authored by a started session credits the parent agent.
+    return (
+      hasOnlyKeys(value, ["kind", "agentRef", "agentSessionId"]) &&
+      typeof value.agentRef === "string" &&
+      typeof value.agentSessionId === "string"
+    );
+  }
   return (
-    isRecord(value) &&
     hasOnlyKeys(value, ["kind", "managerRef"]) &&
     (value.kind === "human" || value.kind === "manager") &&
     (value.managerRef === undefined || typeof value.managerRef === "string")

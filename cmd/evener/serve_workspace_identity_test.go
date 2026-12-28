@@ -147,6 +147,16 @@ func TestResumeThenClearKeepsSessionLaunchChoices(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:       "session spawning",
+			configure:  func(meta *schema.SessionMeta) { meta.Config.SessionSpawning = true },
+			mutationID: "resume-clear-session-spawning",
+			check: func(t *testing.T, state *clearTestState) {
+				if got := state.session(0).Meta().Config.SessionSpawning; !got {
+					t.Errorf("cleared session session_spawning = %v, want true", got)
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stateDir := t.TempDir()

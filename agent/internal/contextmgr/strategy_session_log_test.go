@@ -137,6 +137,50 @@ func TestSessionLogStrategy_ManageContext_SessionLogCheckpointAtHighPressure(t *
 	}
 }
 
+func TestSessionLogStrategy_OpeningAssignmentAcrossCompactions(t *testing.T) {
+	const task, prompt = "assignment-9e4", "human-a27"
+	s, _ := newTestSessionLogStrategy(t, newCompactionManager(llm.NewClient(), 1000, 0.01, 0.99))
+	for _, tc := range []struct {
+		name     string
+		strategy Strategy
+		task     string
+	}{
+		{"session-log", s, task},
+		{"ooda", &OODAStrategy{SessionLogStrategy: s}, task},
+		{"summary prefix", s, summaryMarkerStart + "\n" + task},
+		{"checkpoint prefix", s, "[CONTEXT CHECKPOINT]\n" + task},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opening := agentAuthoredInput(tc.task)
+			opening.Actor = &schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: opening.Authorship.Author.SessionID}
+			history := []schema.Turn{opening, schema.NewTurn(schema.TurnAssistant, llm.Assistant("ack"))}
+			fold := func(recent, wantPrompt string, wantEntries ...checkpointConversationEntry) {
+				t.Helper()
+				history = append(history, pingPongHistory(recent, "answer")...)
+				if err := tc.strategy.ManageContext(t.Context(), &history, 100, noopEmit); err != nil {
+					t.Fatal(err)
+				}
+				if len(history) != 3 || history[0].Kind != schema.TurnCheckpoint {
+					t.Fatalf("expected a checkpoint and two recent turns, got %v", compactionKinds(history))
+				}
+				text := history[0].Message.Text()
+				if got, ok := extractFencedOriginalPrompt(text); !ok || got != wantPrompt {
+					t.Errorf("human prompt = %q (found %t), want %q", got, ok, wantPrompt)
+				}
+				if got := extractCheckpointConversation(text); !slices.Equal(got, wantEntries) {
+					t.Errorf("conversation = %+v, want %+v", got, wantEntries)
+				}
+			}
+			assignment := checkpointConversationEntry{Role: "user", Text: tc.task, AgentAuthored: true}
+			fold(prompt, "", assignment)
+			fold("recent", prompt, assignment, checkpointConversationEntry{Role: "user", Text: prompt})
+			if got := opening.Message.Text(); got != tc.task {
+				t.Errorf("changed recorded task to %q", got)
+			}
+		})
+	}
+}
+
 func TestSessionLogStrategy_CheckpointExcludesFailedAppend(t *testing.T) {
 	client := llm.NewClient()
 	profile := testOpenAIProfileWithContextWindow(1000)

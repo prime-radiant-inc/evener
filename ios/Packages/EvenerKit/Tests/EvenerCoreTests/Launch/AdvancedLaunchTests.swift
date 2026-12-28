@@ -7,6 +7,10 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct AdvancedLaunchTests {
     private let rounds = LaunchOption(wireField: "maxRounds", kind: "integer", perLaunch: true)
+    private let sessionSpawning = LaunchOption(
+        wireField: "sessionSpawning", kind: "boolean", defaultableLayers: ["global"], perLaunch: true,
+        driverSupport: ["evener": true], builtinDefaultBool: false
+    )
 
     @Test func aOneRunValueSurvivesRelaunchFeedsPreviewAndStartAndIsClearedAfterTheStart() async throws {
         let hub = try LaunchHub()
@@ -123,6 +127,69 @@ struct AdvancedLaunchTests {
         #expect(store.advancedValues == ["maxRounds": .int(5)])
         store.discard()
         #expect(!store.hasAdvancedOptions)
+        await hub.shutDown()
+    }
+
+    @Test func anExplicitlyOffBooleanOverrideSurvivesRelaunchPreviewAndStart() async throws {
+        let hub = try LaunchHub()
+        await hub.connect()
+        let storage = InMemoryPersistence()
+        let store = makeStore(hub, persistence: storage)
+        await store.setCwd("/one", refresh: false)
+        store.setPrompt("work")
+        hub.reply(try await hub.request("evener/launch/resolve"), "{}")
+        let loading = Task { try await store.loadAdvancedOptions() }
+        let schema = String(decoding: try JSONEncoder().encode(LaunchOptionSchemaResponse(options: [sessionSpawning])), as: UTF8.self)
+        try await hub.answer("evener/launch/schema", schema)
+        #expect(try await loading.value == [sessionSpawning])
+        try await store.setAdvancedOption(sessionSpawning, from: nil, to: .bool(false), in: store.advancedScope)
+        #expect(store.advancedValues == ["sessionSpawning": .bool(false)])
+        let reopened = makeStore(hub, persistence: storage)
+        #expect(reopened.advancedValues == ["sessionSpawning": .bool(false)])
+
+        let preview = Task { try await reopened.previewLaunchOptions() }
+        let resolve = try await hub.request("evener/launch/resolve")
+        #expect(try resolve.params(as: LaunchConfigResolveParams.self).launchOverrides?.optionValues["sessionSpawning"] == .bool(false))
+        #expect(resolve.handlerParams["launchOverrides"]?["sessionSpawning"] == .bool(false))
+        hub.reply(resolve, #"{"effective":{"sessionSpawning":false}}"#)
+        #expect(try await preview.value.effective.optionValues["sessionSpawning"] == .bool(false))
+
+        let starting = Task { await reopened.start() }
+        let start = try await hub.request("thread/start")
+        #expect(try startParams(start).launchOverrides?.optionValues["sessionSpawning"] == .bool(false))
+        #expect(start.handlerParams["launchOverrides"]?["sessionSpawning"] == .bool(false))
+        hub.reply(start, startedThread())
+        #expect(createdRef(await starting.value) != nil)
+        #expect(makeStore(hub, persistence: storage).advancedValues.isEmpty)
+        await hub.shutDown()
+    }
+
+    @Test func clearingAnExplicitlyOffBooleanOverrideOmitsItFromPreviewAndStart() async throws {
+        let hub = try LaunchHub()
+        await hub.connect()
+        let storage = InMemoryPersistence()
+        let store = makeStore(hub, persistence: storage)
+        await store.setCwd("/one", refresh: false)
+        store.setPrompt("work")
+        hub.reply(try await hub.request("evener/launch/resolve"), "{}")
+        try await store.setAdvancedOption(sessionSpawning, from: nil, to: .bool(false), in: store.advancedScope)
+        try await store.setAdvancedOption(sessionSpawning, from: .bool(false), to: nil, in: store.advancedScope)
+        #expect(store.advancedValues.isEmpty)
+        let reopened = makeStore(hub, persistence: storage)
+        #expect(reopened.advancedValues.isEmpty)
+
+        let preview = Task { try await reopened.previewLaunchOptions() }
+        let resolve = try await hub.request("evener/launch/resolve")
+        #expect(try resolve.params(as: LaunchConfigResolveParams.self).launchOverrides == nil)
+        #expect(resolve.handlerParams["launchOverrides"] == nil)
+        hub.reply(resolve, "{}")
+        _ = try await preview.value
+
+        let starting = Task { await reopened.start() }
+        let start = try await hub.request("thread/start")
+        #expect(start.handlerParams["launchOverrides"] == nil)
+        hub.reply(start, startedThread())
+        #expect(createdRef(await starting.value) != nil)
         await hub.shutDown()
     }
 }

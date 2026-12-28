@@ -88,6 +88,7 @@ func TestSessionOperationRequestScheduleValidation(t *testing.T) {
 			{name: "steer", req: SessionOperationRequest{Schedule: sched, Steer: &TurnSteerParams{}}},
 			{name: "control", req: SessionOperationRequest{Schedule: sched, Control: &SessionControlRequest{Action: "rename", Rename: &ThreadNameSetParams{}}}},
 			{name: "stop", req: SessionOperationRequest{Schedule: sched, Stop: &SessionStopRequest{Mode: "interrupt", Interrupt: &TurnInterruptParams{}}}},
+			{name: "spawn", req: SessionOperationRequest{Schedule: sched, Spawn: &SessionSpawnRequest{Task: "work", ClientMutationID: "mut-1"}}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -103,6 +104,90 @@ func TestSessionOperationRequestScheduleValidation(t *testing.T) {
 		err := json.Unmarshal([]byte(`{"schedule":{"action":"list","extra":true}}`), &req)
 		assertInvalidParamsWireError(t, err)
 	})
+}
+
+func TestSessionOperationRequestSpawnValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("round trips task and mutation id", func(t *testing.T) {
+		t.Parallel()
+		req := SessionOperationRequest{
+			Spawn: &SessionSpawnRequest{
+				Task:             "Investigate the flaky test and report the root cause.",
+				ClientMutationID: "mut-spawn-1",
+			},
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("Validate() failed: %v", err)
+		}
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("Marshal(): %v", err)
+		}
+		var decoded SessionOperationRequest
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("Unmarshal(%s): %v", raw, err)
+		}
+		if !reflect.DeepEqual(decoded, req) {
+			t.Fatalf("decoded = %+v, want %+v", decoded, req)
+		}
+	})
+
+	t.Run("rejects missing or invalid fields", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			req  SessionOperationRequest
+		}{
+			{name: "missing task", req: SessionOperationRequest{Spawn: &SessionSpawnRequest{ClientMutationID: "mut-1"}}},
+			{name: "blank task", req: SessionOperationRequest{Spawn: &SessionSpawnRequest{Task: " \n\t", ClientMutationID: "mut-1"}}},
+			{name: "missing mutation id", req: SessionOperationRequest{Spawn: &SessionSpawnRequest{Task: "work"}}},
+			{name: "invalid mutation id", req: SessionOperationRequest{Spawn: &SessionSpawnRequest{Task: "work", ClientMutationID: "mut\nid"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assertInvalidParamsWireError(t, tc.req.Validate())
+			})
+		}
+	})
+
+	t.Run("rejects unknown field inside spawn json", func(t *testing.T) {
+		t.Parallel()
+		var req SessionOperationRequest
+		err := json.Unmarshal([]byte(`{"spawn":{"task":"work","clientMutationId":"mut-1","model":"extra"}}`), &req)
+		assertInvalidParamsWireError(t, err)
+	})
+}
+
+func TestSessionOperationResponseSpawnRoundTrip(t *testing.T) {
+	t.Parallel()
+	resp := SessionOperationResponse{
+		Actor: SessionActor{Kind: "peer"},
+		Create: &ThreadStartResponse{
+			Thread: Thread{
+				ID:        "th_1",
+				SessionID: "sess_1",
+				Source:    "local",
+				Evener: EvenerThread{
+					Ref:        "local:sess_1",
+					InstanceID: "inst_1",
+				},
+			},
+			Turn:             Turn{ID: "turn_1"},
+			ClientMutationID: "mut-spawn-1",
+			Disposition:      MutationDispositionApplied,
+		},
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("Marshal(): %v", err)
+	}
+	var decoded SessionOperationResponse
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("Unmarshal(%s): %v", raw, err)
+	}
+	if !reflect.DeepEqual(decoded, resp) {
+		t.Fatalf("decoded = %+v, want %+v", decoded, resp)
+	}
 }
 
 func TestSessionOperationResponseScheduleRoundTrip(t *testing.T) {

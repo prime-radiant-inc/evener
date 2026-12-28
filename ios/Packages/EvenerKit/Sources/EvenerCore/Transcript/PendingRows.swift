@@ -40,6 +40,8 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     /// The message's text: a queue entry's full text, else its preview. ""
     /// when the hub sent neither.
     public var text: String
+    /// Who started the turn, when the session names them.
+    public var actor: SessionActor?
     public var attachmentCount: Int
     public var attachmentItems: [InputItem] = []
     public var origin: Origin
@@ -358,8 +360,9 @@ public struct PendingRows: Hashable, Sendable {
             if input.delivery == .queued { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
-                    id: id, state: state, text: input.text, attachmentCount: input.attachmentCount,
-                    attachmentItems: input.attachmentItems, origin: .pending(clientMutationId: input.id),
+                    id: id, state: state, text: input.text, actor: input.kind == .send ? actor : nil,
+                    attachmentCount: input.attachmentCount, attachmentItems: input.attachmentItems,
+                    origin: .pending(clientMutationId: input.id),
                     clientMutationId: input.id,
                     managerRef: actor == nil ? input.promotedManagerRef : actor?.managerSessionRef,
                     sentHere: localIds.contains(input.id),

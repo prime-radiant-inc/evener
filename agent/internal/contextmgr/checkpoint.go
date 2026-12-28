@@ -166,13 +166,15 @@ func collectCheckpointData(history []schema.Turn, cutoff int, resultToolName str
 			if text == "" {
 				continue
 			}
-			// Old-format checkpoint/summary stored as TurnUserInput — carry it
-			// just like a typed compaction turn.
-			if strings.HasPrefix(text, "[CONTEXT CHECKPOINT]") || strings.HasPrefix(text, summaryMarkerStart) {
-				data.collectCompaction(text, strings.HasPrefix(text, summaryMarkerStart))
+			// A recorded agent assignment can quote an old-format checkpoint
+			// or summary. Its marker is part of the assignment.
+			agentAuthored := isAgentAuthoredByRecord(t)
+			isSummary := strings.HasPrefix(text, summaryMarkerStart)
+			if !agentAuthored && (isSummary || strings.HasPrefix(text, "[CONTEXT CHECKPOINT]")) {
+				data.collectCompaction(text, isSummary)
 				continue
 			}
-			data.conversation = append(data.conversation, checkpointConversationEntry{Role: "user", Text: text, AgentAuthored: isAgentAuthoredByRecord(t)})
+			data.conversation = append(data.conversation, checkpointConversationEntry{Role: "user", Text: text, AgentAuthored: agentAuthored})
 
 		case schema.TurnTool, schema.TurnToolResults:
 			// Extract terminal communicate results (agent responses to the user).

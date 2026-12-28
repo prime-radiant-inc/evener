@@ -1014,6 +1014,22 @@ export interface EvenerThread {
    */
   manager?: boolean;
   /**
+   * SessionSpawning is the session's start-time allowance to start
+   * independent child sessions, reported by the session itself. It is not a
+   * runtime setting: nothing can turn it on or off after the session starts.
+   */
+  sessionSpawning?: boolean;
+  /**
+   * DisableMemory is the session's persisted memory opt-out, reported by the
+   * session itself. It is a start-time property.
+   */
+  disableMemory?: boolean;
+  /**
+   * NonInteractive is the session's persisted headless/non-interactive
+   * setting, reported by the session itself. It is a start-time property.
+   */
+  nonInteractive?: boolean;
+  /**
    * ResumeRequired means recovery stopped this session and automatic actions
    * must wait for an explicit thread/resume. Saved transcripts remain readable.
    */
@@ -2954,6 +2970,7 @@ export interface LaunchConfigLayer {
   providerIdleTimeout?: string;
   sandbox?: string;
   commitProvenance?: string;
+  sessionSpawning?: boolean;
   worktreeDir?: string;
   sandboxNet?: boolean;
   maxRounds?: number;
@@ -4892,6 +4909,8 @@ export interface SessionActivitySummary {
 export interface SessionActor {
   kind: string;
   managerRef?: string;
+  agentRef?: string;
+  agentSessionId?: string;
 }
 
 export interface SessionActorProof {
@@ -5262,6 +5281,7 @@ export interface SessionOperationRequest {
   schedule?: ScheduleRequest;
   peers?: SessionPeersRequest;
   message?: SessionMessageRequest;
+  spawn?: SessionSpawnRequest;
 }
 
 export interface SessionOperationResponse {
@@ -5407,6 +5427,11 @@ export interface SessionSeenSetResponse {
 export interface SessionSource {
   id: string;
   state: SessionSourceState;
+}
+
+export interface SessionSpawnRequest {
+  task: string;
+  clientMutationId: string;
 }
 
 export interface SessionStatusArguments {

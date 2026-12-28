@@ -308,6 +308,7 @@ func writeForkChild(fs afero.Fs, stateDir, parentID string, parentHeader transcr
 // prompt and baseline.
 func forkInheritsParentPrompt(parentMeta schema.SessionMeta, childCfg schema.ConfigSnapshot, childProfileID string) bool {
 	return !parentMeta.IsSubagent && !parentMeta.Manager && !parentMeta.Config.Manager &&
+		!parentMeta.Config.SessionSpawning && !childCfg.SessionSpawning &&
 		childCfg.AgentName == parentMeta.Config.AgentName && slices.Equal(childCfg.PluginDirs, parentMeta.Config.PluginDirs) &&
 		(childProfileID == "" || parentMeta.ProfileID == "" || childProfileID == parentMeta.ProfileID)
 }
@@ -401,8 +402,10 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 	if config != nil {
 		childConfig = config.Clone()
 	}
-	// A fork or aside is a new ordinary session, not a resumed Manager.
+	// A fork or aside is a new ordinary session, not a resumed Manager or a
+	// spawning root.
 	childConfig.Manager = false
+	childConfig.SessionSpawning = false
 
 	childHeaderProfileID := parentHeader.ProfileID
 	childHeaderModel := parentHeader.Model
@@ -420,8 +423,8 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 	}
 
 	// The child keeps the parent's launch prompt only when it is the same role:
-	// a delegate or Manager parent, or a config that reselects the agent or its
-	// plugins, or a provider change, makes this a new ordinary session that
+	// a delegate, Manager, or spawning parent, a config that reselects the agent
+	// or its plugins, or a provider change, makes this a new ordinary session that
 	// renders its own.
 	inherited := ""
 	inheritsPrompt := forkInheritsParentPrompt(parentMeta, childConfig, childMetaProfileID) &&

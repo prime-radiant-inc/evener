@@ -11,6 +11,24 @@ func humanTranscriptAuthorship() *schema.TranscriptAuthorship {
 	return &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorHuman}}
 }
 
+func turnActor(actor schema.SessionActor) *schema.SessionActor {
+	if actor == (schema.SessionActor{}) {
+		return nil
+	}
+	return new(actor)
+}
+
+func setInputAuthor(turn *schema.Turn, actor schema.SessionActor) {
+	turn.Actor = turnActor(actor)
+	if actor.Kind == "agent" {
+		turn.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{
+			Kind: schema.TranscriptAuthorAgent, SessionID: actor.AgentSessionID,
+		}}
+		return
+	}
+	turn.Authorship = humanTranscriptAuthorship()
+}
+
 func inheritedTranscriptAuthorship(a *schema.TranscriptAuthorship) *schema.TranscriptAuthorship {
 	cloned := a.Clone()
 	if cloned == nil {

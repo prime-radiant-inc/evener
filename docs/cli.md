@@ -126,9 +126,11 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 
 ### `serve` options
 
-`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root` and `--manager`.
+`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root`, `--manager` and `--session-spawning`.
 
 `--manager` starts the session as a [Manager](automation.md#manager-sessions). It is saved with the session and can't be turned off.
+
+`--session-spawning` allows a fresh native root session to [start independent sessions](automation.md#sessions-that-start-sessions). It is saved with the session and is not reapplied on resume. The [host default](configuration.md#session-spawning) is off.
 
 On SIGTERM, a turn in progress is kept and resumes at the next start. An explicit Stop ends it as interrupted. To connect a client, see [Integrations](integrations.md).
 

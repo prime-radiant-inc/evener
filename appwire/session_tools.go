@@ -83,13 +83,15 @@ type SessionBinding struct {
 }
 
 type SessionActor struct {
-	Kind       string `json:"kind"`
-	ManagerRef string `json:"managerRef,omitempty"`
+	Kind           string `json:"kind"`
+	ManagerRef     string `json:"managerRef,omitempty"`
+	AgentRef       string `json:"agentRef,omitempty"`
+	AgentSessionID string `json:"agentSessionId,omitempty"`
 }
 
 // SessionActorProof is private hub-to-runtime transport metadata. No tool
 // argument contains it; BindingID authenticates the target's live binding,
-// while CallerRef labels the authenticated manager that sent the input.
+// while CallerRef labels the authenticated session that sent the input.
 type SessionActorProof struct {
 	BindingID string       `json:"bindingId"`
 	CallerRef string       `json:"callerRef"`
@@ -117,6 +119,14 @@ type SessionOperationRequest struct {
 	Schedule  *ScheduleRequest        `json:"schedule,omitempty"`
 	Peers     *SessionPeersRequest    `json:"peers,omitempty"`
 	Message   *SessionMessageRequest  `json:"message,omitempty"`
+	Spawn     *SessionSpawnRequest    `json:"spawn,omitempty"`
+}
+
+// SessionSpawnRequest starts an independent top-level session from a task.
+// ClientMutationID is a runtime-generated idempotency key for this call.
+type SessionSpawnRequest struct {
+	Task             string `json:"task"`
+	ClientMutationID string `json:"clientMutationId"`
 }
 
 // NormalizeSessionOperationRequest translates the one supported coarse
@@ -140,7 +150,7 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil} {
+	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil} {
 		if present {
 			count++
 		}
@@ -159,6 +169,17 @@ func (r SessionOperationRequest) Validate() error {
 	}
 	if r.Schedule != nil {
 		return r.Schedule.Validate()
+	}
+	if r.Spawn != nil {
+		if strings.TrimSpace(r.Spawn.Task) == "" {
+			return InvalidParams("task is required")
+		}
+		if r.Spawn.ClientMutationID == "" {
+			return InvalidParams("clientMutationId is required")
+		}
+		if err := ValidateOptionalClientMutationID(r.Spawn.ClientMutationID); err != nil {
+			return err
+		}
 	}
 	if r.Read != nil {
 		if r.Read.Subscribe || r.Read.IncludeTurns {

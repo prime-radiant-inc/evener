@@ -38,6 +38,11 @@ type sessionNameResult struct {
 	Unchanged bool
 }
 
+type sessionNamerOptions struct {
+	timeout   *llm.AdapterTimeout
+	taskActor *schema.SessionActor
+}
+
 // nameSession generates a short human-readable title with one LLM call, routed
 // to the configured cheap model when present or the active model otherwise.
 // sleep is the backoff function used between the GenerateObject retries;
@@ -46,7 +51,7 @@ type sessionNameResult struct {
 // doesn't burn the full 1+2+4+8s backoff as real wall time.
 // currentTitle is the session's existing title when refreshing from a
 // compaction turn, or "" when naming from the initial prompt (no title yet).
-func nameSession(ctx context.Context, client *llm.Client, profile *provider.Profile, source, text, currentTitle string, sleep llm.SleepFunc, timeout ...*llm.AdapterTimeout) (sessionNameResult, error) {
+func nameSession(ctx context.Context, client *llm.Client, profile *provider.Profile, source, text, currentTitle string, sleep llm.SleepFunc, options ...sessionNamerOptions) (sessionNameResult, error) {
 	if client == nil {
 		return sessionNameResult{}, errors.New("session namer: llm client is nil")
 	}
@@ -96,20 +101,29 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 	if refresh {
 		nameSchema = compactionSessionNameSchema()
 	}
+	var config sessionNamerOptions
+	if len(options) > 0 {
+		config = options[0]
+	}
+	var prompt string
+	if config.taskActor != nil && config.taskActor.Kind == "agent" {
+		// Budget the task before framing so truncation cannot cut the boundary.
+		prompt = agentSessionTaskFrame(config.taskActor, trimForSessionNamer(text))
+	} else {
+		prompt = sessionNamerUserPrompt(source, text, currentTitle)
+	}
 	opts := llm.GenerateObjectOptions{
 		Client:          client,
 		Provider:        profile.CheapProvider(),
 		Model:           model,
 		System:          new(sessionNamerSystemPrompt),
-		Prompt:          new(sessionNamerUserPrompt(source, text, currentTitle)),
+		Prompt:          &prompt,
+		AdapterTimeout:  config.timeout,
 		Temperature:     temp,
 		ReasoningEffort: &reasoningOff,
 		Sleep:           sleep,
 		RetryPolicy:     &namerPolicy,
 		Schema:          nameSchema,
-	}
-	if len(timeout) > 0 {
-		opts.AdapterTimeout = timeout[0]
 	}
 	res, err := llm.GenerateObject(callCtx, opts)
 	if err != nil && temp != nil && isTemperatureUnsupported(err) {
@@ -351,7 +365,7 @@ func sanitizeSessionName(name string) string {
 }
 
 //go:fix inline
-func (s *Session) launchInitialPromptNamer(ctx context.Context, input string) {
+func (s *Session) launchInitialPromptNamer(ctx context.Context, input string, taskActor ...*schema.SessionActor) {
 	if s.stateDir == "" && !s.cfg.testOnly.forceSessionNamer {
 		return
 	}
@@ -377,7 +391,7 @@ func (s *Session) launchInitialPromptNamer(ctx context.Context, input string) {
 	s.mu.Unlock()
 	go func() {
 		defer s.finishSessionNamer(release)
-		err := s.nameSessionFromText(ctx, sessionNameSourcePrompt, input)
+		err := s.nameSessionFromText(ctx, sessionNameSourcePrompt, input, taskActor...)
 		s.clearPromptNamePendingAfterAttempt(err)
 	}()
 }
@@ -611,8 +625,8 @@ func (s *Session) currentSessionName() string {
 	return s.naming.value
 }
 
-func (s *Session) nameSessionFromText(ctx context.Context, source, text string) error {
-	return s.nameSessionFromTextGated(ctx, source, text, ungatedFoldRevision)
+func (s *Session) nameSessionFromText(ctx context.Context, source, text string, taskActor ...*schema.SessionActor) error {
+	return s.nameSessionFromTextGated(ctx, source, text, ungatedFoldRevision, taskActor...)
 }
 
 // nameSessionFromTextGated is nameSessionFromText threading the launching
@@ -620,7 +634,7 @@ func (s *Session) nameSessionFromText(ctx context.Context, source, text string) 
 // comparison in applySessionNameResult. The nameSessionFromTextFunc test
 // seam replaces the naming wholesale and bypasses the gate; gated
 // production callers exercise it on the real path.
-func (s *Session) nameSessionFromTextGated(ctx context.Context, source, text string, publishedRevision int) error {
+func (s *Session) nameSessionFromTextGated(ctx context.Context, source, text string, publishedRevision int, taskActor ...*schema.SessionActor) error {
 	source = normalizeSessionNameSource(source)
 	if !s.shouldApplySessionName(source) {
 		return nil
@@ -634,7 +648,11 @@ func (s *Session) nameSessionFromTextGated(ctx context.Context, source, text str
 	if s.cfg.testOnly.namerClient != nil {
 		namerClient = s.cfg.testOnly.namerClient
 	}
-	result, err := nameSession(ctx, namerClient, s.currentProfile(), source, text, s.currentSessionName(), s.cfg.LLMSleep, s.providerAdapterTimeout())
+	options := sessionNamerOptions{timeout: s.providerAdapterTimeout()}
+	if len(taskActor) > 0 {
+		options.taskActor = taskActor[0]
+	}
+	result, err := nameSession(ctx, namerClient, s.currentProfile(), source, text, s.currentSessionName(), s.cfg.LLMSleep, options)
 	if err != nil {
 		// Record the suppression before writing the advisory: the advisory is
 		// the only externally observable marker that this attempt finished, so

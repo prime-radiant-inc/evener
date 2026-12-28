@@ -424,10 +424,14 @@ type ApprovalDecisionNotice struct {
 	DeniedPath   string `json:"denied_path"`
 }
 
-// SessionActor is transcript persistence metadata, separate from its AppWire projection.
+// SessionActor is transcript persistence metadata, separate from its AppWire
+// projection. An agent actor's AgentRef and AgentSessionID name the session
+// that assigned this session's opening task.
 type SessionActor struct {
-	Kind       string `json:"kind"`
-	ManagerRef string `json:"manager_ref,omitempty"`
+	Kind           string `json:"kind"`
+	ManagerRef     string `json:"manager_ref,omitempty"`
+	AgentRef       string `json:"agent_ref,omitempty"`
+	AgentSessionID string `json:"agent_session_id,omitempty"`
 }
 
 // SkillActivatedNotice mirrors events.SkillActivatedData.
@@ -736,8 +740,8 @@ type TurnBodyStub struct {
 type Turn struct {
 	// AcceptedReply identifies bare assistant prose, or a Stop hook replacement,
 	// that settled the execution as a visible final reply.
-	AcceptedReply bool         `json:"accepted_reply,omitempty"`
-	Actor         SessionActor `json:"actor,omitzero"`
+	AcceptedReply bool          `json:"accepted_reply,omitempty"`
+	Actor         *SessionActor `json:"actor,omitempty"`
 	// AnswerToTurnIDs names the pending question executions resolved by this
 	// accepted input. Missing evidence never establishes continuation.
 	AnswerToTurnIDs []string       `json:"answer_to_turn_ids,omitempty"`
