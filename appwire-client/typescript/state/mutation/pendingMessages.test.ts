@@ -53,6 +53,19 @@ function recovery(
   });
 }
 
+function refusedPromote(id = "promote", overrides: Partial<MutationRecoveryRecord> = {}): MutationRecoveryRecord {
+  return recovery(id, "rejected", "turn/promoteQueuedAsSteer", "queued text", {
+    payload: { ref: "ref_a", clientMutationId: id, index: 0, expectedEntryId: "q1" },
+    optimisticDisplay: {
+      method: "turn/promoteQueuedAsSteer",
+      input: textInput("queued text"),
+      sourceMutationId: "m_source",
+    },
+    recoveryReason: "promote: queue index 0 out of range (depth 0)",
+    ...overrides,
+  });
+}
+
 function pending(id: string, method: string, text: string, overrides: Partial<PendingMutation> = {}): PendingMutation {
   return {
     clientMutationId: id,
@@ -75,6 +88,10 @@ function project(overrides: Partial<PendingMessagesInput> = {}) {
     isOwnMutationRecord: identity,
     ...overrides,
   });
+}
+
+function currentMutationState() {
+  return { mutationStateAuthoritative: true, mutationSnapshotCurrent: true };
 }
 
 test("a daemon queue row and its local pending row project as one message", () => {
@@ -257,8 +274,7 @@ test("an accepted source retires when a complete snapshot shows its queue entry 
   const rows = project({
     optimistic: [accepted("m1", "turn/queue", "queued", { queueEntryIds: ["q1"] })],
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
   });
   expect(rows).toEqual([]);
 });
@@ -322,8 +338,7 @@ test("a carried consumed row leaves once a current snapshot records the delivery
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -353,8 +368,7 @@ test("a carried row stays while the recorded mutation owns no queue entry", () =
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -389,8 +403,7 @@ test("a carried row leaves once a recorded mutation owns its queue entry", () =>
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -427,12 +440,10 @@ test("a refused promote does not render when its queue entry is already delivere
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
+      refusedPromote("promote", {
+        optimisticDisplay: { method: "turn/promoteQueuedAsSteer", input: textInput("queued text") },
       }),
     ],
   });
@@ -468,21 +479,12 @@ test("a refused promote stays suppressed after its entry's consumer settles", ()
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        // The store-produced shape: the promote's optimistic display carries
-        // the promoted row's identity beside its input (threads.ts puts it
-        // there), not the payload.
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
-      }),
+      // The store-produced shape: the promote's optimistic display carries
+      // the promoted row's identity beside its input (threads.ts puts it
+      // there), not the payload.
+      refusedPromote(),
     ],
   });
   expect(rows).toEqual([]);
@@ -516,17 +518,9 @@ test("an edited refused promote renders its own composition after its entry's so
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
+      refusedPromote("promote", {
         // The composer edited the refused row's text after the refusal.
         compositionRevision: 2,
       }),
@@ -565,19 +559,8 @@ test("a refused promote suppresses through a recorded item's own mutation id, no
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
-    recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 0)",
-      }),
-    ],
+    ...currentMutationState(),
+    recovery: [refusedPromote()],
   });
   expect(rows).toEqual([]);
 });
@@ -603,19 +586,8 @@ test("a refused promote whose entry is still queued renders as the queue's row w
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
-    recovery: [
-      recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-        payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-        optimisticDisplay: {
-          method: "turn/promoteQueuedAsSteer",
-          input: textInput("queued text"),
-          sourceMutationId: "m_source",
-        },
-        recoveryReason: "promote: queue index 0 out of range (depth 1)",
-      }),
-    ],
+    ...currentMutationState(),
+    recovery: [refusedPromote("promote", { recoveryReason: "promote: queue index 0 out of range (depth 1)" })],
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
@@ -645,21 +617,13 @@ test("two refused promotions of one still-queued entry leave one queue row, not 
     pendingMutations: [],
     turns: [],
   });
-  const refusedPromote = (id: string) =>
-    recovery(id, "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-      payload: { ref: "ref_a", clientMutationId: id, index: 0, expectedEntryId: "q1" },
-      optimisticDisplay: {
-        method: "turn/promoteQueuedAsSteer",
-        input: textInput("queued text"),
-        sourceMutationId: "m_source",
-      },
-      recoveryReason: "promote: queue index 0 out of range (depth 1)",
-    });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
-    recovery: [refusedPromote("promote_a"), refusedPromote("promote_b")],
+    ...currentMutationState(),
+    recovery: [
+      refusedPromote("promote_a", { recoveryReason: "promote: queue index 0 out of range (depth 1)" }),
+      refusedPromote("promote_b", { recoveryReason: "promote: queue index 0 out of range (depth 1)" }),
+    ],
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
@@ -677,8 +641,7 @@ test("a carried row stays while its recorded owner is still only pending", () =>
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -731,8 +694,7 @@ test("a carried row leaves on lineage alone when the promotion names no queue en
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -767,8 +729,7 @@ test("a carried row leaves once the daemon retires its input", () => {
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -800,8 +761,7 @@ test("a carried row stays while the daemon has retired a different input", () =>
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
@@ -844,8 +804,7 @@ test("an unrelated earlier turn does not make a canceled queue row look delivere
   });
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     optimistic: [accepted("canceled-elsewhere", "turn/queue", "gone", { queueEntryIds: ["q1"] })],
   });
   expect(rows).toHaveLength(1);
@@ -869,8 +828,7 @@ test("a queue row canceled by Stop keeps its canceled state while the daemon sti
   } as Parameters<typeof threadModel>[0]);
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     optimistic: [accepted("m1", "turn/queue", "stopped", { queueEntryIds: ["q1"] })],
     // Stop leaves the outbox row behind in the canceled state; the optimistic
     // accepted copy is what the daemon already reflected.
@@ -895,8 +853,7 @@ test("an accepted source stays while the daemon still projects its queue entry",
   const rows = project({
     optimistic: [accepted("m1", "turn/queue", "queued", { queueEntryIds: ["q1"] })],
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]?.queueEntryIds).toContain("q1");
@@ -919,8 +876,7 @@ test.each(["turn/promoteQueuedAsSteer", "turn/drainAsSteer"])(
     const rows = project({
       optimistic: [accepted("m2", method, "consuming", { queueEntryIds: ["q1"] })],
       model,
-      mutationStateAuthoritative: true,
-      mutationSnapshotCurrent: true,
+      ...currentMutationState(),
     });
     expect(rows).toHaveLength(1);
     expect(rows[0]?.id).toBe("m2");
@@ -1767,19 +1723,10 @@ test("a refused promote keeps the carried in-progress row while the handoff is u
       commandNames: [],
     },
   ];
-  const refused = recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-    payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-    optimisticDisplay: {
-      method: "turn/promoteQueuedAsSteer",
-      input: textInput("queued text"),
-      sourceMutationId: "m_source",
-    },
-    recoveryReason: "promote: queue index 0 out of range (depth 0)",
-  });
+  const refused = refusedPromote();
   const base = {
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries,
   };
 
@@ -1824,8 +1771,7 @@ test("a refused promote keeps the carried in-progress row while the handoff is u
   expect(
     project({
       model: recordedModel,
-      mutationStateAuthoritative: true,
-      mutationSnapshotCurrent: true,
+      ...currentMutationState(),
       consumedQueueEntries,
       recovery: [refused],
     }),
@@ -1847,19 +1793,10 @@ test("a refused promote for a removed entry still renders its refusal", () => {
       frontiers: [],
     },
   });
-  const refused = recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
-    payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
-    optimisticDisplay: {
-      method: "turn/promoteQueuedAsSteer",
-      input: textInput("queued text"),
-      sourceMutationId: "m_source",
-    },
-    recoveryReason: "promote: queue index 0 out of range (depth 0)",
-  });
+  const refused = refusedPromote();
   const rows = project({
     model,
-    mutationStateAuthoritative: true,
-    mutationSnapshotCurrent: true,
+    ...currentMutationState(),
     consumedQueueEntries: [
       {
         entryId: "q1",
