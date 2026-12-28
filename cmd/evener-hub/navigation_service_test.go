@@ -615,6 +615,91 @@ func TestNavigationOversizedLocationWatchStaysServed(t *testing.T) {
 	}
 }
 
+func TestNavigationOversizedWatchHistoryKeepsSessionListedWithCompactCounts(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	cases := []struct {
+		name  string
+		key   navigationResourceKey
+		place func(*testNavigationSource, hubcore.TreeNode)
+	}{
+		{
+			// Source watch delivery history does not multiply the cost of a navigation row.
+			// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on
+			// the only session row in the page.
+			name: "list row",
+			key:  navigationResourceKey{Kind: navigationResourceLive, Limit: maxNavigationSectionRows},
+			place: func(source *testNavigationSource, node hubcore.TreeNode) {
+				source.inputs.Tree.Live = []hubcore.TreeNode{node}
+			},
+		},
+		{
+			// A deep link retains its own counts regardless of source watch detail volume.
+			// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on the
+			// session a deep link points at.
+			name: "location",
+			key:  navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + navigationTestSessionID},
+			place: func(source *testNavigationSource, node hubcore.TreeNode) {
+				source.inputs.Tree.Projects[0].Current = []hubcore.TreeNode{node}
+				source.inputs.Tree.Live = []hubcore.TreeNode{node}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := newTestNavigationSource(now)
+			deliveryTimes := make([]string, 100_000)
+			for i := range deliveryTimes {
+				deliveryTimes[i] = now.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
+			}
+			node := hubcore.TreeNode{
+				ID: navigationTestSessionID, Title: "watch-heavy", Project: "p1", State: "active", Kind: "session", UpdatedAt: now,
+				Watches: []appwire.EvenerWatchInfo{{
+					ID: "watch-heavy", Source: "self", Note: "delivery storm",
+					Cadence:   []appwire.EvenerWatchCadence{{Kind: "progress", Seconds: 1}},
+					CreatedAt: now.Format(time.RFC3339Nano), Active: true, DeliveryTimes: deliveryTimes,
+				}},
+			}
+			source.mu.Lock()
+			tc.place(source, node)
+			source.mu.Unlock()
+			service := newTestNavigationService(t, source)
+			result, err := service.readV3(t.Context(), tc.key, nil)
+			if err != nil {
+				t.Fatalf("readV3 with an oversized %s watch = %v, want the session listed with compact counts", tc.name, err)
+			}
+			data, err := json.Marshal(result.Response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(data) > maxNavigationResponseBytes {
+				t.Fatalf("trimmed response is %d bytes, want at or below %d", len(data), maxNavigationResponseBytes)
+			}
+
+			var snapshot hubapi.NavigationSnapshot
+			if err := json.Unmarshal(result.Response.Data, &snapshot); err != nil {
+				t.Fatalf("decode trimmed snapshot: %v", err)
+			}
+			var session *hubapi.NavigationSessionSummary
+			for _, entity := range snapshot.Entities {
+				if entity.Kind != "session" {
+					continue
+				}
+				var row hubapi.NavigationSessionSummary
+				if err := json.Unmarshal(entity.Value, &row); err != nil {
+					t.Fatalf("decode session entity: %v", err)
+				}
+				session = &row
+			}
+			if session == nil || session.SessionID != navigationTestSessionID {
+				t.Fatalf("snapshot entities = %+v, want the watch-heavy session still listed", snapshot.Entities)
+			}
+			if session.WatchCount != 1 || session.ArmedWatchCount != 1 {
+				t.Fatalf("watch counts=%d/%d", session.WatchCount, session.ArmedWatchCount)
+			}
+		})
+	}
+}
+
 // navigationMaxFieldSectionNodes exercises maximum labels and many source jobs
 // while the navigation rows carry only bounded commands and exact counts.
 func navigationMaxFieldSectionNodes(now time.Time) []hubcore.TreeNode {
