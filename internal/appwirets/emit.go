@@ -28,29 +28,7 @@ var (
 	rawMessageType           = reflect.TypeFor[json.RawMessage]()
 	timeTimeType             = reflect.TypeFor[time.Time]()
 	navigationTargetKindType = reflect.TypeFor[appwire.NavigationTargetKind]()
-	appwirePackage           = reflect.TypeFor[appwire.ErrorInfo]().PkgPath()
 )
-
-// sharedConstant is one scalar Go constant clients enforce rather than
-// retype, emitted as an exported TypeScript number constant. doc states the
-// value's unit and what it bounds.
-type sharedConstant struct {
-	pkgPath string
-	goName  string
-	name    string
-	doc     string
-}
-
-// sharedConstants are the Go-owned scalar bounds the clients share, in
-// emission order.
-var sharedConstants = []sharedConstant{
-	{
-		pkgPath: appwirePackage,
-		goName:  "MaxIntentRunes",
-		name:    "MAX_INTENT_RUNES",
-		doc:     "The wire's bound on a session's latest tool intent, counted in Unicode code points.",
-	},
-}
 
 // keyedWireTypes names the wire interfaces whose field lists the client's
 // cache validators check unknown keys against. Each is emitted in
@@ -143,27 +121,22 @@ func rawFieldsOf(t reflect.Type) []rawField {
 	return out
 }
 
-// writeJSDoc emits doc as a JSDoc block at indent, or nothing when doc is
-// empty. Silence for an empty comment is what keeps types.gen.ts byte-identical
-// for undocumented members.
-func writeJSDoc(b *strings.Builder, indent, doc string) {
+// writeFieldDoc emits doc as an indented JSDoc block above a field, or nothing
+// when doc is empty. Silence for an empty comment is what keeps types.gen.ts
+// byte-identical for undocumented fields.
+func writeFieldDoc(b *strings.Builder, doc string) {
 	if doc == "" {
 		return
 	}
-	b.WriteString(indent + "/**\n")
+	b.WriteString("  /**\n")
 	for line := range strings.SplitSeq(doc, "\n") {
 		if line == "" {
-			b.WriteString(indent + " *\n")
+			b.WriteString("   *\n")
 			continue
 		}
-		fmt.Fprintf(b, "%s * %s\n", indent, strings.ReplaceAll(line, "*/", `*\/`))
+		fmt.Fprintf(b, "   * %s\n", strings.ReplaceAll(line, "*/", `*\/`))
 	}
-	b.WriteString(indent + " */\n")
-}
-
-// writeFieldDoc emits doc as an indented JSDoc block above a field.
-func writeFieldDoc(b *strings.Builder, doc string) {
-	writeJSDoc(b, "  ", doc)
+	b.WriteString("   */\n")
 }
 
 // typeExpr returns the TypeScript type expression for t (a field's element
@@ -424,30 +397,6 @@ func writeShippedTranscriptDisplayDefaults(b *strings.Builder) {
 	fmt.Fprintf(b, "export const SHIPPED_TRANSCRIPT_DISPLAY_DEFAULTS: TranscriptDisplayDefaults = %s;\n\n", encoded)
 }
 
-// writeSharedConstants emits each shared Go scalar as an exported number
-// constant, so a client carries Go's value instead of retyping it.
-func writeSharedConstants(b *strings.Builder) {
-	for _, shared := range sharedConstants {
-		value, ok := sharedGoInt(shared.pkgPath, shared.goName)
-		if !ok {
-			panic(fmt.Sprintf("appwirets: shared constant %s is not an untyped integer constant in %s", shared.goName, shared.pkgPath))
-		}
-		writeJSDoc(b, "", shared.doc)
-		fmt.Fprintf(b, "export const %s = %s;\n\n", shared.name, value)
-	}
-}
-
-// sharedGoInt returns the decimal value of the untyped integer constant name
-// declared in pkgPath.
-func sharedGoInt(pkgPath, name string) (string, bool) {
-	for _, constant := range appwiregen.UntypedConstants(pkgPath) {
-		if constant.Name == name && !constant.IsString {
-			return constant.Value, true
-		}
-	}
-	return "", false
-}
-
 // writeWireFieldKeys emits WIRE_FIELD_KEYS: for each keyedWireTypes entry, the
 // JSON field names of its registered struct in declaration order.
 func writeWireFieldKeys(b *strings.Builder, reg *registry) {
@@ -556,7 +505,10 @@ func EmitCatalog() string {
 	writeNameCatalog(&b, "STEERING_KINDS", "SteeringKind", events.AllSteeringKinds)
 	writeNameCatalog(&b, "RETRY_SAFE_MUTATION_METHODS", "RetrySafeMutationMethod", appwire.RetrySafeMutationMethods)
 	writeShippedTranscriptDisplayDefaults(&b)
-	writeSharedConstants(&b)
+	b.WriteString("/**\n")
+	b.WriteString(" * The wire's bound on a session's latest tool intent, counted in Unicode code points.\n")
+	b.WriteString(" */\n")
+	fmt.Fprintf(&b, "export const MAX_INTENT_RUNES = %d;\n\n", appwire.MaxIntentRunes)
 	writeWireFieldKeys(&b, reg)
 
 	b.WriteString("export interface MethodTypes {\n")

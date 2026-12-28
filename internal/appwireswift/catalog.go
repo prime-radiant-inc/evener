@@ -44,7 +44,6 @@ type catalogModel struct {
 	methods       []catalogEntry
 	notifications []catalogEntry
 	constants     []*constantModel
-	shared        []*sharedConstantModel
 }
 
 // noParams is the hand-written Swift type for a method or notification that
@@ -178,9 +177,6 @@ func buildCatalog() *catalogModel {
 			panic("appwireswift: constant group name " + group.name + " collides with another AppWireTypes type")
 		}
 		model.constants = append(model.constants, buildConstantGroup(group))
-	}
-	for _, shared := range sharedConstants {
-		model.shared = append(model.shared, buildSharedConstant(shared))
 	}
 	reg.checkCustomJSON()
 	return model

@@ -154,10 +154,9 @@ func sourceFiles(model *catalogModel) map[string]string {
 		constants.WriteString("\n")
 		constants.WriteString(emitConstantGroup(group))
 	}
-	for _, shared := range model.shared {
-		constants.WriteString("\n")
-		constants.WriteString(emitSharedConstant(shared))
-	}
+	constants.WriteString("\n")
+	constants.WriteString("/// The wire's bound on a session's latest tool intent, counted in Unicode code points.\n")
+	fmt.Fprintf(&constants, "public let maxIntentRunes: Int = %d\n", appwire.MaxIntentRunes)
 	files["WireConstants.swift"] = constants.String()
 
 	files["WireCatalog.swift"] = emitCatalogFile(model)
