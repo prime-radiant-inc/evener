@@ -4,11 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -173,12 +173,8 @@ func TestForkedDelegateNeverInheritsRawNotesText(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	var request llm.Request
-	select {
-	case request = <-adapter.entered:
-	case <-time.After(10 * time.Second): // TRIPWIRE: the scripted provider signals the first request.
-		t.Fatal("child did not issue a request")
-	}
+	// TRIPWIRE: the scripted provider signals the first request.
+	request := testwait.Receive(t, "the child's first provider request", adapter.entered)
 	for _, message := range request.Messages {
 		if strings.Contains(message.Text(), breakout) {
 			t.Fatalf("forked child's request carries the raw payload:\n%s", message.Text())

@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -870,15 +871,11 @@ func TestCommunicate_TerminalClientSteeringRunsAfterTheTerminalResult(t *testing
 	}
 
 	// The acceptance-time wake still fires; it finds nothing left to carry.
-	select {
-	case <-wake:
-		// The scripted in-process adapter and channel wake should complete well
-		// within this bound; 5s only fires on a genuine synchronization hang.
-		// TRIPWIRE: deterministic in-process wake, not synchronization; this
-		// bound is far above the expected completion time and catches hangs.
-	case <-time.After(5 * time.Second):
-		t.Fatal("pending steering wake did not arrive")
-	}
+	// The scripted in-process adapter and channel wake should complete well
+	// within this bound; it only fires on a genuine synchronization hang.
+	// TRIPWIRE: deterministic in-process wake, not synchronization; this
+	// bound is far above the expected completion time and catches hangs.
+	testwait.Receive(t, "the pending steering wake", wake)
 	if _, ran, err := sess.ProcessPendingUserInput(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessPendingUserInput: %v", err)
 	} else if ran {

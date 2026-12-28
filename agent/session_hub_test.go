@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -209,12 +210,8 @@ func TestManagerModeKeepsRunningAndIdleOwnedDelegateSend(t *testing.T) {
 			if start.result.Err != nil || start.result.Action != "started" {
 				t.Fatalf("start owned delegate: %+v", start.result)
 			}
-			select {
-			case <-entered:
 			// TRIPWIRE: scripted model request blocks at this signal only.
-			case <-time.After(10 * time.Second):
-				t.Fatal("owned delegate never reached running state")
-			}
+			testwait.Receive(t, "the owned delegate to reach running state", entered)
 			send := func(message string) {
 				t.Helper()
 				args, err := json.Marshal(map[string]any{"to": fixture.delegateID, "content": message})
