@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // attachedHostFixture attaches alpha through the fake runner and returns the
@@ -509,11 +510,7 @@ func TestReconnectRefusesPublishAfterIdenticalReplace(t *testing.T) {
 	}
 	close(release)
 	// The supervisor stands down after the one refused attempt.
-	select {
-	case <-supervisorExited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the reconnect supervisor never stood down after the refusal")
-	}
+	testwait.Receive(t, "the reconnect supervisor to stand down after the refusal", supervisorExited)
 	// Nothing was published under the re-added name: no second Attached, and no
 	// live channel.
 	if kinds := drainEventKinds(events); countEventKind(kinds, EventAttached) != 0 {

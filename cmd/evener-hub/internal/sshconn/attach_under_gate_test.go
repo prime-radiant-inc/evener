@@ -612,11 +612,7 @@ func TestAttachUnderGateHandoffNeverSkipsADeregisteredLoopsMark(t *testing.T) {
 	// End that loop and park its teardown after the deregistration, so the
 	// channel's mark is all that is left of it when the late handoff asks.
 	m.stopSupervisor(host.Name)
-	select {
-	case <-parked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the loop's teardown never reached its parked decision point")
-	}
+	testwait.Receive(t, "the loop's teardown to reach its parked decision point", parked)
 
 	late := m.attachHandoff(host, ch, attachUnderGateCaller())
 	done := make(chan bool, 1)
@@ -632,20 +628,12 @@ func TestAttachUnderGateHandoffNeverSkipsADeregisteredLoopsMark(t *testing.T) {
 	}
 	close(resume)
 	if !decided {
-		select {
-		case started = <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the handoff did not return after the teardown resumed")
-		}
+		started = testwait.Receive(t, "the handoff to return after the teardown resumed", done)
 	}
 	if !started {
 		t.Fatal("the handoff reported failure after the teardown")
 	}
-	select {
-	case <-exited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the torn-down loop never announced its exit")
-	}
+	testwait.Receive(t, "the torn-down loop to announce its exit", exited)
 	if n := supervisorLoops(m, host.Name); n != 1 {
 		t.Fatalf("supervisor loops after the handoff interleaved with the teardown = %d, want 1: the handoff read a deregistered loop's mark as live supervision and skipped the only supervisor the channel has", n)
 	}
@@ -698,21 +686,13 @@ func TestAttachUnderGateConcurrentHandoffsStartExactlyOneSupervisor(t *testing.T
 	// Both handoffs must be parked before their supervision decision, so the
 	// duplicate-registration race is exercised deterministically.
 	for i := range 2 {
-		select {
-		case <-arrived:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("only %d of the two handoffs reached the supervision decision", i)
-		}
+		testwait.Receive(t, fmt.Sprintf("handoff %d of the two to reach the supervision decision", i+1), arrived)
 	}
 	close(resume)
 	for i, done := range []chan bool{done1, done2} {
-		select {
-		case ok := <-done:
-			if !ok {
-				t.Fatalf("handoff %d reported that supervision failed", i+1)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("handoff %d never returned", i+1)
+		ok := testwait.Receive(t, fmt.Sprintf("handoff %d to return", i+1), done)
+		if !ok {
+			t.Fatalf("handoff %d reported that supervision failed", i+1)
 		}
 	}
 	if n := supervisorLoops(m, host.Name); n != 1 {
@@ -758,11 +738,7 @@ func TestSupervisorReconnectMarksTheReplacementChannel(t *testing.T) {
 	testwait.Until(t, "the reconnected replacement to be marked supervised", replacement.supervised.Load)
 	// The reconnecting loop stands down once its replacement is adopted; wait
 	// for that exit so the loop counting below is exact.
-	select {
-	case <-exits:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the reconnecting loop never stood down after adopting the replacement")
-	}
+	testwait.Receive(t, "the reconnecting loop to stand down after adopting the replacement", exits)
 
 	gate, err := m.TryAcquire(host.Name, attachUnderGateCaller())
 	if err != nil {
