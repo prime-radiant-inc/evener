@@ -65,6 +65,10 @@ async function trackedThread({ olderCursor, turns }: { olderCursor?: string; tur
   return fake;
 }
 
+function heldPage(): ThreadTurnsListResponse {
+  return { data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
+}
+
 function mountWorkspaceTranscript(ref: string, paneId: string, strict = false, port?: HTMLDivElement) {
   return renderHook(
     () => {
@@ -123,15 +127,8 @@ test("a workspace TranscriptReader needs only its documented reader methods", ()
 });
 
 test("Find reads an older page in a visible popout while the opener is hidden", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
-  fake.on("thread/turns/list", () => ({
-    data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }],
-    nextCursor: undefined,
-  }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "older" });
+  fake.on("thread/turns/list", () => heldPage());
   const frame = document.createElement("iframe");
   document.body.append(frame);
   const popdoc = frame.contentDocument;
@@ -194,11 +191,7 @@ function OlderPagingProbe(props: { owner: Document; port: HTMLElement; step: num
 // hidden replacement agrees with the fresh tracker while the render before it
 // still says the reader is here.
 test("a pane rebound to an already-hidden owner reports an inactive reader", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  await trackedThread({ olderCursor: "older" });
   const frame = document.createElement("iframe");
   document.body.append(frame);
   const popdoc = frame.contentDocument;
@@ -227,13 +220,9 @@ test("a pane rebound to an already-hidden owner reports an inactive reader", asy
 // therefore proves nothing; what proves it is the return to a port that now
 // overflows, where a replayed request would reach the wire.
 test("a pane moved to a hidden window keeps no older-page demand to replay on return", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
+  const fake = await trackedThread({ olderCursor: "older" });
   const page: { resolve: ((response: ThreadTurnsListResponse) => void) | null } = { resolve: null };
   fake.on("thread/turns/list", () => new Promise<ThreadTurnsListResponse>((resolve) => (page.resolve = resolve)));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
   const listCalls = () => fake.calls.filter((call) => call.method === "thread/turns/list").length;
   // Reacquisition schedules the retained demand on a timer, so a replay only
   // reaches the wire after the macrotask queue drains.
@@ -309,21 +298,14 @@ test("a pane moved to a hidden window keeps no older-page demand to replay on re
 // structured state is the observable; its label is copy.
 test("a retained demand between reads shows no fetching affordance and recovers without a stale error", async () => {
   useTestDrivenFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "older" });
   const held: { resolve: ((response: ThreadTurnsListResponse) => void) | null } = { resolve: null };
   let attempts = 0;
   fake.on("thread/turns/list", () => {
     attempts += 1;
     if (attempts === 1) return new Promise<ThreadTurnsListResponse>((resolve) => (held.resolve = resolve));
     if (attempts === 2) return Promise.reject(new Error("network error"));
-    return {
-      data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }],
-      nextCursor: undefined,
-    };
+    return heldPage();
   });
   const port = document.createElement("div");
   port.appendChild(document.createElement("div"));
@@ -398,18 +380,12 @@ test("a retained demand between reads shows no fetching affordance and recovers 
 test("retiring one reader preserves another reader's demand", async () => {
   vi.useFakeTimers();
   try {
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () => {
-      return { thread: testThread("ref_a"), olderCursor: "older" };
-    });
+    const fake = await trackedThread({ olderCursor: "older" });
     let attempts = 0;
     fake.on("thread/turns/list", () => {
       attempts++;
       if (attempts === 1) throw new Error("offline");
-      return { data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
-    });
-    await act(async () => {
-      await threadsStore.getState().ensureThread("ref_a");
+      return heldPage();
     });
     const makeReader = (id: string) => {
       let alive = true;
@@ -468,17 +444,13 @@ test("retiring one reader preserves another reader's demand", async () => {
 
 test("secondary inspection cannot cancel its still-mounted source's same-ref demand", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
+  const fake = await trackedThread({ olderCursor: "older" });
   let reads = 0;
   let healed = false;
   fake.on("thread/turns/list", () => {
     reads += 1;
     if (!healed) throw new Error("offline");
-    return { data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
+    return heldPage();
   });
   const source: OpenPaneRecord = { id: "source", type: "session", params: { ref: "ref_a" }, slot: "main" };
   workspaceStore.setState({ panes: [source], focusedPaneId: source.id });
@@ -530,16 +502,12 @@ test.each(["session", "transcript"] as const)(
   "ordinary navigation adopts a genuinely disposed $0 reader's pending demand",
   async (sourceType) => {
     vi.useFakeTimers();
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
+    const fake = await trackedThread({ olderCursor: "older" });
     let reads = 0;
     fake.on("thread/turns/list", () => {
       reads += 1;
       if (reads === 1) throw new Error("offline");
-      return { data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
-    });
-    await act(async () => {
-      await threadsStore.getState().ensureThread("ref_a");
+      return heldPage();
     });
     const source: OpenPaneRecord = { id: "source", type: sourceType, params: { ref: "ref_a" }, slot: "main" };
     workspaceStore.setState({ panes: [source], focusedPaneId: source.id });
@@ -566,15 +534,11 @@ test.each(["session", "transcript"] as const)(
 
 test("a collapsed retained reader keeps pending demand without borrowing another reader's activation", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
+  const fake = await trackedThread({ olderCursor: "older" });
   let reads = 0;
   fake.on("thread/turns/list", () => {
     reads += 1;
     throw new Error("offline");
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
   });
   const { a, b } = cascadeReaders();
   const first = renderHook(() => useTranscript("ref_a", a));
@@ -602,16 +566,12 @@ test("a collapsed retained reader keeps pending demand without borrowing another
 
 test("disposing one retained reader preserves independently requested same-ref history", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
+  const fake = await trackedThread({ olderCursor: "older" });
   let reads = 0;
   fake.on("thread/turns/list", () => {
     reads += 1;
     if (reads === 1) throw new Error("offline");
-    return { data: [{ id: "older-turn", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
+    return heldPage();
   });
   const { a, b } = cascadeReaders();
   const first = renderHook(() => useTranscript("ref_a", a));
@@ -632,15 +592,11 @@ test("disposing one retained reader preserves independently requested same-ref h
 
 test("disposing the last retained reader prevents its failed demand from restarting on a later drill", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "older" }));
+  const fake = await trackedThread({ olderCursor: "older" });
   let reads = 0;
   fake.on("thread/turns/list", () => {
     reads += 1;
     throw new Error("offline");
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
   });
   const { a, b } = cascadeReaders();
   const first = renderHook(() => useTranscript("ref_a", a));
@@ -682,17 +638,13 @@ test("loadingOlder starts false", () => {
 });
 
 test("loadOlder() fetches thread/turns/list via the model's olderCursor and prepends the page", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({
-    thread: testThread("ref_a", { turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }] }),
+  const fake = await trackedThread({
     olderCursor: "cursor_1",
-  }));
+    turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }],
+  });
   fake.on("thread/turns/list", (params) => {
     expect(params).toMatchObject({ ref: "ref_a", cursor: "cursor_1" });
     return { data: [{ id: "turn_1", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
   });
 
   const { result } = renderHook(() => useTranscript("ref_a"));
@@ -704,11 +656,7 @@ test("loadOlder() fetches thread/turns/list via the model's olderCursor and prep
 });
 
 test("loadingOlder is true while the request is in flight and false once it settles", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "cursor_1" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "cursor_1" });
 
   const box: { resolve: ((r: ThreadTurnsListResponse) => void) | null } = { resolve: null };
   fake.on("thread/turns/list", () => new Promise<ThreadTurnsListResponse>((resolve) => (box.resolve = resolve)));
@@ -789,70 +737,8 @@ test.each([
   expect(fake.calls.filter((c) => c.method === "thread/turns/list")).toHaveLength(1);
 });
 
-test("two loadOlder() calls in the same tick issue exactly one request", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "cursor_1" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
-
-  const box: { resolve: ((r: ThreadTurnsListResponse) => void) | null } = { resolve: null };
-  fake.on("thread/turns/list", () => new Promise<ThreadTurnsListResponse>((resolve) => (box.resolve = resolve)));
-
-  const { result } = renderHook(() => useTranscript("ref_a"));
-
-  let both!: Promise<unknown>;
-  act(() => {
-    // No await between them - the same synchronous tick.
-    both = Promise.all([result.current.loadOlder(), result.current.loadOlder()]);
-  });
-  await flushUntil(() => box.resolve !== null);
-
-  await act(async () => {
-    box.resolve?.({ data: [], nextCursor: undefined });
-    await both;
-  });
-
-  expect(fake.calls.filter((c) => c.method === "thread/turns/list")).toHaveLength(1);
-});
-
-test("a second loadOlder() call while one is already in flight does not issue a second request", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "cursor_1" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
-
-  const box: { resolve: ((r: ThreadTurnsListResponse) => void) | null } = { resolve: null };
-  fake.on("thread/turns/list", () => new Promise<ThreadTurnsListResponse>((resolve) => (box.resolve = resolve)));
-
-  const { result } = renderHook(() => useTranscript("ref_a"));
-
-  let firstLoad!: Promise<void>;
-  act(() => {
-    firstLoad = result.current.loadOlder();
-  });
-  await flushUntil(() => box.resolve !== null);
-
-  let secondLoad!: Promise<void>;
-  await act(async () => {
-    secondLoad = result.current.loadOlder(); // loadingOlder is true; this must no-op
-  });
-
-  await act(async () => {
-    box.resolve?.({ data: [], nextCursor: undefined });
-    await Promise.all([firstLoad, secondLoad]);
-  });
-
-  expect(fake.calls.filter((c) => c.method === "thread/turns/list")).toHaveLength(1);
-});
-
 test("loadOlder() is a harmless no-op when the model has no olderCursor (nothing more to load)", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a") })); // no olderCursor
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread(); // no olderCursor
 
   const { result } = renderHook(() => useTranscript("ref_a"));
   await act(async () => {
@@ -938,13 +824,9 @@ test("a successful fetch leaves olderError null", async () => {
 });
 
 test("a retry after a failure clears the previous error before re-fetching", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({
-    thread: testThread("ref_a", { turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }] }),
+  const fake = await trackedThread({
     olderCursor: "cursor_1",
-  }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
+    turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }],
   });
 
   fake.on("thread/turns/list", () => Promise.reject(new Error("network error")));
@@ -973,11 +855,7 @@ test("a retry after a failure clears the previous error before re-fetching", asy
 // leaving loadingOlder stuck true forever, and does so without ever
 // becoming an unhandled rejection (vitest fails the run on those).
 test("a rejected loadOlder() propagates to the caller and still resets loadingOlder to false", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "cursor_1" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "cursor_1" });
   fake.on("thread/turns/list", () => Promise.reject(new Error("network error")));
 
   const { result } = renderHook(() => useTranscript("ref_a"));
@@ -994,13 +872,9 @@ afterEach(() => vi.useRealTimers());
 
 test("retains older-page demand through prolonged failure and heals without another gesture", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({
-    thread: testThread("ref_a", { turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }] }),
+  const fake = await trackedThread({
     olderCursor: "cursor_1",
-  }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
+    turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }],
   });
   let attempts = 0;
   fake.on("thread/turns/list", () => {
@@ -1029,11 +903,7 @@ test("retains older-page demand through prolonged failure and heals without anot
 
 test.each([false, true])("suspends older-page retries and resumes on return (StrictMode: %s)", async (strict) => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "cursor_1" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "cursor_1" });
   let attempts = 0;
   fake.on("thread/turns/list", () => {
     attempts += 1;
@@ -1067,15 +937,11 @@ test.each([false, true])("suspends older-page retries and resumes on return (Str
 
 test("jumping live cancels this pane's recovery without cancelling another pane", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
+  const fake = await trackedThread({ olderCursor: "page" });
   let attempts = 0;
   fake.on("thread/turns/list", () => {
     attempts += 1;
     throw new Error("temporary");
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
   });
   const first = renderHook(() => {
     const transcript = useTranscript("ref_a", "pane-one");
@@ -1114,11 +980,7 @@ test.each(["failure", "unresolved"])(
   "returning Jump to live cancels %s demand after a fulfilled or rejected read",
   async (outcome) => {
     vi.useFakeTimers();
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
-    await act(async () => {
-      await threadsStore.getState().ensureThread("ref_a");
-    });
+    const fake = await trackedThread({ olderCursor: "page" });
     let attempts = 0;
     fake.on("thread/turns/list", () => {
       attempts += 1;
@@ -1150,11 +1012,7 @@ test.each(["failure", "unresolved"])(
 
 test("Retry after a permanent failure retains the removed consumer until the returned pane jumps live", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "page" });
   let attempts = 0;
   fake.on("thread/turns/list", () => {
     attempts += 1;
@@ -1245,11 +1103,7 @@ test.each([
 
 test("jumping live preserves an inactive open transcript's demand across pane record replacement", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "page" });
   let attempts = 0;
   let healed = false;
   fake.on("thread/turns/list", () => {
@@ -1288,11 +1142,7 @@ test("jumping live preserves an inactive open transcript's demand across pane re
 
 test("returning Jump to live cancels demand before the removed pane's in-flight failure settles", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
-  });
+  const fake = await trackedThread({ olderCursor: "page" });
   let rejectRead!: (error: Error) => void;
   let attempts = 0;
   fake.on("thread/turns/list", () => {
@@ -1332,11 +1182,7 @@ test.each([false, true])(
   "concurrent workspace readers can cancel an in-flight page after one leaves (first already cancelled: %s)",
   async (cancelFirst) => {
     vi.useFakeTimers();
-    const fake = connectReadyFakeClient();
-    fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
-    await act(async () => {
-      await threadsStore.getState().ensureThread("ref_a");
-    });
+    const fake = await trackedThread({ olderCursor: "page" });
     let rejectRead!: (error: Error) => void;
     let attempts = 0;
     fake.on("thread/turns/list", () => {
@@ -1386,13 +1232,9 @@ test.each([false, true])(
   "retains failed demand across client replacement (temporary null: %s)",
   async (clearClient) => {
     vi.useFakeTimers();
-    const first = connectReadyFakeClient();
-    first.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
+    const first = await trackedThread({ olderCursor: "page" });
     first.on("thread/turns/list", () => {
       throw new Error("temporary");
-    });
-    await act(async () => {
-      await threadsStore.getState().ensureThread("ref_a");
     });
     const hook = renderHook(() => useTranscript("ref_a"));
     await act(async () => {
@@ -1422,15 +1264,11 @@ test.each([false, true])(
 
 test("does not transfer old demand into a different conversation binding at the same ref", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "page" }));
+  const fake = await trackedThread({ olderCursor: "page" });
   let attempts = 0;
   fake.on("thread/turns/list", () => {
     attempts += 1;
     throw new Error("temporary");
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
   });
   const hook = renderHook(() => useTranscript("ref_a"));
   await act(async () => {
@@ -1559,19 +1397,15 @@ test("a committed ref change routes automatic demand to that ref with another re
 
 test("keeps fulfilled unresolved history quiet and paces geometry demand until it heals", async () => {
   vi.useFakeTimers();
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => ({
-    thread: testThread("ref_a", { turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }] }),
+  const fake = await trackedThread({
     olderCursor: "cursor_1",
-  }));
+    turns: [{ id: "turn_2", status: "completed", itemsView: "full", items: [] }],
+  });
   let attempts = 0;
   fake.on("thread/turns/list", () => {
     attempts += 1;
     if (attempts === 1) return { data: [], nextCursor: "cursor_1" };
     return { data: [{ id: "turn_1", status: "completed", itemsView: "full", items: [] }], nextCursor: undefined };
-  });
-  await act(async () => {
-    await threadsStore.getState().ensureThread("ref_a");
   });
   const { result, unmount } = renderHook(() => useTranscript("ref_a"));
   await act(async () => {
