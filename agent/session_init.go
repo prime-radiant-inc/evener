@@ -1098,9 +1098,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			}
 		}
 	}()
-	clientMutations, err := newClientMutationStore(cfg.StateDir, meta.ID)
+	clientMutations, err := loadRestoredClientMutationStore(cfg, meta)
 	if err != nil {
-		return nil, fmt.Errorf("load client mutation state: %w", err)
+		return nil, err
 	}
 
 	resumeTranscript, transcriptEntries, resumeStored, restoredTranscriptHeader, failures, err := openRestoredTranscript(cfg, meta, clientMutations)
@@ -1504,6 +1504,14 @@ func resolveRestoredResources(cfg SessionConfig, env execenv.ExecutionEnvironmen
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
 	return store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool
+}
+
+func loadRestoredClientMutationStore(cfg SessionConfig, meta schema.SessionMeta) (*clientMutationStore, error) {
+	clientMutations, err := newClientMutationStore(cfg.StateDir, meta.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load client mutation state: %w", err)
+	}
+	return clientMutations, nil
 }
 
 func openRestoredTranscript(cfg SessionConfig, meta schema.SessionMeta, clientMutations *clientMutationStore) (*transcript.Writer, *transcript.Entries, []schema.TurnStored, transcript.Header, *transcript.FailureCounter, error) {
