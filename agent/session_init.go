@@ -1214,30 +1214,16 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if err != nil {
 		return nil, err
 	}
-	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal)
-	newJM := newJobManager
-	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
-		newJM = newJobManagerNoSync
-	}
-	jm, err := newJM(s.stateDir, s.id, nil)
+	jm, err := s.createRestoredJobManager(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("job manager: %w", err)
+		return nil, err
 	}
 	defer func() {
 		if !restoreComplete {
 			_ = jm.closeStoreOnly()
 		}
 	}()
-	s.wireJobManager(jm)
-	jm.enqueue = s.enqueueJobNotificationAndNotify
-	// Restore daemon steering before restore side effects can enqueue a
-	// restart-owned notification. Loading it later would overwrite that new
-	// notification with the pre-restart snapshot.
-	if steering, err := loadQueues(s.stateDir, s.id); err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
-	} else {
-		s.steeringQueue = daemonSourcedSteering(steering)
-	}
+	s.attachRestoredJobManager(jm)
 	if !restoreCfg.deferRestoreSideEffects {
 		if err := s.restoreSideEffect("reconcile_lost_jobs", jm.reconcileLostJobs); err != nil {
 			return nil, fmt.Errorf("job reconcile: %w", err)
@@ -2093,6 +2079,32 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 	}
 	s.captureModelAvailability(selectedModels)
 	return profile, modelChanged, nil
+}
+
+func (s *Session) createRestoredJobManager(cfg SessionConfig) (*jobManager, error) {
+	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal)
+	newJM := newJobManager
+	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
+		newJM = newJobManagerNoSync
+	}
+	jm, err := newJM(s.stateDir, s.id, nil)
+	if err != nil {
+		return nil, fmt.Errorf("job manager: %w", err)
+	}
+	return jm, nil
+}
+
+func (s *Session) attachRestoredJobManager(jm *jobManager) {
+	s.wireJobManager(jm)
+	jm.enqueue = s.enqueueJobNotificationAndNotify
+	// Restore daemon steering before restore side effects can enqueue a
+	// restart-owned notification. Loading it later would overwrite that new
+	// notification with the pre-restart snapshot.
+	if steering, err := loadQueues(s.stateDir, s.id); err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
+	} else {
+		s.steeringQueue = daemonSourcedSteering(steering)
+	}
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
