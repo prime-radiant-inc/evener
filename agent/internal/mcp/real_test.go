@@ -15,14 +15,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// The everything server does not exit on stdin-EOF, so each manager teardown
-// would otherwise pay the SDK's full 5s terminate timer before SIGTERM. Shrink
-// it for tests; the server is being killed anyway and assertions run before
-// Close. (Production keeps the SDK default — commandTerminateDuration stays 0.)
-func init() {
-	commandTerminateDuration = 200 * time.Millisecond
-}
-
 // requireRealMCPServer gates every real-MCP test: they spawn `npx -y
 // @modelcontextprotocol/server-everything`, which needs npx on PATH and may
 // download the package from the npm registry. Default tests must be hermetic,
