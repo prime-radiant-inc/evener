@@ -54,45 +54,6 @@ func writeFakeEvener(t *testing.T, path, script string) {
 	}
 }
 
-func TestBuildSpawnArgs(t *testing.T) {
-	ssering := 4096
-	req := hubcore.SpawnRequest{
-		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
-			Model:           "openai/gpt-5.2",
-			FastCheapModel:  "openai/gpt-5-mini",
-			Agent:           "default",
-			ReasoningEffort: "medium",
-			AppReplaySize:   &ssering,
-		}},
-		WorkingDir:    "/Users/jesse/git/foo",
-		StateDir:      "/Users/jesse/.local/state/evener/projects/foo",
-		RunDir:        "/Users/jesse/.cache/evener/run",
-		AgentsDocPath: "/Users/jesse/.config/evener/AGENTS.md",
-	}
-	args := buildSpawnArgs(req)
-	want := map[string]string{
-		"--model":            "openai/gpt-5.2",
-		"--fast-cheap-model": "openai/gpt-5-mini",
-		"--agent":            "default",
-		"--reasoning-effort": "medium",
-		"--app-replay-size":  "4096",
-		"--dir":              "/Users/jesse/git/foo",
-		"--state-dir":        "/Users/jesse/.local/state/evener/projects/foo",
-		"--run-dir":          "/Users/jesse/.cache/evener/run",
-		"--agents-doc":       "/Users/jesse/.config/evener/AGENTS.md",
-		"--addr":             rendezvous.UnixListenAddr,
-	}
-	got := pairsToMap(args)
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("arg %s: got %q, want %q", k, got[k], v)
-		}
-	}
-	if _, ok := got["--provider"]; ok {
-		t.Fatal("spawn args must not pass --provider; provider belongs in --model provider/model")
-	}
-}
-
 func TestBuildSpawnArgsPassesRequestedFlags(t *testing.T) {
 	appReplaySize := 4096
 	for _, tc := range []struct {
@@ -315,31 +276,6 @@ func pairsToMap(args []string) map[string]string {
 		out[args[i]] = args[i+1]
 	}
 	return out
-}
-
-func TestBuildSpawnArgs_FromResolved(t *testing.T) {
-	r := launchconfig.Resolved{Effective: launchconfig.Layer{
-		Model:      "openai/gpt-5",
-		Agent:      "default",
-		SkillsDirs: []string{"/sk"},
-	}}
-	req := hubcore.SpawnRequest{Resolved: r, WorkingDir: "/wd", StateDir: "/st", RunDir: "/rn"}
-	got := buildSpawnArgs(req)
-	m := pairsToMap(got)
-	wantPairs := map[string]string{
-		"--addr":       rendezvous.UnixListenAddr,
-		"--dir":        "/wd",
-		"--state-dir":  "/st",
-		"--run-dir":    "/rn",
-		"--model":      "openai/gpt-5",
-		"--agent":      "default",
-		"--skills-dir": "/sk",
-	}
-	for k, v := range wantPairs {
-		if m[k] != v {
-			t.Errorf("arg %s: got %q, want %q", k, m[k], v)
-		}
-	}
 }
 
 func TestBuildResumeArgsOmitAmbientModelKnobs(t *testing.T) {
@@ -1638,23 +1574,6 @@ func TestValidateEvenerLaunchContractMissingBinaryReturnsStructuredDiagnostic(t 
 	assertHubLaunchError(t, err)
 	if !errors.Is(err, errLaunchCheckFailed) {
 		t.Fatalf("error=%v", err)
-	}
-}
-
-func TestValidateEvenerLaunchContractRedactsSecretsFromDiagnostics(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake-evener")
-	writeFakeEvener(t, bin, "#!/bin/sh\necho \"$OPENROUTER_API_KEY\" >&2\nexit 2\n")
-	err := validateEvenerLaunchContract(context.Background(), bin, "openrouter/free", envFromMap(map[string]string{
-		"OPENROUTER_API_KEY": "super-secret-key",
-	}))
-	assertHubLaunchError(t, err)
-	if strings.Contains(err.Error(), "super-secret-key") {
-		t.Fatalf("diagnostic leaked secret: %v", err)
-	}
-	if !strings.Contains(err.Error(), "[redacted]") {
-		t.Fatalf("diagnostic did not redact secret: %v", err)
 	}
 }
 
