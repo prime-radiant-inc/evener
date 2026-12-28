@@ -629,7 +629,7 @@ func newManagerEchoServer(name, reply string, onCall func()) *mcpsdk.Server {
 
 func newManagerTestTLSClient(t *testing.T, servers ...*httptest.Server) *http.Client {
 	t.Helper()
-	return oauthservertest.NewTLSClient(t, servers...)
+	return agenttest.NewTLSClient(t, servers...)
 }
 
 func newManagerAuth(t *testing.T, servers ...*httptest.Server) (*mcpauth.Store, *mcpauth.Authenticator) {
