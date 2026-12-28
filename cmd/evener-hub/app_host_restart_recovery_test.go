@@ -39,9 +39,7 @@ const (
 // pushes a new build and restarts in place via evener/hub/restart, and
 // standalone Restart restarts in place over AppWire without process forensics.
 func TestHostProvisionDeployAndRestartInPlace(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildA, "", ""
+	useBuildInfo(t, endpointBuildA, "", "")
 
 	runner := &endpointRemoteRunner{
 		missing:          true,
@@ -51,32 +49,18 @@ func TestHostProvisionDeployAndRestartInPlace(t *testing.T) {
 	f := newRestartRecoveryFixture(t, runner, buildinfo.Version)
 
 	// 1. Fresh provisioning: Ensure installs build A and starts the stopped hub.
-	if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-		t.Fatalf("fresh provisioning Ensure: %v", err)
-	}
+	f.ensure(t)
 	f.runner.assertState(t, 1, 1, 1, 0, endpointBuildA, endpointStartA)
 
 	// 2. Plan + Deploy build B: pushes build B and restarts in place via evener/hub/restart.
 	buildinfo.GitSHA = endpointBuildB
-	plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-	if err != nil || plan.HostPlanPlanned == nil {
-		t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-	}
-	deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-		Name: f.host.Name, Token: plan.Token, OperationID: "deploy-b",
-	})
-	if err != nil {
-		t.Fatalf("Deploy admission: %v", err)
-	}
-	f.m.cfg.opsWG.Wait()
+	plan := f.plan(t)
+	deploy := f.deploy(t, plan.Token, "deploy-b")
 	assertOpState(t, f.store, deploy.ID, hostops.StateComplete)
 	f.runner.assertState(t, 2, 2, 1, 1, endpointBuildB, endpointStartB)
 
 	// 3. Standalone Restart: restarts in place via evener/hub/restart.
-	restart := admitRestartWhenGateFree(t, f.m, appwire.HostRestartParams{
-		Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-		OperationID: "restart-inplace",
-	})
+	restart := admitRestartWhenGateFree(t, f.m, f.restartParams("restart-inplace"))
 	f.m.cfg.opsWG.Wait()
 	assertOpState(t, f.store, restart.ID, hostops.StateComplete)
 	f.runner.assertState(t, 2, 2, 1, 2, endpointBuildB, endpointStartC)
@@ -86,9 +70,7 @@ func TestHostProvisionDeployAndRestartInPlace(t *testing.T) {
 // write fails and the hub later stops, Restart repairs the interrupted
 // deployment on disk and starts the stopped hub via startStoppedHub.
 func TestHostRestartRecoversStoppedInterruptedDeploy(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+	useBuildInfo(t, endpointBuildB, "", "")
 
 	runner := &endpointRemoteRunner{
 		diskVersion:      endpointBuildA,
@@ -98,21 +80,9 @@ func TestHostRestartRecoversStoppedInterruptedDeploy(t *testing.T) {
 		failFirstWrite:   true,
 	}
 	f := newRestartRecoveryFixture(t, runner, func() string { return endpointBuildB })
-	ch, err := f.manager.Ensure(t.Context(), f.host.Name)
-	if err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-	if err != nil || plan.HostPlanPlanned == nil {
-		t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-	}
-	deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-		Name: f.host.Name, Token: plan.Token, OperationID: "interrupted-write",
-	})
-	if err != nil {
-		t.Fatalf("Deploy: %v", err)
-	}
-	f.m.cfg.opsWG.Wait()
+	ch := f.ensure(t)
+	plan := f.plan(t)
+	deploy := f.deploy(t, plan.Token, "interrupted-write")
 	assertOpState(t, f.store, deploy.ID, hostops.StateFailed)
 
 	// Simulate the remote hub stopping after the interrupted deploy.
@@ -122,10 +92,7 @@ func TestHostRestartRecoversStoppedInterruptedDeploy(t *testing.T) {
 	_ = ch.Close()
 	waitHostDetachedAndQuiescent(t, f.m, f.manager, f.host.Name)
 
-	restart := admitRestartWhenGateFree(t, f.m, appwire.HostRestartParams{
-		Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-		OperationID: "recover-stopped",
-	})
+	restart := admitRestartWhenGateFree(t, f.m, f.restartParams("recover-stopped"))
 	f.m.cfg.opsWG.Wait()
 	assertOpState(t, f.store, restart.ID, hostops.StateComplete)
 	f.runner.assertState(t, 2, 2, 1, 0, endpointBuildB, endpointStartB)
@@ -142,13 +109,8 @@ func TestHostRestartRefusesRunningHubWithoutInPlaceSupport(t *testing.T) {
 		restartSupported: false,
 	}
 	f := newRestartRecoveryFixture(t, runner, func() string { return endpointBuildA })
-	if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	restart, err := f.m.Restart(t.Context(), appwire.HostRestartParams{
-		Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-		OperationID: "restart-no-inplace",
-	})
+	f.ensure(t)
+	restart, err := f.m.Restart(t.Context(), f.restartParams("restart-no-inplace"))
 	if err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
@@ -172,10 +134,7 @@ func TestHostRestartRejectsFailedLaunchCheckWithoutDeployment(t *testing.T) {
 		restartSupported: false,
 	}
 	f := newRestartRecoveryFixture(t, runner, func() string { return endpointBuildB })
-	ch, err := f.manager.Ensure(t.Context(), f.host.Name)
-	if err != nil {
-		t.Fatalf("compatible Connect despite disk command failure: %v", err)
-	}
+	ch := f.ensure(t)
 	var live appwire.HostRunningResponse
 	if err := ch.Client().Request(t.Context(), appwire.MethodEvenerHostRunning, appwire.HostRunningParams{}, &live); err != nil {
 		t.Fatal(err)
@@ -183,10 +142,7 @@ func TestHostRestartRejectsFailedLaunchCheckWithoutDeployment(t *testing.T) {
 	if live.BuildRevision != endpointBuildA || ch.Preflight().LaunchCheckKnown || ch.Preflight().Version != "" {
 		t.Fatalf("live and disk identity: live=%+v disk=%+v", live, ch.Preflight())
 	}
-	restart, err := f.m.Restart(t.Context(), appwire.HostRestartParams{
-		Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-		OperationID: "no-authorized-installation",
-	})
+	restart, err := f.m.Restart(t.Context(), f.restartParams("no-authorized-installation"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,9 +166,7 @@ func crossPlatformUname() (kernel, arch string) {
 // paths instead, Deploy refuses in-place restart rather than execing the old
 // binary.
 func TestCrossPlatformPublishedChannelDeploySymlinkAliasUsesInPlaceRestart(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildA, "", "snapshot"
+	useBuildInfo(t, endpointBuildA, "", "snapshot")
 
 	const (
 		configuredAlias = "/usr/local/bin/evener"
@@ -275,23 +229,12 @@ func TestCrossPlatformPublishedChannelDeploySymlinkAliasUsesInPlaceRestart(t *te
 			tipCheck := func(context.Context, string) (string, error) { return endpointBuildB, nil }
 			f.m.cfg.checkChannelTip = tipCheck
 
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("Ensure: %v", err)
-			}
-			plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-			if err != nil || plan.HostPlanPlanned == nil {
-				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-			}
+			f.ensure(t)
+			plan := f.plan(t)
 			if plan.Plan.Strategy != appwire.HostDeployStrategyRemoteInstaller {
 				t.Fatalf("strategy = %q, want %q", plan.Plan.Strategy, appwire.HostDeployStrategyRemoteInstaller)
 			}
-			deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-				Name: f.host.Name, Token: plan.Token, OperationID: "op-alias-" + tc.name,
-			})
-			if err != nil {
-				t.Fatalf("Deploy admission: %v", err)
-			}
-			f.m.cfg.opsWG.Wait()
+			deploy := f.deploy(t, plan.Token, "op-alias-"+tc.name)
 			assertOpState(t, f.store, deploy.ID, tc.wantState)
 			f.runner.assertState(t, 0, 0, 0, tc.wantInPlace, tc.wantVersion, tc.wantStarted)
 			f.runner.mu.Lock()
@@ -316,9 +259,7 @@ func TestCrossPlatformPublishedChannelDeploySymlinkAliasUsesInPlaceRestart(t *te
 // evener/hub/restart and settles the pending operation after verifying the
 // requested build and new process start time.
 func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+	useBuildInfo(t, endpointBuildB, "", "")
 
 	for _, reconnectFirst := range []bool{true, false} {
 		name := "direct-restart-while-detached"
@@ -334,43 +275,24 @@ func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.
 				dropBridgeAfterVerify: true,
 			}
 			f := newRestartRecoveryFixture(t, runner, buildinfo.Version)
-			ch, err := f.manager.Ensure(t.Context(), f.host.Name)
-			if err != nil {
-				t.Fatalf("initial Ensure: %v", err)
-			}
+			ch := f.ensure(t)
 			f.runner.mu.Lock()
 			f.runner.onDrop = func() { _ = ch.Close() }
 			f.runner.mu.Unlock()
-			plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-			if err != nil || plan.HostPlanPlanned == nil {
-				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-			}
-			deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-				Name: f.host.Name, Token: plan.Token, OperationID: "interrupted-before-restart-" + name,
-			})
-			if err != nil {
-				t.Fatalf("Deploy admission: %v", err)
-			}
-			f.m.cfg.opsWG.Wait()
+			plan := f.plan(t)
+			deploy := f.deploy(t, plan.Token, "interrupted-before-restart-"+name)
 			assertOpState(t, f.store, deploy.ID, hostops.StateFailed)
 			f.runner.assertState(t, 1, 1, 0, 0, endpointBuildA, endpointStartA)
 			waitHostDetachedAndQuiescent(t, f.m, f.manager, f.host.Name)
 
 			if reconnectFirst {
-				if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-					t.Fatalf("reconnect Ensure while pending deployment awaits in-place restart: %v", err)
-				}
+				f.ensure(t)
 			}
-			restart := admitRestartWhenGateFree(t, f.m, appwire.HostRestartParams{
-				Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-				OperationID: "recover-inplace-" + name,
-			})
+			restart := admitRestartWhenGateFree(t, f.m, f.restartParams("recover-inplace-"+name))
 			f.m.cfg.opsWG.Wait()
 			assertOpState(t, f.store, restart.ID, hostops.StateComplete)
 			f.runner.assertState(t, 1, 1, 0, 1, endpointBuildB, endpointStartB)
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("post-settlement Ensure: %v", err)
-			}
+			f.ensure(t)
 		})
 	}
 }
@@ -383,11 +305,7 @@ func TestInterruptedPushDeployBeforeRestartRecoversViaInPlaceRestart(t *testing.
 // AppWire when both resolve to the same binary, while still refusing in-place
 // restart when they resolve to different binaries.
 func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testing.T) {
-	sha, dirty, channel, tag := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag
-	t.Cleanup(func() {
-		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = sha, dirty, channel, tag
-	})
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = "v1.0.0", "", "release", "v1.0.0"
+	useBuildInfo(t, "v1.0.0", "", "release", "v1.0.0")
 
 	const (
 		installedLauncher = "/home/ops/.local/bin/evener"
@@ -445,17 +363,9 @@ func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testi
 			host.EvenerPath = ""
 			f := newRestartRecoveryFixtureForHost(t, host, runner, nil)
 
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("Ensure: %v", err)
-			}
-			plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
+			f.ensure(t)
 			if !tc.wantPlanOK {
-				if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
-					t.Fatalf("Plan = (%+v, %v), want target-path-mismatch no-token", plan, err)
-				}
-				if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
-					t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeEvenerPathMismatch)
-				}
+				f.refusedPlan(t, appwire.HostPlanReasonTargetPathMismatch, appwire.HostDiagnosticCodeEvenerPathMismatch)
 				f.runner.mu.Lock()
 				installs := f.runner.installs
 				f.runner.mu.Unlock()
@@ -465,19 +375,11 @@ func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testi
 				f.runner.assertState(t, 0, 0, 0, 0, tc.wantVersion, tc.wantStarted)
 				return
 			}
-			if err != nil || plan.HostPlanPlanned == nil {
-				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-			}
+			plan := f.plan(t)
 			if plan.Plan.Strategy != appwire.HostDeployStrategyRemoteInstaller {
 				t.Fatalf("strategy = %q, want %q", plan.Plan.Strategy, appwire.HostDeployStrategyRemoteInstaller)
 			}
-			deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-				Name: f.host.Name, Token: plan.Token, OperationID: "op-implicit-backing-" + tc.name,
-			})
-			if err != nil {
-				t.Fatalf("Deploy admission: %v", err)
-			}
-			f.m.cfg.opsWG.Wait()
+			deploy := f.deploy(t, plan.Token, "op-implicit-backing-"+tc.name)
 			assertOpState(t, f.store, deploy.ID, tc.wantState)
 			f.runner.assertState(t, 0, 0, 0, tc.wantInPlace, tc.wantVersion, tc.wantStarted)
 		})
@@ -492,11 +394,7 @@ func TestCrossPlatformImplicitEvenerPathBackingBinaryUsesInPlaceRestart(t *testi
 // installer preserving the recorded launcher and pinned release, drives in-place
 // evener/hub/restart, and settles the pending deployment.
 func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testing.T) {
-	sha, dirty, channel, tag := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag
-	t.Cleanup(func() {
-		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = sha, dirty, channel, tag
-	})
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = "v1.0.0", "", "release", "v1.0.0"
+	useBuildInfo(t, "v1.0.0", "", "release", "v1.0.0")
 
 	const (
 		launcher = "/home/ops/.local/bin/evener"
@@ -531,35 +429,21 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 			host.EvenerPath = launcher
 			f := newRestartRecoveryFixtureForHost(t, host, runner, nil)
 
-			ch, err := f.manager.Ensure(t.Context(), f.host.Name)
-			if err != nil {
-				t.Fatalf("initial Ensure: %v", err)
-			}
+			ch := f.ensure(t)
 			f.runner.mu.Lock()
 			f.runner.onDrop = func() { _ = ch.Close() }
 			f.runner.mu.Unlock()
-			plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-			if err != nil || plan.HostPlanPlanned == nil {
-				t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-			}
+			plan := f.plan(t)
 			if plan.Plan.Strategy != appwire.HostDeployStrategyRemoteInstaller || plan.Plan.Channel != "release" || plan.Plan.TargetRevision != "v1.0.0" {
 				t.Fatalf("plan = %+v, want remote-installer/release/v1.0.0", plan.Plan)
 			}
-			deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-				Name: f.host.Name, Token: plan.Token, OperationID: "mid-install-drop-" + name,
-			})
-			if err != nil {
-				t.Fatalf("Deploy admission: %v", err)
-			}
-			f.m.cfg.opsWG.Wait()
+			deploy := f.deploy(t, plan.Token, "mid-install-drop-"+name)
 			assertOpState(t, f.store, deploy.ID, hostops.StateFailed)
 			f.runner.assertState(t, 0, 0, 0, 0, "v0.9.0", endpointStartA)
 			waitHostDetachedAndQuiescent(t, f.m, f.manager, f.host.Name)
 
 			if reconnectFirst {
-				if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-					t.Fatalf("reconnect Ensure while unfinished release install awaits Restart: %v", err)
-				}
+				f.ensure(t)
 				f.runner.mu.Lock()
 				installsAfterReconnect := f.runner.installs
 				f.runner.mu.Unlock()
@@ -567,10 +451,7 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 					t.Fatalf("install.sh runs after reconnect = %d, want 1 (reconnect should attach without mutating)", installsAfterReconnect)
 				}
 			}
-			restart := admitRestartWhenGateFree(t, f.m, appwire.HostRestartParams{
-				Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-				OperationID: "recover-release-install-" + name,
-			})
+			restart := admitRestartWhenGateFree(t, f.m, f.restartParams("recover-release-install-"+name))
 			f.m.cfg.opsWG.Wait()
 			assertOpState(t, f.store, restart.ID, hostops.StateComplete)
 			f.runner.assertState(t, 0, 0, 0, 1, "v1.0.0", endpointStartB)
@@ -582,9 +463,7 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 			if totalInstalls != 2 || lastRef != "v1.0.0" || lastBindir != "/home/ops/.local/bin" {
 				t.Fatalf("recovery install = (runs=%d ref=%q bindir=%q), want (2, \"v1.0.0\", \"/home/ops/.local/bin\")", totalInstalls, lastRef, lastBindir)
 			}
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("post-settlement Ensure: %v", err)
-			}
+			f.ensure(t)
 		})
 	}
 }
@@ -599,9 +478,7 @@ func TestInterruptedPublishedReleaseDeployMidInstallRecoversViaRestart(t *testin
 //   - when the remote hub crashed/stopped instead, reconnect recovers it via
 //     startStoppedHub.
 func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+	useBuildInfo(t, endpointBuildB, "", "")
 
 	for _, tc := range []struct {
 		name           string
@@ -643,13 +520,8 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 			}
 			f := newRestartRecoveryFixture(t, runner, buildinfo.Version)
 
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("initial Ensure: %v", err)
-			}
-			plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-			if err != nil || plan.HostPlanPlanned == nil {
-				t.Fatalf("Plan no-token = %+v, err = %v, want planned", plan.HostPlanNoToken, err)
-			}
+			f.ensure(t)
+			plan := f.plan(t)
 			// The short probe timeout exists only so the in-flight drop's
 			// post-restart reattach window (refreshWindow = 4*probeTimeout)
 			// expires quickly, and it arms inside the dispatch hook: Deploy
@@ -674,13 +546,7 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 				f.m.cfg.probeTimeout = 20 * time.Millisecond
 				return nil
 			}
-			deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-				Name: f.host.Name, Token: plan.Token, OperationID: "inflight-drop-" + tc.name,
-			})
-			if err != nil {
-				t.Fatalf("Deploy admission: %v", err)
-			}
-			f.m.cfg.opsWG.Wait()
+			deploy := f.deploy(t, plan.Token, "inflight-drop-"+tc.name)
 			assertOpState(t, f.store, deploy.ID, hostops.StateFailed)
 			waitHostDetachedAndQuiescent(t, f.m, f.manager, f.host.Name)
 
@@ -696,9 +562,7 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 			f.runner.blockBridge = false
 			f.runner.mu.Unlock()
 
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("reconnect Ensure after failed in-place verification: %v", err)
-			}
+			f.ensure(t)
 			if tc.crashOnDrop {
 				f.runner.assertState(t, 1, 1, tc.wantStarts, tc.wantInPlace, endpointBuildB, tc.wantStartStamp)
 				return
@@ -706,16 +570,11 @@ func TestFailedInPlaceRestartVerificationRetainsDeploymentAndRecovers(t *testing
 			// Compatible predecessor is attached while deployment remains pending.
 			f.runner.assertState(t, 1, 1, 0, 0, endpointBuildA, endpointStartA)
 
-			restart := admitRestartWhenGateFree(t, f.m, appwire.HostRestartParams{
-				Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-				OperationID: "finish-after-inflight-drop",
-			})
+			restart := admitRestartWhenGateFree(t, f.m, f.restartParams("finish-after-inflight-drop"))
 			f.m.cfg.opsWG.Wait()
 			assertOpState(t, f.store, restart.ID, hostops.StateComplete)
 			f.runner.assertState(t, 1, 1, tc.wantStarts, tc.wantInPlace, endpointBuildB, tc.wantStartStamp)
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("post-settlement Ensure: %v", err)
-			}
+			f.ensure(t)
 		})
 	}
 }
@@ -738,10 +597,7 @@ func TestRestartOnStoppedDetachedHubStartsOnceWithoutReplacement(t *testing.T) {
 		}
 		f := newRestartRecoveryFixture(t, runner, func() string { return "v0.3.34" })
 
-		restart, err := f.m.Restart(t.Context(), appwire.HostRestartParams{
-			Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-			OperationID: "restart-stopped-v0334",
-		})
+		restart, err := f.m.Restart(t.Context(), f.restartParams("restart-stopped-v0334"))
 		if err != nil {
 			t.Fatalf("Restart admission: %v", err)
 		}
@@ -765,10 +621,7 @@ func TestRestartOnStoppedDetachedHubStartsOnceWithoutReplacement(t *testing.T) {
 		}
 		f := newRestartRecoveryFixture(t, runner, func() string { return endpointBuildA })
 
-		restart, err := f.m.Restart(t.Context(), appwire.HostRestartParams{
-			Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-			OperationID: "restart-running-detached",
-		})
+		restart, err := f.m.Restart(t.Context(), f.restartParams("restart-running-detached"))
 		if err != nil {
 			t.Fatalf("Restart admission: %v", err)
 		}
@@ -811,13 +664,8 @@ func TestRestartOnModernAttachedHubWithMismatchedEvenerPathReportsEvenerPathMism
 	host := deployTestHost()
 	host.EvenerPath = otherConfigured
 	f := newRestartRecoveryFixtureForHost(t, host, runner, nil)
-	if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	restart, err := f.m.Restart(t.Context(), appwire.HostRestartParams{
-		Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-		OperationID: "restart-modern-path-mismatch",
-	})
+	f.ensure(t)
+	restart, err := f.m.Restart(t.Context(), f.restartParams("restart-modern-path-mismatch"))
 	if err != nil {
 		t.Fatalf("Restart admission: %v", err)
 	}
@@ -833,9 +681,7 @@ func TestRestartOnModernAttachedHubWithMismatchedEvenerPathReportsEvenerPathMism
 // and opRun.deploy refuse a Deploy+restart before writing to disk when the
 // attached running hub omits AppWire restart evidence (such as v0.3.34).
 func TestDeployRefusesPreWriteWithoutAppWireRestartEvidence(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+	useBuildInfo(t, endpointBuildB, "", "")
 
 	t.Run("Plan refuses v0.3.34-style hub before minting a token", func(t *testing.T) {
 		runner := &endpointRemoteRunner{
@@ -846,16 +692,8 @@ func TestDeployRefusesPreWriteWithoutAppWireRestartEvidence(t *testing.T) {
 			omitLaunchPathOnProbe: true,
 		}
 		f := newRestartRecoveryFixture(t, runner, buildinfo.Version)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration {
-			t.Fatalf("Plan = (%+v, %v), want endpoint-migration no-token", plan, err)
-		}
-		if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
-			t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeOldRemoteBinary)
-		}
+		f.ensure(t)
+		f.refusedPlan(t, appwire.HostPlanReasonEndpointMigration, appwire.HostDiagnosticCodeOldRemoteBinary)
 		if _, ok := f.store.OutstandingToken(f.host.Name); ok {
 			t.Fatal("Plan minted a token despite missing AppWire restart evidence")
 		}
@@ -870,12 +708,10 @@ func TestDeployRefusesPreWriteWithoutAppWireRestartEvidence(t *testing.T) {
 			restartSupported: true,
 		}
 		f := newRestartRecoveryFixture(t, runner, buildinfo.Version)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanPlanned == nil || !plan.Plan.RestartFollows {
-			t.Fatalf("Plan = (%+v, %v), want planned with RestartFollows=true", plan, err)
+		f.ensure(t)
+		plan := f.plan(t)
+		if !plan.Plan.RestartFollows {
+			t.Fatalf("Plan = (%+v), want RestartFollows=true", plan)
 		}
 		// Simulate the running probe omitting restart capability when Deploy runs.
 		f.runner.mu.Lock()
@@ -883,13 +719,7 @@ func TestDeployRefusesPreWriteWithoutAppWireRestartEvidence(t *testing.T) {
 		f.runner.omitLaunchPathOnProbe = true
 		f.runner.mu.Unlock()
 
-		deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-			Name: f.host.Name, Token: plan.Token, OperationID: "deploy-no-restart-evidence",
-		})
-		if err != nil {
-			t.Fatalf("Deploy admission: %v", err)
-		}
-		f.m.cfg.opsWG.Wait()
+		deploy := f.deploy(t, plan.Token, "deploy-no-restart-evidence")
 		record := assertOpState(t, f.store, deploy.ID, hostops.StateFailed)
 		if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
 			t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, appwire.HostDiagnosticCodeOldRemoteBinary)
@@ -906,11 +736,7 @@ func TestDeployRefusesPreWriteWithoutAppWireRestartEvidence(t *testing.T) {
 // ~/.local/bin/evener resolves to a different binary, Plan and Deploy refuse
 // with HostDiagnosticCodeEvenerPathMismatch before writing anything.
 func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
-	sha, dirty, channel, tag := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag
-	t.Cleanup(func() {
-		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = sha, dirty, channel, tag
-	})
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = "v1.0.0", "", "release", "v1.0.0"
+	useBuildInfo(t, "v1.0.0", "", "release", "v1.0.0")
 
 	const (
 		managedLauncher = "/home/ops/.local/bin/evener"
@@ -943,23 +769,12 @@ func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
 		host := deployTestHost()
 		host.EvenerPath = ""
 		f := newRestartRecoveryFixtureForHost(t, host, runner, nil)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanPlanned == nil {
-			t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-		}
+		f.ensure(t)
+		plan := f.plan(t)
 		if plan.Plan.TargetPath != managedLauncher {
 			t.Fatalf("Plan.TargetPath = %q, want %q", plan.Plan.TargetPath, managedLauncher)
 		}
-		deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-			Name: f.host.Name, Token: plan.Token, OperationID: "managed-launcher-bound",
-		})
-		if err != nil {
-			t.Fatalf("Deploy admission: %v", err)
-		}
-		f.m.cfg.opsWG.Wait()
+		deploy := f.deploy(t, plan.Token, "managed-launcher-bound")
 		assertOpState(t, f.store, deploy.ID, hostops.StateComplete)
 		f.runner.assertState(t, 0, 0, 0, 1, "v1.0.0", endpointStartB)
 		f.runner.mu.Lock()
@@ -993,16 +808,8 @@ func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
 		host := deployTestHost()
 		host.EvenerPath = ""
 		f := newRestartRecoveryFixtureForHost(t, host, runner, nil)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
-			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch no-token", plan, err)
-		}
-		if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
-			t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeEvenerPathMismatch)
-		}
+		f.ensure(t)
+		f.refusedPlan(t, appwire.HostPlanReasonTargetPathMismatch, appwire.HostDiagnosticCodeEvenerPathMismatch)
 		if _, ok := f.store.OutstandingToken(f.host.Name); ok {
 			t.Fatal("Plan minted a token despite diverged managed launcher")
 		}
@@ -1037,18 +844,16 @@ func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
 		host := deployTestHost()
 		host.EvenerPath = ""
 		f := newRestartRecoveryFixtureForHost(t, host, runner, nil)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.TargetPath != managedLauncher {
-			t.Fatalf("Plan = (%+v, %v), want planned with TargetPath=%q", plan, err, managedLauncher)
+		f.ensure(t)
+		plan := f.plan(t)
+		if plan.Plan.TargetPath != managedLauncher {
+			t.Fatalf("Plan = (%+v), want planned with TargetPath=%q", plan, managedLauncher)
 		}
 		// Repoint managedLauncher elsewhere before Deploy executes.
 		f.runner.mu.Lock()
 		f.runner.resolvePaths[managedLauncher] = otherBacking
 		f.runner.mu.Unlock()
-		_, err = f.m.Deploy(t.Context(), appwire.HostDeployParams{
+		_, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
 			Name: f.host.Name, Token: plan.Token, OperationID: "managed-launcher-drifted",
 		})
 		if err == nil {
@@ -1072,9 +877,7 @@ func TestCrossPlatformManagedBackingBinaryBindsVerifiedLauncher(t *testing.T) {
 // Deploy plan confirms a target path, opRun.deploy passes that confirmed target
 // through to deployWithSpec instead of letting SSH PATH substitute another path.
 func TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+	useBuildInfo(t, endpointBuildB, "", "")
 
 	const (
 		customCanary    = "/opt/evener-canary"
@@ -1101,16 +904,8 @@ func TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget(t *testi
 		host := deployTestHost()
 		host.EvenerPath = ""
 		f := newRestartRecoveryFixtureForHost(t, host, runner, buildinfo.Version)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
-			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch no-token", plan, err)
-		}
-		if plan.Diagnostic == nil || plan.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
-			t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, appwire.HostDiagnosticCodeEvenerPathMismatch)
-		}
+		f.ensure(t)
+		f.refusedPlan(t, appwire.HostPlanReasonTargetPathMismatch, appwire.HostDiagnosticCodeEvenerPathMismatch)
 		if _, ok := f.store.OutstandingToken(f.host.Name); ok {
 			t.Fatal("Plan minted a deploy token for an unmatchable custom basename")
 		}
@@ -1136,25 +931,17 @@ func TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget(t *testi
 		host := deployTestHost()
 		host.EvenerPath = ""
 		f := newRestartRecoveryFixtureForHost(t, host, runner, buildinfo.Version)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.TargetPath != defaultLauncher {
-			t.Fatalf("Plan = (%+v, %v), want planned with TargetPath=%q", plan, err, defaultLauncher)
+		f.ensure(t)
+		plan := f.plan(t)
+		if plan.Plan.TargetPath != defaultLauncher {
+			t.Fatalf("Plan = (%+v), want planned with TargetPath=%q", plan, defaultLauncher)
 		}
 		// Switch the live probe to report an unmatchable custom basename before Deploy runs.
 		f.runner.mu.Lock()
 		f.runner.launchPath = customCanary
 		f.runner.resolvedLaunchPath = customCanary
 		f.runner.mu.Unlock()
-		deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-			Name: f.host.Name, Token: plan.Token, OperationID: "deploy-custom-canary-mismatch",
-		})
-		if err != nil {
-			t.Fatalf("Deploy admission: %v", err)
-		}
-		f.m.cfg.opsWG.Wait()
+		deploy := f.deploy(t, plan.Token, "deploy-custom-canary-mismatch")
 		record := assertOpState(t, f.store, deploy.ID, hostops.StateFailed)
 		if record.Result == nil || record.Result.Diagnostic == nil || record.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
 			t.Fatalf("record.Result = %+v, want diagnostic %q", record.Result, appwire.HostDiagnosticCodeEvenerPathMismatch)
@@ -1180,23 +967,15 @@ func TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget(t *testi
 		host := deployTestHost()
 		host.EvenerPath = ""
 		f := newRestartRecoveryFixtureForHost(t, host, runner, buildinfo.Version)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.RestartFollows {
-			t.Fatalf("deploy-only Plan = (%+v, %v), want planned with RestartFollows=false", plan, err)
+		f.ensure(t)
+		plan := f.plan(t)
+		if plan.Plan.RestartFollows {
+			t.Fatalf("deploy-only Plan = (%+v), want planned with RestartFollows=false", plan)
 		}
 		if plan.Plan.TargetPath != defaultLauncher {
 			t.Fatalf("Plan.TargetPath = %q, want %q", plan.Plan.TargetPath, defaultLauncher)
 		}
-		deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-			Name: f.host.Name, Token: plan.Token, OperationID: "deploy-only-confirmed-target",
-		})
-		if err != nil {
-			t.Fatalf("Deploy admission: %v", err)
-		}
-		f.m.cfg.opsWG.Wait()
+		deploy := f.deploy(t, plan.Token, "deploy-only-confirmed-target")
 		assertOpState(t, f.store, deploy.ID, hostops.StateComplete)
 		f.runner.mu.Lock()
 		wrotePath := f.runner.lastWriteTarget
@@ -1215,9 +994,7 @@ func TestDeployRefusesUnmatchableCustomBasenameAndPassesConfirmedTarget(t *testi
 // or falling back to SSH PATH, while an explicitly configured evener_path with
 // a missing parent directory still refuses without mkdir.
 func TestDeployOnlyPushCreatesMissingImplicitDefaultDirAndKeepsExplicitRefusal(t *testing.T) {
-	sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
-	t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = endpointBuildB, "", ""
+	useBuildInfo(t, endpointBuildB, "", "")
 
 	const (
 		customCanary    = "/opt/evener-canary"
@@ -1242,23 +1019,15 @@ func TestDeployOnlyPushCreatesMissingImplicitDefaultDirAndKeepsExplicitRefusal(t
 		host := deployTestHost()
 		host.EvenerPath = ""
 		f := newRestartRecoveryFixtureForHost(t, host, runner, buildinfo.Version)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanPlanned == nil || plan.Plan.RestartFollows {
-			t.Fatalf("deploy-only Plan = (%+v, %v), want planned with RestartFollows=false", plan, err)
+		f.ensure(t)
+		plan := f.plan(t)
+		if plan.Plan.RestartFollows {
+			t.Fatalf("deploy-only Plan = (%+v), want planned with RestartFollows=false", plan)
 		}
 		if plan.Plan.TargetPath != defaultLauncher {
 			t.Fatalf("Plan.TargetPath = %q, want %q", plan.Plan.TargetPath, defaultLauncher)
 		}
-		deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-			Name: f.host.Name, Token: plan.Token, OperationID: "deploy-only-create-default-dir",
-		})
-		if err != nil {
-			t.Fatalf("Deploy admission: %v", err)
-		}
-		f.m.cfg.opsWG.Wait()
+		deploy := f.deploy(t, plan.Token, "deploy-only-create-default-dir")
 		assertOpState(t, f.store, deploy.ID, hostops.StateComplete)
 		f.runner.mu.Lock()
 		wrotePath, mkdirDirs := f.runner.lastWriteTarget, append([]string(nil), f.runner.mkdirDirs...)
@@ -1287,20 +1056,9 @@ func TestDeployOnlyPushCreatesMissingImplicitDefaultDirAndKeepsExplicitRefusal(t
 		host := deployTestHost()
 		host.EvenerPath = explicitMissing
 		f := newRestartRecoveryFixtureForHost(t, host, runner, buildinfo.Version)
-		if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
-		if err != nil || plan.HostPlanPlanned == nil {
-			t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
-		}
-		deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
-			Name: f.host.Name, Token: plan.Token, OperationID: "explicit-missing-dir",
-		})
-		if err != nil {
-			t.Fatalf("Deploy admission: %v", err)
-		}
-		f.m.cfg.opsWG.Wait()
+		f.ensure(t)
+		plan := f.plan(t)
+		deploy := f.deploy(t, plan.Token, "explicit-missing-dir")
 		assertOpState(t, f.store, deploy.ID, hostops.StateFailed)
 		f.runner.mu.Lock()
 		mkdirCount := len(f.runner.mkdirDirs)
@@ -1368,13 +1126,8 @@ func TestStandaloneRestartOnRunningV0334HubUsesAppWireRestart(t *testing.T) {
 			host := deployTestHost()
 			host.EvenerPath = tc.evenerPath
 			f := newRestartRecoveryFixtureForHost(t, host, runner, func() string { return "v0.3.34" })
-			if _, err := f.manager.Ensure(t.Context(), f.host.Name); err != nil {
-				t.Fatalf("Ensure: %v", err)
-			}
-			restart := admitRestartWhenGateFree(t, f.m, appwire.HostRestartParams{
-				Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
-				OperationID: "restart-v0334-" + tc.name,
-			})
+			f.ensure(t)
+			restart := admitRestartWhenGateFree(t, f.m, f.restartParams("restart-v0334-"+tc.name))
 			f.m.cfg.opsWG.Wait()
 			record := assertOpState(t, f.store, restart.ID, tc.wantState)
 			if tc.wantCode != "" {
@@ -1511,6 +1264,72 @@ func newRestartRecoveryFixtureForHost(t *testing.T, host hostreg.Host, runner *e
 	t.Helper()
 	m, manager, store, registered := newEndpointHubForHost(t, host, runner, artifact)
 	return &restartRecoveryFixture{m: m, manager: manager, store: store, host: registered, runner: runner}
+}
+
+func (f *restartRecoveryFixture) ensure(t *testing.T) *sshconn.Channel {
+	t.Helper()
+	ch, err := f.manager.Ensure(t.Context(), f.host.Name)
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	return ch
+}
+
+func (f *restartRecoveryFixture) plan(t *testing.T) appwire.HostPlanResult {
+	t.Helper()
+	plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
+	if err != nil || plan.HostPlanPlanned == nil {
+		t.Fatalf("Plan = (%+v, %v), want planned", plan, err)
+	}
+	return plan
+}
+
+func (f *restartRecoveryFixture) refusedPlan(t *testing.T, reason, code string) {
+	t.Helper()
+	plan, err := f.m.Plan(t.Context(), appwire.HostPlanParams{Name: f.host.Name})
+	if err != nil || plan.HostPlanNoToken == nil || plan.StaleFacts.Reason != reason {
+		t.Fatalf("Plan = (%+v, %v), want %s no-token", plan, err, reason)
+	}
+	if plan.Diagnostic == nil || plan.Diagnostic.Code != code {
+		t.Fatalf("diagnostic = %+v, want %q", plan.Diagnostic, code)
+	}
+}
+
+func (f *restartRecoveryFixture) deploy(t *testing.T, token, operationID string) appwire.HostDeployResponse {
+	t.Helper()
+	deploy, err := f.m.Deploy(t.Context(), appwire.HostDeployParams{
+		Name: f.host.Name, Token: token, OperationID: operationID,
+	})
+	if err != nil {
+		t.Fatalf("Deploy admission: %v", err)
+	}
+	f.m.cfg.opsWG.Wait()
+	return deploy
+}
+
+func (f *restartRecoveryFixture) restartParams(operationID string) appwire.HostRestartParams {
+	return appwire.HostRestartParams{
+		Name: f.host.Name, Generation: f.host.Generation, IncarnationID: f.host.IncarnationID,
+		OperationID: operationID,
+	}
+}
+
+// useBuildInfo saves and restores the build information fields it overrides.
+// It is called before fixture construction because newHubHostManager captures
+// buildinfo.Version().
+func useBuildInfo(t *testing.T, sha, dirty, channel string, releaseTag ...string) {
+	t.Helper()
+	prevSHA, prevDirty, prevChannel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+	if len(releaseTag) == 0 {
+		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = prevSHA, prevDirty, prevChannel })
+		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel
+		return
+	}
+	prevTag := buildinfo.ReleaseTag
+	t.Cleanup(func() {
+		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = prevSHA, prevDirty, prevChannel, prevTag
+	})
+	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = sha, dirty, channel, releaseTag[0]
 }
 
 // endpointRemoteRunner models a remote host strictly at the endpoint + AppWire
