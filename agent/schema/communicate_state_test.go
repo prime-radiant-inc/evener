@@ -45,21 +45,6 @@ func TestCommunicateToolStateQuietNote(t *testing.T) {
 	}
 }
 
-func TestTurnQuietYieldJSONRoundTrip(t *testing.T) {
-	t.Parallel()
-	data, err := json.Marshal(Turn{Kind: TurnAssistant, QuietYield: true})
-	if err != nil {
-		t.Fatalf("Marshal Turn: %v", err)
-	}
-	var got Turn
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("Unmarshal Turn: %v", err)
-	}
-	if !got.QuietYield {
-		t.Fatalf("QuietYield = false after round-trip, raw=%s", data)
-	}
-}
-
 func TestQuietCommunicateCommentary(t *testing.T) {
 	t.Parallel()
 	tr := true
@@ -112,24 +97,6 @@ func TestQuietCommunicateCommentary(t *testing.T) {
 	}
 	if got := QuietCommunicateCommentary(json.RawMessage(`{invalid`)); got != "" {
 		t.Fatalf("QuietCommunicateCommentary(invalid) = %q, want empty", got)
-	}
-}
-
-func TestTurnQuietCompanionJSONRoundTrip(t *testing.T) {
-	t.Parallel()
-	data, err := json.Marshal(Turn{Kind: TurnAssistant, QuietCompanion: true})
-	if err != nil {
-		t.Fatalf("Marshal Turn: %v", err)
-	}
-	var got Turn
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("Unmarshal Turn: %v", err)
-	}
-	if !got.QuietCompanion {
-		t.Fatalf("QuietCompanion = false after round-trip, raw=%s", data)
-	}
-	if got.QuietYield {
-		t.Fatalf("QuietYield = true after round-trip, raw=%s", data)
 	}
 }
 

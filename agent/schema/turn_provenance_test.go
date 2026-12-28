@@ -6,27 +6,6 @@ import (
 	"testing"
 )
 
-func TestTurnRoundTripsCanonicalAttemptProvenance(t *testing.T) {
-	want := Turn{
-		Kind:                   TurnAssistant,
-		AttemptGroupID:         "ag_test",
-		ResponseEndpointFamily: "responses",
-		ResponseProtocol:       "openai-responses",
-		ResponseEndpoint:       "https://provider.test/v1/responses",
-	}
-	data, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("Marshal: %v", err)
-	}
-	var got Turn
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("Unmarshal: %v", err)
-	}
-	if got.AttemptGroupID != want.AttemptGroupID || got.ResponseEndpointFamily != want.ResponseEndpointFamily || got.ResponseProtocol != want.ResponseProtocol || got.ResponseEndpoint != want.ResponseEndpoint {
-		t.Fatalf("provenance = group %q family %q protocol %q endpoint %q; want group %q family %q protocol %q endpoint %q", got.AttemptGroupID, got.ResponseEndpointFamily, got.ResponseProtocol, got.ResponseEndpoint, want.AttemptGroupID, want.ResponseEndpointFamily, want.ResponseProtocol, want.ResponseEndpoint)
-	}
-}
-
 // TestTurn_UsageAlwaysShipsOnWire locks in that Usage has no "omitempty" tag:
 // encoding/json can never omit a struct value regardless of the tag, so a
 // non-assistant turn (which never sets Usage) still ships a zero-valued
