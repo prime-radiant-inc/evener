@@ -53,6 +53,18 @@ function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
   };
 }
 
+async function trackedThread({ olderCursor, turns }: { olderCursor?: string; turns?: Thread["turns"] } = {}) {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => ({
+    thread: testThread("ref_a", turns === undefined ? {} : { turns }),
+    ...(olderCursor === undefined ? {} : { olderCursor }),
+  }));
+  await act(async () => {
+    await threadsStore.getState().ensureThread("ref_a");
+  });
+  return fake;
+}
+
 function mountWorkspaceTranscript(ref: string, paneId: string, strict = false, port?: HTMLDivElement) {
   return renderHook(
     () => {
@@ -723,6 +735,60 @@ test("loadingOlder is true while the request is in flight and false once it sett
 // scroll trigger both fire for one scroll. A guard reading loadingOlder from a
 // state closure lets both through (observed
 // live: the same cursor requested twice); the ref-based guard does not.
+test.each([
+  {
+    name: "two loadOlder() calls in the same tick issue exactly one request",
+    step: async (
+      result: { current: ReturnType<typeof useTranscript> },
+      box: { resolve: ((r: ThreadTurnsListResponse) => void) | null },
+      waitForLoad: () => Promise<void>,
+    ) => {
+      let both!: Promise<unknown>;
+      act(() => {
+        // No await between them - the same synchronous tick.
+        both = Promise.all([result.current.loadOlder(), result.current.loadOlder()]);
+      });
+      await waitForLoad();
+      await act(async () => {
+        box.resolve?.({ data: [], nextCursor: undefined });
+        await both;
+      });
+    },
+  },
+  {
+    name: "a second loadOlder() call while one is already in flight does not issue a second request",
+    step: async (
+      result: { current: ReturnType<typeof useTranscript> },
+      box: { resolve: ((r: ThreadTurnsListResponse) => void) | null },
+      waitForLoad: () => Promise<void>,
+    ) => {
+      let firstLoad!: Promise<void>;
+      act(() => {
+        firstLoad = result.current.loadOlder();
+      });
+      await waitForLoad();
+      let secondLoad!: Promise<void>;
+      await act(async () => {
+        secondLoad = result.current.loadOlder(); // loadingOlder is true; this must no-op
+      });
+      await act(async () => {
+        box.resolve?.({ data: [], nextCursor: undefined });
+        await Promise.all([firstLoad, secondLoad]);
+      });
+    },
+  },
+])("$name", async ({ step }) => {
+  const fake = await trackedThread({ olderCursor: "cursor_1" });
+
+  const box: { resolve: ((r: ThreadTurnsListResponse) => void) | null } = { resolve: null };
+  fake.on("thread/turns/list", () => new Promise<ThreadTurnsListResponse>((resolve) => (box.resolve = resolve)));
+
+  const { result } = renderHook(() => useTranscript("ref_a"));
+  await step(result, box, () => flushUntil(() => box.resolve !== null));
+
+  expect(fake.calls.filter((c) => c.method === "thread/turns/list")).toHaveLength(1);
+});
+
 test("two loadOlder() calls in the same tick issue exactly one request", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => ({ thread: testThread("ref_a"), olderCursor: "cursor_1" }));
