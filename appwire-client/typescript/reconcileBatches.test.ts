@@ -55,6 +55,11 @@ test("a non-sending batch that loses every question is dropped entirely", () => 
   expect(result).toEqual([]);
 });
 
+// The Conflict race: our own batch is sending; a foreign reply lands,
+// moving the transcript boundary past our batch's own questions, so a
+// fresh liveAskQuestions() scan would no longer include them. The batch
+// must still carry its full question data (not just a bare key) so its
+// card can keep rendering/composing until its own promise settles.
 test("a SENDING batch's questions are protected - never pruned by the live-set signal, even if none remain live", () => {
   const prev = [batch({ id: "b1", questions: [ref("a:0")], sending: true })];
   const result = reconcileBatches(prev, [], vi.fn());
@@ -119,15 +124,4 @@ test("a late-arriving question while a sibling batch is sending later merges int
     { id: "b1", questions: [ref("a:0")], sending: true },
     { id: "b2", questions: [ref("a:1"), ref("a:2")], sending: false },
   ]);
-});
-
-test("a sending batch keeps its OWN question data even if it would no longer appear in a fresh live scan", () => {
-  // The Conflict race: our own batch is sending; a foreign reply lands,
-  // moving the transcript boundary past our batch's own questions, so a
-  // fresh liveAskQuestions() scan would no longer include them. The batch
-  // must still carry its full question data (not just a bare key) so its
-  // card can keep rendering/composing until its own promise settles.
-  const prev = [batch({ id: "b1", questions: [ref("a:0")], sending: true })];
-  const result = reconcileBatches(prev, [], vi.fn());
-  expect(result[0]?.questions[0]).toEqual(ref("a:0"));
 });
