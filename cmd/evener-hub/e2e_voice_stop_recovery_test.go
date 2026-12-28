@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
@@ -112,11 +113,7 @@ func TestE2E_VoiceSessionStopRenewSurvivesRetryBudgetExpiry(t *testing.T) {
 
 	armed.Store(true)
 	f.device.send(`{"type":"renew"}`)
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("renewal retry did not reach the held reconnection")
-	}
+	testwait.Receive(t, "the renewal retry to reach the held reconnection", entered)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if f.delivery(t, old.ID).Interrupted {
@@ -264,11 +261,7 @@ func TestE2E_VoiceSessionStopRenewQueuedReadStaysSingleFlight(t *testing.T) {
 
 	armed.Store(true)
 	f.device.send(`{"type":"renew"}`)
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first renewal read did not start")
-	}
+	testwait.Receive(t, "the first renewal read to start", entered)
 	// Let the run loop process the second renew while the first read is held.
 	f.device.send(`{"type":"renew"}`)
 	// Controls are processed in order. Once this receipt's durable update is
@@ -284,11 +277,7 @@ func TestE2E_VoiceSessionStopRenewQueuedReadStaysSingleFlight(t *testing.T) {
 		return false
 	})
 	close(release)
-	select {
-	case <-second:
-	case <-time.After(5 * time.Second):
-		t.Fatal("queued renewal read did not start after the held read finished")
-	}
+	testwait.Receive(t, "the queued renewal read to start after the held read finished", second)
 	if got := maxInFlight.Load(); got != 1 {
 		t.Fatalf("renewal reads in flight = %d, want 1 through the queued read", got)
 	}
