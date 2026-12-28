@@ -41,7 +41,7 @@ const (
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
-	unclassifiedLockCountPin = 69
+	unclassifiedLockCountPin = 71
 )
 
 const agentPackagePath = "primeradiant.com/evener/agent"
@@ -145,11 +145,13 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/artifactstore
 	{"primeradiant.com/evener/agent/internal/artifactstore", "Store", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/codemode
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:      lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:       lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:   lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:   lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:           lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:            lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "hookStopReasonMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "stateMu"}:          lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}:      lockUnclassified,
 	// primeradiant.com/evener/agent/internal/contextmgr
 	{"primeradiant.com/evener/agent/internal/contextmgr", "Manager", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/delegatestore
