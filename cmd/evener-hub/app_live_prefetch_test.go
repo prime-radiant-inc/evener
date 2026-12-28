@@ -45,33 +45,15 @@ func TestPrefetchLiveModelsPopulatesHeldRegistry(t *testing.T) {
 // holder keeps whatever rows it already has. The agent's own live
 // listing is the child's to make and stays untouched.
 func TestPrefetchSkipsCommandCredentialedInstances(t *testing.T) {
-	valueexpr.ResetForTest()
-	t.Cleanup(valueexpr.ResetForTest)
-	runs := 0
-	valueexpr.RunCommand = func(string, []string) (string, error) {
-		runs++
-		return "token", nil
-	}
 	var hits int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ctl, runs := commandCredentialController(t, func(w http.ResponseWriter, _ *http.Request) {
 		hits++
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-live"}]}`))
-	}))
-	t.Cleanup(srv.Close)
-	dir := t.TempDir()
-	tomlPath := filepath.Join(dir, "providers.toml")
-	cfg := "[providers.gw]\nbase = \"openai-compatible\"\nbase_url = \"" + srv.URL + "/v1\"\napi_key = '''$(gw-mint)'''\n"
-	if err := os.WriteFile(tomlPath, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ctl := newTestInstancesController(t, tomlPath, dir, t.TempDir(), nil)
-	if err := ctl.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
-	}
+	})
 	prefetchAllLiveModels(context.Background(), ctl.reg, nil, func() {})
-	if runs != 0 {
-		t.Fatalf("the prefetch executed the credential command %d time(s); the hub never runs credential commands", runs)
+	if *runs != 0 {
+		t.Fatalf("the prefetch executed the credential command %d time(s); the hub never runs credential commands", *runs)
 	}
 	if hits != 0 {
 		t.Fatal("the prefetch contacted the endpoint for an instance whose credential it never materializes")
@@ -83,6 +65,23 @@ func TestPrefetchSkipsCommandCredentialedInstances(t *testing.T) {
 // never (spec §10.1) — opening the settings pane must not run a
 // password-manager command with no session launched.
 func TestInstanceListNeverMintsCommandCredentials(t *testing.T) {
+	ctl, runs := commandCredentialController(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})
+	if len(ctl.List().Instances) == 0 {
+		t.Fatal("no instances listed")
+	}
+	if *runs != 0 {
+		t.Fatalf("the instance-list RPC executed the credential command %d time(s); the pane displays destinations, the child alone runs credential commands", *runs)
+	}
+}
+
+// commandCredentialController builds an instance whose key is a credential
+// command and serves listing requests through handler. It returns the number
+// of times the command ran.
+func commandCredentialController(t *testing.T, handler http.HandlerFunc) (*hubInstancesController, *int) {
+	t.Helper()
 	valueexpr.ResetForTest()
 	t.Cleanup(valueexpr.ResetForTest)
 	runs := 0
@@ -90,10 +89,7 @@ func TestInstanceListNeverMintsCommandCredentials(t *testing.T) {
 		runs++
 		return "token", nil
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[]}`))
-	}))
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	tomlPath := filepath.Join(dir, "providers.toml")
@@ -105,12 +101,7 @@ func TestInstanceListNeverMintsCommandCredentials(t *testing.T) {
 	if err := ctl.reg.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
-	if len(ctl.List().Instances) == 0 {
-		t.Fatal("no instances listed")
-	}
-	if runs != 0 {
-		t.Fatalf("the instance-list RPC executed the credential command %d time(s); the pane displays destinations, the child alone runs credential commands", runs)
-	}
+	return ctl, &runs
 }
 
 func TestPrefetchLiveModelsBroadcastsOnCapabilityChange(t *testing.T) {
@@ -272,6 +263,49 @@ func TestFetchInstanceLiveFallsBackAfterUnusableListing(t *testing.T) {
 	}
 }
 
+// TestFetchInstanceLiveFallsBackAfterFailedOrUnusableListing pins that a refresh
+// that fails or yields an unusable listing restores the static catalog instead
+// of keeping stale live rows.
+func TestFetchInstanceLiveFallsBackAfterFailedOrUnusableListing(t *testing.T) {
+	cases := []struct {
+		name         string
+		breakListing func(*listingGateway)
+		wantErr      bool
+		modelFailure string
+	}{
+		{
+			name:         "provider-failure",
+			breakListing: func(gw *listingGateway) { gw.status.Store(http.StatusServiceUnavailable) },
+			wantErr:      true,
+			modelFailure: "entry models after provider failure = %+v, want static fallback without stale live ids",
+		},
+		{
+			name:         "unusable-listing",
+			breakListing: func(gw *listingGateway) { gw.noTools.Store(true) },
+			modelFailure: "entry models after unusable listing = %+v, want static fallback without filtered live ids",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl, gw := newListingController(t)
+			gw.status.Store(http.StatusOK)
+			if err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw"); err != nil {
+				t.Fatalf("initial live fetch: %v", err)
+			}
+			tc.breakListing(gw)
+			err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("fetchInstanceLive after %s returned err = %v; want error = %v", tc.name, err, tc.wantErr)
+			}
+			got := entry(t, ctl.List(), "gw")
+			if slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "gpt-live" }) ||
+				!slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "catalog-fallback" }) {
+				t.Fatalf(tc.modelFailure, got.Models)
+			}
+		})
+	}
+}
+
 func TestFetchInstanceLiveCancellationPreservesLastLiveSnapshot(t *testing.T) {
 	tomlPath := refreshGateway(t, `{"data":[{"id":"gpt-live"}]}`)
 	dir := filepath.Dir(tomlPath)
@@ -330,33 +364,9 @@ func runStartupPrefetch(t *testing.T, start func(startBackground func(func()))) 
 // no usable rows, so no bundled Copilot row may appear, before or after the
 // snapshot is carried onto a fresh registry.
 func TestPrefetchKeepsAuthoritativeEmptyRoster(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/models") {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[]}`))
-	}))
-	t.Cleanup(srv.Close)
-	dir := t.TempDir()
-	stateDir := t.TempDir()
-	if err := githubcopilot.SaveAuth(stateDir, "work", githubcopilot.AuthRecord{
-		Instance: "work", Scheme: githubcopilot.AuthScheme, Version: 1,
-		AccessToken: "access", CopilotToken: "copilot", AccountID: "account-1",
-		ObtainedAt: time.Now().Add(-time.Hour), CopilotExpiry: time.Now().Add(24 * time.Hour),
-	}); err != nil {
-		t.Fatalf("SaveAuth: %v", err)
-	}
-	tomlPath := filepath.Join(dir, "providers.toml")
-	cfg := "[providers.work]\nbase = \"github-copilot\"\nbase_url = \"" + srv.URL + "/v1\"\n"
-	if err := os.WriteFile(tomlPath, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ctl := newTestInstancesController(t, tomlPath, dir, stateDir, nil)
-	if err := ctl.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
-	}
+	status := &atomic.Int32{}
+	status.Store(http.StatusOK)
+	ctl := copilotListingController(t, status, `{"data":[]}`)
 	prefetchAllLiveModels(context.Background(), ctl.reg, nil, func() {})
 	if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
 		t.Fatalf("models = %+v, want none from an authoritative empty roster", got.Models)
