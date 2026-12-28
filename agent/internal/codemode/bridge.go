@@ -991,7 +991,7 @@ type cellRun struct {
 }
 
 // prepareCellExecution validates the request, derives the per-cell budget,
-// and writes the eval_cell frame to the worker.
+// and creates the cell and reacquire contexts.
 func prepareCellExecution(outerTurnCtx context.Context, req CellRequest) (*cellRun, bool) {
 	if outerTurnCtx == nil {
 		outerTurnCtx = context.Background()
@@ -1016,17 +1016,8 @@ func prepareCellExecution(outerTurnCtx context.Context, req CellRequest) (*cellR
 			},
 		},
 	}
-	failCell := func(code, msg string, discard bool) {
-		run.res.Status = "error"
-		run.res.DiscardWorker = discard
-		run.res.ErrorCode = code
-		run.res.ErrorMessage = msg
-		run.res.Output = msg
-		run.res.FullOutput = msg
-		run.res.Evidence.Status = run.res.Status
-	}
 	if req.Lease == nil || req.Host == nil {
-		failCell("unavailable", "code worker lease or bridge host unavailable", false)
+		run.failCell("unavailable", "code worker lease or bridge host unavailable", false)
 		return run, false
 	}
 
@@ -1066,22 +1057,36 @@ func prepareCellExecution(outerTurnCtx context.Context, req CellRequest) (*cellR
 	run.cellCancel = cellCancel
 	run.reacquireCtx = reacquireCtx
 	run.reacquireCancel = reacquireCancel
-	run.hookStopCh = make(chan string, 1)
+	return run, true
+}
 
-	evalFrame, err := codemodewire.NewFrame(codemodewire.FrameEvalCell, epoch, cellGen, evalReqID, codemodewire.EvalCellPayload{
-		Code: req.Code,
+func (r *cellRun) failCell(code, msg string, discard bool) {
+	r.res.Status = "error"
+	r.res.DiscardWorker = discard
+	r.res.ErrorCode = code
+	r.res.ErrorMessage = msg
+	r.res.Output = msg
+	r.res.FullOutput = msg
+	r.res.Evidence.Status = r.res.Status
+}
+
+func (r *cellRun) startEvalFrame() bool {
+	r.hookStopCh = make(chan string, 1)
+
+	evalFrame, err := codemodewire.NewFrame(codemodewire.FrameEvalCell, r.epoch, r.cellGen, r.evalReqID, codemodewire.EvalCellPayload{
+		Code: r.req.Code,
 	})
 	if err != nil {
-		cellCancel()
-		failCell("protocol_error", err.Error(), false)
-		return run, false
+		r.cellCancel()
+		r.failCell("protocol_error", err.Error(), false)
+		return false
 	}
-	if err := req.Lease.WriteFrame(evalFrame); err != nil {
-		cellCancel()
-		failCell(classifyLeaseError(err), err.Error(), true)
-		return run, false
+	if err := r.req.Lease.WriteFrame(evalFrame); err != nil {
+		r.cellCancel()
+		r.failCell(classifyLeaseError(err), err.Error(), true)
+		return false
 	}
-	return run, true
+	return true
 }
 
 func (r *cellRun) notifyHookStop(reason string) {
@@ -1146,12 +1151,12 @@ func (r *cellRun) startFrameReader() {
 func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	run, ok := prepareCellExecution(outerTurnCtx, req)
 	if !ok {
-		if run.reacquireCancel != nil {
-			run.reacquireCancel()
-		}
 		return run.res
 	}
 	defer run.reacquireCancel()
+	if !run.startEvalFrame() {
+		return run.res
+	}
 	run.startTimer()
 	run.startFrameReader()
 	run.initHostCallState()
