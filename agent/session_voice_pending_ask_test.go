@@ -112,7 +112,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 		t.Fatalf("restore lost executed batch: %+v", got)
 	}
 	restored.mu.Lock()
-	pending := append([]askQuestion(nil), restored.askPending...)
+	pending := append([]askQuestion(nil), restored.questions.pending...)
 	restored.mu.Unlock()
 	_, restoredState := restored.PendingAskSnapshot()
 	if !reflect.DeepEqual(restoredState.Calls, refs.Calls) {

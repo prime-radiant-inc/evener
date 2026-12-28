@@ -8,7 +8,6 @@ import (
 	"iter"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -97,7 +96,7 @@ func (s *Session) reportsToParent() bool {
 func (s *Session) askPendingCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.askPending)
+	return s.questions.count()
 }
 
 // HasPendingAsk lets the daemon avoid marking the session as processing
@@ -146,92 +145,7 @@ func (s *Session) BootGeneration() string {
 func (s *Session) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := &appwire.PendingAskState{Version: 1, InstanceID: s.id, Revision: s.askPendingRevision, BootGeneration: s.bootGeneration, Calls: []appwire.PendingAskCall{}}
-	seen := make(map[appwire.PendingAskCall]bool)
-	for _, question := range s.askPending {
-		ref := appwire.PendingAskCall{TurnID: question.TurnID, CallID: question.CallID}
-		if ref.TurnID == "" || ref.CallID == "" {
-			state.CalllessCount++
-		} else if !seen[ref] {
-			seen[ref] = true
-			state.Calls = append(state.Calls, ref)
-		}
-	}
-	state.CompositeTotal = len(state.Calls)
-	if len(s.askPending) == 0 {
-		return nil, state
-	}
-	first := s.askPending[0]
-	question := appwire.BoundedPendingQuestion(first.Question, first.Options, len(s.askPending))
-	if first.TurnID != "" && first.CallID != "" {
-		question.TurnID, question.CallID = first.TurnID, first.CallID
-	}
-	question.Complete = appwire.ClonePointer(first.Complete)
-	question.Truncated = appwire.ClonePointer(first.Truncated)
-	return &question, state
-}
-
-// setAskPendingLocked REPLACES the pending-ask set — a clear (pending ==
-// nil) or a restore's re-derivation — keeping askPendingCallArgs in step so
-// the two can never independently drift. Every replacement also clears
-// askPendingCallArgs: pending's raw call arguments are never
-// reconstructible from it (parsed questions, not the calls' original
-// JSON — deriveRestoredAskPending recovers only the former), so a live-only
-// cache that no longer matches what is pending is worse than an absent
-// one. Two call sites used to assign s.askPending directly instead of
-// going through a clearer — the steering-carrier entry clear
-// (session_lifecycle.go's acceptSteeringCarrierInput) and the
-// restored-failure boundary (session_state.go's
-// finishProcessingAtRestoredFailureBoundary) — leaving askPendingCallArgs
-// stale after either ran; every replacement site now calls this instead.
-// Callers hold s.mu already.
-func (s *Session) setAskPendingLocked(pending []askQuestion) {
-	if pending != nil || len(s.askPending) != 0 {
-		s.askPendingRevision++
-	}
-	s.askPending = pending
-	s.askPendingCallArgs = nil
-	s.askPendingCallIDs = nil
-	s.syncIdleBlockedLocked()
-}
-
-// appendAskPendingLocked is the live ask_user Exec's own mutation: it
-// appends this call's parsed questions to askPending and this call's own
-// (already normalized) arguments to askPendingCallArgs — one entry per
-// call, not per question, so the two slices generally differ in length.
-// Callers hold s.mu already.
-func (s *Session) appendAskPendingLocked(parsed []askQuestion, argsJSON []byte, callID string) {
-	s.appendAskPendingWithTurnLocked(parsed, argsJSON, s.execution.turnID, callID)
-}
-
-func (s *Session) appendAskPendingWithTurnLocked(parsed []askQuestion, argsJSON []byte, turnID, callID string) {
-	if turnID == "" {
-		turnID = s.execution.turnID
-	}
-	full, err := ParseAskUserCallArguments(argsJSON)
-	for i := range parsed {
-		parsed[i].TurnID = turnID
-		parsed[i].CallID = callID
-		if err == nil && i < len(full) {
-			q := full[i]
-			bounded := appwire.BoundedPendingQuestion(q.Question, parsed[i].Options, len(parsed))
-			truncated := bounded.Question != appwire.Excerpt(q.Question, utf8.RuneCountInString(q.Question)+1) || len(bounded.Options) != len(q.Options)
-			complete := len(full) == 1 && !q.MultiSelect && q.Why == "" && q.IfUnanswered == ""
-			for j, option := range q.Options {
-				if j < len(bounded.Options) && bounded.Options[j] != appwire.Excerpt(option.Label, utf8.RuneCountInString(option.Label)+1) {
-					truncated = true
-				}
-				complete = complete && option.Description == "" && !option.Recommended
-			}
-			complete = complete && !truncated
-			parsed[i].Complete, parsed[i].Truncated = &complete, &truncated
-		}
-	}
-	s.askPending = append(s.askPending, parsed...)
-	s.askPendingCallArgs = append(s.askPendingCallArgs, argsJSON)
-	s.askPendingCallIDs = append(s.askPendingCallIDs, appwire.PendingAskCall{TurnID: turnID, CallID: callID})
-	s.askPendingRevision++
-	s.syncIdleBlockedLocked()
+	return s.questions.snapshot(s.id, s.bootGeneration)
 }
 
 // pendingAskTurnIDs reads the same pending set durable admission will clear.
@@ -239,16 +153,7 @@ func (s *Session) appendAskPendingWithTurnLocked(parsed []askQuestion, argsJSON 
 func (s *Session) pendingAskTurnIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pendingAskTurnIDsLocked()
-}
-
-// pendingAskTurnIDsLocked is pendingAskTurnIDs under the caller's mu.
-func (s *Session) pendingAskTurnIDsLocked() []string {
-	var ids []string
-	for _, question := range s.askPending {
-		ids = appendAnswerTurnIDs(ids, question.TurnID)
-	}
-	return ids
+	return s.questions.askTurnIDs()
 }
 
 // pendingAnswerTurnIDs lists every turn a user reply answers (and every turn
@@ -258,94 +163,28 @@ func (s *Session) pendingAskTurnIDsLocked() []string {
 func (s *Session) pendingAnswerTurnIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ids := s.pendingAskTurnIDsLocked()
-	return appendAnswerTurnIDs(ids, s.awaitingAnswerTurnID)
-}
-
-// awaitingAnswerTurnIDValue samples the paused turn identity under mu, for
-// link builders that cannot hold the lock across their own work.
-func (s *Session) awaitingAnswerTurnIDValue() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.awaitingAnswerTurnID
-}
-
-func appendAnswerTurnIDs(ids []string, more ...string) []string {
-	for _, id := range more {
-		if id != "" && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
-	return ids
+	return s.questions.answerTurnIDs()
 }
 
 // clearAskPending empties the pending set. Callers: durable user-input
 // admission, the interrupt branch (session_lifecycle.go, directly), and
 // clearAskPendingForResolvingSteer below (a drained user-sourced steer,
-// mid-round). askPendingCallArgs is cleared in lockstep — the two never
+// mid-round). The live call arguments clear in lockstep — the two never
 // disagree about what is still pending.
 func (s *Session) clearAskPending() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.setAskPendingLocked(nil)
 	// The same user act that answers an ask answers a send_and_await_answer
 	// pause; both markers must clear together.
-	s.clearAwaitingAnswerLocked()
+	s.questions.clear()
+	s.syncIdleBlockedLocked()
 }
 
 func (s *Session) clearAskPendingResolution(resolution *schema.AskResolution) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.clearAskPendingResolutionLocked(resolution)
-}
-
-// A nil resolution is deliberately unfenced. A nonnil empty resolution never
-// falls back to whole-set clearing, even if an invalid record supplied it.
-func (s *Session) clearAskPendingResolutionLocked(resolution *schema.AskResolution) {
-	// Any reply that resolves a pause clears the answer pause too: a fenced
-	// reply resolving newly appended asks must not leave awaitingAnswer set.
-	s.clearAwaitingAnswerLocked()
-	if resolution == nil {
-		s.setAskPendingLocked(nil)
-		return
-	}
-	legacy := resolution.LegacyCount
-	named := make(map[appwire.PendingAskCall]bool, len(resolution.Calls))
-	for _, call := range resolution.Calls {
-		named[call] = true
-	}
-	remaining := make([]askQuestion, 0, len(s.askPending))
-	for _, question := range s.askPending {
-		call := appwire.PendingAskCall{TurnID: question.TurnID, CallID: question.CallID}
-		if call.TurnID == "" || call.CallID == "" {
-			if legacy > 0 {
-				legacy--
-				continue
-			}
-		} else if named[call] {
-			continue
-		}
-		remaining = append(remaining, question)
-	}
-	if len(remaining) == len(s.askPending) {
-		return
-	}
-	s.askPending = remaining
-	s.askPendingRevision++
+	s.questions.clearResolution(resolution)
 	s.syncIdleBlockedLocked()
-	stillPending := make(map[appwire.PendingAskCall]bool, len(remaining))
-	for _, question := range remaining {
-		stillPending[appwire.PendingAskCall{TurnID: question.TurnID, CallID: question.CallID}] = true
-	}
-	var args [][]byte
-	var ids []appwire.PendingAskCall
-	for i, call := range s.askPendingCallIDs {
-		if stillPending[call] {
-			ids = append(ids, call)
-			args = append(args, s.askPendingCallArgs[i])
-		}
-	}
-	s.askPendingCallIDs, s.askPendingCallArgs = ids, args
 }
 
 // PendingAskArguments copies the normalized arguments of live pending
@@ -356,11 +195,7 @@ func (s *Session) clearAskPendingResolutionLocked(resolution *schema.AskResoluti
 func (s *Session) PendingAskArguments() [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([][]byte, len(s.askPendingCallArgs))
-	for i, args := range s.askPendingCallArgs {
-		out[i] = append([]byte(nil), args...)
-	}
-	return out
+	return s.questions.arguments()
 }
 
 // clearAskPendingForResolvingSteer clears the pending set the moment a
@@ -373,7 +208,7 @@ func (s *Session) PendingAskArguments() [][]byte {
 // stampAskPendingOnStatusChange) are wire-authoritative, and the client
 // trusts that flag rather than re-deriving the boundary itself
 // (appwire-client/typescript/reducer.test.ts's "askPending is
-// wire-authoritative"); leaving s.askPending stale here would desync the
+// wire-authoritative"); leaving the pending set stale here would desync the
 // flag this session next reports, not merely a restore-time bug. An
 // interrupted steer (SteeringKindInterrupted) never reaches here — the
 // interrupt branch calls clearAskPending directly before this turn is ever
@@ -620,7 +455,12 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
 			questions := projectAskUserQuestions(args, parsed)
 
 			s.mu.Lock()
-			s.appendAskPendingWithTurnLocked(parsed, argsJSON, externalTurnIDFromContext(ctx), callIDFromContext(ctx))
+			turnID := externalTurnIDFromContext(ctx)
+			if turnID == "" {
+				turnID = s.execution.turnID
+			}
+			s.questions.appendCall(parsed, argsJSON, turnID, callIDFromContext(ctx))
+			s.syncIdleBlockedLocked()
 			s.mu.Unlock()
 
 			return tool.StateResult{Output: askUserAckText, State: schema.AskUserState{Version: 1, Questions: questions}}, nil
@@ -906,9 +746,9 @@ func restoredAwaitingTurnIDFromEntries(entries *transcript.Entries, i int, turnI
 
 // deriveRestoredAskPending rebuilds the pending-ask SET from a restored
 // history's tail (ask-attention-tiering spec §2). Every hold keyed on
-// askPending itself — the entry gate (session_lifecycle.go:453), the goal
+// the pending-question set — the entry gate (session_lifecycle.go:453), the goal
 // engine's arm-don't-kick paths (session_goal.go:61,:246), and Compact's
-// guard (session_compaction.go:30) — reads len(s.askPending), which stays
+// guard (session_compaction.go:30) — reads its length, which stays
 // empty unless this also runs.
 //
 // This shares turnResolvesAskBoundary's decisive boundary with
@@ -961,7 +801,7 @@ func deriveRestoredAskPending(history []schema.Turn, divergenceTurn int, origins
 	// roundsNewestFirst collects each non-resolving round's own ask_user
 	// questions as one element, newest round first (the scan walks
 	// backward); finish flattens them oldest-round-first to match the live
-	// path's own append order (registerAskTool's Exec: "s.askPending =
+	// path's own append order (registerAskTool's Exec: "pending =
 	// append(...)", never a replace) — each round's own call-order slice
 	// from questionsFromAskCalls stays intact, only the ROUNDS reverse, not
 	// the calls within one. A human-note carrier's round can post its own

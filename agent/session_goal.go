@@ -58,21 +58,20 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	// the write is mutually exclusive with the gate's "clear flag + settle" step
 	// (settleGoalOnIdle): a first goal set as a turn ends is then either kicked
 	// here (nothing pending) or picked up by the settle re-check (turn-tail
-	// window) — never stranded (spec §7). askPending is read directly under the
-	// held lock (not via askPendingCount()/HasPendingAsk(), which self-lock s.mu
-	// and would deadlock here).
+	// window) — never stranded (spec §7). Pending questions are sampled
+	// directly under the held lock (not via the locking Session helpers).
 	s.mu.Lock()
 	store.Set(objective, s.sclock().Now())
 	inTurn := s.goalInTurn
 	kick := s.kickFunc
-	pendingAsk := len(s.askPending) > 0
+	pendingAsk := s.questions.hasQuestions()
 	// An explicit objective is the partner's direction: it answers a
 	// send_and_await_answer pause, so clear that marker and the state it
 	// published. A pending ask_user question (including an unparseable
 	// restored ask round resting SessionAwaiting without awaitingAnswer)
 	// stays untouched.
-	if !pendingAsk && s.awaitingAnswer {
-		s.clearAwaitingAnswerLocked()
+	if s.questions.clearAwaitingAnswerIfNoQuestions() {
+		s.syncIdleBlockedLocked()
 		if s.state == SessionAwaiting {
 			s.setStateIfOpenLocked(SessionIdle)
 		}
@@ -790,9 +789,8 @@ func (s *Session) reportGoalEnded() {
 // Arm, don't kick, while a question is pending or a send_and_await_answer
 // reply waits on the partner (spec §5.3): goalInTurn still clears — the turn
 // genuinely finished — but the prompt is computed only when the pending-ask
-// set is empty (len(s.askPending) == 0, read directly under the held lock —
-// not via askPendingCount()/HasPendingAsk(), which self-lock s.mu and would
-// deadlock here) and s.awaitingAnswer is false, so an active goal is left
+// set is empty and no answer pause waits, sampled directly under the held
+// lock (not via the locking Session helpers), so an active goal is left
 // armed in the store instead of being kicked past the human it waits on. The
 // normal resume fold (armGoalContinuation's non-continuation branch, folded at
 // the reply turn's own drain tail) picks it up once the reply resolves it.
@@ -813,11 +811,10 @@ func (s *Session) settleGoalOnIdle() bool {
 	s.mu.Lock()
 	s.goalInTurn = false
 	kick := s.kickFunc
-	pendingAsk := len(s.askPending) > 0
 	// The same pause that suppresses an autonomous continuation for a pending
 	// question suppresses it for a send_and_await_answer reply: the model must
 	// not be driven past the partner it is waiting on.
-	awaiting := s.awaitingAnswer
+	waitingOnHuman := s.questions.hasPendingAskOrAnswer()
 	// Consume a pending per-turn hold while keeping goalParkedOnDependents live
 	// whenever wake-pending dependents still sustain the hold (so a redundant
 	// empty notification wake that admits no turn cannot undo the park).
@@ -829,10 +826,10 @@ func (s *Session) settleGoalOnIdle() bool {
 	// (inbox.steeringParked): the continuation would drain the parked steer
 	// under its own turn id. The goal stays active; the settle after the
 	// carrier the next external wake runs kicks it.
-	parked := s.inbox.steeringParkedNow(pendingAsk)
+	parked := s.inbox.steeringParkedNow(s.questions.hasQuestions())
 	var prompt string
 	var stayParked bool
-	if kick != nil && !pendingAsk && !awaiting && !parked {
+	if kick != nil && !waitingOnHuman && !parked {
 		if snap, ok := s.getOrCreateGoalStore().Snapshot(); ok && snap.Status == goal.StatusActive {
 			if held && wakePending {
 				stayParked = true

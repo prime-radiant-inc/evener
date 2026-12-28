@@ -296,7 +296,8 @@ func TestSetAskPendingLockedAlwaysClearsCallArgs(t *testing.T) {
 	}
 
 	sess.mu.Lock()
-	sess.setAskPendingLocked([]askQuestion{{Question: "rebuilt from history, no raw args"}})
+	sess.questions.replace([]askQuestion{{Question: "rebuilt from history, no raw args"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	if got := len(sess.PendingAskArguments()); got != 0 {

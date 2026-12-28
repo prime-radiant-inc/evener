@@ -83,10 +83,12 @@ func TestAskFenceSnapshotExhaustiveAndDisplayedLegacyHasNoBorrowedIdentity(t *te
 	s.SetBootGeneration("current")
 	composites := appwire.MaxPendingAskComposites + 1
 	s.mu.Lock()
-	s.setAskPendingLocked([]askQuestion{{Question: "first legacy"}})
+	s.questions.replace([]askQuestion{{Question: "first legacy"}})
+	s.syncIdleBlockedLocked()
 	for i := range composites {
 		s.execution.turnID = fmt.Sprintf("turn-%d", i)
-		s.appendAskPendingLocked([]askQuestion{{Question: "named"}}, []byte(`{"questions":[{"question":"named"}]}`), fmt.Sprintf("call-%d", i))
+		s.questions.appendCall([]askQuestion{{Question: "named"}}, []byte(`{"questions":[{"question":"named"}]}`), s.execution.turnID, fmt.Sprintf("call-%d", i))
+		s.syncIdleBlockedLocked()
 	}
 	s.mu.Unlock()
 	excerpt, state := s.PendingAskSnapshot()

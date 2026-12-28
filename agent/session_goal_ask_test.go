@@ -145,7 +145,8 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 
 	sess.mu.Lock()
 	sess.state = SessionAwaiting
-	sess.askPending = []askQuestion{{Header: "h", Question: "q"}}
+	sess.questions.replace([]askQuestion{{Header: "h", Question: "q"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	started, err := sess.SetGoal(context.Background(), "ship the feature")
@@ -168,7 +169,8 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 	// goal.
 	sess.mu.Lock()
 	sess.state = SessionIdle
-	sess.askPending = nil
+	sess.questions.replace(nil)
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	sess.settleGoalOnIdle()
 
@@ -237,7 +239,8 @@ func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 	// separate seam) and confirm a drain-tail settle still holds.
 	sess.mu.Lock()
 	sess.state = SessionAwaiting
-	sess.askPending = []askQuestion{{Header: "h", Question: "q"}}
+	sess.questions.replace([]askQuestion{{Header: "h", Question: "q"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	sess.settleGoalOnIdle()
@@ -253,7 +256,8 @@ func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 	// idle), and the next drain-tail settle kicks the restored goal.
 	sess.mu.Lock()
 	sess.state = SessionIdle
-	sess.askPending = nil
+	sess.questions.replace(nil)
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	sess.settleGoalOnIdle()
 	if kicked != 1 {

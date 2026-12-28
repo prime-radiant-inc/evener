@@ -43,7 +43,8 @@ func TestPendingQuestion_LeavesTheSessionBounded(t *testing.T) {
 	t.Parallel()
 	sess := newAskTestSession(t, SessionConfig{})
 	sess.mu.Lock()
-	sess.askPending = []askQuestion{{Question: "Keep or drop\nthe implied options?\n\n" + strings.Repeat("Fourteen descriptions mention flags. ", 20)}}
+	sess.questions.replace([]askQuestion{{Question: "Keep or drop\nthe implied options?\n\n" + strings.Repeat("Fourteen descriptions mention flags. ", 20)}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	got, _ := sess.PendingAskSnapshot()
 	if got == nil || !strings.HasPrefix(got.Question, "Keep or drop the implied options? Fourteen") ||

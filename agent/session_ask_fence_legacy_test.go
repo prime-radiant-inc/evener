@@ -38,7 +38,8 @@ func TestAskFenceLegacyAndMixedCaptureResolvesOnlyAdmissionPopulation(t *testing
 				t.Fatal("legacy fixture not restored")
 			}
 			s.mu.Lock()
-			s.setAskPendingLocked(pending)
+			s.questions.replace(pending)
+			s.syncIdleBlockedLocked()
 			s.mu.Unlock()
 			s.SetBootGeneration("current")
 			_, pair := s.PendingAskSnapshot()

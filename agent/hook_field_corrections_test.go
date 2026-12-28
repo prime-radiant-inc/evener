@@ -514,7 +514,8 @@ func TestSessionEnd_PromptInputExitNeedsAnIdleShutdown(t *testing.T) {
 	t.Run("pending ask", func(t *testing.T) {
 		promptExit, other, captured := sessionEndReasonProbe(t, func(s *Session) {
 			s.mu.Lock()
-			s.setAskPendingLocked([]askQuestion{{Question: "which database?"}})
+			s.questions.replace([]askQuestion{{Question: "which database?"}})
+			s.syncIdleBlockedLocked()
 			s.mu.Unlock()
 		})
 		if !promptExit || other {

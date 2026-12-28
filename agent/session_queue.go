@@ -898,7 +898,7 @@ func (s *Session) unparkSteering() {
 func (s *Session) steeringParkedNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.inbox.steeringParkedNow(len(s.askPending) > 0)
+	return s.inbox.steeringParkedNow(s.questions.hasQuestions())
 }
 
 // steeringSample is what the session alone knows about the work its store calls
@@ -1092,14 +1092,14 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		// one is active. That execution cannot be its own predecessor.
 		s.mu.Lock()
 		activeExecution := s.execution.turnID
-		s.mu.Unlock()
 		if t.AskResolution != nil {
-			t.AnswerToTurnIDs = askResolutionTurnIDs(t.AskResolution, activeExecution)
-			if awaitID := s.awaitingAnswerTurnIDValue(); awaitID != "" && awaitID != activeExecution {
-				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, awaitID)
-			}
+			ids := askResolutionTurnIDs(t.AskResolution, activeExecution)
+			t.AnswerToTurnIDs = s.questions.appendAwaitingAnswerLink(ids, activeExecution)
 		} else {
-			t.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
+			t.AnswerToTurnIDs = s.questions.answerTurnIDs()
+		}
+		s.mu.Unlock()
+		if t.AskResolution == nil {
 			if s.clientMutations != nil && msg.ClientMutationID != "" {
 				record := s.clientMutations.committed().Journal[msg.ClientMutationID]
 				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)
@@ -1435,7 +1435,7 @@ func (s *Session) hasPendingUserSteering() bool {
 // s.mu. Another session's message starts a turn too, except while a question to
 // the user is pending: it then waits for the turn that carries their answer.
 func (s *Session) hasPendingUserSteeringLocked() bool {
-	return s.inbox.hasPendingUserSteering(len(s.askPending) > 0)
+	return s.inbox.hasPendingUserSteering(s.questions.hasQuestions())
 }
 
 func (s *Session) prependSteering(entries []steeringMessage) {

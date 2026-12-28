@@ -30,7 +30,8 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	queueOneMutation(t, s, "cm-queued-under-ask", "never mind that, do this instead")
 
 	s.mu.Lock()
-	s.askPending = []askQuestion{{Header: "pick", Question: "which one?"}}
+	s.questions.replace([]askQuestion{{Header: "pick", Question: "which one?"}})
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 
 	if _, _, err := s.ProcessPendingUserInput(context.Background(), nil); err != nil {
@@ -43,7 +44,7 @@ func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	// Jesse's ruling: the user's message supersedes the question. Leaving the
 	// ask pending would show a question the daemon has already moved past.
 	s.mu.Lock()
-	pending := len(s.askPending)
+	pending := len(s.questions.pending)
 	s.mu.Unlock()
 	if pending != 0 {
 		t.Fatalf("askPending = %d after the queued message ran, want it cleared", pending)
@@ -126,7 +127,8 @@ func TestSteeringIsDeliveredWhileAQuestionIsPending(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.askPending = []askQuestion{{Header: "pick", Question: "which one?"}}
+	s.questions.replace([]askQuestion{{Header: "pick", Question: "which one?"}})
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 
 	if _, ran, err := s.ProcessPendingUserInput(context.Background(), nil); err != nil || !ran {

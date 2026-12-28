@@ -923,7 +923,7 @@ func answersQuestion(params appwire.TurnStartParams) bool {
 func (s *Session) hasPendingAnswerPrompt() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.askPending) > 0 || s.awaitingAnswer || s.awaitingAnswerTurnID != ""
+	return s.questions.hasPendingAnswerPrompt()
 }
 
 // startWaitsToRun reports whether an accepted turn/start has not recorded its
