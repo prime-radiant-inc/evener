@@ -282,10 +282,17 @@ func TestNotesMetadataFailureCannotEscapeAutosave(t *testing.T) {
 					}
 					lines := strings.Split(g, "\n")
 					for i, line := range lines {
-						// The direct caller distinguishes metaSaveMu from a
-						// nested s.mu wait while reading/mutating the store.
-						if strings.HasPrefix(line, "sync.(*Mutex).Lock(") && i+2 < len(lines) &&
-							strings.HasPrefix(lines[i+2], "primeradiant.com/evener/agent.(*Session)."+frame+"(") {
+						// The caller right after the lock wrapper distinguishes
+						// metaSaveMu from a nested s.mu wait while reading or
+						// mutating the store. The wrapper's own frame sits between.
+						if !strings.HasPrefix(line, "sync.(*Mutex).Lock(") {
+							continue
+						}
+						caller := i + 2
+						for caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.(*tracedMutex).") {
+							caller += 2
+						}
+						if caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.(*Session)."+frame+"(") {
 							parked = true
 							break
 						}
