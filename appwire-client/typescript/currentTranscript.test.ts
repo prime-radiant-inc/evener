@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ItemModel } from "./model";
+import type { ItemModel, ThreadModel } from "./model";
 import { applyNotification } from "./reducer";
 import { currentRead, textDelta } from "./testing/currentTranscript";
 import { notificationWireItem } from "./testing/notificationWireFixtures";
@@ -81,6 +81,14 @@ function filteredReadPage(): ThreadTurnsListResponse {
       continuationCursor: "window-cursor",
     },
   };
+}
+
+function roundTripCheckpoint(model: ThreadModel, encodedMessage?: string, decodedMessage?: string): ThreadModel {
+  const encoded = currentTranscriptState(model);
+  if (encodedMessage !== undefined && !encoded) throw new Error(encodedMessage);
+  const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
+  if (decodedMessage !== undefined && !decoded) throw new Error(decodedMessage);
+  return threadModelFromCurrentState(decoded!);
 }
 
 describe("current transcript checkpoints", () => {
@@ -181,11 +189,7 @@ describe("current transcript checkpoints", () => {
 
   it("preserves older-frontier provenance across a checkpoint restore", () => {
     const ref = "local:worker";
-    const roundTrip = (read: ReturnType<typeof readWithItems>) => {
-      const encoded = currentTranscriptState(hydrateThread(read, ref, 1));
-      const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-      return threadModelFromCurrentState(decoded!);
-    };
+    const roundTrip = (read: ReturnType<typeof readWithItems>) => roundTripCheckpoint(hydrateThread(read, ref, 1));
 
     const windowed = roundTrip({ ...readWithItems(ref, []), olderCursor: "cursor_1" });
     expect(windowed?.olderCursor).toBe("cursor_1");
@@ -234,10 +238,7 @@ describe("current transcript checkpoints", () => {
       1,
     );
     expect(original.turns[0]?.items[0]?.actor).toEqual({ kind: "manager", managerRef: "local:manager" });
-    const encoded = currentTranscriptState(original);
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("actor invalidated saved transcript");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(original, undefined, "actor invalidated saved transcript");
     expect(restored.turns[0]?.items[0]?.actor).toEqual({ kind: "manager", managerRef: "local:manager" });
   });
   it("preserves a live stream so the restored reducer can continue its fold", () => {
@@ -335,11 +336,11 @@ describe("current transcript checkpoints", () => {
       const itemWithText = original.history?.turns.flatMap((turn) => turn.items)[0];
       if (!itemWithText) throw new Error("producer fixture had no hydrated history item");
       markItemTextOmitted(itemWithText);
-      const encoded = currentTranscriptState(original);
-      if (!encoded) throw new Error("versioned fixture history did not encode");
-      const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-      if (!decoded) throw new Error("producer-backed current state did not decode");
-      const restored = threadModelFromCurrentState(decoded);
+      const restored = roundTripCheckpoint(
+        original,
+        "versioned fixture history did not encode",
+        "producer-backed current state did not decode",
+      );
 
       expect(restored.history?.turns).toEqual(original.history?.turns);
       if (ref === "local:tools") {
@@ -372,11 +373,11 @@ describe("current transcript checkpoints", () => {
 
   it("continues a checkpoint through a producer-backed steering history update", () => {
     const original = hydrateThread(currentRead("local:steering"), "local:steering", 10);
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid current state did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned fixture history did not encode",
+      "valid current state did not decode",
+    );
     const steering = notificationWireItem("delegate-reported");
     const steeringText = steering.text;
     if (typeof steeringText !== "string") throw new Error("producer fixture's delegate report text missing");
@@ -408,11 +409,11 @@ describe("current transcript checkpoints", () => {
       "local:tool-continuation",
       10,
     );
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned tool fixture did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid tool checkpoint did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned tool fixture did not encode",
+      "valid tool checkpoint did not decode",
+    );
     const producerResult = toolWireItems().find((item) => item.callId === "call_shell_failed" && item.raw);
     if (!producerResult) throw new Error("producer fixture's structured failed result missing");
     const update = {
@@ -476,11 +477,11 @@ describe("current transcript checkpoints", () => {
       },
     ];
     const original = hydrateThread(read, "local:pages", 10);
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid current state did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned fixture history did not encode",
+      "valid current state did not decode",
+    );
 
     const resumed = applyNotification(restored, textDelta("local:pages", "-tail"), 11);
     const uninterrupted = applyNotification(original, textDelta("local:pages", "-tail"), 11);
@@ -603,11 +604,11 @@ describe("current transcript checkpoints", () => {
     expect(loadedTwice.history?.turns.map((turn) => turn.id)).toEqual(["turn_old_2", "turn_old_1", "turn_1"]);
     expect(loadedTwice.olderCursor).toBe("older-10");
 
-    const encoded = currentTranscriptState(loadedTwice);
-    if (!encoded) throw new Error("versioned history with loaded pages did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid multi-page checkpoint did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      loadedTwice,
+      "versioned history with loaded pages did not encode",
+      "valid multi-page checkpoint did not decode",
+    );
     const thirdPage = page("turn_old_3", "item_old_3", 10, "older-0");
     const resumed = mergeOlderItemPage(restored, thirdPage);
     const uninterrupted = mergeOlderItemPage(loadedTwice, thirdPage);
@@ -881,12 +882,13 @@ describe("current transcript checkpoints", () => {
     const page = filteredReadPage();
     original.history = { ...original.history, deferredPages: [page] };
 
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("filtered-read checkpoint did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid filtered-read checkpoint did not decode");
+    const restored = roundTripCheckpoint(
+      original,
+      "filtered-read checkpoint did not encode",
+      "valid filtered-read checkpoint did not decode",
+    );
 
-    expect(threadModelFromCurrentState(decoded).history?.deferredPages).toEqual([page]);
+    expect(restored.history?.deferredPages).toEqual([page]);
   });
 
   it("rejects a checkpoint whose overlay item carries an unknown schema-owned field", () => {
@@ -1402,11 +1404,11 @@ describe("current transcript checkpoints", () => {
     original.turnSlots = null;
     original.tasks = null;
 
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("valid populated checkpoint did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid populated checkpoint did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "valid populated checkpoint did not encode",
+      "valid populated checkpoint did not decode",
+    );
 
     expect(restored.diagnostics).toEqual({ commands: [], plugins: [] });
     expect(restored.skills).toEqual(original.skills);
@@ -1496,12 +1498,13 @@ describe("current transcript checkpoints", () => {
     const original = hydrateThread(currentRead("local:every-field"), "local:every-field", 10);
     original.delegates = [everyField];
 
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("populated checkpoint did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("a delegate with every generated field was rejected");
+    const restored = roundTripCheckpoint(
+      original,
+      "populated checkpoint did not encode",
+      "a delegate with every generated field was rejected",
+    );
 
-    expect(threadModelFromCurrentState(decoded).delegates?.[0]).toEqual(everyField);
+    expect(restored.delegates?.[0]).toEqual(everyField);
   });
 
   it("rejects a checkpoint whose delegate hold fields are malformed", () => {
@@ -1680,12 +1683,13 @@ describe("current transcript checkpoints", () => {
     if (!original.history) throw new Error("fixture history did not hydrate");
     original.history = { ...original.history, deferredPages: [{ data: [everyTurnField] }] };
 
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("populated checkpoint did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("a turn with every generated field was rejected");
+    const restored = roundTripCheckpoint(
+      original,
+      "populated checkpoint did not encode",
+      "a turn with every generated field was rejected",
+    );
 
-    expect(threadModelFromCurrentState(decoded).history?.deferredPages[0]?.data[0]).toEqual(everyTurnField);
+    expect(restored.history?.deferredPages[0]?.data[0]).toEqual(everyTurnField);
   });
 
   it("keeps an outlined row's projection when it is encoded for entry storage", () => {
@@ -1750,11 +1754,11 @@ describe("current transcript checkpoints", () => {
       { id: "empty", turnId: "turn_1", type: "agentMessage", text: "" },
     ]);
     const original = hydrateThread(read, "local:text", 10);
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid current state did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned fixture history did not encode",
+      "valid current state did not decode",
+    );
     const items = restored.history?.turns.flatMap((turn) => turn.items) ?? [];
 
     expect(items.find((item) => item.id === "omitted" && itemTextPresence(item) === "omitted")?.text).toBe("");
@@ -1773,11 +1777,11 @@ describe("current transcript checkpoints", () => {
     const omitted = original.history?.turns[0]?.items.find((item) => item.id === "omitted");
     if (!omitted) throw new Error("omitted-text fixture item missing");
     markItemTextOmitted(omitted);
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid text/image checkpoint did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned fixture history did not encode",
+      "valid text/image checkpoint did not decode",
+    );
     const update = {
       method: "history/updated" as const,
       params: {
@@ -1838,11 +1842,11 @@ describe("current transcript checkpoints", () => {
       images: [{ type: "image", metadata: { sha: "a".repeat(64) } }],
     };
     const original = hydrateThread(readWithItems("local:image", [image]), "local:image", 10);
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid current state did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned fixture history did not encode",
+      "valid current state did not decode",
+    );
 
     expect(restored.history?.turns[0]?.items[0]?.images?.[0]?.src).toBe(
       `/s/sess_local%3Aimage/images/${"a".repeat(64)}`,
@@ -1872,11 +1876,11 @@ describe("current transcript checkpoints", () => {
         projectionRevision: 2,
       } satisfies EvenerDelegateInfo,
     ];
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid current state did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned fixture history did not encode",
+      "valid current state did not decode",
+    );
     const item = restored.history?.turns[0]?.items[0];
 
     expect(item?.text).toBe("first chunk");
@@ -1935,11 +1939,11 @@ describe("current transcript checkpoints", () => {
       13,
     );
     expect(accumulated.overlay?.["stream:s2:reasoning"]?.item.text).toBe("first chunk-1 chunk-2");
-    const encoded = currentTranscriptState(accumulated);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid reasoning checkpoint did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      accumulated,
+      "versioned fixture history did not encode",
+      "valid reasoning checkpoint did not decode",
+    );
     const next = {
       method: "overlay/delta" as const,
       params: {
@@ -2077,11 +2081,11 @@ describe("current transcript checkpoints", () => {
     } satisfies EvenerDelegateInfo;
     const original = hydrateThread(currentRead("local:delegate-fence"), "local:delegate-fence", 10);
     original.delegates = [delegate];
-    const encoded = currentTranscriptState(original);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid delegate checkpoint did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      original,
+      "versioned fixture history did not encode",
+      "valid delegate checkpoint did not decode",
+    );
     const newer = { ...delegate, lifecycle: "running", phase: "running", status: "running", projectionRevision: 3 };
     const stale = { ...delegate, lifecycle: "failed", phase: "failed", status: "failed", projectionRevision: 1 };
     const update = (next: EvenerDelegateInfo) => ({
@@ -2141,11 +2145,11 @@ describe("current transcript checkpoints", () => {
     withDeferredPage.pendingMutations = [
       { clientMutationId: "local-only", method: "turn/start", executionState: "queued", projectionState: "pending" },
     ];
-    const encoded = currentTranscriptState(withDeferredPage);
-    if (!encoded) throw new Error("versioned fixture history did not encode");
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("valid current state did not decode");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(
+      withDeferredPage,
+      "versioned fixture history did not encode",
+      "valid current state did not decode",
+    );
     expect(restored.history).toMatchObject({
       invalidatedAtGeneration: 2,
       awaited: { bootGeneration: "1", epoch: 2 },
