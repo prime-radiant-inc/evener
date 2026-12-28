@@ -3,7 +3,6 @@ package skill
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -129,7 +128,7 @@ func TestSkillDescriptionRecoveryMappingBoundaries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			source := "---\n" + tt.block + "\n---\nBODY_472\n"
-			path := portableWriteSkill(t, dir, "fixture", source)
+			path := writeSkillFile(t, filepath.Join(dir, "fixture"), "SKILL.md", source)
 			d, _, err := Parse([]byte(source), path)
 			if (err == nil) != tt.valid || d.Unavailable == tt.valid {
 				t.Errorf("Parse valid=%v unavailable=%v err=%v", tt.valid, d.Unavailable, err)
@@ -170,9 +169,9 @@ func TestSkillDescriptionDiscoveryLoadAndRepair(t *testing.T) {
 	dir := t.TempDir()
 	body := "# Fixture\n\nFIRST_472\n---\nLAST_923\n"
 	source := "\ufeff" + strings.ReplaceAll("---\nname: recovered\ndescription: LEGACY: fixture\nuser-invocable: false\n---\n"+body, "\n", "\r\n")
-	path := portableWriteSkill(t, dir, "recovered", source)
-	portableWriteSkill(t, dir, "healthy", "---\nname: healthy\ndescription: healthy fixture\n---\nHEALTHY_23\n")
-	broken := portableWriteSkill(t, dir, "broken", "---\nname: broken\ndescription: [\n---\nBROKEN_34\n")
+	path := writeSkillFile(t, filepath.Join(dir, "recovered"), "SKILL.md", source)
+	writeSkillFile(t, filepath.Join(dir, "healthy"), "SKILL.md", "---\nname: healthy\ndescription: healthy fixture\n---\nHEALTHY_23\n")
+	broken := writeSkillFile(t, filepath.Join(dir, "broken"), "SKILL.md", "---\nname: broken\ndescription: [\n---\nBROKEN_34\n")
 	opts := DiscoverOptions{HomeDir: t.TempDir(), ExtraDirs: []string{dir}}
 	catalog := Discover(nil, opts)
 	d, err := catalog.ResolveExact("recovered")
@@ -200,18 +199,12 @@ func TestSkillDescriptionDiscoveryLoadAndRepair(t *testing.T) {
 		t.Fatalf("loaded source changed: %+v", loaded)
 	}
 	rendered := Render(loaded)
-	encoded := strings.TrimSuffix(strings.TrimPrefix(rendered.Content, "<skill-context>\n"), "\n</skill-context>")
-	var document SkillDocument
-	if err := json.Unmarshal([]byte(encoded), &document); err != nil {
-		t.Fatal(err)
-	}
+	document := decodeSkillDocument(t, rendered.Content)
 	want := SkillDocument{Name: "recovered", Description: "LEGACY: fixture", Source: path, BaseDirectory: filepath.Dir(path), Instructions: body}
 	if !reflect.DeepEqual(document, want) {
 		t.Fatalf("rendered document=%+v want=%+v", document, want)
 	}
-	if err := os.WriteFile(broken, []byte("---\nname: broken\ndescription: repaired fixture\n---\nBROKEN_34\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSkillFile(t, filepath.Dir(broken), filepath.Base(broken), "---\nname: broken\ndescription: repaired fixture\n---\nBROKEN_34\n")
 	repaired, err := Discover(nil, opts).ResolveExact("broken")
 	if err != nil || repaired.Unavailable {
 		t.Fatalf("repaired source unavailable: %+v err=%v", repaired, err)

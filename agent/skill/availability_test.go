@@ -86,12 +86,8 @@ func TestIsAutoDisclosedGuideSkill(t *testing.T) {
 			{filepath.Join(projectDir, ".agents", "skills"), UsingWorktreesSkillName},
 			{userDir, RunningJobsSkillName},
 		} {
-			dir := filepath.Join(spec.root, spec.name)
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"),
-				[]byte("---\nname: "+spec.name+"\ndescription: Override\n---\nBody.\n"), 0o600); err != nil {
+			path := writeSkillFile(t, filepath.Join(spec.root, spec.name), "SKILL.md", "---\nname: "+spec.name+"\ndescription: Override\n---\nBody.\n")
+			if err := os.Chmod(path, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}

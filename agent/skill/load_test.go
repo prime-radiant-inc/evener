@@ -20,19 +20,7 @@ func TestSkillRenderPreservesCompleteInstructions(t *testing.T) {
 	}}, Body: body, Digest: "fixture-digest"}
 
 	rendered := Render(loaded)
-	const open, closeTag = "<skill-context>\n", "\n</skill-context>"
-	encoded, ok := strings.CutPrefix(rendered.Content, open)
-	if !ok {
-		t.Fatal("missing typed context envelope")
-	}
-	encoded, ok = strings.CutSuffix(encoded, closeTag)
-	if !ok {
-		t.Fatal("missing typed context envelope terminator")
-	}
-	var doc SkillDocument
-	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
-		t.Fatal(err)
-	}
+	doc := decodeSkillDocument(t, rendered.Content)
 	wantDoc := SkillDocument{
 		Name:          "pkg:probe",
 		Description:   "fixture",
@@ -57,7 +45,7 @@ func TestSkillLoadUsesOneCurrentSourceVersion(t *testing.T) {
 	descriptor.CatalogName = "plugin:probe"
 
 	current := []byte("---\nname: probe\ndescription: current description\ndisable-model-invocation: true\nuser-invocable: false\n---\nCURRENT_BODY_a712\n</skill-context>\n")
-	writeLoadFixture(t, path, current)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(current))
 
 	loaded, diagnostics, err := Load(descriptor)
 	if err != nil {
@@ -271,7 +259,7 @@ func TestSkillLoadRejectsChangedDeclaredName(t *testing.T) {
 	descriptor := parseLoadFixture(t, path, original)
 	descriptor.CatalogName = "plugin:original"
 	changed := []byte("---\nname: replacement\ndescription: replacement description\n---\nreplacement body\n")
-	writeLoadFixture(t, path, changed)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(changed))
 
 	loaded, diagnostics, err := Load(descriptor)
 	if err == nil {
@@ -293,9 +281,7 @@ func TestSkillLoadRecoversBodyFromMissingOpeningDelimiter(t *testing.T) {
 	if err != nil || descriptor.Unavailable {
 		t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSkillFile(t, dir, "SKILL.md", string(data))
 
 	loaded, loadDiagnostics, err := Load(descriptor)
 	if err != nil {
@@ -325,9 +311,7 @@ func TestSkillLoadReadsCRLFSource(t *testing.T) {
 			if err != nil || descriptor.Unavailable || descriptor.Meta.Description != "crlf fixture" {
 				t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
 			}
-			if err := os.WriteFile(path, data, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			writeSkillFile(t, filepath.Dir(path), "SKILL.md", string(data))
 			loaded, loadDiagnostics, err := Load(descriptor)
 			if err != nil || loaded.Body != "CRLF_BODY_4184\n" {
 				t.Fatalf("Load() body = %q, error = %v, diagnostics = %+v", loaded.Body, err, loadDiagnostics)
@@ -346,9 +330,7 @@ func TestSkillLoadRecoversBodyWithValueEndingInDashes(t *testing.T) {
 	if err != nil || descriptor.Unavailable {
 		t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSkillFile(t, dir, "SKILL.md", string(data))
 	loaded, _, err := Load(descriptor)
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -365,7 +347,7 @@ func TestSkillLoadReportsInvalidCurrentControls(t *testing.T) {
 	original := []byte("---\nname: controls\ndescription: valid controls\n---\nvalid body\n")
 	descriptor := parseLoadFixture(t, path, original)
 	invalid := []byte("---\nname: controls\ndescription: invalid controls\ndisable-model-invocation: \"true\"\n---\ninvalid body\n")
-	writeLoadFixture(t, path, invalid)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(invalid))
 
 	loaded, diagnostics, err := Load(descriptor)
 	if err == nil {
@@ -412,38 +394,10 @@ func loadSkillBody(meta SkillMeta) (string, error) {
 
 func parseLoadFixture(t *testing.T, path string, data []byte) Descriptor {
 	t.Helper()
-	writeLoadFixture(t, path, data)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(data))
 	descriptor, diagnostics, err := Parse(data, path)
 	if err != nil || len(diagnostics) != 0 {
 		t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
 	}
 	return descriptor
-}
-
-func writeLoadFixture(t *testing.T, path string, data []byte) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func decodeSkillDocument(t *testing.T, content string) SkillDocument {
-	t.Helper()
-	const open, closeTag = "<skill-context>\n", "\n</skill-context>"
-	encoded, ok := strings.CutPrefix(content, open)
-	if !ok {
-		t.Fatal("missing typed context envelope")
-	}
-	encoded, ok = strings.CutSuffix(encoded, closeTag)
-	if !ok {
-		t.Fatal("missing typed context envelope terminator")
-	}
-	var doc SkillDocument
-	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
-		t.Fatal(err)
-	}
-	return doc
 }
