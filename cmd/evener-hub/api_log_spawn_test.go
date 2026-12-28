@@ -261,12 +261,7 @@ func TestLoadConfig_APILog(t *testing.T) {
 		}
 	})
 	t.Run("explicit true decodes", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "hub.toml")
-		if err := os.WriteFile(path, []byte("api_log = true\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
+		cfg, err := loadHubConfig(t, "api_log = true\n", 0o644)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}
@@ -275,12 +270,7 @@ func TestLoadConfig_APILog(t *testing.T) {
 		}
 	})
 	t.Run("explicit false sticks", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "hub.toml")
-		if err := os.WriteFile(path, []byte("api_log = false\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
+		cfg, err := loadHubConfig(t, "api_log = false\n", 0o644)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}

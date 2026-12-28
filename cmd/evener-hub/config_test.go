@@ -20,6 +20,15 @@ import (
 	"primeradiant.com/evener/internal/launchconfig"
 )
 
+func loadHubConfig(t *testing.T, body string, mode os.FileMode) (Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "hub.toml")
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	return LoadConfig(path)
+}
+
 func TestLoadConfig_Hosts(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -210,11 +219,7 @@ func TestLoadConfig_Hosts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "hub.toml")
-			if err := os.WriteFile(path, []byte(tt.toml), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := LoadConfig(path)
+			cfg, err := loadHubConfig(t, tt.toml, 0o644)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("LoadConfig error = %v, want errors.Is %v", err, tt.wantErr)
@@ -275,12 +280,7 @@ func TestLoadConfig_DefaultsWhenMissing(t *testing.T) {
 }
 
 func TestLoadConfig_PluginAutoUpgradeExplicitFalseSticks(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(`plugin_auto_upgrade = false`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadConfig(path)
+	cfg, err := loadHubConfig(t, `plugin_auto_upgrade = false`, 0o644)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
@@ -294,12 +294,7 @@ func TestLoadConfig_PluginAutoUpgradeExplicitFalseSticks(t *testing.T) {
 }
 
 func TestLoadConfig_ResumeKilledSessionsOnBootExplicitTrueSticks(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(`resume_killed_sessions_on_boot = true`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadConfig(path)
+	cfg, err := loadHubConfig(t, `resume_killed_sessions_on_boot = true`, 0o644)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
@@ -309,12 +304,7 @@ func TestLoadConfig_ResumeKilledSessionsOnBootExplicitTrueSticks(t *testing.T) {
 }
 
 func TestLoadConfig_PluginAutoUpgradeIntervalOverride(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(`plugin_auto_upgrade_interval = "1h"`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadConfig(path)
+	cfg, err := loadHubConfig(t, `plugin_auto_upgrade_interval = "1h"`, 0o644)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
@@ -347,12 +337,7 @@ func TestLoadConfig_PluginAutoUpgradeIntervalGuardsAgainstBadValues(t *testing.T
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "hub.toml")
-			if err := os.WriteFile(path, []byte(tt.toml), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := LoadConfig(path)
+			cfg, err := loadHubConfig(t, tt.toml, 0o644)
 			if err != nil {
 				t.Fatalf("LoadConfig: %v", err)
 			}
@@ -420,11 +405,7 @@ func TestPublicURLConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "hub.toml")
-			if err := os.WriteFile(path, []byte(`public_url = "`+tt.url+`"`), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := LoadConfig(path)
+			cfg, err := loadHubConfig(t, `public_url = "`+tt.url+`"`, 0o644)
 			if tt.ok {
 				if err != nil {
 					t.Fatalf("LoadConfig: %v", err)
@@ -442,8 +423,6 @@ func TestPublicURLConfig(t *testing.T) {
 }
 
 func TestLoadConfig_ParsesFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
 	body := `
 addr = "127.0.0.1:9180"
 past_index_db = "/tmp/evener-index.db"
@@ -451,10 +430,7 @@ spawn_timeout = "10s"
 past_results_per_page = 25
 future_option = "ignored"
 `
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadConfig(path)
+	cfg, err := loadHubConfig(t, body, 0o644)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
@@ -513,11 +489,7 @@ func TestLoadConfig_RejectsRemovedCodexSections(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "hub.toml")
-			if err := os.WriteFile(path, []byte(tt.body), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			_, err := LoadConfig(path)
+			_, err := loadHubConfig(t, tt.body, 0o644)
 			if err == nil {
 				t.Fatalf("LoadConfig accepted removed %s configuration", tt.section)
 			}
@@ -584,12 +556,7 @@ func TestDaemonIdleConfigOmittedAndZero(t *testing.T) {
 		}
 	})
 	t.Run("file without the key inherits the one-hour default", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "hub.toml")
-		if err := os.WriteFile(path, []byte(`addr = "127.0.0.1:9999"`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
+		cfg, err := loadHubConfig(t, `addr = "127.0.0.1:9999"`, 0o644)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}
@@ -598,12 +565,7 @@ func TestDaemonIdleConfigOmittedAndZero(t *testing.T) {
 		}
 	})
 	t.Run("explicit zero disables automatic retirement", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "hub.toml")
-		if err := os.WriteFile(path, []byte(`daemon_idle_timeout = "0s"`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
+		cfg, err := loadHubConfig(t, `daemon_idle_timeout = "0s"`, 0o644)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}
@@ -612,12 +574,7 @@ func TestDaemonIdleConfigOmittedAndZero(t *testing.T) {
 		}
 	})
 	t.Run("explicit value is honored", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "hub.toml")
-		if err := os.WriteFile(path, []byte(`daemon_idle_timeout = "5m"`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
+		cfg, err := loadHubConfig(t, `daemon_idle_timeout = "5m"`, 0o644)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}
@@ -632,12 +589,7 @@ func TestDaemonIdleConfigOmittedAndZero(t *testing.T) {
 // negative duration must fail config load with a named error rather than
 // crashing every spawned daemon at startup.
 func TestDaemonIdleConfigRejectsNegative(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(`daemon_idle_timeout = "-5m"`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadConfig(path); err == nil {
+	if _, err := loadHubConfig(t, `daemon_idle_timeout = "-5m"`, 0o644); err == nil {
 		t.Fatal("LoadConfig accepted a negative daemon_idle_timeout")
 	}
 }
@@ -645,12 +597,7 @@ func TestDaemonIdleConfigRejectsNegative(t *testing.T) {
 // TestDaemonIdleConfigRejectsMalformed covers a duration string
 // time.ParseDuration cannot read; the TOML decode itself must surface it.
 func TestDaemonIdleConfigRejectsMalformed(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(path, []byte(`daemon_idle_timeout = "soon"`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadConfig(path); err == nil {
+	if _, err := loadHubConfig(t, `daemon_idle_timeout = "soon"`, 0o644); err == nil {
 		t.Fatal("LoadConfig accepted a malformed daemon_idle_timeout")
 	}
 }
@@ -672,12 +619,7 @@ func TestDaemonIdleConfigRejectsInteger(t *testing.T) {
 		{name: "bare zero", body: `daemon_idle_timeout = 0`, got: "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "hub.toml")
-			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			_, err := LoadConfig(path)
+			_, err := loadHubConfig(t, tc.body, 0o644)
 			if err == nil {
 				t.Fatalf("LoadConfig accepted the integer form %q", tc.body)
 			}
@@ -783,11 +725,7 @@ func TestPeerMessagingConfig(t *testing.T) {
 		{name: "off", body: "peer_messaging = false\n", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "hub.toml")
-			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := LoadConfig(path)
+			cfg, err := loadHubConfig(t, tc.body, 0o600)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -835,12 +773,8 @@ func TestHubTOMLRefusesUnknownFieldsInReservedRecordTables(t *testing.T) {
 		})
 	}
 	// Unknown keys outside the reserved set are operator data, not refusals.
-	path := filepath.Join(t.TempDir(), "hub.toml")
 	doc := host + "\n[operator_notes]\nnote = \"mine\"\n"
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadConfig(path); err != nil {
+	if _, err := loadHubConfig(t, doc, 0o600); err != nil {
 		t.Fatalf("an unknown key outside the reserved set refused: %v", err)
 	}
 }
@@ -865,12 +799,8 @@ func TestLoadConfig_HostProbeAndFreeSpaceKnobs(t *testing.T) {
 	})
 
 	t.Run("explicit values stick", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "hub.toml")
 		doc := "host_probe_timeout = \"30s\"\nhost_min_free_space_bytes = 1048576\n"
-		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
+		cfg, err := loadHubConfig(t, doc, 0o600)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}
@@ -883,12 +813,8 @@ func TestLoadConfig_HostProbeAndFreeSpaceKnobs(t *testing.T) {
 	})
 
 	t.Run("non-positive values floor back to the defaults", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "hub.toml")
 		doc := "host_probe_timeout = \"0s\"\nhost_min_free_space_bytes = 0\n"
-		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := LoadConfig(path)
+		cfg, err := loadHubConfig(t, doc, 0o600)
 		if err != nil {
 			t.Fatalf("LoadConfig: %v", err)
 		}
@@ -901,11 +827,7 @@ func TestLoadConfig_HostProbeAndFreeSpaceKnobs(t *testing.T) {
 	})
 
 	t.Run("a bare integer probe timeout is refused, never read as nanoseconds", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "hub.toml")
-		if err := os.WriteFile(path, []byte("host_probe_timeout = 10\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		_, err := LoadConfig(path)
+		_, err := loadHubConfig(t, "host_probe_timeout = 10\n", 0o600)
 		if err == nil {
 			t.Fatal("a bare integer host_probe_timeout loaded, want the duration-string refusal")
 		}
@@ -1055,22 +977,14 @@ sleep 1
 }
 
 func TestLoadConfig_MalformedTOMLIsRefused(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(path, []byte("["), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := LoadConfig(path)
+	_, err := loadHubConfig(t, "[", 0o600)
 	if _, ok := errors.AsType[toml.ParseError](err); !ok {
 		t.Fatalf("LoadConfig(malformed TOML) error = %v, want a TOML parse error", err)
 	}
 }
 
 func TestLoadConfig_EmptyFileGetsTheDefaults(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hub.toml")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := LoadConfig(path)
+	cfg, err := loadHubConfig(t, "", 0o600)
 	if err != nil {
 		t.Fatalf("LoadConfig(empty file): %v", err)
 	}
