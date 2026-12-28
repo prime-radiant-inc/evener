@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ItemModel } from "./model";
+import type { ItemModel, ThreadModel } from "./model";
 import { applyNotification } from "./reducer";
 import { currentRead, textDelta } from "./testing/currentTranscript";
 import { notificationWireItem } from "./testing/notificationWireFixtures";
@@ -81,6 +81,13 @@ function filteredReadPage(): ThreadTurnsListResponse {
       continuationCursor: "window-cursor",
     },
   };
+}
+
+function roundTripCheckpoint(model: ThreadModel): ThreadModel {
+  const encoded = currentTranscriptState(model);
+  const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
+  if (!decoded) throw new Error("actor invalidated saved transcript");
+  return threadModelFromCurrentState(decoded);
 }
 
 describe("current transcript checkpoints", () => {
@@ -181,11 +188,7 @@ describe("current transcript checkpoints", () => {
 
   it("preserves older-frontier provenance across a checkpoint restore", () => {
     const ref = "local:worker";
-    const roundTrip = (read: ReturnType<typeof readWithItems>) => {
-      const encoded = currentTranscriptState(hydrateThread(read, ref, 1));
-      const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-      return threadModelFromCurrentState(decoded!);
-    };
+    const roundTrip = (read: ReturnType<typeof readWithItems>) => roundTripCheckpoint(hydrateThread(read, ref, 1));
 
     const windowed = roundTrip({ ...readWithItems(ref, []), olderCursor: "cursor_1" });
     expect(windowed?.olderCursor).toBe("cursor_1");
@@ -234,10 +237,7 @@ describe("current transcript checkpoints", () => {
       1,
     );
     expect(original.turns[0]?.items[0]?.actor).toEqual({ kind: "manager", managerRef: "local:manager" });
-    const encoded = currentTranscriptState(original);
-    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
-    if (!decoded) throw new Error("actor invalidated saved transcript");
-    const restored = threadModelFromCurrentState(decoded);
+    const restored = roundTripCheckpoint(original);
     expect(restored.turns[0]?.items[0]?.actor).toEqual({ kind: "manager", managerRef: "local:manager" });
   });
   it("preserves a live stream so the restored reducer can continue its fold", () => {
