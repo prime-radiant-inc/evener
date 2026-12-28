@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -114,11 +115,7 @@ func TestHistoryServingReplacementKeepsCapturedInstance(t *testing.T) {
 			}()
 			// Closing old history happens after the new identity has committed,
 			// and waits for this admitted read. No roster sampling or sleeps.
-			select {
-			case <-history.stop:
-			case <-time.After(10 * time.Second):
-				t.Fatal("replacement never retired old history")
-			}
+			testwait.Receive(t, "the old history to stop", history.stop)
 			meta, err := srv.handleAppThreadRead(appwire.WithHistoryServingFacts(t.Context()), appwire.ThreadReadParams{Ref: "local:instance-A"})
 			if err != nil {
 				t.Fatal(err)
