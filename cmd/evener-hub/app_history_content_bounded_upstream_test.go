@@ -212,16 +212,20 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	const upstreamCap = 12 << 10
 	const budget = 16 << 10
 	tests := []struct {
-		name            string
-		sessionID       string
-		turnCount       int
-		firstTurnNumber int
-		turnWindow      appwire.ThreadTurnWindow
-		itemTypes       []string
-		itemType        string
-		minTurns        int
-		firstTurnID     string
-		trimmedEnd      string
+		name              string
+		sessionID         string
+		turnCount         int
+		firstTurnNumber   int
+		turnWindow        appwire.ThreadTurnWindow
+		itemTypes         []string
+		itemType          string
+		minTurns          int
+		firstTurnID       string
+		trimmedEnd        string
+		noPageMessage     string
+		tooFewMessage     func([]appwire.Turn) string
+		firstTurnMessage  func([]appwire.Turn) string
+		trimmedEndMessage string
 	}{
 		{
 			name:            "latest window serves from turn-10 with oldest trimmed",
@@ -234,6 +238,14 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 			minTurns:        3,
 			firstTurnID:     "turn-10",
 			trimmedEnd:      "oldest",
+			noPageMessage:   "Manager windowed read returned no turns page",
+			tooFewMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served %d turn(s), want the page filled from the walked pages", len(turns))
+			},
+			firstTurnMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served turns = %v, want the page to start with turn-10", turnIDsFromTurns(turns))
+			},
+			trimmedEndMessage: "trimmed end = %q, want oldest",
 		},
 		{
 			name:            "since window serves from turn-01 with newest trimmed",
@@ -246,6 +258,14 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 			minTurns:        2,
 			firstTurnID:     "turn-01",
 			trimmedEnd:      "newest",
+			noPageMessage:   "Manager since window returned no turns page",
+			tooFewMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served turns start at %+v, want the oldest unseen turn first", turns)
+			},
+			firstTurnMessage: func(turns []appwire.Turn) string {
+				return fmt.Sprintf("served turns start at %+v, want the oldest unseen turn first", turns)
+			},
+			trimmedEndMessage: "trimmed end = %q, want newest",
 		},
 	}
 	for _, test := range tests {
@@ -268,7 +288,7 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 
 			page := managerWindowRead(t, owner, caller, ref, test.turnWindow, test.itemTypes, budget)
 			if page == nil {
-				t.Fatal("Manager windowed read returned no turns page")
+				t.Fatal(test.noPageMessage)
 			}
 			if daemon.pageCalls < 2 {
 				t.Fatalf("hub read %d upstream window page(s), want more than one bounded page", daemon.pageCalls)
@@ -276,10 +296,10 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 			assertWithinUpstreamCap(t, daemon.maxResponseBytes, upstreamCap)
 			assertWithinBudget(t, page, budget)
 			if len(page.Data) < test.minTurns {
-				t.Fatalf("served %d turn(s), want at least %d", len(page.Data), test.minTurns)
+				t.Fatal(test.tooFewMessage(page.Data))
 			}
 			if len(page.Data) == 0 || page.Data[0].ID != test.firstTurnID {
-				t.Fatalf("served turns = %v, want the page to start with %s", turnIDsFromTurns(page.Data), test.firstTurnID)
+				t.Fatal(test.firstTurnMessage(page.Data))
 			}
 			if page.Window.WithheldTurns == 0 || page.Window.ContinuationCursor == "" {
 				t.Fatalf("window result = %+v, want the unwalked turns withheld with a continuation", page.Window)
@@ -287,12 +307,12 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 			for _, turn := range page.Data {
 				for _, item := range turn.Items {
 					if item.Type != test.itemType {
-						t.Fatalf("served item type %q, want only %s items", item.Type, test.itemType)
+						t.Fatalf("served item type %q, want only messages", item.Type)
 					}
 				}
 			}
 			if page.Window.TrimmedEnd != test.trimmedEnd {
-				t.Fatalf("trimmed end = %q, want %s", page.Window.TrimmedEnd, test.trimmedEnd)
+				t.Fatalf(test.trimmedEndMessage, page.Window.TrimmedEnd)
 			}
 		})
 	}
