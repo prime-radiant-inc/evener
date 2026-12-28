@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestWSTransportRoundTrip(t *testing.T) {
@@ -141,13 +143,9 @@ func TestDialWebSocketWithHeadersOffersPerMessageDeflate(t *testing.T) {
 	}
 	defer transport.Close()
 
-	select {
-	case exts := <-offered:
-		if !strings.Contains(exts, "permessage-deflate") {
-			t.Fatalf("upgrade Sec-WebSocket-Extensions = %q, want it to offer permessage-deflate", exts)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the server never observed the upgrade request")
+	exts := testwait.Receive(t, "the server's observation of the upgrade request", offered)
+	if !strings.Contains(exts, "permessage-deflate") {
+		t.Fatalf("upgrade Sec-WebSocket-Extensions = %q, want it to offer permessage-deflate", exts)
 	}
 
 	if err := transport.Send(ctx, RequestMessage(NewIntID(1), MethodThreadList, ThreadListParams{})); err != nil {

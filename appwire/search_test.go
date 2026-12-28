@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"os"
 	"testing"
-	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TopLevel rides on a Past result like any additive omitempty field: present
@@ -31,39 +32,30 @@ func TestSearchTopLevelRoundTrip(t *testing.T) {
 			err  error
 		}{resp: resp, err: err}
 	}()
-	var written Message
-	select {
-	case written = <-transport.writes:
-	case <-time.After(time.Second):
-		t.Fatal("request was not written")
-	}
+	written := testwait.Receive(t, "the written request", transport.writes)
 	transport.reads <- ResponseMessage(written.Request.ID, SearchResponse{
 		Past: []SearchResult{
 			{ID: "sub", Ref: "local:sub", TopLevel: anchor},
 			{ID: "plain", Ref: "local:plain"},
 		},
 	})
-	select {
-	case result := <-done:
-		if result.err != nil {
-			t.Fatalf("Search: %v", result.err)
-		}
-		resp := result.resp
-		if len(resp.Past) != 2 {
-			t.Fatalf("past=%+v", resp.Past)
-		}
-		got := resp.Past[0].TopLevel
-		if got == nil || got.ID != anchor.ID || got.Ref != anchor.Ref || got.Title != anchor.Title {
-			t.Fatalf("topLevel=%+v, want the anchor's identity", got)
-		}
-		if got.State != "active" || got.Age != "now" || !got.AskPending || !got.ApprovalPending {
-			t.Fatalf("topLevel=%+v, want the anchor's live state and flags", got)
-		}
-		if resp.Past[1].TopLevel != nil {
-			t.Fatalf("plain result topLevel=%+v, want nil", resp.Past[1].TopLevel)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("response was not routed")
+	result := testwait.Receive(t, "the routed response", done)
+	if result.err != nil {
+		t.Fatalf("Search: %v", result.err)
+	}
+	resp := result.resp
+	if len(resp.Past) != 2 {
+		t.Fatalf("past=%+v", resp.Past)
+	}
+	got := resp.Past[0].TopLevel
+	if got == nil || got.ID != anchor.ID || got.Ref != anchor.Ref || got.Title != anchor.Title {
+		t.Fatalf("topLevel=%+v, want the anchor's identity", got)
+	}
+	if got.State != "active" || got.Age != "now" || !got.AskPending || !got.ApprovalPending {
+		t.Fatalf("topLevel=%+v, want the anchor's live state and flags", got)
+	}
+	if resp.Past[1].TopLevel != nil {
+		t.Fatalf("plain result topLevel=%+v, want nil", resp.Past[1].TopLevel)
 	}
 }
 
