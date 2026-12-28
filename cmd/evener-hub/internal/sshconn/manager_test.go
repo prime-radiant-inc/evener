@@ -163,7 +163,11 @@ func (g *gateHook) hook() {
 
 func (g *gateHook) wait(t *testing.T, what string) {
 	t.Helper()
-	testwait.Receive(t, what+" to reach the host gate", g.arrived)
+	select {
+	case <-g.arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s to reach the host gate", what)
+	}
 }
 
 // open releases a parked caller. Idempotent, so a test can defer it and still
