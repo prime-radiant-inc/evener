@@ -142,6 +142,30 @@ test("codec keeps the Manager role marker on a session row and refuses a non-boo
   expectContentFreeRejection(key, withManager("private-body-value"));
 });
 
+// awaiting_answer is an optional boolean like ask_pending: a true survives
+// into the rendered rows and a non-boolean is a schema error.
+// The Manager role is an optional boolean row fact: a valid one survives into
+// the rendered rows and a non-boolean value is a schema error.
+test.each([
+  ["awaiting_answer", true, true],
+  ["manager", true, true],
+] as const)("codec keeps a session row's %s flag", (field, value, expected) => {
+  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField(field, value))).sessions as Array<
+    Record<string, unknown>
+  >;
+  expect(rows[0]?.[field]).toBe(expected);
+});
+
+// approval_pending is an optional boolean like ask_pending: a non-boolean value
+// is a schema error. The value-records fixture test proves a valid one is kept.
+test.each([
+  ["approval_pending", "private-body-value"],
+  ["awaiting_answer", "private-body-value"],
+  ["manager", "private-body-value"],
+] as const)("codec refuses a non-boolean %s flag on a session row", (field, value) => {
+  expectContentFreeRejection(key, snapshotWithSessionField(field, value));
+});
+
 // The hub's wake facts ride the shared waiting classification: a session row
 // carries the hub's own wake_pending flag, and the manifest's attention
 // summary may count waiting rests. The codec keeps a valid boolean and count,
