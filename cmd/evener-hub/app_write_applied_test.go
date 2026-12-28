@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -133,13 +134,9 @@ func newInstanceRollbackFixture(t *testing.T) *instanceRollbackFixture {
 func waitForAuthUpdatedBroadcast(t *testing.T, client *appwire.Client, what string) {
 	t.Helper()
 	for {
-		select {
-		case got := <-client.Notifications():
-			if got.Method == appwire.NotifyEvenerAuthUpdated {
-				return
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for evener/auth/updated after %s", what)
+		got := testwait.Receive(t, "the evener/auth/updated broadcast for "+what, client.Notifications())
+		if got.Method == appwire.NotifyEvenerAuthUpdated {
+			return
 		}
 	}
 }
