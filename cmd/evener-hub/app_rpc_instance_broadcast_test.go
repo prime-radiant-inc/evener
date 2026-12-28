@@ -82,41 +82,6 @@ func TestHubRPCInstanceListRoutesToController(t *testing.T) {
 	}
 }
 
-// TestHubRPCInstanceCreateBroadcastsAuthUpdated proves the "multiple browsers
-// stay in sync" founding requirement for provider-instance CRUD: a successful
-// evener/instance/create must broadcast evener/auth/updated so every other
-// connected client refetches its now-stale instance list. The notification is
-// reused rather than a new one minted for instances: notifications.js already
-// treats evener/auth/updated as payload-agnostic ("something about credentials
-// or instances changed, refetch"), reloading both the instances panel and the
-// providers settings tab on receipt.
-func TestHubRPCInstanceCreateBroadcastsAuthUpdated(t *testing.T) {
-	oaitest.IsolateOpenAIAuth(t)
-	dir := t.TempDir()
-	tomlPath := filepath.Join(dir, "providers.toml")
-	writeMinimalProvidersToml(t, tomlPath)
-	credsStore := newTestCredentialsStore(t)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{
-		Past:                hubcore.NewPastIndex(""),
-		Registry:            newTestRegistry(t, t.TempDir(), tomlPath, credsStore, nil),
-		ProvidersConfigPath: tomlPath,
-		HubStateRoot:        dir,
-		CredsStore:          credsStore,
-	})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-
-	var resp appwire.InstanceListResponse
-	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceCreate, appwire.InstanceCreateParams{Base: "anthropic", Name: "mywork"}, &resp); err != nil {
-		t.Fatalf("evener/instance/create: %v", err)
-	}
-
-	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance create", client.Notifications())
-	if got.Method != appwire.NotifyEvenerAuthUpdated {
-		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-	}
-}
-
 // TestHubRPCInstanceCreateAnswersWithItsOwnState: a create's response must be
 // the listing the create itself produced, captured under its write lock, not a
 // later List() a concurrent edit can slip into. The two destinations differ
@@ -239,6 +204,13 @@ func TestHubRPCInstanceCreateAnswersWithItsOwnState(t *testing.T) {
 // instead of treating its own mutation as another client's change and
 // refetching. Every registered instance mutation is covered, each against its
 // own hub so one case's write cannot perturb the next.
+//
+// The notification is reused rather than a new one minted for instances:
+// notifications.js already treats evener/auth/updated as payload-agnostic
+// ("something about credentials or instances changed, refetch"), reloading
+// both the instances panel and the providers settings tab on receipt. A
+// successful instance mutation broadcasts it so every other connected client,
+// staying in sync, refetches its now-stale instance list.
 func TestHubRPCInstanceBroadcastEchoesOriginClientId(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -347,36 +319,6 @@ func TestHubRPCInstanceCreateBroadcastWithoutOriginClientIdHasNone(t *testing.T)
 	}
 
 	assertInstanceBroadcastShape(t, appwire.NotifyEvenerAuthUpdated, waitForAuthUpdatedRaw(t, client), "")
-}
-
-// TestHubRPCInstanceEditBroadcastsAuthUpdated is the evener/instance/edit sibling
-// of TestHubRPCInstanceCreateBroadcastsAuthUpdated; see its doc comment for why
-// evener/auth/updated is the right (reused) notification.
-func TestHubRPCInstanceEditBroadcastsAuthUpdated(t *testing.T) {
-	oaitest.IsolateOpenAIAuth(t)
-	dir := t.TempDir()
-	tomlPath := filepath.Join(dir, "providers.toml")
-	writeMinimalProvidersToml(t, tomlPath)
-	credsStore := newTestCredentialsStore(t)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{
-		Past:                hubcore.NewPastIndex(""),
-		Registry:            newTestRegistry(t, t.TempDir(), tomlPath, credsStore, nil),
-		ProvidersConfigPath: tomlPath,
-		HubStateRoot:        dir,
-		CredsStore:          credsStore,
-	})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-
-	var resp appwire.InstanceListResponse
-	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceEdit, appwire.InstanceEditParams{Name: "base", BaseURL: "https://example.test"}, &resp); err != nil {
-		t.Fatalf("evener/instance/edit: %v", err)
-	}
-
-	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance edit", client.Notifications())
-	if got.Method != appwire.NotifyEvenerAuthUpdated {
-		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-	}
 }
 
 // A rename whose credential move fails still reached providers.toml and the
@@ -557,65 +499,4 @@ func TestHubRPCInstanceEditRenamePersistsWhenTheInitialReloadAndRollbackFail(t *
 	}
 
 	waitForAuthUpdatedBroadcast(t, client, "a rename whose initial reload and rollback both failed")
-}
-
-// TestHubRPCInstanceRemoveBroadcastsAuthUpdated is the evener/instance/remove
-// sibling of TestHubRPCInstanceCreateBroadcastsAuthUpdated; see its doc
-// comment for why evener/auth/updated is the right (reused) notification.
-func TestHubRPCInstanceRemoveBroadcastsAuthUpdated(t *testing.T) {
-	oaitest.IsolateOpenAIAuth(t)
-	dir := t.TempDir()
-	tomlPath := filepath.Join(dir, "providers.toml")
-	writeMinimalProvidersToml(t, tomlPath)
-	credsStore := newTestCredentialsStore(t)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{
-		Past:                hubcore.NewPastIndex(""),
-		Registry:            newTestRegistry(t, t.TempDir(), tomlPath, credsStore, nil),
-		ProvidersConfigPath: tomlPath,
-		HubStateRoot:        dir,
-		CredsStore:          credsStore,
-	})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-
-	var resp appwire.InstanceListResponse
-	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceRemove, appwire.InstanceRemoveParams{Name: "base"}, &resp); err != nil {
-		t.Fatalf("evener/instance/remove: %v", err)
-	}
-
-	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance remove", client.Notifications())
-	if got.Method != appwire.NotifyEvenerAuthUpdated {
-		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-	}
-}
-
-// TestHubRPCInstanceSetDefaultBroadcastsAuthUpdated is the
-// evener/instance/setDefault sibling of TestHubRPCInstanceCreateBroadcastsAuthUpdated;
-// see its doc comment for why evener/auth/updated is the right (reused)
-// notification.
-func TestHubRPCInstanceSetDefaultBroadcastsAuthUpdated(t *testing.T) {
-	oaitest.IsolateOpenAIAuth(t)
-	dir := t.TempDir()
-	tomlPath := filepath.Join(dir, "providers.toml")
-	writeMinimalProvidersToml(t, tomlPath)
-	credsStore := newTestCredentialsStore(t)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{
-		Past:                hubcore.NewPastIndex(""),
-		Registry:            newTestRegistry(t, t.TempDir(), tomlPath, credsStore, nil),
-		ProvidersConfigPath: tomlPath,
-		HubStateRoot:        dir,
-		CredsStore:          credsStore,
-	})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-
-	var resp appwire.InstanceListResponse
-	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceSetDefault, appwire.InstanceSetDefaultParams{Name: "base"}, &resp); err != nil {
-		t.Fatalf("evener/instance/setDefault: %v", err)
-	}
-
-	got := testwait.Receive(t, "the evener/auth/updated broadcast after instance setDefault", client.Notifications())
-	if got.Method != appwire.NotifyEvenerAuthUpdated {
-		t.Fatalf("method=%q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-	}
 }
