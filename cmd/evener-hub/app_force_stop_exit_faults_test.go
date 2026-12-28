@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -246,13 +247,9 @@ func TestForceStopExpectedDaemonConflictAfterValidation(t *testing.T) {
 	err = forceStopThread(t.Context(), f.cfg, appwire.ThreadForceStopParams{
 		Ref: "local:" + f.sessionID, ExpectedDaemon: &expected,
 	}, nil)
-	select {
-	case replaceErr := <-setupErr:
-		if replaceErr != nil {
-			t.Fatalf("replace rendezvous entry: %v", replaceErr)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the stop never reached the resume drain, so it never read the replacement entry")
+	replaceErr := testwait.Receive(t, "the replacement rendezvous entry", setupErr)
+	if replaceErr != nil {
+		t.Fatalf("replace rendezvous entry: %v", replaceErr)
 	}
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.CodeConflict {
