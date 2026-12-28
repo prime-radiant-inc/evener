@@ -13,10 +13,10 @@ import (
 // only through this manager. (A subagent still holds sub.sess, its own child
 // *Session, as downward composition.)
 //
-// Lock ordering: the manager mutex is the OUTER lock and each sub.mu is the
-// INNER lock. Callers that need both must take the manager mutex first. The
-// manager mutex is never held while calling into a child's *Session (e.g.
-// teardownChildSession), which would deadlock against the child's own locking.
+// Close takes the manager mutex under Session.mu. Reconstruction holds the
+// manager mutex while taking delegateTreeController.mu. Live paths release
+// the manager mutex before taking sub.mu or calling into a child's Session.
+// Only reserveSlot nests sub.mu under the manager; it has no production callers.
 type subagentManager struct {
 	mu             tracedMutex
 	subs           map[string]*subagent
@@ -25,18 +25,15 @@ type subagentManager struct {
 	// testBeforeReconstructionWait observes the exact parent-close join boundary.
 	// Nil in production.
 	testBeforeReconstructionWait func()
-	// maxRetainedTerminal bounds how many terminal records (completed|failed|
-	// cancelled) the manager retains per parent; a closed record still counts until
-	// reclaimed. Enforced at spawn time via reserveSlot, which GCs reclaimable
-	// records before failing loudly.
+	// maxRetainedTerminal bounds the terminal records reserveSlot retains
+	// per parent. A closed record counts until reclaimed.
 	maxRetainedTerminal int
 }
 
 // defaultMaxRetainedTerminal is the default cap on retained terminal child records.
 const defaultMaxRetainedTerminal = 2048
 
-// Lock rule names for the lock-order monitor: the manager mutex is the outer
-// lock and each child's mutex is the inner lock.
+// Lock rule names distinguish the manager from the children it tracks.
 const (
 	subagentManagerLockRule = "subagentManager.mu"
 	subagentLockRule        = "subagent.mu"
@@ -59,8 +56,8 @@ func newSubagentManager(limit int, tracer *lockTracer) *subagentManager {
 	}
 }
 
-// childLock returns the lock a child of this manager holds: named as the inner
-// lock of the manager mutex and reporting to the manager's tracer.
+// childLock reports to the manager's tracer. A notification drive turn
+// holds the child's mutex while taking Session.mu.
 func (m *subagentManager) childLock() tracedMutex {
 	return tracedMutex{rule: subagentLockRule, tracer: m.mu.tracer}
 }

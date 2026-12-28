@@ -595,8 +595,9 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 // exactly one EventGoalEnded via the store's once-gate), or the wake-pending
 // hold parked the goal until a dependent's notification lands.
 func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string, bool) {
-	// Lazy, and computed before goalUpdateMu: the query takes delegate-controller
-	// and job-manager locks, which must never be held under the goal serializer.
+	// The dependent scan takes controller and job-manager locks before
+	// goalUpdateMu. SetGoal holds goalUpdateMu through event emission,
+	// which takes jobManager.mu after releasing Session.mu.
 	// Only an active goal on a wired session ending with a non-progressed
 	// continuation or an explicit quiet yield can hold, so sessions without an
 	// active goal (or unwired one-shot runs) skip the dependent scan entirely.

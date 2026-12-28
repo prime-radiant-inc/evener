@@ -181,10 +181,9 @@ func (s *Session) collectDescendantJobs(node *Session, depth int, filter listFil
 	return nil
 }
 
-// liveSubagentSessions returns the live (non-closed) direct-child sessions. The
-// closed flag is read under each sub's own lock; the manager mutex is released
-// before any child store is touched, preserving the manager-outer/sub-inner
-// lock order and the leaf-lock discipline of the walk.
+// liveSubagentSessions returns the live (non-closed) direct-child sessions.
+// The walk releases the manager mutex after copying the child list, then
+// reads each closed flag under that child's mutex.
 func (s *Session) liveSubagentSessions() []*Session {
 	if s.subagents == nil {
 		return nil

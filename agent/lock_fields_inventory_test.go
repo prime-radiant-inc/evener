@@ -53,8 +53,8 @@ const (
 //
 // The Session struct's lock order is stated beside the struct
 // (agent/session.go), in session_envelope_sampling.go, and in
-// docs/internals/architecture.md. The subagent manager states its outer/inner
-// order on subagentManager (agent/subagent_manager.go). Leaf exclusions,
+// docs/internals/architecture.md. The subagent manager and child lock orders
+// are documented in agent/subagent_manager.go. Leaf exclusions,
 // never-nested rules, read-mode rules, and one-instance guards come from the
 // field comments and their guard tests.
 //

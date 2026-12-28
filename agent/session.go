@@ -491,11 +491,10 @@ type Session struct {
 	// that announces it. It is always acquired before mu; emit runs after mu is
 	// released, so observers see mutation order without event emission under mu.
 	goalUpdateMu tracedMutex
-	// notesUpdateMu serializes each shared-notes store mutation with the event
-	// that announces it, mirroring goalUpdateMu: the mutation and its
-	// snapshot capture run under this lock plus mu, and emit runs after both
-	// are released, so concurrent saves publish in store order and a stale
-	// event never wins at the projector.
+	// notesUpdateMu serializes each shared-notes mutation through emission
+	// so concurrent saves publish in store order. The writer releases mu
+	// before emit, which reads session provenance and takes jobManager.mu
+	// through the event sink while notesUpdateMu remains held.
 	notesUpdateMu tracedMutex
 
 	// --- native worktree occupancy (spec §7) ---
