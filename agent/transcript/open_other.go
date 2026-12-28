@@ -19,7 +19,7 @@ func openTranscriptAppendFile(path string) (*os.File, error) {
 	}
 	if !info.Mode().IsRegular() {
 		_ = file.Close()
-		return nil, fmt.Errorf("transcript target %q is not a regular file", path)
+		return nil, fmt.Errorf("transcript target %q is %w", path, ErrNotRegularFile)
 	}
 	return file, nil
 }
