@@ -32,6 +32,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // deployTestHost is the configured host the operation tests act on.
@@ -1258,11 +1259,7 @@ func TestHostRestartAttachFirstHandsOffWhenTheRestartFails(t *testing.T) {
 	// handoff has run by the time the record reads failed; the worker's
 	// deferred finish is only the backstop for exits that return without a
 	// failure. Wait on the handoff signal rather than assuming it already ran.
-	select {
-	case <-handedOffCh:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("handoff calls = %d, want the attach-first channel handed off despite the failed restart", handoffCalls.Load())
-	}
+	testwait.Receive(t, "the attach-first channel handoff", handedOffCh)
 	if got := handoffCalls.Load(); got != 1 {
 		t.Fatalf("handoff calls = %d, want the attach-first channel handed off despite the failed restart", got)
 	}

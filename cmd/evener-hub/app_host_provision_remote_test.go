@@ -12,13 +12,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func startProvisionBridge(t *testing.T, cfg hubcore.WebConfig) *appwire.Client {
@@ -292,13 +292,9 @@ func TestProvisionRemote_ApplyConfigProvidersLocksReloadsAndBroadcasts(t *testin
 		"provider-default":   appwire.ProvisionResultUpdated,
 	})
 
-	select {
-	case got := <-bridge.Notifications():
-		if got.Method != appwire.NotifyEvenerAuthUpdated {
-			t.Fatalf("broadcast = %q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no evener/auth/updated broadcast after providers.toml apply")
+	got := testwait.Receive(t, "the evener/auth/updated broadcast", bridge.Notifications())
+	if got.Method != appwire.NotifyEvenerAuthUpdated {
+		t.Fatalf("broadcast = %q, want %q", got.Method, appwire.NotifyEvenerAuthUpdated)
 	}
 
 	if info, err := os.Lstat(tomlPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
