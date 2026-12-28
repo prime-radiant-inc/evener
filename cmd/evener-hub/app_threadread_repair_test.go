@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -1666,11 +1667,7 @@ func TestADirectlyConstructedServerHealsAMissingSidecarOnItsOwn(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	select {
-	case <-recorded:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the armed repair never recorded its outcome")
-	}
+	testwait.Receive(t, "the armed repair to record its outcome", recorded)
 	if lines := logged(); len(lines) != 2 {
 		t.Fatalf("repair log = %q, want exactly two lines for one repair", lines)
 	}
