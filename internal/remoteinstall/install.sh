@@ -187,9 +187,17 @@ done
 
 echo "Installed Evener binaries to $share_bindir"
 echo "Symlinked commands into $bindir"
+case ":$PATH:" in
+	*":$bindir:"*) ;;
+	*) printf 'Add %s to your PATH so your terminal can find evener.\n' "$bindir" ;;
+esac
 
 if [ -n "${HOME:-}" ] && { [ -e "$HOME/.serf" ] || [ -e "$HOME/.evener" ]; }; then
 	echo ""
 	echo "Found an existing ~/.serf or ~/.evener: run 'evener migrate' once before"
 	echo "your first Evener launch to move it into place (pass --dry-run to preview)."
 fi
+
+echo ""
+echo "To use Evener in your browser, run 'evener hub' in a terminal."
+echo "Leave it running and open the private sign-in link it prints."
