@@ -101,12 +101,13 @@ func TestRootRestFollowsItsToggle(t *testing.T) {
 // internal and others split what 1 runs, whatever packages the module gains, and no value
 // runs a package that is sharded here or in another job.
 func TestRootRestPackagesSplitWhatTheWholeRunRuns(t *testing.T) {
-	const listing = "primeradiant.com/evener\nprimeradiant.com/evener/cmd/evener\nprimeradiant.com/evener/cmd/evener-hub\n" +
+	const repo = "primeradiant.com/evener/test/repo"
+	const listing = repo + "\nprimeradiant.com/evener/cmd/evener\nprimeradiant.com/evener/cmd/evener-hub\n" +
 		"primeradiant.com/evener/cmd/evener-hub/internal/hubcore\nprimeradiant.com/evener/internal/plugins\nprimeradiant.com/evener/internal/transcriptindex\n"
 	const index, internal, others = "primeradiant.com/evener/internal/transcriptindex", "primeradiant.com/evener/internal/plugins", "primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	for _, tc := range []struct{ rest, want string }{
-		{"1", "primeradiant.com/evener\n" + others + "\n" + internal + "\n" + index},
-		{"repo", "primeradiant.com/evener"},
+		{"1", repo + "\n" + others + "\n" + internal + "\n" + index},
+		{"repo", repo},
 		{"index", index},
 		{"internal", internal},
 		{"others", others},

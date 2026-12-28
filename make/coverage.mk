@@ -16,8 +16,8 @@ e2e-cover:
 # below scripts/coverage/coverage-floors.txt; BLESS=1 raises floors. The
 # counting arithmetic is pinned by internal/devtool/covstmt's tests plus the
 # `evener-dev dev covstmt` contract test in cmd/evener-dev; the areas, and the
-# rule for when a row may print a percentage, by the root package's
-# coverage_floor_script_test.go, which runs the real script on a small
+# rule for when a row may print a percentage, by
+# test/repo/coverage_floor_script_test.go, which runs the real script on a small
 # workspace.
 ## The repo's one coverage report, one row per area: agent, hub, CLI and
 ## server, llm, the small modules, web, the shared client and the iOS kit.

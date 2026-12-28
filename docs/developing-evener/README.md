@@ -187,7 +187,7 @@ JSONC files in the two trees below and stages the results.
   refuses to run when another `core.hooksPath` is set or another hook is
   installed in `.git/hooks` besides `pre-commit` (excluding sample hooks).
 
-The tests for both scripts are in `hooks_test.go` (part of `make test`); `EVENER_HOOKS_REAL_BIOME=1 go test -run PreCommitHook .` also runs the hook against the real frontend Biome.
+The tests for both scripts are in [`hooks_test.go`](../../test/repo/hooks_test.go) (part of `make test`); `EVENER_HOOKS_REAL_BIOME=1 go test -run PreCommitHook ./test/repo` also runs the hook against the real frontend Biome.
 
 ## Targets
 

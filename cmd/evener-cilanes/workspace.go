@@ -355,12 +355,12 @@ func readsWholeTree(file parsedFile) bool {
 	return file.walks || slices.Contains(file.names, "ls-files")
 }
 
-// namesRoot reports whether a file can name the repository root: it is in
-// the root package, where go test runs at the root; it names a chain of ".."
+// namesRoot reports whether a file can name the repository root: its tests
+// run there (including test/repo via TestMain); it names a chain of ".."
 // that climbs from its package directory to the root; or it asks git for the
 // top level of the checkout.
 func namesRoot(file parsedFile) bool {
-	if file.dir == "." {
+	if file.dir == "." || file.dir == repoPackage {
 		return true
 	}
 	return slices.ContainsFunc(file.names, func(s string) bool {
@@ -375,8 +375,8 @@ func namesRoot(file parsedFile) bool {
 }
 
 // pathCandidates are the repository paths a string could name when a
-// package in pkgDir uses it: relative to the repository root, where root
-// package tests and repository-root helpers run; to the module root; and to
+// package in pkgDir uses it: relative to the repository root, where the
+// repository tests and their helpers run; to the module root; and to
 // the package directory, where go test runs. A leading "/" is dropped, since
 // root+"/frontend" is the common spelling. The repository root itself names
 // every path, and "." or ".." in a package's source is almost always
