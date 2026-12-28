@@ -306,7 +306,7 @@ requests, and in-flight flows or continuations on it expire on their normal TTL.
 ### Discovery and porting
 
 Trace [session startup](../../agent/session_init.go) through
-`initMCP`. The [loader](../../agent/mcpconfig/config.go) returns
+[`initMCP`](../../agent/session_mcp.go). The [loader](../../agent/mcpconfig/config.go) returns
 the resolved servers, evidence for delegates, and warnings from one
 read. A second read could authorize different content. The
 [operator reference](../../internal/bundled/skills/operating-evener/references/mcp.md)

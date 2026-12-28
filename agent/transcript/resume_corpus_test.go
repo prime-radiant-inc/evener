@@ -393,7 +393,7 @@ func corpusEntryName(e Entry) string {
 //     (agent/transcript/failures.go);
 //   - restoreConversation and the restoredClientMutation maps adopt identity
 //     from the whole file (agent/session_conversation_provenance.go,
-//     agent/session_init.go);
+//     agent/session_restore.go);
 //   - SessionStartData.TranscriptEntries is the file's full entry count
 //     (agent/session_resume_turn_seed_test.go).
 //

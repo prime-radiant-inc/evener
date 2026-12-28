@@ -570,7 +570,7 @@ an idle retained delegate can abort restoration of its otherwise healthy parent.
 The child's resumable data is preserved, but unrelated parent work becomes
 unavailable until the child storage problem is fixed.
 
-**Evidence.** Parent [initialization](../../agent/session_init.go#L1202) calls
+**Evidence.** Parent [restoration](../../agent/session_restore.go) calls
 [delegate restoration](../../agent/delegate_restore_idle.go), whose
 [resource error handling](../../agent/delegate_bootstrap.go) propagates the
 operational error. `delegate_resource_bootstrap_test.go` tests parent failure
@@ -642,7 +642,7 @@ it; absent those, it can remain idle until another turn arrives. Active goals
 already pin against ordinary idle retirement, so this concerns runtime
 replacement/crash restoration rather than every idle transition.
 
-**Evidence.** [Goal restoration](../../agent/session_init.go#L1271),
+**Evidence.** [Goal restoration](../../agent/session_restore.go),
 [continuation callback wiring](../../agent/session_goal.go#L18), and daemon
 [wiring](../../cmd/evener/serve_bridge.go#L174) load and wire without a restore wake.
 Existing goal/ask tests distinguish persisted state from pending-question holds.
@@ -787,7 +787,7 @@ path; this case concerns API-key snapshots.
 **Evidence.** [LoadRegistry](../../cmdutil/registry.go#L64),
 [Store.Get](../../internal/credentials/store.go#L86),
 [daemon client construction](../../cmd/evener/serve.go#L615),
-[session client retention](../../agent/session_init.go#L1116), and
+[session client retention](../../agent/session_init.go), and
 [hub credential save](../../cmd/evener-hub/app_auth.go#L613) have different
 lifetimes. A new runtime reloads configuration; a running one lacks that repair
 propagation path.
@@ -1165,7 +1165,7 @@ continue working throughout.
 and [RegisterTools](../../agent/internal/mcp/manager.go#L391) leave a
 first-connect failure unregistered; [RetryFailed](../../agent/internal/mcp/manager.go#L560)
 redials it and reports the recovery.
-[retryFailedMCP](../../agent/session_init.go#L2719) applies the tool policy and
+[retryFailedMCP](../../agent/session_mcp.go) applies the tool policy and
 rebuilds the caches, and the round loop calls it before each round's request.
 `TestNewManager_SiblingSurvivesFailure` is a useful isolation control;
 the recovery itself is covered by the session-level tests against the stdio
@@ -1447,7 +1447,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
 - MCP connection recovery carries the structured `mcp_reconnected` code.
   [Shared warning classification](../../appwire-client/typescript/warnings.ts)
   keeps direct warnings and overlay notices quiet at Full and hides them at
-  normal detail. The [connection notice](../../agent/session_init.go) describes
+  normal detail. The [connection notice](../../agent/session_mcp.go) describes
   only restored connectivity; failed retries, interruptions and required
   sign-in remain independently visible. The [MCP architecture](../internals/architecture.md)
   describes the producer and presentation contract.

@@ -2,7 +2,7 @@
 
 **What this covers**: the resume path for the self-compaction note (branch
 `self-compaction-tool`): `SessionMeta.PinnedNote` persisted in `Meta()` and
-restored in `RestoreSessionFromMetaWithConfig` (`agent/session_init.go`). This
+restored in `RestoreSessionFromMetaWithConfig` (`agent/session_restore.go`). This
 is the round-3 review fix — the note is restored from **structured meta**, not a
 fragile history scan, so it cannot match a copy folded into a `TurnSummary`.
 Unit coverage: `TestPinnedNote_SurvivesResume` in
@@ -71,7 +71,7 @@ process restart.
    **Expected:** `pinned_note` still equals `REMEMBER SCNOTE-RES1: keep this
    across restart` after the restart; the token survives into the post-restart
    compaction. **Falsification:** `pinned_note` is empty after restart ⇒ restore
-   path (`session_init.go`) did not repopulate `s.pinnedNote`, so the next
+   path (`session_restore.go`) did not repopulate `s.pinnedNote`, so the next
    compaction stamped nothing and the durable carry was lost — the exact
    round-3 bug this guards. Two divergent `[NOTE TO SELF]` blocks (one stale from
    a folded summary, one fresh) ⇒ a history-scan reconstruction crept back in

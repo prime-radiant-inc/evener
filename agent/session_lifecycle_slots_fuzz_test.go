@@ -31,7 +31,7 @@ import (
 //   - subagentManager.reserveSlot (subagent_manager.go): the retained-terminal
 //     cap GC that evicts reclaimable records before a spawn. Fuzzed with an
 //     adversarial population of child records + cap + repeat count.
-//   - Session.initPlugins (session_init.go): the plugin-load + merge step. Fuzzed
+//   - Session.initPlugins (session_plugins.go): the plugin-load + merge step. Fuzzed
 //     against real plugin dirs materialized under t.TempDir with fuzz-selected
 //     manifests, skills, agents, hooks, and mcp configs.
 //
