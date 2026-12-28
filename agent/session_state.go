@@ -757,7 +757,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// inert. On a no-op transition the live pending set was left
 		// untouched, so the holds still apply and the warning would be
 		// false. An operator hitting that on the interrupt-rejection path
-		// gets the same diagnostic a restart emits (session_init.go), and
+		// gets the same diagnostic a restart emits (session_restore.go), and
 		// neither may ever fail the boundary.
 		s.emit(events.WarningData{Message: "interrupt boundary: found a pending ask_user round but could not parse any of its questions; the pending-ask holds will not apply this session"})
 	}

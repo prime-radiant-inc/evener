@@ -611,7 +611,7 @@ func TestAppEventProjectorProjectsThreadLifecycle(t *testing.T) {
 
 // TestAppEventProjectorRestoredSessionStartCarriesAwaitingState covers spec
 // §5.4's "two touchpoints": a SessionStart event whose payload carries the
-// restored session's re-derived state (agent/session_init.go's tail scan,
+// restored session's re-derived state (agent/session_restore.go's tail scan,
 // spec §6) projects ThreadStatusAwaiting on both the initial Thread.Status and
 // the threadStatus notification, instead of the old hardcoded idle.
 // TestAppEventProjectorProjectsThreadLifecycle above is the paired negative:
