@@ -246,9 +246,7 @@ import {
   adoptThreadSourceBootGeneration,
   beginThreadHydration,
   beginWatchedHydration,
-  clearHydrationDemands,
   collectPendingRefs,
-  currentAppliedSequences,
   type HydrationBeginDeps,
   type HydrationOwnerKind,
   type HydrationReadDeps,
@@ -257,29 +255,22 @@ import {
   notificationRef,
   type PendingHydrationRetirementForTests,
   type PendingThreadHydration,
-  pendingThreadHydrations,
-  pendingWatchedHydrations,
   readThreadHydration,
-  resolvedEscalationsByRef,
-  resolvedEscalationsFor,
   retirePendingHydration as retirePendingHydrationInPeer,
   setPendingHydrationRetirementObserver,
   setThreadRepairing,
   shownWithHeldBackRows,
   type ThreadHydration,
   targetsPendingHydration,
-  threadReadSequences,
-  threadReadsByRef,
-  trackedHydrationAttempts,
 } from "./threadsHydration";
 import {
   authoritativeMutationIds,
   hasDisplayableItems,
   hasPrunedIdentityRows,
-  heldBackgroundOverlays,
   heldTranscriptMutationIds,
   mergeCachedOutline,
   needsBackgroundBodyRefresh,
+  newThreadModelIndex,
   normalizeBackgroundHistoryBodies,
   type PublishThreadDeps,
   type PublishWatchedDeps,
@@ -292,8 +283,6 @@ import {
   statusLeavesWaitUnread,
   type ThreadModelIndex,
   threadInstanceID,
-  threadsIndex,
-  watchedThreadsIndex,
 } from "./threadsPublication";
 import {
   createTranscriptResidency,
@@ -695,6 +684,11 @@ interface PreviewEntry {
   open?: ReturnType<typeof openCachedOutline>;
 }
 const previewEntries = new Map<string, PreviewEntry>();
+// A fresh foreground lifetime over a background-pruned display withholds that
+// display's overlay until the durable outline restores its recorded bodies. The
+// historical notice must never be the only content painted for an opening, so
+// the pruned notice-only projection is held here across the cache lookup.
+const heldBackgroundOverlays = new Map<string, ThreadModel["overlay"]>();
 // A generation changes at every local goal request and every accepted goal
 // authority (a matching notification or full hydration). A request response may
 // publish its derived local state only while its generation is still current, so
@@ -919,11 +913,69 @@ function retireTrackedHydrationRegistration(ref: string): void {
   trackedHydrationCompletions.delete(ref);
 }
 
+// A thread/read subscribes before it returns its snapshot. Notifications can
+// therefore arrive in the gap between the source subscription and snapshot
+// response. Keep the newest hydration's notifications out of the old model,
+// then fold them onto the returned snapshot before publishing it.
+const pendingThreadHydrations = new Map<string, PendingThreadHydration>();
+// The per-ref read sequence history-requesting reads stamp their pendings
+// from: each map keeps its own current entry, so pending-entry currency alone
+// cannot order a tracked read against a watched one. Monotonic per ref, and
+// advanced only by reads that request history — a lean watched read carries
+// the current value instead, so it cannot fence out a tracked read's repair
+// verdict.
+const threadReadSequences = new Map<string, number>();
+// Tracked-hydration attempts: one monotonically increasing counter per ref,
+// stamped onto each tracked pending and never reset. This is the currency the
+// Stop-cancellation unwind requires: only the ref's NEWEST attempt may unwind
+// the dispatch gate and recovery obligation, because only it can still speak
+// for the state a Stop would cancel. A superseded refresh published nothing
+// (publishThreadHydration refuses it), and an overtaken one's banking belongs
+// to the newer attempt's fresh proof now, so a stale cancellation re-arming
+// recovery would clobber a resume that already succeeded.
+const trackedHydrationAttempts = new Map<string, number>();
 const pendingMutationReconciliations = new Map<string, Promise<void>>();
+const pendingWatchedHydrations = new Map<string, PendingThreadHydration>();
+// Clear retires response ownership, not the mounted owner's need for a read.
+const clearHydrationDemands = new Map<HydrationOwnerKind, Map<string, number>>();
+// This process-local token scopes current checkpoints to this browser instance.
+// It is deliberately regenerated on reload and never persisted as identity.
+const currentAppliedSequences = new Map<string, number>();
+// Escalations this client resolved, per ref. A resolved escalation never
+// returns, but the resolving client learns of it by its own acknowledgment,
+// which the daemon's snapshot cut does not order: a read issued before the
+// resolve, or one that starts while the approved tool is still rerunning, can
+// carry the escalation. Every model this client builds from a read drops these.
+const resolvedEscalationsByRef = new Map<string, Set<string>>();
+
+function resolvedEscalationsFor(ref: string): Set<string> {
+  let resolved = resolvedEscalationsByRef.get(ref);
+  if (!resolved) {
+    resolved = new Set();
+    resolvedEscalationsByRef.set(ref, resolved);
+  }
+  return resolved;
+}
+
+// A live read issued after an escalation was resolved that no longer advertises
+// it shows the daemon is done with it (it is dropped when the approved tool's
+// rerun finishes), so that id can never come back and is forgotten. Ids resolved
+// after the read was issued are kept: the read says nothing of them. Saved
+// history is not a live snapshot and confirms nothing.
+//
+// Reads are answered out of order and adopted after they return, so a confirmed
+// id is forgotten only while no read for the ref is in flight and no hydration
+// is still adopting a response; each response is also stripped of resolved ids
+// on arrival. The Set is trimmed in place; the transcript repository holds this
+// same Set.
+const threadReadsByRef = new Map<string, { inFlight: number; confirmed: Set<string> }>();
 
 // Shared empty pending-ref set: handleNotification's steady state (no
 // hydration in flight) allocates nothing per frame.
 const EMPTY_PENDING_REFS: ReadonlySet<string> = new Set();
+
+const threadsIndex = newThreadModelIndex();
+const watchedThreadsIndex = newThreadModelIndex();
 
 export function putThreadModel(ref: string, model: ThreadModel): void {
   putThreadModels(ref, model, undefined);
@@ -938,7 +990,15 @@ function putThreadModels(
   threadModel: ThreadModel | undefined,
   watchedModel: ThreadModel | undefined,
 ): void {
-  putThreadModelsInPeer(threadsStore, ref, threadModel, watchedModel, discardSupersededInstanceCanceled);
+  putThreadModelsInPeer(
+    threadsStore,
+    threadsIndex,
+    watchedThreadsIndex,
+    ref,
+    threadModel,
+    watchedModel,
+    discardSupersededInstanceCanceled,
+  );
 }
 
 // The observing half of §6's cross-tab removal. Observation only: a model
@@ -5111,7 +5171,16 @@ function retirePendingHydration(
   pending: PendingThreadHydration,
   pendingHydrations: Map<string, PendingThreadHydration>,
 ): void {
-  retirePendingHydrationInPeer(ref, pending, pendingHydrations, releaseResidencyPending);
+  retirePendingHydrationInPeer(
+    ref,
+    pending,
+    pendingHydrations,
+    releaseResidencyPending,
+    resolvedEscalationsByRef,
+    threadReadsByRef,
+    pendingThreadHydrations,
+    pendingWatchedHydrations,
+  );
 }
 
 // The identity set each ref last replayed with. A repository read that proves
@@ -5822,9 +5891,11 @@ function handleNotification(n: AnyNotification): void {
     const refs = new Set<string>();
     collectPendingRefs(
       pendingThreadHydrations,
+      "thread",
       n,
       refs,
       acceptedPendingRefs,
+      currentAppliedSequences,
       reserveResidencyPending,
       scheduleOwnedHydrationRetry,
     );
@@ -5835,9 +5906,11 @@ function handleNotification(n: AnyNotification): void {
     const refs = new Set<string>();
     collectPendingRefs(
       pendingWatchedHydrations,
+      "watched",
       n,
       refs,
       acceptedPendingRefs,
+      currentAppliedSequences,
       reserveResidencyPending,
       scheduleOwnedHydrationRetry,
     );
@@ -6388,13 +6461,20 @@ function hydrationReadDeps(): HydrationReadDeps {
     store: threadsStore,
     previewEntries,
     heldBackgroundOverlays,
+    pendingThreadHydrations,
+    pendingWatchedHydrations,
+    threadReadSequences,
+    clearHydrationDemands,
+    resolvedEscalationsByRef,
+    threadReadsByRef,
     releasePendingBytes: releaseResidencyPending,
     needsBackgroundBodyRefresh,
     isWriteSuppressed: outlineWritesSuppressed,
     syncSubscription: (ref, client) => syncThreadSubscription(ref, watchRefCounts, client),
     watchCounts: watchRefCounts,
     isConfirmedLive: displayConfirmedLive,
-    releaseHeldBackgroundOverlay: (ref2) => releaseHeldBackgroundOverlayInPeer(threadsStore, ref2, putThreadModel),
+    releaseHeldBackgroundOverlay: (ref2) =>
+      releaseHeldBackgroundOverlayInPeer(threadsStore, ref2, heldBackgroundOverlays, putThreadModel),
     hasDisplayableItems,
     mergeCachedOutline: (current, cached, held) => mergeCachedOutline(current, cached, held, displayConfirmedLive),
     putThreadModel,
@@ -6407,14 +6487,17 @@ function hydrationReadDeps(): HydrationReadDeps {
   };
 }
 
-function hydrationBeginDeps(): HydrationBeginDeps {
+function hydrationBeginDeps(pendingHydrations: Map<string, PendingThreadHydration>): HydrationBeginDeps {
   return {
     ensureCacheLease: (ref) => ensureCacheLease(threadsStore, ref),
-    releasePendingBytes: releaseResidencyPending,
     putThreadModel,
     putWatchedThreadModel,
     normalizeBackgroundHistoryBodies,
     mutationStateGenerations,
+    pendingHydrations,
+    threadReadSequences,
+    trackedHydrationAttempts,
+    retirePendingHydration,
   };
 }
 
@@ -6423,7 +6506,15 @@ function publishThreadDeps(): PublishThreadDeps {
     store: threadsStore,
     pendingHydrations: pendingThreadHydrations,
     retirePendingHydration,
-    hydrationAttemptOwnsRef,
+    hydrationAttemptOwnsRef: (ref, pending, tracked) =>
+      hydrationAttemptOwnsRef(
+        ref,
+        pending,
+        tracked,
+        pendingThreadHydrations,
+        pendingWatchedHydrations,
+        threadReadSequences,
+      ),
     adoptThreadSourceBootGeneration,
     putThreadModel,
     refreshTrackedThread: (client, epoch, ref) => {
@@ -6445,7 +6536,15 @@ function publishWatchedDeps(): PublishWatchedDeps {
     store: threadsStore,
     pendingHydrations: pendingWatchedHydrations,
     retirePendingHydration,
-    hydrationAttemptOwnsRef,
+    hydrationAttemptOwnsRef: (ref, pending, tracked) =>
+      hydrationAttemptOwnsRef(
+        ref,
+        pending,
+        tracked,
+        pendingThreadHydrations,
+        pendingWatchedHydrations,
+        threadReadSequences,
+      ),
     adoptThreadSourceBootGeneration,
     storeWatchedModel,
     settleOwnedHydration,
@@ -6539,7 +6638,7 @@ async function refreshTrackedThreadNow(
   const previous = pendingThreadHydrations.get(ref);
   if (!targetedResync && previous?.client === client && previous.epoch === epoch) return undefined;
   const existing = threadsStore.getState().threads.get(ref);
-  const pending = beginThreadHydration(ref, client, existing, epoch, hydrationBeginDeps());
+  const pending = beginThreadHydration(ref, client, existing, epoch, hydrationBeginDeps(pendingThreadHydrations));
   const retirePending = () => retirePendingHydration(ref, pending, pendingThreadHydrations);
   signal?.addEventListener("abort", retirePending, { once: true });
   const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
@@ -6639,7 +6738,7 @@ async function refreshWatchedThread(
     threadsStore.getState().watchedThreads.get(ref),
     epoch,
     includeTurns,
-    hydrationBeginDeps(),
+    hydrationBeginDeps(pendingWatchedHydrations),
   );
   // Same as refreshTrackedThread: publishWatchedHydration re-decides this.
   const hydration = readThreadHydration(
@@ -7621,7 +7720,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         hydrationClient,
         cachedBase ?? storeModel,
         hydrationEpoch,
-        hydrationBeginDeps(),
+        hydrationBeginDeps(pendingThreadHydrations),
       );
       const mutationStateGeneration = mutationStateGenerations.get(ref) ?? 0;
       const hydration = readThreadHydration(
@@ -7867,7 +7966,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         threadsStore.getState().watchedThreads.get(ref),
         hydrationEpoch,
         needTurns,
-        hydrationBeginDeps(),
+        hydrationBeginDeps(pendingWatchedHydrations),
       );
       const hydration = readThreadHydration(
         hydrationClient,

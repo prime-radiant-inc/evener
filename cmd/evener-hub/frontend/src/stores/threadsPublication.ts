@@ -84,18 +84,13 @@ export interface PublishWatchedDeps {
   foldNotification: (model: ThreadModel, n: AnyNotification, now: number) => { model: ThreadModel };
 }
 
-// A fresh foreground lifetime over a background-pruned display withholds that
-// display's overlay until the durable outline restores its recorded bodies. The
-// historical notice must never be the only content painted for an opening, so
-// the pruned notice-only projection is held here across the cache lookup.
-export const heldBackgroundOverlays = new Map<string, ThreadModel["overlay"]>();
-
 // Returns notices withheld while a pruned display restored its recorded
 // bodies. The restoring paint consumes the hold itself; this covers a lookup
 // that was superseded or outpaced by the read.
 export function releaseHeldBackgroundOverlay(
   store: PublicationStore,
   ref: string,
+  heldBackgroundOverlays: Map<string, ThreadModel["overlay"]>,
   putModel: (ref: string, model: ThreadModel) => void,
 ): void {
   const held = heldBackgroundOverlays.get(ref);
@@ -239,7 +234,7 @@ export function mergeCachedOutline(
 // mis-routing.
 export type ThreadModelIndex = Map<string, Set<string>>;
 
-function newThreadModelIndex(): ThreadModelIndex {
+export function newThreadModelIndex(): ThreadModelIndex {
   return new Map();
 }
 
@@ -297,9 +292,6 @@ export function routeByNotificationKey(
   return candidates.length > 0 ? candidates : null;
 }
 
-export const threadsIndex = newThreadModelIndex();
-export const watchedThreadsIndex = newThreadModelIndex();
-
 // The membership maintenance surface for threads/watchedThreads — the ONLY
 // places a model enters or leaves either map, so no future mutation site can
 // forget its index line. Each computes the next map at the call site and
@@ -349,6 +341,8 @@ function assertModelRefMatchesKey(
 // re-checked here (the same assertModelRefMatchesKey) rather than trusted.
 export function putThreadModels(
   store: PublicationStore,
+  threadsIndex: ThreadModelIndex,
+  watchedThreadsIndex: ThreadModelIndex,
   ref: string,
   threadModel: ThreadModel | undefined,
   watchedModel: ThreadModel | undefined,
