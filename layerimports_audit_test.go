@@ -99,23 +99,28 @@ type listedPackage struct {
 	Imports      []string
 	TestImports  []string
 	XTestImports []string
+	Error        *listedPackageError
+}
+
+// listedPackageError is the package-level load error go list reports when it
+// cannot read or parse a package's own source.
+type listedPackageError struct {
+	Err string
 }
 
 // layerImportListing is one go list pass over the workspace: a shipped platform
-// with optional build tags. The first listing is strict so a load error fails
-// the audit; the others only add edges.
+// with optional build tags.
 type layerImportListing struct {
 	goos   string
 	goarch string
 	tags   string
-	strict bool
 }
 
 // layerImportListings covers both shipped platforms with and without the
 // repository's tagged trees. The architecture pairs are the ones
 // .goreleaser.yml builds.
 var layerImportListings = []layerImportListing{
-	{goos: "linux", goarch: "amd64", strict: true},
+	{goos: "linux", goarch: "amd64"},
 	{goos: "darwin", goarch: "arm64"},
 	{goos: "linux", goarch: "amd64", tags: "evenerfuzz,eval"},
 	{goos: "darwin", goarch: "arm64", tags: "evenerfuzz,eval"},
@@ -144,10 +149,7 @@ func callerGoEnv(t *testing.T, root, name string) string {
 // returns every package it reports.
 func listWorkspacePackages(t *testing.T, root string, listing layerImportListing, gomodcache, gocache string) []listedPackage {
 	t.Helper()
-	args := []string{"list", "-json=ImportPath,Imports,TestImports,XTestImports"}
-	if !listing.strict {
-		args = append(args, "-e")
-	}
+	args := []string{"list", "-e", "-json=ImportPath,Imports,TestImports,XTestImports,Error"}
 	if listing.tags != "" {
 		args = append(args, "-tags="+listing.tags)
 	}
@@ -194,7 +196,11 @@ func listWorkspacePackages(t *testing.T, root string, listing layerImportListing
 // come from Imports; test edges come from TestImports and XTestImports. The
 // scan covers both shipped platforms and both build tags, so the result does
 // not depend on the host or on the caller's Go environment. The listings reuse
-// the caller's module and build caches and ignore the caller's flags.
+// the caller's module and build caches and ignore the caller's flags. A
+// missing external dependency appears in DepsErrors while the package's own
+// imports remain complete, so the audit records those imports and continues.
+// A package Error means the workspace source itself could not be read or
+// parsed, so the audit fails naming the package.
 func scanUpwardLayerImports(t *testing.T, root string) (production, testEdges []layerImportEdge) {
 	t.Helper()
 	gomodcache := callerGoEnv(t, root, "GOMODCACHE")
@@ -206,6 +212,9 @@ func scanUpwardLayerImports(t *testing.T, root string) (production, testEdges []
 		for _, pkg := range listWorkspacePackages(t, root, listing, gomodcache, gocache) {
 			if !strings.HasPrefix(pkg.ImportPath, evenerModulePrefix) {
 				continue
+			}
+			if pkg.Error != nil {
+				t.Fatalf("go list reported an error in %s (GOOS=%s GOARCH=%s tags=%q): %s", pkg.ImportPath, listing.goos, listing.goarch, listing.tags, pkg.Error.Err)
 			}
 			listings = append(listings, pkg)
 			listed[pkg.ImportPath] = true
