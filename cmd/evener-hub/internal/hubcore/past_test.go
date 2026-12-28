@@ -17,7 +17,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func writeMeta(t *testing.T, dir string, meta schema.SessionMeta) {

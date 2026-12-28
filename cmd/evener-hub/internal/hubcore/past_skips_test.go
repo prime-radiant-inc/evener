@@ -10,7 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // captureSkipReport runs fn with os.Stderr redirected to a temp file and

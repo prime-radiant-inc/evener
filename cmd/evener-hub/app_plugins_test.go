@@ -21,7 +21,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // newTestPluginsController points XDG_CONFIG_HOME at a fresh temp dir so

@@ -18,8 +18,8 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/internal/testwait"
 )
 

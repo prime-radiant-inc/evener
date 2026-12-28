@@ -10,7 +10,7 @@ import (
 
 	"github.com/spf13/afero"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // TestWriteStateFileAtomicPublishesAndReportsRenamed pins the shared writer's
