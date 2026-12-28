@@ -72,10 +72,10 @@ var kebabCaseRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // (lowercase alphanumeric with hyphens, no leading/trailing hyphens).
 func validatePluginName(name string) error {
 	if name == "" {
-		return errors.New("plugin name must not be empty")
+		return fmt.Errorf("%w must not be empty", ErrInvalidPluginName)
 	}
 	if !kebabCaseRe.MatchString(name) {
-		return fmt.Errorf("plugin name %q must be kebab-case (lowercase alphanumeric with hyphens, no leading/trailing hyphens)", name)
+		return fmt.Errorf("%w %q must be kebab-case (lowercase alphanumeric with hyphens, no leading/trailing hyphens)", ErrInvalidPluginName, name)
 	}
 	return nil
 }
@@ -697,3 +697,7 @@ func componentMarkdownFilesWithReadSet(paths []string, rec *readRecorder) ([]str
 	}
 	return files, nil
 }
+
+// ErrInvalidPluginName marks a plugin name that is empty or not kebab-case.
+// Its text is the prefix its refusal wrappers add detail to.
+var ErrInvalidPluginName = errors.New("plugin name")
