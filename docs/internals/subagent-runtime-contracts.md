@@ -356,7 +356,7 @@ are parsed-but-inert. See `hooks.md` for the full caveat list and
 - **Warnings are first-class and surfaced, never silent.** `WarningData`
   (`agent/events/payloads.go`), carried on the `EventWarning` event, flows on the session
   event stream that clients consume; emitting paths include plugin hook-config
-  warnings (built in `agent/session_init.go`, emitted via `emitDiagnosticWarning`) and
+  warnings (built in `agent/session_plugins.go`, emitted via `emitDiagnosticWarning`) and
   delegate task-seed failures (`agent/subagents.go`). A warning with no display surface
   is treated as a bug.
 - **Policy denials.** Check the requested allowance and the caller's
