@@ -106,7 +106,9 @@ If a connection uses a different key from the one you expected, run `evener prov
 
 Hover over the context ring or open **Overview → About** to see **Usage** in a live session. The meter shows estimated tokens used and space left against the model's context window or its configured auto-compact threshold. A `~` marks an assumed window size. The total doesn't break out the system prompt or tools. Ended sessions omit the live meter.
 
-Evener compacts a long conversation at 90% of its context window by default (`--compact-at-percent` or the `compact_at_percent` launch setting changes this). Older context becomes a summary; your messages remain, though long ones may be trimmed, and the saved transcript keeps the original wording. To set a model's **Context window** or **Auto-compact threshold**, open the instance under **Settings → Providers & credentials** and choose **Configure** on the model.
+By default, Evener starts automatic compaction at 90% of the context window. It first creates a checkpoint. To make room, Evener can trim long messages or summarize older ones, including yours. The saved transcript keeps the original wording.
+
+To set a model's **Context window** or **Auto-compact threshold**, open the instance under **Settings → Providers & credentials** and choose **Configure** on the model. You can also change the trigger with `--compact-at-percent` or the `compact_at_percent` launch setting.
 
 ## Costs
 
