@@ -3,7 +3,7 @@ package task
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -507,9 +507,12 @@ func TestUpdate_DoubleInProgress_NamesTheBlockingTask(t *testing.T) {
 	if err == nil {
 		t.Fatal("second task in_progress while first still in_progress: want error")
 	}
-	want := fmt.Sprintf("only one task may be in_progress; %d %q is currently in_progress — complete or defer it in the same updates array", first, "first task")
-	if err.Error() != want {
-		t.Errorf("err = %q, want %q", err.Error(), want)
+	var blocked *TaskInProgressBlockerError
+	if !errors.As(err, &blocked) {
+		t.Fatalf("err = %v, want *TaskInProgressBlockerError", err)
+	}
+	if blocked.TaskID != first || blocked.TaskDescription != "first task" {
+		t.Errorf("blocked = %+v, want task %d %q", blocked, first, "first task")
 	}
 }
 
@@ -533,9 +536,12 @@ func TestUpdate_DoubleInProgress_DoesNotBlameATaskTheBatchResolves(t *testing.T)
 	if err == nil {
 		t.Fatal("second and third both in_progress in same batch: want error")
 	}
-	want := "only one task may be in_progress at a time; update would result in 2"
-	if err.Error() != want {
-		t.Errorf("err = %q, want %q", err.Error(), want)
+	var count *TaskInProgressCountError
+	if !errors.As(err, &count) {
+		t.Fatalf("err = %v, want *TaskInProgressCountError", err)
+	}
+	if count.Count != 2 {
+		t.Errorf("count = %d, want 2", count.Count)
 	}
 }
 
