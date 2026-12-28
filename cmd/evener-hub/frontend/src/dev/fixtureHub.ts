@@ -36,6 +36,7 @@ export interface FixtureSummary {
   approval_pending?: boolean;
   question?: { text: string; options?: string[]; count: number };
   subagents?: { running: number; failed: number; done: number };
+  created_at?: string;
   updated_at?: string;
 }
 
@@ -81,10 +82,8 @@ export interface FixtureInput {
 
 export interface FixtureHub {
   client: FixtureClient;
-  /** Writes a turn into its session and pushes it to subscribers. */
-  updateTurn(ref: string, turn: Turn): void;
-  /** Changes a session's row and working state, and pushes both. */
-  updateSession(ref: string, change: Partial<FixtureSummary>): void;
+  /** Publishes the turn and its session activity in one navigation revision. */
+  updateTurn(ref: string, turn: Turn, change?: Partial<FixtureSummary>): void;
 }
 
 export class FixtureClient extends FakeClient {
@@ -329,8 +328,13 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
   };
   const hub: FixtureHub = {
     client,
-    updateTurn(ref, turn) {
+    updateTurn(ref, turn, change) {
       const { thread } = held(ref);
+      const summary = summaries.find((row) => row.ref === ref);
+      if (!summary) throw new Error(`Unknown fixture session: ${ref}`);
+      const updatedAt = turn.completedAt ?? Date.now();
+      thread.updatedAt = updatedAt / 1000;
+      summary.updated_at = new Date(updatedAt).toISOString();
       // Every frame outranks the one before it, as recorded history does.
       const version = ++historyLength;
       const versioned: Turn = {
@@ -354,18 +358,15 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
           items: versioned.items ?? [],
         },
       });
-    },
-    updateSession(ref, change) {
-      const { thread } = held(ref);
-      const summary = summaries.find((row) => row.ref === ref);
-      if (!summary) throw new Error(`Unknown fixture session: ${ref}`);
-      Object.assign(summary, change);
-      thread.evener.askPending = summary.ask_pending === true;
-      thread.status = { type: summary.state === "active" ? "active" : "idle" };
-      client.emitNotification({
-        method: "thread/status/changed",
-        params: { ref, threadId: thread.id, status: thread.status },
-      });
+      if (change) {
+        Object.assign(summary, change);
+        thread.evener.askPending = summary.ask_pending === true;
+        thread.status = { type: summary.state === "active" ? "active" : "idle" };
+        client.emitNotification({
+          method: "thread/status/changed",
+          params: { ref, threadId: thread.id, status: thread.status },
+        });
+      }
       publishNavigation();
     },
   };
@@ -391,8 +392,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
       startedAt: Date.now(),
       ...world.respond(hub, { ref, turnId, text, clientMutationId }),
     };
-    hub.updateTurn(ref, turn);
-    hub.updateSession(ref, {
+    hub.updateTurn(ref, turn, {
       state: turn.status === "inProgress" ? "active" : "idle",
       ask_pending: false,
       question: undefined,

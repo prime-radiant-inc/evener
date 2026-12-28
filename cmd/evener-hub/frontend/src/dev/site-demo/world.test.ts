@@ -1,13 +1,29 @@
 import type { ThreadQueueChangedParams } from "@evener/appwire-client";
+import { capability } from "@evener/appwire-client/testing/navigation";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { railLiveBands } from "../../shell/rail/liveBands";
+import { railResources } from "../../shell/rail/railResources";
+import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
+import type { ProjectSessionOrderPref } from "../../stores/prefs";
 import { CACHING, createDemoClient, WAITING } from "./world";
 
 beforeEach(() => {
   vi.useFakeTimers();
 });
 afterEach(() => {
+  resetNavigationStoreForTests();
   vi.useRealTimers();
 });
+
+async function loadDemoNavigation(client: ReturnType<typeof createDemoClient>) {
+  const release = initNavigation(client, capability());
+  await navigationStore.getState().loadManifest();
+  await navigationStore.getState().loadSection("live");
+  await navigationStore.getState().loadSection("needs_you");
+  await navigationStore.getState().loadCatalog("projects");
+  await navigationStore.getState().loadProject("tidewatch");
+  return release;
+}
 
 async function answer(client: ReturnType<typeof createDemoClient>, option: number) {
   const thread = await read(client);
@@ -293,4 +309,78 @@ test("a surface outside the demo refuses without naming the missing method", asy
   );
   expect(refusal).toBeInstanceOf(Error);
   expect(refusal?.message).not.toContain(method);
+});
+
+test("the demo's Live and Projects orders both respond to the session order preference", async () => {
+  const client = createDemoClient();
+  const release = await loadDemoNavigation(client);
+  try {
+    const state = navigationStore.getState();
+    const liveIdleOrder = (order: ProjectSessionOrderPref) => {
+      const resources = railResources(state, { order });
+      return railLiveBands(resources.live, resources.needsYou, () => true, order).idle.map(
+        ({ session }) => session.ref,
+      );
+    };
+    const projectOrder = (order: ProjectSessionOrderPref) => {
+      const project = railResources(state, { order }).projects.find((candidate) => candidate.key === "tidewatch");
+      return (project?.sessions ?? []).map((session) => session.ref);
+    };
+
+    const createdIdle = liveIdleOrder("createdAt");
+    const activityIdle = liveIdleOrder("lastActivity");
+    expect(createdIdle).toHaveLength(2);
+    expect(new Set(createdIdle)).toEqual(new Set(activityIdle));
+    expect(createdIdle).not.toEqual(activityIdle);
+
+    const createdProject = projectOrder("createdAt");
+    const activityProject = projectOrder("lastActivity");
+    expect(createdProject).toHaveLength(4);
+    expect(new Set(createdProject)).toEqual(new Set(activityProject));
+    expect(createdProject).not.toEqual(activityProject);
+  } finally {
+    release();
+  }
+});
+
+test("the demo's session summaries and threads share creation and activity times", async () => {
+  const client = createDemoClient();
+  const release = await loadDemoNavigation(client);
+  try {
+    const state = navigationStore.getState();
+    const sessions = railResources(state).live;
+    expect(sessions).toHaveLength(4);
+    for (const summary of sessions) {
+      const created = Date.parse(summary.created_at ?? "");
+      const updated = Date.parse(summary.updated_at ?? "");
+      expect(Number.isFinite(created)).toBe(true);
+      expect(Number.isFinite(updated)).toBe(true);
+      expect(updated).toBeGreaterThan(created);
+      const thread = (await client.request("thread/read", { includeTurns: true, ref: summary.ref })).thread;
+      expect(thread.createdAt).toBe(created / 1000);
+      expect(thread.updatedAt).toBe(updated / 1000);
+    }
+
+    const waiting = await read(client);
+    const answeredAt = Date.now();
+    await answer(client, 0);
+    expect((await read(client)).updatedAt).toBe(answeredAt / 1000);
+    await vi.runAllTimersAsync();
+    const done = await read(client);
+    const completedAt = done.turns?.at(-1)?.completedAt ?? 0;
+    expect(completedAt).toBeGreaterThan(answeredAt);
+    expect(done.createdAt).toBe(waiting.createdAt);
+    expect(done.updatedAt).toBe(completedAt / 1000);
+    const refreshed = railResources(navigationStore.getState());
+    for (const rows of [refreshed.live, refreshed.projects[0]?.sessions ?? []]) {
+      for (const original of sessions) {
+        expect(rows.find((row) => row.ref === original.ref)).toMatchObject({
+          created_at: original.created_at,
+          updated_at: original.ref === WAITING ? new Date(completedAt).toISOString() : original.updated_at,
+        });
+      }
+    }
+  } finally {
+    release();
+  }
 });

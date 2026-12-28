@@ -695,7 +695,9 @@ function SelectedConnection({
   const mutationsBlocked = instanceEditsBlocked || confirmationOwed;
   const providerLabel = presentation?.label ?? effectiveProvider.name ?? effectiveProvider.id;
   // Copilot setup requires a usable model roster, so its card has no
-  // unverified completion. Other providers keep that escape hatch.
+  // unverified completion. Other providers keep that escape hatch only when
+  // the provider itself has no live check; a verified empty roster offers no
+  // bypass.
   const unverifiedCompletionBlocked = row?.auth === COPILOT_AUTH_SCHEME;
   const status = statusOf();
 
@@ -850,13 +852,15 @@ function SelectedConnection({
     if (phase === "refreshing") return { label: "Checking", tone: "neutral", row: "Reading the provider list…" };
     if (phase === "checking") return { label: "Testing", tone: "neutral", row: "Asking for the model list…" };
     if (phase === "review") return { label: "Review", tone: "attention", row: "Waiting for your review" };
+    if (result?.status === "no_usable_models")
+      return { label: "No usable models", tone: "attention", row: "Credentials work, check model access" };
+    if (result?.status === "unsupported") return { label: "Unverified", tone: "attention", row: "Not testable here" };
     if (error?.reason === "check-failed") return { label: "Failed", tone: "danger", row: "Failed just now" };
     if (confirmationOwed) return { label: "Review", tone: "attention", row: "Reload to confirm" };
     if (error && (error.reason === "endpoint-changed" || error.reason === "changed"))
       return { label: "Review", tone: "attention", row: "Recheck before use" };
     if (result?.status === "success")
       return { label: "Connected", tone: "alive", row: "Model list reachable, just now" };
-    if (result?.status === "unsupported") return { label: "Unverified", tone: "attention", row: "Not testable here" };
     if (row?.activeSource === "oauth") return { label: "Signed in", tone: "alive", row: credentialValue(row) };
     if (saved || host) return { label: "Saved", tone: "neutral", row: "Not tested yet" };
     if (!required) return { label: "Ready", tone: "neutral", row: "No credential required" };
@@ -1135,8 +1139,9 @@ function SelectedConnection({
       setPhase("result");
       setError({ reason: "check-failed", message: response.message });
       // Only an unreachable endpoint is transient evidence. A rejected
-      // credential, a missing credential and broken configuration are answers
-      // about the connection, and retrying them cannot change that.
+      // credential, a missing credential, broken configuration, an unsupported
+      // check and a verified account with no usable models are answers about
+      // the connection, and retrying them cannot change that.
       if (response.status === "endpoint_failure") scheduleRetry(target.activeSource);
       else pendingRecovery.current = null;
     } catch (err) {
@@ -2004,7 +2009,7 @@ function SelectedConnection({
     {
       label: "Status",
       value: (
-        <span role="status" data-state={result?.status === "success" ? "success" : undefined}>
+        <span role="status" data-state={result?.status}>
           {status.row}
         </span>
       ),
@@ -2015,13 +2020,20 @@ function SelectedConnection({
   const reviewDiff = review ? describeReviewChange(review) : null;
   // The footer's primary action. A check the host could not verify offers to
   // continue, except for Copilot setup, whose roster requirement gives it no
-  // unverified completion; while waiting on a destination review (and not
-  // editing the endpoint), the review card owns the single primary action.
+  // unverified completion. A verified account with no usable models is not an
+  // unverified check and offers no bypass either. While waiting on a
+  // destination review (and not editing the endpoint), the review card owns
+  // the single primary action.
   let primaryAction: ReactNode = null;
   if (result?.status === "unsupported") {
     if (!unverifiedCompletionBlocked) {
       primaryAction = (
-        <Button variant="secondary" disabled={busy} onClick={() => leave(() => onConnected(name))}>
+        <Button
+          data-action="continue-unverified"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => leave(() => onConnected(name))}
+        >
           Continue without verification
         </Button>
       );

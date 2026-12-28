@@ -582,32 +582,42 @@ test("the popular Copilot card offers GitHub sign-in with no API-key action and 
   ]);
 });
 
-test("an unsupported Copilot model roster blocks setup completion", async () => {
-  const { user, client, connected } = setup({ instances: [], availableProviders: [copilotProvider()] });
-  await openPopularCopilot(user);
-  scriptCopilotDevice(client);
-  client.on("evener/instance/list", () => structuredClone(copilotListing()));
-  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "unsupported", message: "" }));
+test.each(["unsupported", "no_usable_models"] as const)(
+  "a %s Copilot model roster blocks setup completion",
+  async (status) => {
+    const { user, client, connected } = setup({ instances: [], availableProviders: [copilotProvider()] });
+    await openPopularCopilot(user);
+    scriptCopilotDevice(client);
+    client.on("evener/instance/list", () => structuredClone(copilotListing()));
+    client.on("evener/auth/test", ({ provider }) => ({ provider, status, message: "raw-provider-secret" }));
 
-  vi.useFakeTimers();
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  });
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000);
-  });
-  vi.useRealTimers();
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    vi.useRealTimers();
 
-  // The check has answered once its submit action is gone.
-  await waitFor(() => {
-    expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
-    expect(document.querySelector('button[type="submit"][form="provider-connection-form"]')).toBeNull();
-  });
-  // Copilot keeps no unverified completion action.
-  expect(screen.queryByRole("button", { name: "Continue without verification" })).toBeNull();
-  expect(connected).not.toHaveBeenCalled();
-  expect(document.querySelector('[role="status"][data-state="success"]')).toBeNull();
-});
+    // The check has answered with the preserved status.
+    await waitFor(() => {
+      expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
+      expect(document.querySelector(`[role="status"][data-state="${status}"]`)).not.toBeNull();
+    });
+    // Copilot keeps no unverified completion or bypass action, and never shows
+    // the provider's own message.
+    expect(document.querySelector('[data-action="continue-unverified"]')).toBeNull();
+    expect(connected).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(document.querySelector('[role="status"][data-state="success"]')).toBeNull();
+    expect(document.querySelector('[data-retry="scheduled"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("raw-provider-secret");
+    if (status === "unsupported") {
+      expect(document.querySelector('button[type="submit"][form="provider-connection-form"]')).toBeNull();
+    }
+  },
+);
 
 test("provider choices expose resolved authentication capabilities and select that exact provider", async () => {
   const overridden = provider("anthropic", "Anthropic", ["apiKey"], {
@@ -1294,7 +1304,7 @@ test("save failure retains the draft and retry saves once more without a prematu
   await user.click(screen.getByRole("button", { name: "Save and test" }));
   await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("anthropic"));
 });
-test.each(["auth_rejected", "endpoint_failure", "configuration_failure", "unsupported"])(
+test.each(["auth_rejected", "endpoint_failure", "configuration_failure", "unsupported", "no_usable_models"])(
   "%s keeps the saved connection and retries only the check",
   async (status) => {
     const { user, client, connected } = setup();
@@ -1309,11 +1319,14 @@ test.each(["auth_rejected", "endpoint_failure", "configuration_failure", "unsupp
     // what the card shows, and the draft is no longer an editable field.
     expect(screen.getByTestId("credential-saved")).toBeTruthy();
     expect(screen.queryByLabelText("API key")).toBeNull();
+    const bypass = document.querySelector<HTMLButtonElement>('[data-action="continue-unverified"]');
     if (status === "unsupported") {
-      await user.click(screen.getByRole("button", { name: "Continue without verification" }));
+      if (!bypass) throw new Error("missing unverified completion action");
+      await user.click(bypass);
       expect(connected).toHaveBeenCalledWith("anthropic");
       return;
     }
+    expect(bypass).toBeNull();
     client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
     await user.click(screen.getByRole("button", { name: "Test again" }));
     await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("anthropic"));

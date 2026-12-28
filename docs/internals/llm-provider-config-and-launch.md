@@ -1281,11 +1281,12 @@ The provider serves github.com accounts through the default endpoint or
 personal-access-token login, account-discovered API hosts, Copilot's `/auto`
 router, model-policy writes, or remote OAuth revocation.
 
-An empty or unsupported roster cannot complete guided Copilot setup: the
-check reports that the credentials work but the account offers no models
-Evener can use, and Copilot gets no "continue without verification" action.
-Signing in again, or with an account whose plan offers a supported model,
-returns the instance to useful operation.
+An empty or all-filtered roster cannot complete guided Copilot setup.
+`no_usable_models` means the credentials work but no supported model remains
+after local filtering. Check the instance's enabled models and the account's
+model access, then test again. This result offers no bypass for any provider.
+`unsupported` means the provider has no live check. Copilot has a live check
+and never offers "continue without verification".
 
 ## Error classification
 

@@ -4,7 +4,7 @@ Ask for a change, steer it, answer the agent, check the result and come back to 
 
 ## Start with a task you can check
 
-Run `git status --short` in the project and commit anything you can't afford to lose. Then open **New session** and choose the directory, model and access. The directory is on the selected host, which may not be the computer you're typing on. The session works in that directory as it is, without making a separate checkout.
+Run `git status --short` in the project and commit anything you can't afford to lose. Then open **New session**, choose the directory, model and access, and select **Start** (or press Cmd+Enter on macOS or Ctrl+Enter). The directory is on the selected host, which may not be the computer you're typing on. The session works in that directory as it is, without making a separate checkout.
 
 A good request names the outcome, what the agent may touch, what it must not do, and how you'll check it:
 
@@ -21,8 +21,11 @@ In unfamiliar code, ask for a plan before you authorize edits. Your wording guid
 
 ## Send, steer, queue, or stop
 
-In a web session with Evener's own agent, use **Send** for a new task
-and **Steer** for a correction the agent needs now.
+In a web session with Evener's own agent, use **Send** for a new task or
+follow-up and **Steer** for a correction the agent needs now. Cmd+Enter on
+macOS or Ctrl+Enter submits by default; **Enter sends** under
+**Settings → Input & shortcuts** changes the composer to Enter. **Start**
+in **New session** uses the same Cmd+Enter or Ctrl+Enter chord.
 
 | You want to | Do this | What happens |
 | --- | --- | --- |
@@ -187,6 +190,11 @@ An agent can start [delegates, background jobs and watches](concepts.md#delegate
 In the browser, open **Overview** from the right edge or the phone
 header. Type `/status` to go straight to **About** for the session's
 goal, usage, and launch settings.
+
+**About** shows the live context meter: tokens used against the model's
+context window, or its auto-compact threshold when set, with percentage
+and remaining headroom. A `~` on the window marks an assumed window; ended
+sessions omit the meter.
 
 - **Agents** shows the selected session's descendants. Start at
   the root session to see the whole team. Use the arrow to expand
@@ -450,9 +458,11 @@ list. Search for a control such as `font` or `Enter` to find its page.
   unread replies** applies only to this browser.
 - **Input & shortcuts** controls what Enter does in the message box.
   By default, Enter starts a line and Cmd+Enter or Ctrl+Enter submits
-  the message. Turn on **Enter sends** to submit with Enter and start a
-  line with Shift+Enter. This disables the Shift+Enter shortcut for
-  steering. You can still use the steer button when available.
+  the message. In **New session**, plain Enter starts a new line; select
+  **Start** or press Cmd+Enter or Ctrl+Enter to launch. Turn on
+  **Enter sends** to submit with Enter and start a line with Shift+Enter.
+  This disables the Shift+Enter shortcut for steering. You can still use
+  the steer button when available.
 - **Notifications** controls alerts in this browser. Turn on **Sound**
   or **Desktop notifications** to choose which events trigger them
   under **Loud for**.

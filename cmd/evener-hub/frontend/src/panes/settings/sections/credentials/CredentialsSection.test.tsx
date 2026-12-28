@@ -45,6 +45,16 @@ const rowState = (name: RegExp): string | null | undefined =>
 const testResultShown = (status: string): boolean =>
   document.querySelector(`[role="status"][data-state="${status}"]`) !== null;
 
+/** The inline failure for a model toggle, scoped to the row holding its switch. */
+const modelToggleAlert = (model: string): HTMLElement | null =>
+  screen
+    .getByRole("switch", { name: model })
+    .closest("[data-model]")
+    ?.querySelector<HTMLElement>('[role="alert"][data-reason="model-toggle-failed"]') ?? null;
+
+const refreshAlert = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>('[role="alert"][data-reason="refresh-models-failed"]');
+
 /** The refusal these controls use instead of the native attribute: a click that
  * starts work must not drop the keyboard, so the pending/busy state is
  * aria-disabled (Button/Switch swallow the activation themselves). */
@@ -1425,6 +1435,7 @@ describe("model live refresh", () => {
     await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
     await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/refreshModels")).toBe(true));
     await within(inspector).findByRole("switch", { name: "claude-live-new" });
+    expect(toastKinds()).toEqual([]);
   });
 
   test("an instance with no inventory still offers the Refresh button", async () => {
@@ -1500,7 +1511,7 @@ describe("model live refresh", () => {
     );
   });
 
-  test("a refresh failure toasts and keeps the cached rows", async () => {
+  test("a refresh failure shows an inline error in the models section, keeps the cached rows, and a retry clears it", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
     fake.on("evener/instance/refreshModels", () => {
@@ -1511,10 +1522,28 @@ describe("model live refresh", () => {
     const user = userEvent.setup();
     const inspector = await openSheet(user, "work");
     await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
-    await waitForToastKind("error");
+    await waitFor(() => expect(refreshAlert()).not.toBeNull());
+    const alert = refreshAlert();
+    // The refresh result belongs to the Models section, clear of the
+    // connection editor controls and the global toast stack that covers Save.
+    expect(inspector.contains(alert)).toBe(true);
+    expect(screen.getByRole("form", { name: "Edit work" }).contains(alert)).toBe(false);
+    expect(
+      within(inspector).getByRole("button", { name: "Refresh live models" }).getAttribute("aria-describedby"),
+    ).toBe(alert?.id);
+    expect(toastKinds()).toEqual([]);
     expect(screen.queryByText(/boom/)).toBeNull();
     // Catalog rows from the list fetch still render.
     within(inspector).getByRole("switch", { name: "claude-opus-4-6" });
+
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...WORK, models: [...(WORK.models ?? []), { id: "claude-live-after-retry" }] }],
+      availableProviders: [],
+    }));
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    await within(inspector).findByRole("switch", { name: "claude-live-after-retry" });
+    expect(refreshAlert()).toBeNull();
+    expect(toastKinds()).toEqual([]);
   });
 });
 
@@ -1544,6 +1573,45 @@ test("an instance availability switch writes only that instance and applies the 
 });
 
 describe("model toggles", () => {
+  test("a replacement connection inherits neither visible nor late model errors for the same rows", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/instance/list", () => LIST);
+    fake.on("evener/instance/setModelDisabled", () => {
+      throw new Error("boom");
+    });
+    const refresh = deferred<InstanceListResponse>();
+    fake.on("evener/instance/refreshModels", () => refresh.promise);
+    renderWithToasts(<CredentialsSection sectionId="credentials" />);
+    const user = userEvent.setup();
+    const inspector = await openSheet(user, "work");
+    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    await waitFor(() => expect(modelToggleAlert("claude-opus-4-6")).not.toBeNull());
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    expect(credentialsStore.getState().refreshingInstances.has("work")).toBe(true);
+
+    // Refresh remains available while a replacement reads its first listing.
+    const listing = deferred<InstanceListResponse>();
+    const secondRefresh = deferred<InstanceListResponse>();
+    const interim = new FakeClient("ready");
+    interim.on("evener/instance/list", () => listing.promise);
+    interim.on("evener/instance/refreshModels", () => secondRefresh.promise);
+    await act(async () => connectionStore.getState().connect(interim));
+    expect(credentialsStore.getState().listingFromPreviousConnection).toBe(true);
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    expect(credentialsStore.getState().refreshingInstances.has("work")).toBe(true);
+
+    const replacement = new FakeClient("ready");
+    replacement.on("evener/instance/list", () => LIST);
+    await act(async () => connectionStore.getState().connect(replacement));
+    await waitFor(() => expect(credentialsStore.getState().listingFromPreviousConnection).toBe(false));
+    await act(async () => refresh.reject(new Error("boom")));
+    await act(async () => secondRefresh.reject(new Error("boom")));
+    await act(async () => listing.resolve(LIST));
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    expect(refreshAlert()).toBeNull();
+  });
+
   test("flipping a switch calls setModelDisabled and applies the returned list", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
@@ -1568,7 +1636,13 @@ describe("model toggles", () => {
     const inspector = await openSheet(user, "work");
     await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
     await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/setModelDisabled")).toBe(true));
-    await waitForToastKind("success");
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+        "false",
+      ),
+    );
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    expect(toastKinds()).toEqual([]);
   });
 
   test("a switch disables while its toggle is in flight", async () => {
@@ -1597,10 +1671,13 @@ describe("model toggles", () => {
       expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(true),
     );
     release({ instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }], availableProviders: [] });
-    await waitForToastKind("success");
     await waitFor(() =>
       expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(false),
     );
+    expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(toastKinds()).toEqual([]);
   });
 
   // The click that starts a toggle is what disables the switch it was made on,
@@ -1633,7 +1710,12 @@ describe("model toggles", () => {
     expect(document.activeElement).toBe(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
 
     release({ instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }], availableProviders: [] });
-    await waitForToastKind("success");
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+        "false",
+      ),
+    );
+    expect(toastKinds()).toEqual([]);
   });
 
   // The same property for the two buttons whose own click starts their work:
@@ -1709,7 +1791,7 @@ describe("model toggles", () => {
     expect(writes).toBe(1);
   });
 
-  test("a toggle failure toasts 'Model toggle failed'", async () => {
+  test("a toggle failure restores the saved switch state and shows an inline error by that switch", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
     fake.on("evener/instance/setModelDisabled", () => {
@@ -1719,11 +1801,81 @@ describe("model toggles", () => {
     await screen.findByText("work");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "work");
-    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    const toggle = within(inspector).getByRole("switch", { name: "claude-opus-4-6" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await user.click(toggle);
+    await waitFor(() => expect(modelToggleAlert("claude-opus-4-6")).not.toBeNull());
+    expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(false);
+    expect(toastKinds()).toEqual([]);
     // error is converted via friendlyErrorMessage: raw JS errors become the generic message
-    await waitForToastKind("error");
-    // Assert the raw string no longer appears
     expect(screen.queryByText(/boom/)).toBeNull();
+  });
+
+  test("a successful toggle retry clears only its own inline error", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/instance/list", () => LIST);
+    const failing = new Set(["claude-opus-4-6", "claude-sonnet-5"]);
+    let opusDisabled = false;
+    fake.on("evener/instance/setModelDisabled", (raw) => {
+      const params = raw as { model: string; disabled: boolean };
+      if (failing.has(params.model)) {
+        failing.delete(params.model);
+        throw new Error("boom");
+      }
+      if (params.model === "claude-opus-4-6") opusDisabled = params.disabled;
+      return {
+        instances: [
+          {
+            ...WORK,
+            models: [
+              { id: "claude-opus-4-6", disabled: opusDisabled },
+              {
+                id: "claude-sonnet-5",
+                disabled: params.model === "claude-sonnet-5" ? params.disabled : true,
+              },
+            ],
+          },
+        ],
+        availableProviders: [],
+      };
+    });
+    renderWithToasts(<CredentialsSection sectionId="credentials" />);
+    await screen.findByText("work");
+    const user = userEvent.setup();
+    const inspector = await openSheet(user, "work");
+
+    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    await waitFor(() => expect(modelToggleAlert("claude-opus-4-6")).not.toBeNull());
+    await user.click(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }));
+    await waitFor(() => expect(modelToggleAlert("claude-sonnet-5")).not.toBeNull());
+    // Both failures restore their saved state.
+    expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+
+    await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
+        "false",
+      ),
+    );
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    expect(modelToggleAlert("claude-sonnet-5")).not.toBeNull();
+
+    await user.click(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }));
+    await waitFor(() =>
+      expect(within(inspector).getByRole("switch", { name: "claude-sonnet-5" }).getAttribute("aria-checked")).toBe(
+        "true",
+      ),
+    );
+    expect(modelToggleAlert("claude-sonnet-5")).toBeNull();
+    expect(toastKinds()).toEqual([]);
   });
 });
 

@@ -99,6 +99,10 @@ stale. The rail rereads a stale list it holds, one request at a time with the
 revision it has: the loaded rows stay until the answer arrives, at the depth the
 reader had paged to. A list marked while it is being read is read once more.
 
+The [browser demo](../../cmd/evener-hub/frontend/src/dev/fixtureHub.ts) records
+the same activity time on a thread and its summary whenever a turn changes.
+It preserves creation time and refreshes Live and Projects together.
+
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first
 entry for a project. A project can reuse its rows while its inputs stay the same.
@@ -416,7 +420,9 @@ for the background queue.
   [the saved form](message-recovery.md#the-new-session-form), and only Start sends
   it. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
-  host. A directory picked in the form targets the host it was browsed on. A
+  host. Access asks for a directory until the form has one. Choosing a
+  directory starts the launch settings lookup; clearing it discards the
+  preview. A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. An explicit Session spawning
@@ -615,6 +621,16 @@ for the background queue.
   refreshes the row. Overview rows project grantable `requiredScopes`
   separately from generation-bound `deniedScopeSets`, which render as a
   persistent danger notice without a grant action.
+- **Provider setup.** The [credentials store](../../appwire-client/typescript/state/credentials/instances.ts)
+  sends `evener/auth/test` for the selected connection. The browser describes
+  the result from its status without displaying provider output. A successful
+  Copilot check with no usable models (`no_usable_models`) leaves guided setup open;
+  `unsupported` means the provider has no way to run the check.
+  A model switch sends `evener/instance/setModelDisabled` immediately,
+  separately from saving connection edits. Refreshing the model list uses
+  `evener/instance/refreshModels`. Each control shows its own errors inline.
+  A successful retry clears that control's error. Replacing the connection
+  clears its errors and discards its late replies.
 - **[Dictation](../../cmd/evener-hub/frontend/src/panes/settings/sections/hubSpeech.tsx).**
   Settings → Hub reads the saved provider, model and availability from
   `evener/settings/overview` and uses this Hub's provider connections.

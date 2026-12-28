@@ -411,7 +411,7 @@ Switch a supported harness (`antigravity`, `claude`, `pi`) between `traditional`
   Evener’s ten surface tools (`notes_*`, `urls_*`, `task_list`, `memory_*`),
   and `children = [...]` optionally adds ACP delegation tools.
 - `mode = "full"`: Evener replaces the vendor harness’s built-in prompt, tools,
-  and subagents with Evener’s native system prompt and full tool registry
+  and subagents with Evener’s native system prompt and tools-only registry
   served over the private `evener` stdio MCP helper. `mode = "full"` implies
   MCP tools without needing `tools = true`.
 

@@ -10,33 +10,38 @@ Choose which model does your work, switch between them, and know what happens at
 | --- | --- |
 | API key | Anthropic, OpenAI, Google Gemini, OpenRouter, Groq, xAI, Mistral, DeepSeek, Cerebras, Together AI, Z.ai, Moonshot, MiniMax |
 | Coding plan key | Kimi for Coding, Z.ai Coding Plan |
-| Subscription sign-in | ChatGPT/Codex, GitHub Copilot |
+| Subscription sign-in | OpenAI Codex (ChatGPT/Codex), GitHub Copilot |
 | Cloud account | Azure, Google Vertex, Amazon Bedrock |
 | Your own server | Ollama, or any OpenAI-compatible, Anthropic-compatible or Google-compatible endpoint |
 
 A provider appears on its own when the machine running your sessions has its key, sign-in or settings. Add others in **Settings → Providers & credentials**.
 
-Claude, Gemini and ChatGPT subscriptions don't include API access. Claude and Gemini need an API key. ChatGPT works through the **OpenAI Codex** sign-in, which is a separate connection from **OpenAI** with a key. Signing in to it can change which provider Evener picks by default.
+Claude, Gemini and ChatGPT chat subscriptions don't include API access. Evener's native connections support account sign-in for **OpenAI Codex** and **GitHub Copilot**; Claude and Gemini use API keys. **OpenAI Codex** is a separate connection from **OpenAI** with a key, and signing in to it can change which provider Evener picks by default.
+
+Claude Code and Google Antigravity run as [external harnesses](external-harnesses.md), with their own vendor sign-ins (`claude auth login` and `agy acp --login`) rather than native Evener connections. Antigravity needs an eligible Google account; a Gemini API key or subscription does not stand in for that harness.
 
 ## Choose a model
 
 Models are written `provider/model`, such as `anthropic/claude-opus-5`.
 
-- In a new session, pick the model in the form.
-- In a running session, use the model picker in the composer.
+- In **New session**, choose the directory first so Evener can look up the project's defaults. A plain `(default)` follows the configured choice. When Evener can name it, the name appears beside `(default)`. Pick a model to override it.
+- In a running Evener session, use the model picker in the composer to keep the conversation and switch to a compatible model, even on another configured provider. The switch takes effect after the current turn. During a quota wait, it can retry the turn on the new model. Evener rejects a switch if the target lacks the model or can't accept content in the history, such as audio or some document attachments.
 - On the command line, pass `--model provider/model` or set `EVENER_MODEL`.
-- Choose a default provider in **Settings → Providers & credentials**.
+- Set defaults for new sessions under **Settings → Agent setup → Session defaults**, or for one project under **Project settings**. To choose the default provider instance, used when a model name doesn't include a provider, open its connection under **Settings → Providers & credentials** and select **★ make default**.
+
+Missing a new model? Open the connection and [refresh its live models](connecting-a-provider.md#defaults-model-switches-and-refresh).
 
 For built-in browser commands, start in a native Evener session with
 an empty message box and no attachments or chips. Otherwise the
 command can go through as a message. Send `/model provider/model`
-using the model's full ID. During a turn Evener usually queues
-the change until the turn ends. During a quota wait, switching can
-wake the turn and retry on the chosen model. Check which model
-actually ran. Evener can reject a switch if the new model can't
-use the session history.
+using the model's full ID. `/model` applies the same queueing and
+history compatibility rules as the composer picker. A switch that
+is accepted during a turn can later appear as a warning if the
+settled history can't move to it.
 
-To see what's available on a machine, run:
+To see what's available on a machine, run `evener models list`
+(or `evener models list --provider <instance>` for that instance's
+live list when it can answer):
 
 ```sh
 evener models list
@@ -44,8 +49,9 @@ evener models list
 
 For a reasoning model, choose an effort level beside the model name.
 You can also send `/reasoning-effort high` if the model offers `high`.
-Send `/reasoning-effort` alone to follow the default. Higher effort
-usually costs more.
+Send `/reasoning-effort` alone to follow the default. If only the
+provider knows the effort level, Evener shows `(default)` without a
+level. Higher effort usually costs more.
 
 On the command line, `--reasoning-effort` takes `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max`, or `none`. Evener adjusts a requested
@@ -95,6 +101,14 @@ If a connection uses a different key from the one you expected, run `evener prov
 - If the provider says when the limit resets, a session in the hub waits until then and carries on. **Stop** cancels the wait. Switching models retries right away on the new one. Sending a message tries once more.
 - If it gives no reset time, the turn fails.
 - A one-shot `evener` run never waits. It fails.
+
+## Context limits
+
+Hover over the context ring or open **Overview → About** to see **Usage** in a live session. The meter shows estimated tokens used and space left against the model's context window or its configured auto-compact threshold. A `~` marks an assumed window size. The total doesn't break out the system prompt or tools. Ended sessions omit the live meter.
+
+By default, Evener starts automatic compaction at 90% of the context window. It first creates a checkpoint. To make room, Evener can trim long messages or summarize older ones, including yours. The saved transcript keeps the original wording.
+
+To set a model's **Context window** or **Auto-compact threshold**, open the instance under **Settings → Providers & credentials** and choose **Configure** on the model. You can also change the trigger with `--compact-at-percent` or the `compact_at_percent` launch setting.
 
 ## Costs
 
