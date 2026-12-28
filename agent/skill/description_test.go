@@ -129,9 +129,12 @@ func TestSkillDescriptionRecoveryMappingBoundaries(t *testing.T) {
 			dir := t.TempDir()
 			source := "---\n" + tt.block + "\n---\nBODY_472\n"
 			path := writeSkillFile(t, filepath.Join(dir, "fixture"), "SKILL.md", source)
-			d, _, err := Parse([]byte(source), path)
+			d, diagnostics, err := Parse([]byte(source), path)
 			if (err == nil) != tt.valid || d.Unavailable == tt.valid {
 				t.Errorf("Parse valid=%v unavailable=%v err=%v", tt.valid, d.Unavailable, err)
+			}
+			if got := slices.ContainsFunc(diagnostics, func(d Diagnostic) bool { return d.Category == "invalid_frontmatter" }); got == tt.valid {
+				t.Errorf("invalid_frontmatter = %v, valid = %v, diagnostics = %+v", got, tt.valid, diagnostics)
 			}
 			loaded, _, err := Load(d)
 			if (err == nil) != tt.valid {
