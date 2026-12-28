@@ -1123,11 +1123,7 @@ func TestWaitLaunchRefreshesAwaitsInFlightRefresh(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(release)
-	select {
-	case <-waited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("waitBackground did not return after the refresh finished")
-	}
+	testwait.Receive(t, "the waitBackground return after the refresh finished", waited)
 }
 
 // TestStartLaunchRefreshRefusesAfterTheShutdownGate: runMain's defer order
