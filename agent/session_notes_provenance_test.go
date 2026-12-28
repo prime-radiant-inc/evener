@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -184,7 +183,7 @@ func TestRestoredHistoryCopyKeepsOrdinarySteerThatImitatesTheNotePrefix(t *testi
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{}).toSnapshot(),
 	}
-	seedTestTranscript(t, stateDir, meta, schema.Turn{
+	transcripttest.SeedTranscript(t, stateDir, meta, schema.Turn{
 		Kind:             schema.TurnSteering,
 		ClientMutationID: "cm-steer",
 		Message:          llm.User(text),
@@ -423,7 +422,7 @@ func TestRestoredForkEscapesItsInheritedPrefixWithoutTheChildJournal(t *testing.
 		ParentSessionID: "01KPARENT0000000000000000",
 		DivergenceTurn:  2,
 	}
-	seedTestTranscript(t, stateDir, meta,
+	transcripttest.SeedTranscript(t, stateDir, meta,
 		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: inheritedID, Message: llm.User(inheritedText)},
 		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: ownID, Message: llm.User(ownText)},
 	)
@@ -484,27 +483,12 @@ func TestRestoredCompactedForkKeepsItsOwnTurnProvenance(t *testing.T) {
 
 	// The child's transcript: two inherited turns, a compaction checkpoint, then
 	// the child's own steering turn.
-	path := schema.SessionTranscriptPath(stateDir, sessionID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	tw, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("new transcript writer: %v", err)
-	}
-	for _, turn := range []schema.Turn{
-		{Kind: schema.TurnSteering, ClientMutationID: "cm-parent-one", Message: llm.User("parent one")},
-		{Kind: schema.TurnSteering, ClientMutationID: "cm-parent-two", Message: llm.User("parent two")},
-		{Kind: schema.TurnCheckpoint, Message: llm.User("checkpoint the child wrote after inheriting")},
-		{Kind: schema.TurnSteering, ClientMutationID: ownID, Message: llm.User(ownText)},
-	} {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			t.Fatalf("append: %v", err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
+		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: "cm-parent-one", Message: llm.User("parent one")},
+		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: "cm-parent-two", Message: llm.User("parent two")},
+		schema.Turn{Kind: schema.TurnCheckpoint, Message: llm.User("checkpoint the child wrote after inheriting")},
+		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: ownID, Message: llm.User(ownText)},
+	)
 
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
@@ -573,29 +557,14 @@ func TestRestoredForkBoundaryCountsRepairInsertions(t *testing.T) {
 	// for it before the parent's user turn), the parent's user turn, and a
 	// kindless parent steering turn whose id collides with a child note record.
 	// The child's own turn follows.
-	path := schema.SessionTranscriptPath(stateDir, sessionID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	tw, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("new transcript writer: %v", err)
-	}
-	for _, turn := range []schema.Turn{
-		{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
+		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call-orphan", Name: "read_file", Arguments: []byte("{}")}},
 		}}},
-		{Kind: schema.TurnUserInput, Message: llm.User("parent user turn")},
-		{Kind: schema.TurnSteering, ClientMutationID: collideID, Message: llm.User(inheritedText)},
-		{Kind: schema.TurnUserInput, Message: llm.User("child own turn")},
-	} {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			t.Fatalf("append: %v", err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("parent user turn")},
+		schema.Turn{Kind: schema.TurnSteering, ClientMutationID: collideID, Message: llm.User(inheritedText)},
+		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("child own turn")},
+	)
 
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})

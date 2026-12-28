@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -71,13 +73,7 @@ func TestDelegateReportMessageSurvivesDeliveryRecovery(t *testing.T) {
 			plan := plans.deliveries[0]
 			assertDelegateReportMessage(t, delegateFinish{packet: &pending[0].Packet}, report, output)
 			ownerPath := transcriptPath(c.stateDir, "root-session")
-			writer, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: "root-session"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.Close(); err != nil {
-				t.Fatal(err)
-			}
+			transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 			receiver := coldDelegateDeliveryReceiver{stateDir: c.stateDir, transcriptRef: "local:root-session", now: c.now}
 			if _, err := deliverDelegatePacket(plan, receiver); err != nil {
 				t.Fatal(err)

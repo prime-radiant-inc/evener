@@ -461,36 +461,19 @@ func normalizeJSONNumbers(v any) any {
 // count focused decodes per response body or streamed event body.
 var rawArgsBodyDecode = json.Unmarshal
 
-// classifyGeminiError reclassifies an ambiguous HTTP 400/422 using a Gemini
-// gRPC status in the error response body.
-func classifyGeminiError(httpStatus int, body []byte, retryAfter *time.Duration, httpErr error) error {
-	if httpStatus != 400 && httpStatus != 422 {
-		return httpErr
-	}
-	var errResp struct {
-		Error struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-			Status  string `json:"status"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &errResp); err != nil || errResp.Error.Status == "" {
-		return httpErr
-	}
-	var syntheticHTTP int
-	switch errResp.Error.Status {
+// geminiHTTPStatus maps the Gemini gRPC status names that refine an ambiguous
+// HTTP 400/422 to their synthetic HTTP status; unknown names return 0.
+func geminiHTTPStatus(status string) int {
+	switch status {
 	case "RESOURCE_EXHAUSTED":
-		syntheticHTTP = http.StatusTooManyRequests
+		return http.StatusTooManyRequests
 	case "DEADLINE_EXCEEDED":
-		syntheticHTTP = http.StatusRequestTimeout
+		return http.StatusRequestTimeout
 	case "UNAVAILABLE", "INTERNAL":
-		syntheticHTTP = http.StatusServiceUnavailable
+		return http.StatusServiceUnavailable
 	default:
-		return httpErr
+		return 0
 	}
-	var raw map[string]any
-	_ = json.Unmarshal(body, &raw)
-	return llm.ErrorFromHTTPStatus("google", syntheticHTTP, errResp.Error.Message, raw, retryAfter)
 }
 
 func settleInteractionStatus(r *llm.Response, raw map[string]any, stepErrMap map[string]any, nonTextModalities []string) error {

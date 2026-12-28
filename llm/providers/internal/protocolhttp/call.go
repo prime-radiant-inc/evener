@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -314,4 +315,36 @@ func (c *Call) classify(status int, headers http.Header, body []byte) error {
 		err = c.Reclassify(status, body, err)
 	}
 	return err
+}
+
+// RefineRPCError reinterprets a classified 400/422 failure when the response
+// carries a typed RPC error envelope whose statusFor name maps to an HTTP
+// status. It returns classified unchanged outside 400/422, for a malformed or
+// wrongly typed envelope, for a missing or unmapped status name, and when
+// classified does not expose llm.Error. A mapped envelope reuses the first
+// result's raw object and Retry-After delay so headers are not re-parsed and
+// structured overrides are not reapplied.
+func RefineRPCError(provider string, wireStatus int, body []byte, classified error, statusFor func(string) int) error {
+	if wireStatus != http.StatusBadRequest && wireStatus != http.StatusUnprocessableEntity {
+		return classified
+	}
+	var errResp struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Status  string `json:"status"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &errResp); err != nil || errResp.Error.Status == "" {
+		return classified
+	}
+	synthetic := statusFor(errResp.Error.Status)
+	if synthetic == 0 {
+		return classified
+	}
+	le, ok := errors.AsType[llm.Error](classified)
+	if !ok {
+		return classified
+	}
+	return llm.ErrorFromHTTPStatus(provider, synthetic, errResp.Error.Message, le.Raw(), le.RetryAfter())
 }

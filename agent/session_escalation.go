@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 )
 
 // sandboxGranter is the execution environment's ability to produce a short-lived
@@ -258,7 +259,7 @@ func (s *Session) ResolveSandboxEscalation(id string, approve bool) error {
 
 // ResolveSandboxEscalationAs delivers a sandbox decision attributed to actor.
 func (s *Session) ResolveSandboxEscalationAs(id string, approve bool, actor schema.SessionActor) error {
-	if err := validateSessionActor(actor); err != nil {
+	if err := validateSessionActor(actor, appwire.MethodEvenerSandboxEscalationResolve); err != nil {
 		return err
 	}
 	s.mu.Lock()

@@ -505,6 +505,15 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		response.Message = &message
 		return response, nil
 	}
+	if request.Spawn != nil {
+		created, err := o.spawnSession(ctx, caller, *request.Spawn)
+		if err != nil {
+			return response, err
+		}
+		response.Actor = appwire.SessionActor{Kind: "peer"}
+		response.Create = &created
+		return response, nil
+	}
 	// The authenticated connection resolves the caller and its start-time
 	// Manager property from the daemon, never from tool arguments.
 	if !caller.Manager {

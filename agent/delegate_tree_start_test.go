@@ -938,7 +938,7 @@ func TestOwedLegacyCommitQueuesItsAttentionRowInTheStartBatch(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_owed", "")
 	path := transcriptPath(c.stateDir, "child-dlg_owed")
-	writeDelegateAttentionTranscript(t, path, "child-dlg_owed", "att_legacy")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_owed", "att_legacy")
 	appendColdConsumedClaim(t, path, "child-dlg_owed", "att_legacy", 1)
 	owed, err := c.owedAttentionStartsFromTranscripts()
 	if err != nil || len(owed) != 1 || owed[0].attentionID != "att_legacy" {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -684,11 +685,7 @@ func TestRelaySessionRoutePublicationErrorReleasesCapture(t *testing.T) {
 	if err := <-result; !errors.Is(err, publicationErr) {
 		t.Fatalf("route publication error = %v, want %v", err, publicationErr)
 	}
-	select {
-	case <-daemon.unsubscribes:
-	case <-time.After(5 * time.Second):
-		t.Fatal("failed read did not queue the subscription withdrawal")
-	}
+	testwait.Receive(t, "the subscription withdrawal", daemon.unsubscribes)
 	waitForRelayCommandsIdle(t, lease.session)
 	lease.session.mu.Lock()
 	captureLive := lease.session.capture != nil
@@ -2185,13 +2182,9 @@ func TestRelaySessionDaemonGoneResyncReachesListener(t *testing.T) {
 			}
 			source.AnnounceDaemonGone(announced, tc.threadID)
 
-			select {
-			case delivery := <-deliveries:
-				expectDaemonGoneResync(t, delivery)
-				delivery.Acknowledge()
-			case <-time.After(5 * time.Second):
-				t.Fatal("no resync reached the listener after the daemon exited for good")
-			}
+			delivery := testwait.Receive(t, "the daemon-gone resync", deliveries)
+			expectDaemonGoneResync(t, delivery)
+			delivery.Acknowledge()
 			if dials := daemon.dials.Load(); dials != 1 {
 				t.Fatalf("dials = %d, want 1: a daemon that left the roster is not dialled", dials)
 			}
@@ -2256,13 +2249,9 @@ func TestRelaySessionDaemonGoneResyncSurvivesTheNextReconnectAttempt(t *testing.
 	session.mu.Unlock()
 	barrier.Acknowledge()
 
-	select {
-	case delivery := <-deliveries:
-		expectDaemonGoneResync(t, delivery)
-		delivery.Acknowledge()
-	case <-time.After(5 * time.Second):
-		t.Fatal("the daemon-gone resync was revoked with the epoch and never re-sent")
-	}
+	delivery := testwait.Receive(t, "the daemon-gone resync", deliveries)
+	expectDaemonGoneResync(t, delivery)
+	delivery.Acknowledge()
 }
 
 // openCommittedRelay subscribes to threadID through source: it acquires the

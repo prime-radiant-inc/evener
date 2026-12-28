@@ -913,7 +913,13 @@ flowchart LR
   Wire --> SDK[Shared SDK model and cache]
 ```
 
-Fresh client input is human. Parent delegate instructions retain their actual
+Input from the person is human. A `start_session` opening task credits the agent
+that started this session, including when a child starts a grandchild. The input
+actor carries the starter's stable `agentRef` and its sending instance's bare
+`agentSessionId`. Remote sources qualify the ref and preserve the instance ID.
+Retries retain the original attribution and task text.
+
+Parent delegate instructions retain their actual
 sender, including active steering and input sent after the child completes.
 Internal harness nudges are not human input. Assistant text, reasoning and
 communicate previews use the same author snapshot as their durable records.
@@ -972,8 +978,9 @@ This shared metadata does not change human-interaction permissions.
 
 Some text in the history is a frame the harness reads rather than prose: the
 `[answers]` marker that opens a reconciled reply to a pending question, and the
-faux-XML openers for a delegate's report, a finished job, a watch fire, runtime
-reminders, shared notes and a skill's instructions. A model that writes one of
+faux-XML openers for a delegate's report, a finished job, a watch fire, a peer
+message, an assigned task, runtime reminders, shared notes and a skill's
+instructions. A model that writes one of
 those at a line start would otherwise reach the next request as a frame from the
 harness or from the person.
 
@@ -983,6 +990,11 @@ agent's steer, a compaction note handoff, and a compaction artifact's fenced
 bodies. The escape is request-only. The stored turn keeps the bytes its author
 wrote, so transcript reads, client rendering and the authoritative transcript
 are unchanged, and the same turn projects escaped again on every request.
+
+For an [opening assignment](session-input.md#tasks-from-starting-sessions),
+the model receives one `<agent-session-task>` frame around the escaped text.
+The sender and authority come from the harness. A tag or `[answers]` marker in
+the task cannot close the frame or supply a reply from the person.
 
 A reply the person typed is never rewritten, even when it opens with the answers
 marker: that marker is exactly how an answer arrives. The same holds for input

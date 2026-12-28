@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -39,18 +39,9 @@ func TestReconcileDelegateAttentionPreservesStateForDelegatesThatStillOwe(t *tes
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_owed", "")
 	const attentionID = "delegate:still-owed"
-	writer, err := transcript.NewWriter(transcriptPath(c.stateDir, "child-dlg_owed"), transcript.Header{SessionID: "child-dlg_owed"})
-	if err != nil {
-		t.Fatalf("create transcript: %v", err)
-	}
 	turn := schema.NewTurn(schema.TurnSteering, llm.User("still owed"))
 	turn.AttentionID = attentionID
-	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append attention: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_owed"}, turn)
 	c.mu.Lock()
 	c.attentionStateLocked("dlg_owed").driveTurn = 7
 	c.mu.Unlock()
@@ -85,20 +76,13 @@ func TestReconcileDelegateAttentionBackfillsOnlyUnjournaledRows(t *testing.T) {
 		presentedID = "delegate:presented"
 		legacyID    = "delegate:legacy-pending"
 	)
-	writer, err := transcript.NewWriter(transcriptPath(c.stateDir, "child-dlg_owed"), transcript.Header{SessionID: "child-dlg_owed"})
-	if err != nil {
-		t.Fatalf("create transcript: %v", err)
-	}
+	var turns []schema.Turn
 	for _, attentionID := range []string{presentedID, legacyID} {
 		turn := schema.NewTurn(schema.TurnSteering, llm.User(attentionID))
 		turn.AttentionID = attentionID
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			t.Fatalf("append attention %s: %v", attentionID, err)
-		}
+		turns = append(turns, turn)
 	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_owed"}, turns...)
 	// The journal knows the presented row and that it settled; the legacy row was
 	// never journaled at all (a pre-queue journal).
 	c.mu.Lock()

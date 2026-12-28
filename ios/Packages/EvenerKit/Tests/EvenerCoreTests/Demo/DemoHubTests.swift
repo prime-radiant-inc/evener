@@ -366,6 +366,36 @@ struct DemoHubTests {
         #expect(consumed.queue.depth == 0)
         let ran = try await h.client.next(.historyUpdated) { $0.items.contains { $0.clientMutationId == "queue-2" } }
         #expect(ran.threadId == thread.id)
+        #expect(ran.items.first { $0.clientMutationId == "queue-2" }?.actor?.managerSessionRef == nil)
+    }
+
+    enum QueueDelivery: CaseIterable { case sendNow, steerNow, nextTurn }
+
+    @Test(arguments: QueueDelivery.allCases)
+    func aQueuedManagerMessageKeepsItsSenderInHistory(_ delivery: QueueDelivery) async throws {
+        let h = try await DemoHarness(.managerMessages)
+        let thread = try await h.client.history("local:worker").thread
+        let queue = thread.evener.queue
+        #expect(thread.turns.flatMap(\.items).contains { $0.actor?.managerSessionRef == "studio:release" })
+        #expect(queue.actors.first?.managerSessionRef == "studio:release")
+        if delivery != .sendNow {
+            _ = try await h.client.send("Check the notes.", to: thread, id: "human")
+        }
+
+        let id: String
+        if delivery == .nextTurn {
+            id = try #require(queue.clientMutationIds.first)
+            h.clock.advance(by: .seconds(120))
+        } else {
+            id = "promote"
+            let entry = try #require(queue.ids.first)
+            _ = try await h.client.call(.turnPromoteQueuedAsSteer, TurnPromoteQueuedAsSteerParams(
+                ref: thread.evener.ref, index: 0, clientMutationId: id, expectedInstanceId: thread.id,
+                expectedEntryId: entry))
+        }
+        let update = try await h.client.next(.historyUpdated) { $0.items.contains { $0.clientMutationId == id } }
+        let item = try #require(update.items.first { $0.clientMutationId == id })
+        #expect(item.actor?.managerSessionRef == "studio:release")
     }
 
     @Test func answeringAQuestionClearsItAndTheAgentContinues() async throws {

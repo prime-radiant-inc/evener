@@ -1292,7 +1292,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	if msg.Source == events.SteeringSourceUser || (msg.ClientMutationID != "" && msg.Source != events.SteeringSourcePeer) {
 		t.ConversationInputIDs = s.conversationInputIDs(msg.ClientMutationID)
 	}
-	t.Actor = msg.Actor
+	t.Actor = turnActor(msg.Actor)
 	t.StableTurnID = msg.StableTurnID
 	if steeringAnswersAsk(msg.Source, steeringOrigin{kind: msg.Kind}, "") {
 		t.AskResolution = s.clientMutationAskResolution(msg.ClientMutationID)

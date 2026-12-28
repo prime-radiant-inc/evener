@@ -404,6 +404,9 @@ func startInitialThreadTurn(
 	turnParams := appwire.TurnStartParams{
 		Ref: ref, ClientMutationID: clientMutationID, ExpectedInstanceID: expectedInstanceID, Input: input,
 	}
+	if proof, ok := ctx.Value(sessionStarterKey{}).(appwire.SessionActorProof); ok {
+		turnParams.ManagerProof = &proof
+	}
 	turnResp, err := withDeletionTargetOwnership(ctx, cfg, ref, sessionID, clientMutationID, func() (appwire.TurnStartResponse, error) {
 		if err := sessionActionRecoveryError(ctx, cfg, ref, sessionID, startEpoch); err != nil {
 			return appwire.TurnStartResponse{}, err
@@ -638,6 +641,25 @@ func validateHarnessConfigOptions(choices []appwire.HarnessConfigOptionChoice) (
 	return out, nil
 }
 
+// A spawned session inherits its parent's restrictions, but the host may
+// have tightened since the parent started. Incomparable modes stay for
+// enforceHostSandboxFloor to reject. Network is an independent restriction.
+func tightenSessionSpawnSandbox(resolved *launchconfig.Resolved) {
+	host := resolved.Layers[launchconfig.LayerGlobal]
+	launch := resolved.Layers[launchconfig.LayerLaunch]
+	hostMode, ok := parseHostSandboxFloorMode(host.Sandbox)
+	parentMode, err := agentsandbox.ParseMode(launch.Sandbox)
+	if ok && err == nil && hostMode.AtLeastAsConfining(parentMode) {
+		launch.Sandbox = hostMode.String()
+		resolved.Effective.Sandbox = launch.Sandbox
+	}
+	if host.SandboxNet != nil && !*host.SandboxNet {
+		launch.SandboxNet = host.SandboxNet
+		resolved.Effective.SandboxNet = host.SandboxNet
+	}
+	resolved.Layers[launchconfig.LayerLaunch] = launch
+}
+
 // enforceHostSandboxFloor refuses a native thread/start whose per-launch
 // sandbox is weaker than the host's global launch layer. thread/start carries
 // no caller identity, so the global layer is the only host-wide floor a
@@ -773,6 +795,11 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if params.LaunchOverrides != nil {
 		overrides = launchconfig.FromWire(*params.LaunchOverrides)
 	}
+	_, agentStart := ctx.Value(sessionStarterKey{}).(appwire.SessionActorProof)
+	// Inheriting the parent's model is not an explicit opt-in to a disabled provider.
+	if agentStart && hubModelInstanceDisabled(cfg, "", params.Model) {
+		params.Model, params.ReasoningEffort = "", ""
+	}
 	explicitModel := strings.TrimSpace(overrides.Model) != "" || strings.TrimSpace(params.Model) != ""
 	// Legacy scalar fields win over launchOverrides (per spec §5.4).
 	if params.Model != "" {
@@ -803,6 +830,9 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	spawnResolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), workingDir, overrides)
 	if resolveErr != nil {
 		return localSpawnPlan{}, resolveErr
+	}
+	if agentStart {
+		tightenSessionSpawnSandbox(&spawnResolved)
 	}
 	if err := enforceHostSandboxFloor(spawnResolved); err != nil {
 		return localSpawnPlan{}, err

@@ -16,7 +16,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -992,23 +992,10 @@ func TestRestoreSession_FromMetaAndTranscript(t *testing.T) {
 	}
 
 	// Write a transcript file with history.
-	tpath := schema.SessionTranscriptPath(stateDir, meta.ID)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: meta.ID,
-		CreatedAt: meta.CreatedAt,
-		ProfileID: meta.ProfileID,
-		Model:     meta.Model,
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("transcript-msg")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("transcript-reply")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	tw.Close()
+	transcripttest.SeedTranscript(t, stateDir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("transcript-msg")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("transcript-reply")),
+	)
 
 	c := llm.NewClient()
 	adapter := &snapshotFakeAdapter{name: "openai"}
@@ -1110,28 +1097,13 @@ func TestRestoreSessionFromMeta_TranscriptWithCompaction(t *testing.T) {
 	}
 
 	// Write a transcript with compaction.
-	tpath := schema.SessionTranscriptPath(stateDir, meta.ID)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: meta.ID,
-		CreatedAt: meta.CreatedAt,
-		ProfileID: meta.ProfileID,
-		Model:     meta.Model,
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	for _, turn := range []schema.Turn{
+	transcripttest.SeedTranscript(t, stateDir, meta,
 		schema.NewTurn(schema.TurnUserInput, llm.User("old-msg")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("old-reply")),
 		schema.NewTurn(schema.TurnCheckpoint, llm.User("[CONTEXT CHECKPOINT] Summary")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("post-compact-msg")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("post-compact-reply")),
-	} {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record: %v", err)
-		}
-	}
-	tw.Close()
+	)
 
 	c := llm.NewClient()
 	adapter := &snapshotFakeAdapter{name: "openai"}

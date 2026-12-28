@@ -28,6 +28,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -1731,50 +1732,32 @@ func restoreAttentionCompactionFixture(t *testing.T, withMarker bool) (restored 
 	t.Helper()
 	stateDir := t.TempDir()
 	rootID := identifier.MustNewSessionID()
-	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
-		t.Fatalf("mkdir sessions: %v", err)
-	}
 	pendingID = "delegate:dlg_fold/delivery/1"
 	const consumedID = "delegate:dlg_fold/delivery/2"
 	pendingText = `<delegate-notification delegate_id="dlg_fold">unresolved attention recorded before the fold</delegate-notification>`
 	consumedText = `<delegate-notification delegate_id="dlg_fold">already resolved before the fold</delegate-notification>`
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, rootID), transcript.Header{SessionID: rootID, ProfileID: "openai", Model: "gpt-5.2"})
-	if err != nil {
-		t.Fatalf("create root transcript: %v", err)
-	}
+	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
 	pending := schema.NewTurn(schema.TurnSteering, llm.User(pendingText))
 	pending.AttentionID = pendingID
 	pending.StableTurnID = newQueueEntryID()
-	if _, err := writer.Record(pending, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append pending attention: %v", err)
-	}
 	consumed := schema.NewTurn(schema.TurnSteering, llm.User(consumedText))
 	consumed.AttentionID = consumedID
 	consumed.StableTurnID = newQueueEntryID()
-	if _, err := writer.Record(consumed, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append consumed attention: %v", err)
-	}
 	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
 	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID: consumedID,
 		Disposition: string(delegateAttentionConsumed),
 	}
-	if _, err := writer.Record(resolution, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append resolution: %v", err)
-	}
+	turns := []schema.Turn{pending, consumed, resolution}
 	if withMarker {
 		marker := schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\npost-attention fold\n[END SUMMARY]"))
-		if _, err := writer.Record(marker, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			t.Fatalf("append compaction marker: %v", err)
-		}
+		turns = append(turns, marker)
 	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close root transcript: %v", err)
-	}
-	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
+	transcripttest.SeedTranscript(t, stateDir, meta, turns...)
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("save root metadata: %v", err)
 	}
+	var err error
 	restored, err = RestoreSessionFromMeta(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, stateDir)
 	if err != nil {
 		t.Fatalf("restore root: %v", err)

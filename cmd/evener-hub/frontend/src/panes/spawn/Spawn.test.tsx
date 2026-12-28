@@ -5,6 +5,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
 import { chromeStore } from "../../shell/chromeStore";
 import { connectionStore } from "../../stores/connection";
+import { sessionSpawningOption } from "../../testing/launchOptionFixtures";
 import Welcome from "../welcome/Welcome";
 import { applySpawnURL, spawnDraftsStore } from "./spawnDrafts";
 import {
@@ -271,6 +272,33 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
     const withOverride = screen.getByTestId("spawn-advanced-value").textContent ?? "";
     expect(withOverride).not.toBe(managerSummary);
     expect(withOverride).not.toBe(initialSummary);
+  });
+});
+
+test("session spawning Default omits the override and explicit Off sends false on thread/start", async () => {
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/session-spawning");
+  const fake = readyClient((f) => f.on("evener/launch/schema", () => ({ options: [sessionSpawningOption] })));
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const select = await waitFor(() => {
+    const control = document.querySelector<HTMLSelectElement>('[data-launch-field="sessionSpawning"] select');
+    if (!control) throw new Error("session spawning control was not rendered");
+    return control;
+  });
+  await user.selectOptions(select, "false");
+  expect(spawnDraftsStore.getState().current?.fields.getState().advancedOverrides).toEqual({
+    sessionSpawning: false,
+  });
+  await user.selectOptions(select, "(default)");
+  expect(spawnDraftsStore.getState().current?.fields.getState().advancedOverrides).toEqual({});
+  await user.selectOptions(select, "false");
+  await fillPrompt(user, "spawn with an explicit session-spawning off choice");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    launchOverrides: { sessionSpawning: false },
   });
 });
 

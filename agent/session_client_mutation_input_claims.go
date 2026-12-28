@@ -97,11 +97,10 @@ func HeadlessUserInputTurn(clientMutationID, stableTurnID, text string, actor sc
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
 	turn.ClientMutationID = clientMutationID
 	turn.StableTurnID = stableTurnID
-	turn.Actor = actor
+	setInputAuthor(&turn, actor)
 	if clientMutationID != "" {
 		turn.ConversationInputIDs = []string{"client:" + clientMutationID}
 	}
-	turn.Authorship = humanTranscriptAuthorship()
 	return turn
 }
 
@@ -114,7 +113,7 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 	turn.ClientMutationID = steer.ClientMutationID
 	turn.StableTurnID = steer.StableTurnID
 	turn.OwningTurnID = owningTurnID
-	turn.Actor = steer.Actor
+	turn.Actor = turnActor(steer.Actor)
 	if steer.Source == events.SteeringSourceUser {
 		ids := slices.Clone(steer.ConversationInputIDs)
 		if len(ids) == 0 && steer.ClientMutationID != "" {
@@ -366,7 +365,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 			claim = HeadlessInputClaim{
 				Kind:             HeadlessInputStart,
 				ClientMutationID: id,
-				Actor:            schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
+				Actor:            schema.SessionActor(pending.Actor),
 				TurnID:           pending.TurnID,
 				Text:             queued.Text,
 				QueuedEntryIDs:   slices.Clone(pending.QueueEntryIDs),

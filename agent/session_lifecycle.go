@@ -1413,6 +1413,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		panic(fault)
 	}
 
+	st.queuedIdentity = queuedClientMutationFromContext(ctx)
 	input = s.resolveInputSkillRoute(ctx, input, kind, st)
 
 	// Derive a context that cancels when either the caller's ctx or the session
@@ -1518,7 +1519,7 @@ func (s *Session) resolveInputSkillRoute(ctx context.Context, input string, kind
 		st.skillSelection = durable.Selection
 		st.skillBatch = durable.Batch
 		st.skillRouteErr = durable.Err
-	} else if kind == EntryUserInput {
+	} else if kind == EntryUserInput && s.clientMutationActor(st.queuedIdentity.ClientMutationID).Kind != "agent" {
 		result := s.expandSlashCommand(ctx, input)
 		if result.Handled {
 			input = result.Text
@@ -1537,7 +1538,6 @@ func (s *Session) beginInputProcessing(ctx context.Context, kind EntryKind, st *
 	// no turn of its own) only resolves the pending ask when the steer it is
 	// about to carry actually answers it: computed before the lock below
 	// since it reads the client-mutation journal, not session state.
-	st.queuedIdentity = queuedClientMutationFromContext(ctx)
 	st.carrierAnswersAsk = s.steeringCarrierClaimAnswersAsk(st.queuedIdentity)
 	carrierAskResolution := s.clientMutationAskResolution(st.queuedIdentity.ClientMutationID)
 
@@ -2849,6 +2849,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	// their durable paths (agent/attachment_persist.go).
 	images = s.persistInputImages(images)
 
+	var taskActor *schema.SessionActor
 	if queuedIdentity.ClientMutationID == "" {
 		if !preseededInput {
 			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
@@ -2873,7 +2874,6 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	} else {
 		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
-		turn.Authorship = humanTranscriptAuthorship()
 		if selected := durableSkillSelectionFromContext(ctx); selected != nil {
 			turn.CommandInput = selected.CommandInput
 			turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
@@ -2881,7 +2881,10 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
-		turn.Actor = s.clientMutationActor(queuedIdentity.ClientMutationID)
+		setInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
+		if isAgentAuthoredInput(turn) {
+			taskActor = turn.Actor
+		}
 		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
@@ -2960,8 +2963,8 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		StableTurnID:     queuedIdentity.StableTurnID,
 		Turn:             s.recordedUserInputTurn(userInputTurn),
 	})
-	// UserPromptSubmit hooks
-	if s.hookRunner != nil {
+	// An agent's opening task is not a user submission.
+	if s.hookRunner != nil && taskActor == nil {
 		hi := s.hookInput(plugin.HookUserPromptSubmit)
 		// Send the official "prompt" field and the legacy "user_prompt" alias with
 		// the same value: Claude-style hooks read "prompt".
@@ -2988,10 +2991,10 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		} else {
 			// Naming is a model call, so it waits for the hook's verdict: a
 			// stopped prompt must not reach the naming provider either.
-			s.launchInitialPromptNamerUnlessStopped(input)
+			s.launchInitialPromptNamerUnlessStopped(input, taskActor)
 		}
 	} else {
-		s.launchInitialPromptNamerUnlessStopped(input)
+		s.launchInitialPromptNamerUnlessStopped(input, taskActor)
 	}
 
 	// Drain any pending steering messages before the first LLM call (spec 2.5).
@@ -3003,14 +3006,14 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 // is already recorded for it. A SessionStart continue:false is recorded during
 // session init and consumed by the turn loop after this function returns, so
 // waiting on UserPromptSubmit's verdict alone would still name a stopped prompt.
-func (s *Session) launchInitialPromptNamerUnlessStopped(input string) {
+func (s *Session) launchInitialPromptNamerUnlessStopped(input string, taskActor *schema.SessionActor) {
 	s.mu.Lock()
 	stopped := s.sessionStartHookStop != "" || s.promptHookStop != ""
 	s.mu.Unlock()
 	if stopped {
 		return
 	}
-	s.launchInitialPromptNamer(s.sessionCtx, input)
+	s.launchInitialPromptNamer(s.sessionCtx, input, taskActor)
 }
 
 // goalContinuationMarker is the compact fallback text surfaced for a goal

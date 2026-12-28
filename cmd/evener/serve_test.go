@@ -556,11 +556,7 @@ func TestServe_WritesAndRemovesRendezvousFile(t *testing.T) {
 	daemon.entry = entries[0]
 	daemon.shutdown(context.Background())
 
-	select {
-	case <-daemon.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("runServe did not exit after thread/shutdown")
-	}
+	testwait.Receive(t, "runServe to exit after thread/shutdown", daemon.done)
 
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("rendezvous file should be removed, stat err=%v", err)
@@ -1620,7 +1616,8 @@ func TestServeDisposesTheSandboxScratchOnFailedStartup(t *testing.T) {
 // TestServeFreshSessionConfigFlagsReachTheSessionConfig covers the flag
 // boundaries for fresh-session configuration: --agents-doc supplies the
 // AgentsDocPath, --max-subagent-depth maps the parser's -1, 0 and positive
-// values onto the depth and disable choice, and --compact-at-percent accepts a
+// values onto the depth and disable choice, --session-spawning opts in to
+// starting sessions, and --compact-at-percent accepts a
 // value in range while refusing values outside it before a session is built.
 func TestServeFreshSessionConfigFlagsReachTheSessionConfig(t *testing.T) {
 	type flagCase struct {
@@ -1666,6 +1663,25 @@ func TestServeFreshSessionConfigFlagsReachTheSessionConfig(t *testing.T) {
 					{name: "unset leaves the default", check: check(0, false)},
 					{name: "zero disables", args: []string{"--max-subagent-depth", "0"}, check: check(0, true)},
 					{name: "positive sets the depth", args: []string{"--max-subagent-depth", "3"}, check: check(3, false)},
+				}
+			},
+		},
+		{
+			name: "session spawning flag reaches the session config",
+			cases: func(*testing.T) []flagCase {
+				check := func(want bool) func(*testing.T, error, agent.SessionConfig, bool) {
+					return func(t *testing.T, err error, got agent.SessionConfig, _ bool) {
+						if !errors.Is(err, errNoSessionToday) {
+							t.Fatalf("serve error = %v, want the session-creation failure", err)
+						}
+						if got.SessionSpawning != want {
+							t.Fatalf("SessionConfig.SessionSpawning = %v, want %v", got.SessionSpawning, want)
+						}
+					}
+				}
+				return []flagCase{
+					{name: "default off", check: check(false)},
+					{name: "explicit on", args: []string{"--session-spawning"}, check: check(true)},
 				}
 			},
 		},

@@ -450,16 +450,16 @@ func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appw
 		thread.Evener.PendingEscalations[index].Ref = s.fromRemoteNestedRef(thread.Evener.PendingEscalations[index].Ref)
 	}
 	// The queue and pending mutations can arrive independently. Left
-	// untranslated, a remote-local Manager author would read as
+	// untranslated, a remote-local author would read as
 	// this controller's own namespace — wrong session on an id collision,
 	// source-not-found otherwise — while the transcript actors beside it are
 	// host-qualified.
 	for index := range thread.Evener.PendingMutations {
 		mutation := &thread.Evener.PendingMutations[index]
-		mutation.Actor = s.projectManagerActor(mutation.Actor)
+		mutation.Actor = s.projectSessionActor(mutation.Actor)
 	}
 	for index, actor := range thread.Evener.Queue.Actors {
-		thread.Evener.Queue.Actors[index] = s.projectManagerActor(actor)
+		thread.Evener.Queue.Actors[index] = s.projectSessionActor(actor)
 	}
 	s.fromRemoteDiagnostics(thread.Evener.Diagnostics)
 	// The remote hub stamps its own origin-relative image URLs into the thread;
@@ -491,26 +491,26 @@ func (s *RemoteHubSource) fromRemoteNestedRef(raw string) string {
 }
 
 func (s *RemoteHubSource) translateItemActor(item *appwire.ThreadItem) {
-	if item.Actor != nil && item.Actor.Kind == "manager" {
-		actor := s.projectManagerActor(*item.Actor)
+	if item.Actor != nil && (item.Actor.Kind == "manager" || item.Actor.Kind == "agent") {
+		actor := s.projectSessionActor(*item.Actor)
 		item.Actor = &actor
 	}
 }
 
-// projectManagerActor moves a manager author's ref into the controller
-// namespace; every other actor is returned unchanged, and a ref already
-// qualified by another hub passes through fromRemoteNestedRef byte-for-byte.
-func (s *RemoteHubSource) projectManagerActor(actor appwire.SessionActor) appwire.SessionActor {
-	if actor.Kind != "manager" {
-		return actor
+// Only the ref changes namespace. The author's bare session ID identifies
+// the instance that wrote the input even if its stable ref has since moved.
+func (s *RemoteHubSource) projectSessionActor(actor appwire.SessionActor) appwire.SessionActor {
+	switch actor.Kind {
+	case "manager":
+		actor.ManagerRef = s.fromRemoteNestedRef(actor.ManagerRef)
+	case "agent":
+		actor.AgentRef = s.fromRemoteNestedRef(actor.AgentRef)
 	}
-	projected := actor
-	projected.ManagerRef = s.fromRemoteNestedRef(actor.ManagerRef)
-	return projected
+	return actor
 }
 
 // translateItemRefs applies the ref translation every remote item receives: its
-// manager actor, its authorship refs, and a hub-authored delegate payload's
+// session actor, its authorship refs, and a hub-authored delegate payload's
 // child ref.
 func (s *RemoteHubSource) translateItemRefs(item *appwire.ThreadItem) {
 	s.translateItemActor(item)
@@ -557,10 +557,14 @@ func (s *RemoteHubSource) translateRawActor(raw json.RawMessage) json.RawMessage
 		return raw
 	}
 	var kind, ref string
-	if json.Unmarshal(actor["kind"], &kind) != nil || kind != "manager" || json.Unmarshal(actor["managerRef"], &ref) != nil {
+	if json.Unmarshal(actor["kind"], &kind) != nil || (kind != "manager" && kind != "agent") {
 		return raw
 	}
-	actor["managerRef"], _ = json.Marshal(s.fromRemoteNestedRef(ref))
+	field := kind + "Ref"
+	if json.Unmarshal(actor[field], &ref) != nil {
+		return raw
+	}
+	actor[field], _ = json.Marshal(s.fromRemoteNestedRef(ref))
 	encoded, _ := json.Marshal(actor)
 	return encoded
 }

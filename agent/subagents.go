@@ -407,10 +407,10 @@ func isRootOnlySubagentTool(name string) bool {
 }
 
 // A coordinator may keep delegation tools. No child may inherit the
-// parent's ability to ask the user or edit the session URL list,
-// even through an explicit grant.
+// parent's ability to ask the user, edit the session URL list, or start
+// sessions, even through an explicit grant.
 func protectedGrantTools() []string {
-	return []string{"ask_user", "urls_add", "urls_remove"}
+	return []string{"ask_user", "urls_add", "urls_remove", startSessionToolName}
 }
 
 func isProtectedGrantTool(name string) bool {
@@ -1525,6 +1525,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.StartupWarnings = nil
 	// Ordinary children never inherit the parent's session-start role.
 	subCfg.Manager = false
+	subCfg.SessionSpawning = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
 	subCfg.codeWorkerPool = s.codeWorkerPool

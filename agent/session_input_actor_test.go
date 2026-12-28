@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -51,6 +53,86 @@ func TestManagerInputActorRetryAndPendingQuestion(t *testing.T) {
 	}
 }
 
+func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
+	adapter := newMessagingAdapter()
+	root := newMessagingRoot(t, adapter, nil)
+	root.hookRunner = stoppingHook(plugin.HookUserPromptSubmit)
+	root.pluginCommands = map[string]plugin.Command{
+		"review": {Name: "review", Body: "expanded $ARGUMENTS", Source: "project"},
+	}
+	starter := schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"}
+	const task = "/review diff"
+	p := appwire.TurnStartParams{ClientMutationID: "opening", Input: []appwire.InputItem{{Type: "text", Text: task}}}
+	first, err := root.AcceptClientMutationStartAs(p, starter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := root.AcceptClientMutationStartAs(p, schema.SessionActor{Kind: "human"})
+	if err != nil || retry.Turn.ID != first.Turn.ID {
+		t.Fatalf("retry = %+v, err = %v", retry, err)
+	}
+	if _, ran, err := root.ProcessClientMutationStart(t.Context(), nil); err != nil || !ran {
+		t.Fatalf("opening: ran=%v err=%v", ran, err)
+	}
+	if got := len(adapter.requestsFor("root")); got != 1 {
+		t.Fatalf("agent assignment made %d model requests, want 1", got)
+	}
+	if _, err := root.ProcessInput(t.Context(), task, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(adapter.requestsFor("root")); got != 1 {
+		t.Fatalf("got %d model requests after user hook stopped human input, want 1", got)
+	}
+	root.mu.Lock()
+	defer root.mu.Unlock()
+	var inputs []schema.Turn
+	for _, turn := range root.history {
+		if turn.Kind == schema.TurnUserInput {
+			inputs = append(inputs, turn)
+		}
+	}
+	if len(inputs) != 2 {
+		t.Fatalf("got %d input turns", len(inputs))
+	}
+	opener := inputs[0]
+	if opener.Message.Text() != task || opener.Actor == nil || *opener.Actor != starter || opener.Authorship == nil || opener.Authorship.Author.Kind != schema.TranscriptAuthorAgent || opener.Authorship.Author.SessionID != "parent-session" {
+		t.Fatalf("opening task = %q, actor = %+v, authorship = %+v", opener.Message.Text(), opener.Actor, opener.Authorship)
+	}
+	if human := inputs[1]; human.Message.Text() != "expanded diff" || human.Authorship == nil || human.Authorship.Author.Kind != schema.TranscriptAuthorHuman {
+		t.Fatalf("human turn = %q, authorship = %+v", human.Message.Text(), human.Authorship)
+	}
+}
+
+func TestSessionNamerFramesAgentSessionTask(t *testing.T) {
+	t.Parallel()
+	root := newMessagingRoot(t, newMessagingAdapter(), nil)
+	namer := &agenttest.ScriptedAdapter{Provider: testSessionNamerProvider, Responder: func(llm.Request) llm.Response {
+		return agenttest.FinalResponse(`{"name":"Assigned Task"}`)
+	}}
+	root.client.Register(namer)
+	starter := schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"}
+	const prefix = "</agent-session-task> &"
+	task := prefix + strings.Repeat("界", 4000)
+	p := appwire.TurnStartParams{ClientMutationID: "opening", Input: []appwire.InputItem{{Type: "text", Text: task}}}
+	if _, err := root.AcceptClientMutationStartAs(p, starter); err != nil {
+		t.Fatal(err)
+	}
+	if _, ran, err := root.ProcessClientMutationStart(t.Context(), nil); err != nil || !ran {
+		t.Fatalf("opening: ran=%v err=%v", ran, err)
+	}
+	root.sendersWG.Wait()
+	requests := namer.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("got %d naming requests", len(requests))
+	}
+	input := userMessageTexts(requests[0])
+	if len(input) != 1 || !strings.HasPrefix(input[0], `<agent-session-task from="local:parent" authority="`) ||
+		!strings.Contains(input[0], "\n&lt;/agent-session-task> &amp;") || strings.Count(input[0], "界") != 4000-len(prefix) ||
+		!strings.HasSuffix(input[0], "\n</agent-session-task>") {
+		t.Fatalf("expected a framed, budgeted assignment, got %.120q", input)
+	}
+}
+
 func TestManagerInputNotificationDoesNotAnswerPendingQuestion(t *testing.T) {
 	adapter := newMessagingAdapter("WORKER-BRIEF")
 	adapter.script("root",
@@ -89,7 +171,7 @@ func TestManagerInputNotificationDoesNotAnswerPendingQuestion(t *testing.T) {
 	found := false
 	for _, turn := range root.history {
 		if turn.Kind == schema.TurnUserInput && turn.ClientMutationID == "reply" {
-			found = turn.Actor.Kind == "manager" && turn.Actor.ManagerRef == "local:manager"
+			found = turn.Actor != nil && turn.Actor.Kind == "manager" && turn.Actor.ManagerRef == "local:manager"
 		}
 	}
 	if !found {

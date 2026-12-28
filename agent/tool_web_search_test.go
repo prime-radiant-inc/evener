@@ -11,7 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -88,14 +88,6 @@ func TestWebSearch_ExpandHistoryOmitsGoogleGroundingAndLegacyToolPairs(t *testin
 		}
 
 		tpath := schema.SessionTranscriptPath(stateDir, sessionID)
-		tw, err := transcript.NewWriter(tpath, transcript.Header{
-			SessionID: sessionID,
-			ProfileID: "google",
-			Model:     "gemini-3-pro",
-		})
-		if err != nil {
-			t.Fatalf("transcript.NewWriter: %v", err)
-		}
 
 		legacyArgs := json.RawMessage(`{"query":"secret grounded query"}`)
 		mcpArgs := json.RawMessage(`{"query":"mcp query"}`)
@@ -180,14 +172,7 @@ func TestWebSearch_ExpandHistoryOmitsGoogleGroundingAndLegacyToolPairs(t *testin
 				},
 			}),
 		}
-		for _, turn := range seededTurns {
-			if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				t.Fatalf("Record turn: %v", err)
-			}
-		}
-		if err := tw.Close(); err != nil {
-			t.Fatalf("tw.Close: %v", err)
-		}
+		transcripttest.SeedTranscript(t, stateDir, meta, seededTurns...)
 
 		prefixBytes, err := os.ReadFile(tpath)
 		if err != nil {

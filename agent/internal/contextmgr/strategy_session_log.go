@@ -129,11 +129,11 @@ func (s *SessionLogStrategy) sessionLogCheckpointWithMeta(history []schema.Turn,
 	return result, history[:cutoff:cutoff]
 }
 
-// extractOriginalPrompt finds the original user prompt from history, handling
+// extractOriginalPrompt finds the original human prompt from history, handling
 // previous checkpoints and summaries.
 func extractOriginalPrompt(history []schema.Turn) string {
 	for _, t := range history {
-		if t.Kind != schema.TurnUserInput {
+		if t.Kind != schema.TurnUserInput || isAgentAuthoredByRecord(t) {
 			continue
 		}
 		text := t.Message.Text()

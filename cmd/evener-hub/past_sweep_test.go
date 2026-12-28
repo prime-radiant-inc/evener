@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -419,9 +420,5 @@ func TestSweepRefreshesMessagesWhileTheFirstRebuildPublishes(t *testing.T) {
 	}
 	unblock()
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the sweep did not stop")
-	}
+	testwait.Receive(t, "the sweep to stop", done)
 }

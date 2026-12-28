@@ -43,15 +43,19 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 				registry.mu.Lock()
 				defer registry.mu.Unlock()
 				caller, err := appwire.ParseRef(proof.CallerRef)
-				if err != nil || caller.String() != proof.CallerRef || proof.BindingID == "" || (proof.Actor.Kind != "manager" && proof.Actor.Kind != "peer") || proof.Actor.ManagerRef != "" {
+				if err != nil || caller.String() != proof.CallerRef || proof.BindingID == "" || proof.Actor.ManagerRef != "" || proof.Actor.AgentRef != "" {
 					return schema.SessionActor{}, appwire.InvalidRequest("actor is not authenticated by the live binding")
 				}
 				for _, client := range registry.clients {
 					if client.binding.BindingID == proof.BindingID && client.valid() == nil && client.binding.Ref != proof.CallerRef {
-						if proof.Actor.Kind == "peer" {
+						switch {
+						case proof.Actor.Kind == "peer" && proof.Actor.AgentSessionID == "":
 							return schema.SessionActor{Kind: "peer"}, nil
+						case proof.Actor.Kind == "manager" && proof.Actor.AgentSessionID == "":
+							return schema.SessionActor{Kind: "manager", ManagerRef: proof.CallerRef}, nil
+						case proof.Actor.Kind == "agent" && appwire.ValidRefPart(proof.Actor.AgentSessionID):
+							return schema.SessionActor{Kind: "agent", AgentRef: proof.CallerRef, AgentSessionID: proof.Actor.AgentSessionID}, nil
 						}
-						return schema.SessionActor{Kind: "manager", ManagerRef: proof.CallerRef}, nil
 					}
 				}
 				return schema.SessionActor{}, appwire.InvalidRequest("actor is not authenticated by the live binding")
@@ -190,6 +194,15 @@ type sessionActorContextKey struct{}
 // AppWire requests cannot set this key; hub-to-runtime requests use a proof.
 func withSessionActor(ctx context.Context, actor schema.SessionActor) context.Context {
 	return context.WithValue(ctx, sessionActorContextKey{}, actor)
+}
+
+// A starter can supply the initial task without gaining Manager input rights.
+func (s *Server) startActor(ctx context.Context, proof *appwire.SessionActorProof) (schema.SessionActor, bool, error) {
+	if proof != nil && proof.Actor.Kind == "agent" {
+		actor, err := s.provenActor(*proof, "agent")
+		return actor, err == nil, err
+	}
+	return s.inputActor(ctx, proof)
 }
 
 func (s *Server) inputActor(ctx context.Context, proof *appwire.SessionActorProof) (schema.SessionActor, bool, error) {

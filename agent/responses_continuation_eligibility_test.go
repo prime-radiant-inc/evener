@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -381,7 +382,7 @@ func TestResponsesContinuationAnchorCandidateUsesRestoredActiveBoundary(t *testi
 		schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nrestored state")),
 		schema.NewTurn(schema.TurnUserInput, llm.User("post-restore user")),
 	}
-	seedTestTranscript(t, stateDir, meta, restoredHistory...)
+	transcripttest.SeedTranscript(t, stateDir, meta, restoredHistory...)
 
 	sess, err := RestoreSessionFromMetaWithConfig(
 		client,

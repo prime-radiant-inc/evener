@@ -101,6 +101,9 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	defaultReasoningEffort := envelope.DefaultReasoningEffort
 	visionModel := envelope.VisionModel
 	manager := envelope.Manager
+	sessionSpawning := envelope.SessionSpawning
+	disableMemory := envelope.DisableMemory
+	nonInteractive := envelope.NonInteractive
 	lastTurnEndedAt := envelope.LastTurnEndedAt
 	lastMessage := envelope.LastMessage
 	access := cloneThreadAccess(envelope.Access)
@@ -173,6 +176,9 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			DefaultReasoningEffort: defaultReasoningEffort,
 			VisionModel:            visionModel,
 			Manager:                manager,
+			SessionSpawning:        sessionSpawning,
+			DisableMemory:          disableMemory,
+			NonInteractive:         nonInteractive,
 			LastTurnEndedAt:        lastTurnEndedAt,
 			LastMessage:            lastMessage,
 			Access:                 access,

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -16,21 +16,10 @@ import (
 // with valid upstream state.
 func w3sub_writeATIFTranscript(t *testing.T, dir string) string {
 	t.Helper()
-	path := filepath.Join(dir, "sessions", "sess.transcript.jsonl")
 	ts := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	tw, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "sess", Model: "gpt-5.3-codex", ProfileID: "openai", CreatedAt: ts,
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("hi"), Timestamp: ts}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	return path
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: "sess", Model: "gpt-5.3-codex", ProfileID: "openai", CreatedAt: ts},
+		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("hi"), Timestamp: ts})
+	return schema.SessionTranscriptPath(dir, "sess")
 }
 
 func TestW3Sub_ExportATIF_ErrorArms(t *testing.T) {

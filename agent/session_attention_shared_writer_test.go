@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -18,16 +19,8 @@ func TestColdAttentionAppendWhileSessionWriterOpenKeepsOneSequence(t *testing.T)
 	stateDir := t.TempDir()
 	const sessionID = "shared-writer"
 	path := transcriptPath(stateDir, sessionID)
-	seed, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	if _, err := seed.Record(schema.NewTurn(schema.TurnSteering, llm.User("before resume")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("seed append: %v", err)
-	}
-	if err := seed.Close(); err != nil {
-		t.Fatalf("close seed writer: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
+		schema.NewTurn(schema.TurnSteering, llm.User("before resume")))
 
 	sessionWriter, _, err := transcript.OpenWriterForSession(path, sessionID)
 	if err != nil {

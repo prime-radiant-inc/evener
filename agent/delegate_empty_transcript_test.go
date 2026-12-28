@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 )
 
 // A daemon killed between creating a delegate's transcript and writing its
@@ -60,8 +62,8 @@ func TestSessionStartsBesideADelegateThatRecordedNothing(t *testing.T) {
 			seedStableAttentionRepairDelegate(t, c, "dlg_blank", "", true)
 			seedStableAttentionRepairDelegate(t, c, "dlg_sound", "", true)
 			path := transcriptPath(c.stateDir, "child-dlg_blank")
-			writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
-			writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "child-dlg_sound"), "child-dlg_sound")
+			transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
+			transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_sound"})
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +105,7 @@ func TestSessionDoesNotStartOverADelegateRecordItCannotRead(t *testing.T) {
 	c, journalPath := newDelegateControllerTestHarness(t, 3, 1)
 	seedStableAttentionRepairDelegate(t, c, "dlg", "", true)
 	path := transcriptPath(c.stateDir, "child-dlg")
-	writeDelegateAttentionTranscript(t, path, "child-dlg", "delegate:owed")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg", "delegate:owed")
 	whole, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +117,7 @@ func TestSessionDoesNotStartOverADelegateRecordItCannotRead(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"type":"hea`+"\n"+records), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	root := newAttentionRepairRoot(c.stateDir, nil)

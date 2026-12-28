@@ -143,6 +143,9 @@ Clients offers a browser sign-in link, installation or Add to Home Screen
 instructions, and native app pairing by QR code or sound. Session defaults
 and the New session form offer **Commit provenance** for including the
 Evener version, model, host, and session ID in commit messages the model writes.
+Both also include a **Session spawning** control. Session defaults leave session
+spawning off; **New session** can inherit that default, turn it on, or turn it off.
+See [Configuration](../configuration.md#session-spawning).
 
 For [project settings](../../cmd/evener-hub/frontend/src/panes/settings/sections/project.tsx),
 confirm the selected host and directory before approving anything.

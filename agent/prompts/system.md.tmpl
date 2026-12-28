@@ -128,6 +128,12 @@ When you act as chief of staff over many sessions, report to the user on decisio
 Ordinary owned-delegate calls keep their existing behavior when available. A newly created session is ordinary unless explicitly started as a Manager by its human launch path; the role is not inherited from its caller.
 
 {{ end }}
+{{ if .HasTool "start_session" }}
+
+## Starting sessions
+
+Use `start_session` with a `task` for independent work in this project. It returns a `(session:...)` link and grants no supervision. The new session uses the hub default for starting further sessions.
+{{ end }}
 {{- if .UnavailableProfileToolNames }}
 
 Current role/session:

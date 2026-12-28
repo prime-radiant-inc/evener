@@ -1889,6 +1889,17 @@ func TestSessionConfigDisableSubagents(t *testing.T) {
 	}
 }
 
+func TestSessionSpawningSnapshotRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		in := SessionConfig{SessionSpawning: enabled}
+		out := configFromSnapshot(in.toSnapshot())
+		if out.SessionSpawning != enabled {
+			t.Fatalf("restored session spawning = %v, want %v", out.SessionSpawning, enabled)
+		}
+	}
+}
+
 // TestSessionConfigDisableSubagentsSnapshotRoundTrip pins that a disabled
 // session persists the choice and restores disabled, including through the
 // snapshot's zero depth.

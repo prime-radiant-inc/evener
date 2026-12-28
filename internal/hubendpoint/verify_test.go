@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestEndpointLocalTargetLiteralAddresses(t *testing.T) {
@@ -99,13 +101,9 @@ func TestEndpointVerifiedConnReusableForAuthenticatedRequest(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	select {
-	case got := <-auth:
-		if got != "Bearer test-sentinel" {
-			t.Fatalf("wrong second request header %q", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("subsequent request not received")
+	got := testwait.Receive(t, "the subsequent request header", auth)
+	if got != "Bearer test-sentinel" {
+		t.Fatalf("wrong second request header %q", got)
 	}
 }
 
@@ -159,13 +157,9 @@ func TestEndpointVerifyRejectsRedirectAndOversizeHealth(t *testing.T) {
 			} else if (name == "started_at" || name == "hub_addr") && !errors.Is(err, ErrIdentityMismatch) {
 				t.Fatalf("identity mismatch returned %T: %v", err, err)
 			}
-			select {
-			case headers := <-seen:
-				if headers.Get("Authorization") != "" {
-					t.Fatal("probe disclosed token")
-				}
-			case <-time.After(time.Second):
-				t.Fatal("probe did not reach listener")
+			headers := testwait.Receive(t, "the probe to reach the listener", seen)
+			if headers.Get("Authorization") != "" {
+				t.Fatal("probe disclosed token")
 			}
 		})
 	}
