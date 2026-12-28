@@ -31,6 +31,7 @@ func scriptedRgEnv(t *testing.T, root string, budget *time.Duration, rt *scripte
 
 // TestGrepDefaultBudget pins the 30-second ordinary grep budget on both arms:
 // an 11-second search exceeds the 10-second confined budget.
+// Not parallel: its native fallback stubs the package-wide grepWalk walker.
 func TestGrepDefaultBudget(t *testing.T) {
 	root := realTempDir(t)
 	matchPath := filepath.Join(root, "a.txt")
@@ -76,6 +77,7 @@ func TestGrepDefaultBudget(t *testing.T) {
 // rg arm: complete retained records come back with the timeout note and
 // truncated=true, while an interrupted tail record is left out.
 func TestRipgrepTimeoutKeepsCompleteMatches(t *testing.T) {
+	t.Parallel()
 	root := realTempDir(t)
 	matchPath := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(matchPath, []byte("needle\n"), 0o644); err != nil {
@@ -176,6 +178,7 @@ func TestRipgrepTimeoutKeepsCompleteMatches(t *testing.T) {
 // context, separators or no output at all. Caller deadline/cancel cases in
 // the table instead return empty results with the caller's own error.
 func TestGrepTimeoutWithoutUsableMatch(t *testing.T) {
+	t.Parallel()
 	root := realTempDir(t)
 	matchPath := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(matchPath, []byte("needle\n"), 0o644); err != nil {
@@ -253,6 +256,7 @@ func TestGrepTimeoutWithoutUsableMatch(t *testing.T) {
 // TestNativeGrepTimeoutAfterMatch covers the native walk on an expired budget:
 // emitted rows survive as ordinary results with the timeout note; count mode
 // never invents a count before EOF; and no usable row returns the short error.
+// Not parallel: it stubs the package-wide grepWalk and secureBrowseWalkDir walkers.
 func TestNativeGrepTimeoutAfterMatch(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -352,6 +356,7 @@ func (r *deadlineAfterWindowReader) Seek(int64, int) (int64, error) { return 0, 
 // window through feedLargeFile and expires the budget before EOF: count mode
 // must not publish the partial count, and native timeout handling must return
 // the deadline error with no count row.
+// Not parallel: stubGrepStreamWindowBytes swaps the package's window.
 func TestNativeGrepCountTimeoutBeforeEOFDoesNotPublishCount(t *testing.T) {
 	stubGrepStreamWindowBytes(t, 32)
 	a, err := newGrepAccum("needle", false, 100, "count", 0)
@@ -385,6 +390,7 @@ func TestNativeGrepCountTimeoutBeforeEOFDoesNotPublishCount(t *testing.T) {
 // so the capped timeout returns the short deadline error; raising max_results
 // to include the match returns both lines with the timeout note.
 func TestRipgrepTimeoutRequiresUsableMatchAfterMaxResultsSlice(t *testing.T) {
+	t.Parallel()
 	root := realTempDir(t)
 	matchPath := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(matchPath, []byte("needle\n"), 0o644); err != nil {
@@ -419,6 +425,7 @@ func TestRipgrepTimeoutRequiresUsableMatchAfterMaxResultsSlice(t *testing.T) {
 
 // TestRipgrepTimeoutExactByteCapIsNotRetainedTruncation gates the retained-byte
 // note on bytes past the cap, not on the capture reaching it exactly.
+// Not parallel: stubGrepRetainedBytes shrinks the package-wide retained byte budget.
 func TestRipgrepTimeoutExactByteCapIsNotRetainedTruncation(t *testing.T) {
 	root := realTempDir(t)
 	matchPath := filepath.Join(root, "a.txt")
@@ -451,6 +458,7 @@ func TestRipgrepTimeoutExactByteCapIsNotRetainedTruncation(t *testing.T) {
 // TestRipgrepTimeoutCapsContiguousBoundaryRecords covers a complete record
 // spanning the retained head/window boundary when max_results keeps only the
 // earliest sorted match, while disclosing the retained-byte cut and timeout.
+// Not parallel: stubGrepRetainedBytes shrinks the package-wide retained byte budget.
 func TestRipgrepTimeoutCapsContiguousBoundaryRecords(t *testing.T) {
 	root := realTempDir(t)
 	matchPath := filepath.Join(root, "a.txt")
@@ -490,6 +498,7 @@ func TestRipgrepTimeoutCapsContiguousBoundaryRecords(t *testing.T) {
 // status of 1 for the no-match branch: a synthesized 1 from a pipe-copy error
 // must remain a failure, not an empty success.
 func TestGrepRgNonExitWaitErrorRemainsFailure(t *testing.T) {
+	t.Parallel()
 	root := realTempDir(t)
 	env := scriptedRgEnv(t, root, nil, &scriptedExitRuntime{waitErr: errors.New("pipe copy failed")})
 
@@ -506,6 +515,7 @@ func TestGrepRgNonExitWaitErrorRemainsFailure(t *testing.T) {
 // status for the listing's no-match exit 1 too: a synthesized 1 from a
 // pipe-copy failure must propagate rather than look like a completed listing.
 func TestGrepRgListFilesNonExitWaitErrorFails(t *testing.T) {
+	t.Parallel()
 	root := realTempDir(t)
 	env := scriptedRgEnv(t, root, nil, &scriptedExitRuntime{waitErr: errors.New("listing copy failed")})
 
@@ -672,6 +682,7 @@ func TestGrepTimeoutKeepsWarningWhenCapReachedWhileDraining(t *testing.T) {
 // cancellation is recovered, but a reported timeout stays partial and a
 // different command error stays a failure instead of becoming capped success.
 func TestGrepRgOutcomePreservesGenuineFailureAfterCap(t *testing.T) {
+	t.Parallel()
 	partial, completed := grepRgOutcome(context.Canceled, false, true)
 	if partial || !completed {
 		t.Fatalf("capture cancel outcome = (partial=%v, completed=%v), want (false, true)", partial, completed)
