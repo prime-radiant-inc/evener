@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"slices"
@@ -9,6 +10,9 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/internal/testwait"
+
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/llm"
 )
 
 // lockOrderRule names one pair of locks whose acquisition order is fixed: a
@@ -339,25 +343,72 @@ func (b *joinBarrier) releaseAndWait() {
 	testwait.Receive(b.t, "the lock-order workers to exit", b.allExited)
 }
 
-// TestLockOrderReserveSlotNestsChildLockUnderManagerLock drives the real
-// reserveSlot path on a manager at its retention limit and checks that the
-// recorder observes each child's lock acquired while the manager mutex was
-// held, with nothing reported.
-func TestLockOrderReserveSlotNestsChildLockUnderManagerLock(t *testing.T) {
+// TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock drives
+// the production path that nests the locks on a real session. A send to a
+// cold delegate restores it through delegateRuntime.restoreIdle, which names
+// the child's lock from the session's manager, and the send admits the child
+// through admitReconstructed. retirementDelegateBlockers then holds the
+// manager mutex while it takes the child's mutex. The recorder is installed
+// on the session's tracer before the send.
+func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(1)
-	children := []*subagent{newNamedChild(m, "older"), newNamedChild(m, "newer")}
-	rec := newLockRecorder()
-	rec.observe(t, tracer)
-
-	if _, err := m.reserveSlot(); err != nil {
-		t.Fatalf("reserveSlot with reclaimable children: %v", err)
+	fixture := newColdDelegateFixture(t, "")
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
 	}
+	t.Cleanup(root.Close)
+	rec := newLockRecorder()
+	rec.observe(t, &root.lockTracer)
+
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}})
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "first turn", 10_000)
+	if outcome.result.Err != nil {
+		t.Fatalf("send to the cold delegate: %v", outcome.result.Err)
+	}
+	settleSendDelivery(t, root, outcome)
+	sub := root.subagents.get(fixture.childID)
+	if sub == nil || sub.sess == nil {
+		t.Fatalf("delegate %s is not tracked after its cold restore", fixture.childID)
+	}
+
+	root.retirementDelegateBlockers()
+
+	requireChildLockedUnderManager(t, rec, &root.subagents.mu, &sub.mu, "restored")
+}
+
+// TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock drives
+// the same retirement path after a spawn: createDelegate builds the child
+// through prepareDelegateRun, which names the child's lock from the session's
+// manager, and retirementDelegateBlockers nests the locks once the child is
+// at rest. The recorder is installed on the session's tracer before the
+// spawn.
+func TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock(t *testing.T) {
+	t.Parallel()
+	fixture := newOwnTimerFixture(t)
+	rec := newLockRecorder()
+	rec.observe(t, &fixture.root.lockTracer)
+
+	result := fixture.rest(t, "")
+	sub := fixture.root.subagents.get(result.ChildSessionID)
+	if sub == nil {
+		t.Fatalf("the spawned delegate %s is not tracked", result.ChildSessionID)
+	}
+	fixture.root.retirementDelegateBlockers()
+
+	requireChildLockedUnderManager(t, rec, &fixture.root.subagents.mu, &sub.mu, "spawned")
+}
+
+// requireChildLockedUnderManager fails the test unless the recorder observed
+// the child's mutex acquired while the manager mutex was held, with nothing
+// else reported and no lock still held.
+func requireChildLockedUnderManager(t *testing.T, rec *lockRecorder, manager, child *tracedMutex, kind string) {
+	t.Helper()
 	snap := rec.snapshot()
-	for _, child := range children {
-		if !slices.Contains(snap.ordered, lockOrderPair{outer: &m.mu, inner: &child.mu}) {
-			t.Errorf("recorder did not observe child %s locked under the manager mutex", child.id)
-		}
+	if !slices.Contains(snap.ordered, lockOrderPair{outer: manager, inner: child}) {
+		t.Errorf("recorder did not observe the %s child's mutex locked under the session's manager mutex", kind)
 	}
 	snap.requireClean(t)
 }
