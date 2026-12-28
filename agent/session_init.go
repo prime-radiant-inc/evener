@@ -1087,7 +1087,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if err != nil {
 		return nil, err
 	}
-	store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool := resolveRestoredResources(&cfg, env)
+	store, ownsArtifactStore, workerPool, ownsCodeWorkerPool, artifactStoreErr := resolveRestoredResources(&cfg, env)
 	defer func() {
 		if !restoreComplete {
 			if ownsArtifactStore {
@@ -1495,10 +1495,10 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 	return cfg, savedModelFallbacks, nil
 }
 
-func resolveRestoredResources(cfg *SessionConfig, env execenv.ExecutionEnvironment) (artifactStore, bool, error, *codemode.WorkerPool, bool) {
+func resolveRestoredResources(cfg *SessionConfig, env execenv.ExecutionEnvironment) (artifactStore, bool, *codemode.WorkerPool, bool, error) {
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(*cfg, env)
-	return store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool
+	return store, ownsArtifactStore, workerPool, ownsCodeWorkerPool, artifactStoreErr
 }
 
 func loadRestoredClientMutationStore(cfg *SessionConfig, meta *schema.SessionMeta) (*clientMutationStore, error) {
