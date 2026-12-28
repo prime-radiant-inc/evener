@@ -22,8 +22,9 @@ const evenerModulePrefix = "primeradiant.com/evener/"
 // highest. A leaf package, meaning none of its Imports, TestImports or
 // XTestImports names another Evener package (its own path is ignored), belongs
 // to layer 0 even when a prefix in a higher layer matches it. Every other
-// package belongs to the highest layer whose prefix matches on a path
-// boundary, and to the top layer when no prefix matches.
+// package takes the layer of its longest matching prefix on a path boundary;
+// an unmatched package takes the top layer, and a package no scan lists also
+// takes the top layer.
 var layerPrefixes = [][]string{
 	{"execsupport", "envvars", "identifier", "invariant", "buildinfo", "gittest", "auth", "fuzz", "llm/apilog", "llm/effort", "llm/registry", "internal/shorthash", "internal/bundled", "internal/testwait", "internal/testfs", "agent/internal/lineend", "agent/internal/frontmatter", "agent/internal/toolname", "agent/internal/cappedoutput", "agent/internal/tool/wirenames", "agent/internal/tool/repair"},
 	{"llm"},
@@ -120,9 +121,28 @@ var layerImportListings = []layerImportListing{
 	{goos: "darwin", goarch: "arm64", tags: "evenerfuzz,eval"},
 }
 
+// callerGoEnv returns the named Go environment value under the caller's
+// environment, without the listing overrides.
+func callerGoEnv(t *testing.T, root, name string) string {
+	t.Helper()
+	cmd := exec.Command("go", "env", name)
+	cmd.Dir = root
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go env %s: %v\n%s", name, err, stderr.String())
+	}
+	value := strings.TrimSpace(string(output))
+	if value == "" {
+		t.Fatalf("go env %s returned no value", name)
+	}
+	return value
+}
+
 // listWorkspacePackages runs go list for listing from the workspace root and
 // returns every package it reports.
-func listWorkspacePackages(t *testing.T, root string, listing layerImportListing) []listedPackage {
+func listWorkspacePackages(t *testing.T, root string, listing layerImportListing, gomodcache, gocache string) []listedPackage {
 	t.Helper()
 	args := []string{"list", "-json=ImportPath,Imports,TestImports,XTestImports"}
 	if !listing.strict {
@@ -137,6 +157,8 @@ func listWorkspacePackages(t *testing.T, root string, listing layerImportListing
 	cmd.Env = append(os.Environ(),
 		"GOWORK="+filepath.Join(root, "go.work"),
 		"GOENV=off",
+		"GOMODCACHE="+gomodcache,
+		"GOCACHE="+gocache,
 		"GOPROXY=off",
 		"GOSUMDB=off",
 		"GOFLAGS=",
@@ -171,14 +193,17 @@ func listWorkspacePackages(t *testing.T, root string, listing layerImportListing
 // workspace, split into production edges and test edges. Production edges
 // come from Imports; test edges come from TestImports and XTestImports. The
 // scan covers both shipped platforms and both build tags, so the result does
-// not depend on the host or on the caller's Go environment.
+// not depend on the host or on the caller's Go environment. The listings reuse
+// the caller's module and build caches and ignore the caller's flags.
 func scanUpwardLayerImports(t *testing.T, root string) (production, testEdges []layerImportEdge) {
 	t.Helper()
+	gomodcache := callerGoEnv(t, root, "GOMODCACHE")
+	gocache := callerGoEnv(t, root, "GOCACHE")
 	var listings []listedPackage
 	listed := map[string]bool{}
 	nonLeaf := map[string]bool{}
 	for _, listing := range layerImportListings {
-		for _, pkg := range listWorkspacePackages(t, root, listing) {
+		for _, pkg := range listWorkspacePackages(t, root, listing, gomodcache, gocache) {
 			if !strings.HasPrefix(pkg.ImportPath, evenerModulePrefix) {
 				continue
 			}
