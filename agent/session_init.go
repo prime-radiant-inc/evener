@@ -1261,27 +1261,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		endEnvironmentScratch(reenteredEnv)
 	}()
 
-	// meta is the only place a header that carries no prompt can record the one
-	// this session renders, so a later restore does not re-render from live inputs.
-	s.persistFallbackPrompt = persistFallbackPrompt
-	s.savedFallbackPrompt = schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt)
-	// A resume that starts the session on a different model than it persisted
-	// re-decides the saved fallback list the way a mid-session switch does:
-	// entries that no longer validate against the picked profile drop per
-	// entry, before initSessionState's all-or-nothing check can strand a valid
-	// pick. An ordinary resume revalidates nothing and keeps the strict check.
-	if modelChanged && savedModelFallbacks {
-		s.mu.Lock()
-		dropped := s.revalidateModelFallbacksLocked()
-		s.lastDroppedModelFallbacks = dropped
-		s.mu.Unlock()
-		if len(dropped) > 0 {
-			// The live switch warns the same names in its marker turn; a
-			// restore writes no marker, so the warning is the user-visible
-			// line naming what the pick removed.
-			s.emit(events.WarningData{Message: fmt.Sprintf("the resumed model dropped %s from the saved model fallbacks", strings.Join(dropped, ", "))})
-		}
-	}
+	s.prepareRestoredFallbackPrompts(meta, modelChanged, savedModelFallbacks, persistFallbackPrompt)
 	promptSources, err := s.initSessionState(cfg.SessionStartKind, !restoreCfg.deferRestoreSideEffects, restoredPrompt)
 	if err != nil {
 		return nil, err
@@ -1305,24 +1285,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 
-	// Seed the persisted measurement only when this resume restored the target
-	// that produced it and the history still holds the measured prefix. A meta
-	// written before the measured length existed has no prefix to check, and its
-	// count is not trusted rather than charged to the restored history's length.
-	if s.contextMgr != nil && meta.LastInputMeasuredLen != nil {
-		s.contextMgr.RestoreInputMeasurement(meta.LastInputTokens, *meta.LastInputMeasuredLen, meta.LastInputAnchor, meta.LastInputTarget, s.history)
-	}
-
-	// Seed persisted cumulative token totals before the first autosave can
-	// overwrite them (WS2 K2 regression).
-	if s.contextMgr != nil {
-		s.contextMgr.SetCumulativeUsage(llm.Usage{
-			InputTokens:     int(meta.CumulativeUsage.InputTokens),
-			OutputTokens:    int(meta.CumulativeUsage.OutputTokens),
-			TotalTokens:     int(meta.CumulativeUsage.TotalTokens),
-			CacheReadTokens: cacheReadPtr(meta.CumulativeUsage.CacheReadTokens),
-		})
-	}
+	s.restoreContextUsage(meta)
 
 	// Open or create transcript for appending. Resume defers its SessionStart
 	// hooks to the first user turn, so nothing has been recorded yet — but
@@ -2137,6 +2100,51 @@ func (s *Session) resumeRestoredWorktree(meta schema.SessionMeta) (execenv.Execu
 		s.armEnvContext()
 	}
 	return s.env, nil
+}
+
+func (s *Session) prepareRestoredFallbackPrompts(meta schema.SessionMeta, modelChanged, savedModelFallbacks, persistFallbackPrompt bool) {
+	// meta is the only place a header that carries no prompt can record the one
+	// this session renders, so a later restore does not re-render from live inputs.
+	s.persistFallbackPrompt = persistFallbackPrompt
+	s.savedFallbackPrompt = schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt)
+	// A resume that starts the session on a different model than it persisted
+	// re-decides the saved fallback list the way a mid-session switch does:
+	// entries that no longer validate against the picked profile drop per
+	// entry, before initSessionState's all-or-nothing check can strand a valid
+	// pick. An ordinary resume revalidates nothing and keeps the strict check.
+	if modelChanged && savedModelFallbacks {
+		s.mu.Lock()
+		dropped := s.revalidateModelFallbacksLocked()
+		s.lastDroppedModelFallbacks = dropped
+		s.mu.Unlock()
+		if len(dropped) > 0 {
+			// The live switch warns the same names in its marker turn; a
+			// restore writes no marker, so the warning is the user-visible
+			// line naming what the pick removed.
+			s.emit(events.WarningData{Message: fmt.Sprintf("the resumed model dropped %s from the saved model fallbacks", strings.Join(dropped, ", "))})
+		}
+	}
+}
+
+func (s *Session) restoreContextUsage(meta schema.SessionMeta) {
+	// Seed the persisted measurement only when this resume restored the target
+	// that produced it and the history still holds the measured prefix. A meta
+	// written before the measured length existed has no prefix to check, and its
+	// count is not trusted rather than charged to the restored history's length.
+	if s.contextMgr != nil && meta.LastInputMeasuredLen != nil {
+		s.contextMgr.RestoreInputMeasurement(meta.LastInputTokens, *meta.LastInputMeasuredLen, meta.LastInputAnchor, meta.LastInputTarget, s.history)
+	}
+
+	// Seed persisted cumulative token totals before the first autosave can
+	// overwrite them (WS2 K2 regression).
+	if s.contextMgr != nil {
+		s.contextMgr.SetCumulativeUsage(llm.Usage{
+			InputTokens:     int(meta.CumulativeUsage.InputTokens),
+			OutputTokens:    int(meta.CumulativeUsage.OutputTokens),
+			TotalTokens:     int(meta.CumulativeUsage.TotalTokens),
+			CacheReadTokens: cacheReadPtr(meta.CumulativeUsage.CacheReadTokens),
+		})
+	}
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
