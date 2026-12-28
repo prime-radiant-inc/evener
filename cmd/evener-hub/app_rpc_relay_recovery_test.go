@@ -230,15 +230,11 @@ func TestHubRPCThreadReadRelaysNotificationsBySourceQualifiedThread(t *testing.T
 	}
 	srv := newWebSourceTestServer(t, sourceA, sourceB)
 
-	clientA := dialHubRPC(t, srv)
-	defer clientA.Close()
-	mustInitializeHubClient(t, clientA)
+	clientA := dialHubRPCInitialized(t, srv)
 	if _, err := clientA.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex-a:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead clientA: %v", err)
 	}
-	clientB := dialHubRPC(t, srv)
-	defer clientB.Close()
-	mustInitializeHubClient(t, clientB)
+	clientB := dialHubRPCInitialized(t, srv)
 	if _, err := clientB.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex-b:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead clientB: %v", err)
 	}
@@ -1002,8 +998,7 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	}
 	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, srv)
 	notifications := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 
 	close(notifications)
@@ -1025,9 +1020,7 @@ func TestHubRPCThreadReadClientCloseCancelsRelayRecoveryWait(t *testing.T) {
 	default:
 	}
 
-	replacementClient := dialHubRPC(t, srv)
-	defer replacementClient.Close()
-	mustInitializeHubClient(t, replacementClient)
+	replacementClient := dialHubRPCInitialized(t, srv)
 	openScriptedRelay(t, replacementClient, source, appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
 }
 
@@ -1061,8 +1054,7 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 	}
 	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, srv)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true}); err != nil {
 		t.Fatalf("ThreadRead: %v", err)
 	}
@@ -1076,9 +1068,7 @@ func TestHubRPCThreadReadClientCloseCancelsBlockingRecoverySubscribe(t *testing.
 	testwait.Receive(t, "the blocking recovery subscribe to be joined", source.recoveryReturned)
 	testwait.Receive(t, "the blocking recovery relay handle to be removed", afterIdleDelete)
 
-	replacementClient := dialHubRPC(t, srv)
-	defer replacementClient.Close()
-	mustInitializeHubClient(t, replacementClient)
+	replacementClient := dialHubRPCInitialized(t, srv)
 	replacementRead := make(chan error, 1)
 	go func() {
 		_, err := replacementClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -1334,8 +1324,7 @@ func TestHubRPCThreadReadRetiresRelayWhenClientDisconnects(t *testing.T) {
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, srv)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_1"}); err != nil {
 		t.Fatalf("ThreadRead: %v", err)
 	}
@@ -1371,8 +1360,7 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 	}
 	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client1)
+	client1 := dialHubRPCInitialized(t, srv)
 	if _, err := client1.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_1"}); err != nil {
 		t.Fatalf("ThreadRead client1: %v", err)
 	}
@@ -1382,9 +1370,7 @@ func TestHubRPCThreadReadKeepsRelayWhenSubscriberArrivesDuringIdleRetirement(t *
 
 	testwait.Receive(t, "the relay to reach the idle retirement window", idleReached)
 
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client2 := dialHubRPCInitialized(t, srv)
 	if _, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:th_1"}); err != nil {
 		t.Fatalf("ThreadRead client2: %v", err)
 	}
@@ -1433,16 +1419,13 @@ func TestHubRPCThreadReadSerializesRereadRegistrationAgainstIdleRetirement(t *te
 	}
 	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client1)
+	client1 := dialHubRPCInitialized(t, srv)
 	if _, err := client1.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true}); err != nil {
 		t.Fatalf("ThreadRead client1: %v", err)
 	}
 	expectRelaySubscription(t, source.subscribed)
 
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client2 := dialHubRPCInitialized(t, srv)
 	rereadResult := make(chan error, 1)
 	go func() {
 		_, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID, Subscribe: true})
@@ -1493,8 +1476,7 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 	}
 	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	mustInitializeHubClient(t, client1)
+	client1 := dialHubRPCInitialized(t, srv)
 	if _, err := client1.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead client1: %v", err)
 	}
@@ -1505,9 +1487,7 @@ func TestHubRPCThreadReadKeepsReplacementRelayTrackedAfterIdleCleanup(t *testing
 
 	testwait.Receive(t, "the relay to reach the post-delete cleanup window", afterIdleDelete)
 
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client2 := dialHubRPCInitialized(t, srv)
 	if _, err := client2.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead client2: %v", err)
 	}
@@ -1544,12 +1524,8 @@ func TestHubRPCThreadReadPropagatesInFlightRelaySubscribeFailure(t *testing.T) {
 	cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 	srv, _ := startRelayTestHub(t, cfg, source)
 
-	client1 := dialHubRPC(t, srv)
-	defer client1.Close()
-	mustInitializeHubClient(t, client1)
-	client2 := dialHubRPC(t, srv)
-	defer client2.Close()
-	mustInitializeHubClient(t, client2)
+	client1 := dialHubRPCInitialized(t, srv)
+	client2 := dialHubRPCInitialized(t, srv)
 
 	readErrs := make(chan error, 2)
 	go func() {
@@ -1585,16 +1561,12 @@ func TestHubRPCThreadReadSubscribeFailureDoesNotLeaveClientSubscribed(t *testing
 	}
 	srv := newWebSourceTestServer(t, source)
 
-	failedClient := dialHubRPC(t, srv)
-	defer failedClient.Close()
-	mustInitializeHubClient(t, failedClient)
+	failedClient := dialHubRPCInitialized(t, srv)
 	if _, err := failedClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err == nil || !strings.Contains(err.Error(), "subscribe failed once") {
 		t.Fatalf("ThreadRead failedClient error=%v, want subscribe failed once", err)
 	}
 
-	okClient := dialHubRPC(t, srv)
-	defer okClient.Close()
-	mustInitializeHubClient(t, okClient)
+	okClient := dialHubRPCInitialized(t, srv)
 	if _, err := okClient.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "codex:" + threadID}); err != nil {
 		t.Fatalf("ThreadRead okClient: %v", err)
 	}
