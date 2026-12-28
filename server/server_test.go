@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestSubmitPushesEntry(t *testing.T) {
@@ -41,12 +42,8 @@ func TestSubmitPushesEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(ServerConfig{})
 			tc.submit(srv)
-			select {
-			case msg := <-srv.InputCh():
-				tc.verify(t, msg)
-			case <-time.After(time.Second):
-				t.Fatal("submit did not push an input message")
-			}
+			msg := testwait.Receive(t, "the input message", srv.InputCh())
+			tc.verify(t, msg)
 		})
 	}
 }
