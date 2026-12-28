@@ -77,6 +77,11 @@ continue opening cleanly.
 
 ## Queue, steering and Stop holds
 
+The [live inbox](../../agent/inbox.go) tracks queued messages and steering,
+including steers a turn has taken but has yet to record. The session decides
+when a turn can take that work. The mutation journal keeps accepted client
+input recoverable across restarts.
+
 A steer that reaches a session whose daemon has died wakes it, as a sent or
 queued message does: a client may still show a turn whose daemon has just died,
 and the words belong in the session either way. A steer that finds no turn opens
