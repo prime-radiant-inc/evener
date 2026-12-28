@@ -418,27 +418,11 @@ func TestHubRPCRealLocalItemReadUsesOneReadAndPreservesHandoff(t *testing.T) {
 }
 
 func TestHubRPCRealLocalBoundedItemReadContinuesNativeCursor(t *testing.T) {
-	const sessionID = "bounded-native-cursor"
-	const ref = "local:" + sessionID
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "paging-token"})
 	var inputs []string
 	for i := range 45 {
 		inputs = append(inputs, fmt.Sprintf("item-%02d", i))
 	}
-	serveDaemonTranscript(t, daemon, sessionID, filepath.Join(t.TempDir(), sessionID+".transcript.jsonl"), inputs)
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	t.Cleanup(daemonHTTP.Close)
-
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
-		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
-	})
-	roster := hubcore.NewRoster(runDir, nil)
-	roster.Refresh()
-	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
-	t.Cleanup(hub.Close)
-	client := dialHubRPCInitialized(t, hub)
+	_, client, ref := newPagingHub(t, inputs)
 
 	initial, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, Subscribe: true, ItemLimit: 40,
@@ -473,11 +457,7 @@ func TestHubRPCRealLocalBoundedItemReadContinuesNativeCursor(t *testing.T) {
 }
 
 func TestHubRPCRealLocalFreshReadRecoversHiddenNativeReset(t *testing.T) {
-	const sessionID = "hidden-native-reset"
-	const ref = "local:" + sessionID
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "paging-token"})
-	transcriptPath := filepath.Join(t.TempDir(), sessionID+".transcript.jsonl")
-	recordGeneration := func(prefix string) {
+	generationTexts := func(prefix string) []string {
 		var texts []string
 		for i := range 45 {
 			text := fmt.Sprintf("shared-suffix-%02d", i)
@@ -486,21 +466,10 @@ func TestHubRPCRealLocalFreshReadRecoversHiddenNativeReset(t *testing.T) {
 			}
 			texts = append(texts, text)
 		}
-		serveDaemonTranscript(t, daemon, sessionID, transcriptPath, texts)
+		return texts
 	}
-	recordGeneration("generation-one")
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	t.Cleanup(daemonHTTP.Close)
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
-		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
-	})
-	roster := hubcore.NewRoster(runDir, nil)
-	roster.Refresh()
-	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
-	t.Cleanup(hub.Close)
-	client := dialHubRPCInitialized(t, hub)
+	transcriptPath := filepath.Join(t.TempDir(), "hidden-native-reset.transcript.jsonl")
+	daemon, client, ref := newPagingHub(t, generationTexts("generation-one"), transcriptPath)
 	read := func(replace bool) appwire.ThreadReadResponse {
 		response, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 			Ref: ref, IncludeTurns: true, Subscribe: true, ReplaceSubscription: replace, ItemLimit: 40,
@@ -518,7 +487,11 @@ func TestHubRPCRealLocalFreshReadRecoversHiddenNativeReset(t *testing.T) {
 
 	// Resetting the real daemon rotates its native cursor identity, while the
 	// newest 40 visible items remain byte-identical to the first generation.
-	recordGeneration("generation-two")
+	parsed, parseErr := appwire.ParseRef(ref)
+	if parseErr != nil {
+		t.Fatal(parseErr)
+	}
+	serveDaemonTranscript(t, daemon, parsed.ThreadID, transcriptPath, generationTexts("generation-two"))
 	fresh := read(true)
 
 	_, err := client.ThreadTurnsList(t.Context(), appwire.ThreadTurnsListParams{
@@ -545,26 +518,11 @@ func TestHubRPCRealLocalFreshReadRecoversHiddenNativeReset(t *testing.T) {
 }
 
 func TestHubRPCRealLocalBoundedItemReadRebasesByteFitBoundary(t *testing.T) {
-	const sessionID = "bounded-byte-fit-cursor"
-	const ref = "local:" + sessionID
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "paging-token"})
 	var texts []string
 	for i := range 45 {
 		texts = append(texts, fmt.Sprintf("item-%02d-%s", i, strings.Repeat("x", 30000)))
 	}
-	serveDaemonTranscript(t, daemon, sessionID, filepath.Join(t.TempDir(), sessionID+".transcript.jsonl"), texts)
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	t.Cleanup(daemonHTTP.Close)
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
-		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
-	})
-	roster := hubcore.NewRoster(runDir, nil)
-	roster.Refresh()
-	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
-	t.Cleanup(hub.Close)
-	client := dialHubRPCInitialized(t, hub)
+	_, client, ref := newPagingHub(t, texts)
 	initial, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, Subscribe: true, ItemLimit: 40,
 	})
@@ -602,28 +560,13 @@ func TestHubRPCRealLocalBoundedItemReadRebasesByteFitBoundary(t *testing.T) {
 }
 
 func TestHubRPCRealLocalExhaustedNativePageSplitsByteFit(t *testing.T) {
-	const sessionID = "bounded-exhausted-native-page"
 	const itemCount = 70
 	const itemBytes = 30000
-	const ref = "local:" + sessionID
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "paging-token"})
 	var texts []string
 	for i := range itemCount {
 		texts = append(texts, fmt.Sprintf("item-%02d-%s", i, strings.Repeat("x", itemBytes)))
 	}
-	serveDaemonTranscript(t, daemon, sessionID, filepath.Join(t.TempDir(), sessionID+".transcript.jsonl"), texts)
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	t.Cleanup(daemonHTTP.Close)
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
-		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
-	})
-	roster := hubcore.NewRoster(runDir, nil)
-	roster.Refresh()
-	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
-	t.Cleanup(hub.Close)
-	client := dialHubRPCInitialized(t, hub)
+	_, client, ref := newPagingHub(t, texts)
 	initial, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, Subscribe: true, ItemLimit: 40,
 	})
@@ -1414,13 +1357,18 @@ func serveDaemonTranscript(t *testing.T, daemon *daemonserver.Server, sessionID,
 
 // newPagingHub serves a real daemon transcript holding texts from a hub and
 // returns the daemon, a client initialized against the hub, and the
-// transcript reference.
-func newPagingHub(t *testing.T, texts []string) (*daemonserver.Server, *appwire.Client, string) {
+// transcript reference. An optional transcriptPath names the file the daemon
+// serves so a test can rewrite that same transcript later.
+func newPagingHub(t *testing.T, texts []string, transcriptPath ...string) (*daemonserver.Server, *appwire.Client, string) {
 	t.Helper()
 	const sessionID = "paging-hub-session"
 	ref := "local:" + sessionID
+	path := filepath.Join(t.TempDir(), sessionID+".transcript.jsonl")
+	if len(transcriptPath) > 0 && transcriptPath[0] != "" {
+		path = transcriptPath[0]
+	}
 	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "paging-token"})
-	serveDaemonTranscript(t, daemon, sessionID, filepath.Join(t.TempDir(), sessionID+".transcript.jsonl"), texts)
+	serveDaemonTranscript(t, daemon, sessionID, path, texts)
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 
