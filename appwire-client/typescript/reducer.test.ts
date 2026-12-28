@@ -20,6 +20,7 @@ import {
   positionedFragmentTurn,
   quotaRetry,
   SHA_IMAGE,
+  type TestThreadOverrides,
   testEscalation,
   testHydrate,
   testHydrateV6,
@@ -428,6 +429,64 @@ test("item/completed inserts an item that had no preceding item/started", () => 
   const item = itemAt(turnAt(model, 0), 0);
   expect(item.type).toBe("userMessage");
   expect(item.text).toBe("Hi there");
+});
+
+type ThreadGuardRow = {
+  name: string;
+  hydrate?: TestThreadOverrides;
+  notification: AnyNotification;
+};
+
+const pendingGuardEscalation = testEscalation();
+
+const threadGuardRows: ThreadGuardRow[] = [
+  {
+    name: "notification for a different thread is ignored (same object returned)",
+    notification: {
+      method: "thread/status/changed",
+      params: { threadId: "thr_t", ref: "some_other_ref", status: { type: "active" } },
+    },
+  },
+  {
+    name: '"evener/sandbox/escalation/requested" for a different thread is a same-reference no-op',
+    notification: {
+      method: "evener/sandbox/escalation/requested",
+      params: testEscalation({ ref: "some_other_ref", threadId: "thr_other" }),
+    },
+  },
+  {
+    name: '"evener/sandbox/escalation/resolved" for a different thread is a same-reference no-op',
+    hydrate: {
+      evener: {
+        ref: "ref_t",
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        pendingEscalations: [pendingGuardEscalation],
+      },
+    },
+    notification: {
+      method: "evener/sandbox/escalation/resolved",
+      params: {
+        threadId: "thr_other",
+        ref: "some_other_ref",
+        escalationId: pendingGuardEscalation.escalationId,
+      },
+    },
+  },
+  {
+    name: "delegate/updated for a different ref is a no-op",
+    notification: delegateNotification("ref_other", delegateInfo({ delegateId: "dlg_1" })),
+  },
+  {
+    name: "jobs/treeUpdated for a different ref is a no-op",
+    notification: jobsTreeNotification("ref_other", 5),
+  },
+];
+
+test.each(threadGuardRows)("$name", ({ hydrate, notification }) => {
+  const model = testHydrate(hydrate);
+  const result = applyNotification(model, notification, 2000);
+  expect(result).toBe(model);
 });
 
 test("notification for a different thread is ignored (same object returned)", () => {
@@ -2973,6 +3032,66 @@ test("resolvePendingEscalation on an unknown escalationId is a same-reference no
 // session was clean would then keep showing nothing however many failures
 // followed — the watcher the count was built for (kata 12rq). Every status
 // transition is a turn boundary, so the figure rides along there.
+type FailureCountRow = {
+  name: string;
+  hydrated: number;
+  frame: number | undefined;
+  expected: number;
+};
+
+const failureCountRows: FailureCountRow[] = [
+  {
+    name: "thread/status/changed carries a fresher failure count onto the model",
+    hydrated: 0,
+    frame: 3,
+    expected: 3,
+  },
+  // Absent on a NOTIFICATION means "no update", not "nobody counted". Clearing
+  // the model's figure here would blank a count the hydrate legitimately gave it
+  // every time an old daemon changed status — turning a measured session back
+  // into an unmeasured one on the strip.
+  {
+    name: "thread/status/changed without a failure count leaves the hydrated one alone",
+    hydrated: 4,
+    frame: undefined,
+    expected: 4,
+  },
+  // A measured zero must still be able to arrive by push: a session whose only
+  // failure was rolled back, or simply a first status change on a clean run,
+  // reports 0 and the strip falls silent. Treating 0 as "nothing to say" here
+  // would make the count monotonic and unable to correct itself.
+  {
+    name: "thread/status/changed can push a measured zero",
+    hydrated: 2,
+    frame: 0,
+    expected: 0,
+  },
+];
+
+test.each(failureCountRows)("$name", ({ hydrated, frame, expected }) => {
+  let model = testHydrate({
+    status: { type: "active" },
+    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: hydrated },
+  });
+  expect(model.failedToolCalls).toBe(hydrated);
+
+  model = applyNotification(
+    model,
+    {
+      method: "thread/status/changed",
+      params: {
+        threadId: "thr_t",
+        ref: "ref_t",
+        status: { type: "awaiting" },
+        ...(frame === undefined ? {} : { failedToolCalls: frame }),
+      },
+    },
+    2000,
+  );
+
+  expect(model.failedToolCalls).toBe(expected);
+});
+
 test("thread/status/changed carries a fresher failure count onto the model", () => {
   let model = testHydrate({
     status: { type: "active" },
