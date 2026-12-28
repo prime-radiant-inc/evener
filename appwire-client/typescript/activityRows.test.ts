@@ -122,19 +122,7 @@ test("indexed level-1 inactive row matches its fold-revealed panel row", () => {
   const indexedRow = indexActivityEntities(activityTree).get(jobID("level-one-inactive"));
 
   if (panelRow?.kind !== "job" || indexedRow?.kind !== "job") throw new Error("expected level-1 inactive job rows");
-  expect({
-    id: indexedRow.id,
-    level: indexedRow.level,
-    defaultDetailOpen: indexedRow.defaultDetailOpen,
-    transcriptRef: indexedRow.transcriptRef,
-    parentRef: indexedRow.parentRef,
-  }).toEqual({
-    id: panelRow.id,
-    level: panelRow.level,
-    defaultDetailOpen: panelRow.defaultDetailOpen,
-    transcriptRef: panelRow.transcriptRef,
-    parentRef: panelRow.parentRef,
-  });
+  expect(indexedRow).toEqual(panelRow);
 });
 
 test("indexed rows match fully disclosed panel row fields deep in the tree", () => {
@@ -151,19 +139,7 @@ test("indexed rows match fully disclosed panel row fields deep in the tree", () 
   const indexedRow = indexActivityEntities(activityTree).get(jobID("deep", "ref_dlg_parent"));
 
   if (panelRow?.kind !== "job" || indexedRow?.kind !== "job") throw new Error("expected deep job rows");
-  expect({
-    id: indexedRow.id,
-    level: indexedRow.level,
-    defaultDetailOpen: indexedRow.defaultDetailOpen,
-    transcriptRef: indexedRow.transcriptRef,
-    parentRef: indexedRow.parentRef,
-  }).toEqual({
-    id: panelRow.id,
-    level: panelRow.level,
-    defaultDetailOpen: panelRow.defaultDetailOpen,
-    transcriptRef: panelRow.transcriptRef,
-    parentRef: panelRow.parentRef,
-  });
+  expect(indexedRow).toEqual(panelRow);
 });
 
 test("indexes nested delegate children independently of fold disclosure", () => {
