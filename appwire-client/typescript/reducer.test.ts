@@ -20,6 +20,7 @@ import {
   positionedFragmentTurn,
   quotaRetry,
   SHA_IMAGE,
+  type TestThreadOverrides,
   testEscalation,
   testHydrate,
   testHydrateV6,
@@ -430,16 +431,61 @@ test("item/completed inserts an item that had no preceding item/started", () => 
   expect(item.text).toBe("Hi there");
 });
 
-test("notification for a different thread is ignored (same object returned)", () => {
-  const model = testHydrate();
-  const result = applyNotification(
-    model,
-    {
+type ThreadGuardRow = {
+  name: string;
+  hydrate?: TestThreadOverrides;
+  notification: AnyNotification;
+};
+
+const pendingGuardEscalation = testEscalation();
+
+const threadGuardRows: ThreadGuardRow[] = [
+  {
+    name: "notification for a different thread is ignored (same object returned)",
+    notification: {
       method: "thread/status/changed",
       params: { threadId: "thr_t", ref: "some_other_ref", status: { type: "active" } },
     },
-    2000,
-  );
+  },
+  {
+    name: '"evener/sandbox/escalation/requested" for a different thread is a same-reference no-op',
+    notification: {
+      method: "evener/sandbox/escalation/requested",
+      params: testEscalation({ ref: "some_other_ref", threadId: "thr_other" }),
+    },
+  },
+  {
+    name: '"evener/sandbox/escalation/resolved" for a different thread is a same-reference no-op',
+    hydrate: {
+      evener: {
+        ref: "ref_t",
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        pendingEscalations: [pendingGuardEscalation],
+      },
+    },
+    notification: {
+      method: "evener/sandbox/escalation/resolved",
+      params: {
+        threadId: "thr_other",
+        ref: "some_other_ref",
+        escalationId: pendingGuardEscalation.escalationId,
+      },
+    },
+  },
+  {
+    name: "delegate/updated for a different ref is a no-op",
+    notification: delegateNotification("ref_other", delegateInfo({ delegateId: "dlg_1" })),
+  },
+  {
+    name: "jobs/treeUpdated for a different ref is a no-op",
+    notification: jobsTreeNotification("ref_other", 5),
+  },
+];
+
+test.each(threadGuardRows)("$name", ({ hydrate, notification }) => {
+  const model = testHydrate(hydrate);
+  const result = applyNotification(model, notification, 2000);
   expect(result).toBe(model);
 });
 
@@ -2872,15 +2918,6 @@ test('"evener/sandbox/escalation/requested" with an already-present escalationId
   expect(model.pendingEscalations).toEqual([updatedFirst, second]);
 });
 
-test('"evener/sandbox/escalation/requested" for a different thread is a same-reference no-op', () => {
-  const model = testHydrate();
-  const escalation = testEscalation({ ref: "some_other_ref", threadId: "thr_other" });
-
-  const result = applyNotification(model, { method: "evener/sandbox/escalation/requested", params: escalation }, 2000);
-
-  expect(result).toBe(model);
-});
-
 test('"evener/sandbox/escalation/resolved" clears the matching card by id and stamps lastFrameAt', () => {
   // Wire-honesty spec Part B: the daemon now broadcasts escalation/resolved to
   // every OTHER subscribed client when a pending escalation leaves the set
@@ -2928,24 +2965,6 @@ test('"evener/sandbox/escalation/resolved" for an id this client never held leav
   expect(model.lastFrameAt).toBe(2000);
 });
 
-test('"evener/sandbox/escalation/resolved" for a different thread is a same-reference no-op', () => {
-  const escalation = testEscalation();
-  const model = testHydrate({
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
-  });
-
-  const result = applyNotification(
-    model,
-    {
-      method: "evener/sandbox/escalation/resolved",
-      params: { threadId: "thr_other", ref: "some_other_ref", escalationId: escalation.escalationId },
-    },
-    2000,
-  );
-
-  expect(result).toBe(model);
-});
-
 test("resolvePendingEscalation removes the entry with a matching escalationId", () => {
   const escalation = testEscalation();
   const model = testHydrate({
@@ -2973,68 +2992,64 @@ test("resolvePendingEscalation on an unknown escalationId is a same-reference no
 // session was clean would then keep showing nothing however many failures
 // followed — the watcher the count was built for (kata 12rq). Every status
 // transition is a turn boundary, so the figure rides along there.
-test("thread/status/changed carries a fresher failure count onto the model", () => {
+type FailureCountRow = {
+  name: string;
+  hydrated: number;
+  frame: number | undefined;
+  expected: number;
+};
+
+const failureCountRows: FailureCountRow[] = [
+  {
+    name: "thread/status/changed carries a fresher failure count onto the model",
+    hydrated: 0,
+    frame: 3,
+    expected: 3,
+  },
+  // Absent on a NOTIFICATION means "no update", not "nobody counted". Clearing
+  // the model's figure here would blank a count the hydrate legitimately gave it
+  // every time an old daemon changed status — turning a measured session back
+  // into an unmeasured one on the strip.
+  {
+    name: "thread/status/changed without a failure count leaves the hydrated one alone",
+    hydrated: 4,
+    frame: undefined,
+    expected: 4,
+  },
+  // A measured zero must still be able to arrive by push: a session whose only
+  // failure was rolled back, or simply a first status change on a clean run,
+  // reports 0 and the strip falls silent. Treating 0 as "nothing to say" here
+  // would make the count monotonic and unable to correct itself.
+  {
+    name: "thread/status/changed can push a measured zero",
+    hydrated: 2,
+    frame: 0,
+    expected: 0,
+  },
+];
+
+test.each(failureCountRows)("$name", ({ hydrated, frame, expected }) => {
   let model = testHydrate({
     status: { type: "active" },
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 0 },
+    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: hydrated },
   });
-  expect(model.failedToolCalls).toBe(0);
+  expect(model.failedToolCalls).toBe(hydrated);
 
   model = applyNotification(
     model,
     {
       method: "thread/status/changed",
-      params: { threadId: "thr_t", ref: "ref_t", status: { type: "awaiting" }, failedToolCalls: 3 },
+      params: {
+        threadId: "thr_t",
+        ref: "ref_t",
+        status: { type: "awaiting" },
+        ...(frame === undefined ? {} : { failedToolCalls: frame }),
+      },
     },
     2000,
   );
 
-  expect(model.failedToolCalls).toBe(3);
-});
-
-// Absent on a NOTIFICATION means "no update", not "nobody counted". Clearing
-// the model's figure here would blank a count the hydrate legitimately gave it
-// every time an old daemon changed status — turning a measured session back
-// into an unmeasured one on the strip.
-test("thread/status/changed without a failure count leaves the hydrated one alone", () => {
-  let model = testHydrate({
-    status: { type: "active" },
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 4 },
-  });
-  expect(model.failedToolCalls).toBe(4);
-
-  model = applyNotification(
-    model,
-    {
-      method: "thread/status/changed",
-      params: { threadId: "thr_t", ref: "ref_t", status: { type: "awaiting" } },
-    },
-    2000,
-  );
-
-  expect(model.failedToolCalls).toBe(4);
-});
-
-// A measured zero must still be able to arrive by push: a session whose only
-// failure was rolled back, or simply a first status change on a clean run,
-// reports 0 and the strip falls silent. Treating 0 as "nothing to say" here
-// would make the count monotonic and unable to correct itself.
-test("thread/status/changed can push a measured zero", () => {
-  let model = testHydrate({
-    status: { type: "active" },
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 2 },
-  });
-
-  model = applyNotification(
-    model,
-    {
-      method: "thread/status/changed",
-      params: { threadId: "thr_t", ref: "ref_t", status: { type: "awaiting" }, failedToolCalls: 0 },
-    },
-    2000,
-  );
-
-  expect(model.failedToolCalls).toBe(0);
+  expect(model.failedToolCalls).toBe(expected);
 });
 
 // A live watcher on a long turn sees nothing move on thread/status/changed
@@ -4616,13 +4631,6 @@ test("delegate/updated with identical delegate is a no-op (returns same delegate
   expect(result.delegates).toBe(delegatesBefore);
 });
 
-test("delegate/updated for a different ref is a no-op", () => {
-  const model = testHydrate();
-  const dlg = delegateInfo({ delegateId: "dlg_1" });
-  const result = applyNotification(model, delegateNotification("ref_other", dlg), 2000);
-  expect(result).toBe(model);
-});
-
 // --- evener/jobs/treeUpdated ---
 
 test("jobs/treeUpdated sets jobsTreeRevision when it is null", () => {
@@ -4647,12 +4655,6 @@ test("jobs/treeUpdated with stale revision is a no-op", () => {
   expect(result).toBe(before);
   expect(result.jobsTreeRevision).toBe(10);
   expect(result.jobsUpdatedAt).toBe(2000);
-});
-
-test("jobs/treeUpdated for a different ref is a no-op", () => {
-  const model = testHydrate();
-  const result = applyNotification(model, jobsTreeNotification("ref_other", 5), 2000);
-  expect(result).toBe(model);
 });
 
 test("evener/notes/updated replaces both notes and stamps lastFrameAt", () => {
