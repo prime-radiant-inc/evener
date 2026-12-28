@@ -2345,6 +2345,48 @@ func operationDiagnosticCode(t *testing.T, record hostops.Record) string {
 	return record.Result.Diagnostic.Code
 }
 
+// hubAssistedFixture builds the manager, store, client and script the
+// hub-assisted deploy and restart tests share: a scripted hub RPC client
+// answering reply and dropping the methods drop matches, attached through the
+// client seam, with channelLost wired to the script's lost channel.
+func hubAssistedFixture(t *testing.T, configPath string, entry hostreg.Host, reply func(method string, params json.RawMessage) (any, error), drop func(method string) bool, seams deploySeams) (*hubHostManager, *hostops.Store, *appwire.Client, *hubRPCScript) {
+	t.Helper()
+	script := &hubRPCScript{lost: make(chan struct{}), respond: reply, drop: drop}
+	client := newScriptedHubClient(t, script)
+	seams.clientAttached = func(string) (*appwire.Client, bool) { return client, true }
+	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, seams)
+	m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+	return m, store, client, script
+}
+
+// runDeploy mints the standard upgrade token for entry and runs the deploy
+// operation, failing the test when the handler refuses the call.
+func runDeploy(t *testing.T, m *hubHostManager, store *hostops.Store, entry hostreg.Host, operationID string) appwire.HostDeployResponse {
+	t.Helper()
+	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
+	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+		Name: entry.Name, Token: token.Value, OperationID: operationID,
+	})
+	if err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	return response
+}
+
+// runRestart runs the restart operation against host, binding the request to
+// host's generation and incarnation pair, failing the test when the handler
+// refuses the call.
+func runRestart(t *testing.T, m *hubHostManager, host hostreg.Host, operationID string) appwire.HostRestartResponse {
+	t.Helper()
+	response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+		Name: host.Name, OperationID: operationID, Generation: host.Generation, IncarnationID: host.IncarnationID,
+	})
+	if err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	return response
+}
+
 func TestHubAssistedPushRestartCompletesWithoutSSHProbes(t *testing.T) {
 	entry := deployTestHost()
 	configPath := deployTestConfigPath(t, entry)
