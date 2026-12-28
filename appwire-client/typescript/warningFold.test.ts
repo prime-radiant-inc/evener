@@ -85,10 +85,7 @@ test("the warning fold carries the wire code onto the item", () => {
   };
   const folded = foldWarningParams(params);
 
-  expect({ type: "warning", warning: { code: folded.code } }).toMatchObject({
-    type: "warning",
-    warning: { code: WarningCodeContextBudget },
-  });
+  expect(folded).toMatchObject({ code: WarningCodeContextBudget });
 });
 
 test("a blank wire code folds to absent, like every other blank warning field", () => {
@@ -156,19 +153,15 @@ test("a cancel-shaped warning (cause present) still lands, ignoring cause", () =
   };
   const folded = foldWarningParams(params);
 
-  const result = {
-    type: "warning",
-    text: folded.text,
-    warning: { source: folded.source, title: folded.title, hint: folded.hint },
-  };
-  expect(result).toMatchObject({
-    type: "warning",
+  expect(folded).toMatchObject({
     text: "context canceled",
     // An empty-string hint is blank, not absent-but-still-a-string — the
     // fold normalizes it to undefined (foldWarningParams), the same
     // string-or-absent reading every consumer already applies via
     // hasWarningText.
-    warning: { source: "user", title: "Cancelled", hint: undefined },
+    source: "user",
+    title: "Cancelled",
+    hint: undefined,
   });
 });
 
