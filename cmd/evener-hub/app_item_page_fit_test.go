@@ -19,6 +19,8 @@ func TestPackTranscriptItemPageCapsAtLimitAndRequestedLimit(t *testing.T) {
 		incarnation    string
 		sourceCount    int
 		requestedLimit int
+		sourceCursor   bool
+		exhausted      bool
 		wantCount      int
 		wantFirstID    string
 		wantLastID     string
@@ -29,6 +31,8 @@ func TestPackTranscriptItemPageCapsAtLimitAndRequestedLimit(t *testing.T) {
 			incarnation:    "incarnation-1",
 			sourceCount:    45,
 			requestedLimit: 0,
+			sourceCursor:   true,
+			exhausted:      false,
 			wantCount:      appwire.TranscriptItemPageLimit,
 			wantFirstID:    "item-05",
 			wantLastID:     "item-44",
@@ -39,6 +43,8 @@ func TestPackTranscriptItemPageCapsAtLimitAndRequestedLimit(t *testing.T) {
 			incarnation:    "requested-limit",
 			sourceCount:    45,
 			requestedLimit: 3,
+			sourceCursor:   false,
+			exhausted:      true,
 			wantCount:      3,
 			wantFirstID:    "item-42",
 			wantLastID:     "item-44",
@@ -49,15 +55,17 @@ func TestPackTranscriptItemPageCapsAtLimitAndRequestedLimit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: test.incarnation, ProjectionVersion: 1}
 			window := appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(test.sourceCount)}
-			var err error
-			window.OlderCursor, err = appitempaging.EncodeCursor(identity, window.Candidates[0].Position)
-			if err != nil {
-				t.Fatalf("source cursor: %v", err)
+			if test.sourceCursor {
+				var err error
+				window.OlderCursor, err = appitempaging.EncodeCursor(identity, window.Candidates[0].Position)
+				if err != nil {
+					t.Fatalf("source cursor: %v", err)
+				}
 			}
 			got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
 				Candidates: window,
 				Identity:   identity,
-				Exhausted:  false,
+				Exhausted:  test.exhausted,
 			}, nil, test.requestedLimit)
 			if err != nil {
 				t.Fatalf("pack: %v", err)
@@ -1676,7 +1684,7 @@ func TestPackTranscriptWindowResumesUnservedTurnsAfterPartialTransfer(t *testing
 		{
 			name:              "since with default budget",
 			window:            &appwire.ThreadTurnWindow{Since: "turn-seed", Limit: 12},
-			windowBudgetBytes: transcriptWindowDefaultBudgetBytes,
+			windowBudgetBytes: 0,
 			wantServedTurns:   4,
 			wantWithheldTurns: 8,
 			wantFirstWithheld: "upstream-first",
@@ -1688,7 +1696,7 @@ func TestPackTranscriptWindowResumesUnservedTurnsAfterPartialTransfer(t *testing
 		{
 			name:              "latest with default budget",
 			window:            &appwire.ThreadTurnWindow{Latest: 12},
-			windowBudgetBytes: transcriptWindowDefaultBudgetBytes,
+			windowBudgetBytes: 0,
 			wantServedTurns:   4,
 			wantWithheldTurns: 8,
 			wantFirstWithheld: "upstream-first",
