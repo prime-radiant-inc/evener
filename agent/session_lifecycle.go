@@ -522,7 +522,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// must reach the model rather than wait behind a question the user has
 	// already moved past.
 	//
-	if len(s.askPending) > 0 && kind != EntryUserInput {
+	if s.questions.hasQuestions() && kind != EntryUserInput {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil
@@ -1479,7 +1479,8 @@ func (s *Session) beginInputProcessing(ctx context.Context, run *turnRun) error 
 	// failed MaxTurns, environment, or transcript admission must leave the
 	// pending ask available for the next real reply and for restore.
 	if run.carrierAnswersAsk && run.queuedIdentity.SteeringCarrier {
-		s.clearAskPendingResolutionLocked(carrierAskResolution)
+		s.questions.clearResolution(carrierAskResolution)
+		s.syncIdleBlockedLocked()
 	}
 	s.mu.Unlock()
 	s.delegateDeliveryMu.Unlock()

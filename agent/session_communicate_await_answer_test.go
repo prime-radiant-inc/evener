@@ -706,7 +706,8 @@ func TestAwaitAnswerPausesActiveGoalUntilCleared(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.clearAwaitingAnswerLocked()
+	s.questions.clearAwaitingAnswer()
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 	if s.AwaitingAnswer() {
 		t.Fatal("AwaitingAnswer() = true after clearing the waiting marker")

@@ -56,9 +56,7 @@ func (s *Session) State() SessionState {
 func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	awaitingAnswer = s.awaitingAnswer
-	askAwaiting = (s.state == SessionAwaiting && !awaitingAnswer) || len(s.askPending) > 0
-	return askAwaiting, awaitingAnswer
+	return s.questions.drainGates(s.state)
 }
 
 // hasPendingAskOrAnswer reports whether either human-wait boundary (an
@@ -67,7 +65,7 @@ func (s *Session) awaitingDrainGates() (askAwaiting, awaitingAnswer bool) {
 func (s *Session) hasPendingAskOrAnswer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.askPending) > 0 || s.awaitingAnswer
+	return s.questions.hasPendingAskOrAnswer()
 }
 
 // WireState is the externally-reported session state: restingWireState, with
@@ -158,7 +156,7 @@ func (s *Session) RestingFailure() *appwire.ThreadFailure {
 // failure (historyTurnFailure). The caller holds s.mu.
 func (s *Session) restingFailureLocked() (schema.Turn, bool) {
 	resting := s.state == SessionIdle || s.state == SessionAwaiting
-	if !resting || len(s.askPending) != 0 {
+	if !resting || s.questions.hasQuestions() {
 		return schema.Turn{}, false
 	}
 	return historyTurnFailure(s.history)
@@ -726,7 +724,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
 		state := SessionIdle
-		if len(s.askPending) > 0 || s.awaitingAnswer {
+		if s.questions.hasPendingAskOrAnswer() {
 			state = SessionAwaiting
 		}
 		transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
@@ -743,11 +741,12 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// The settlement is atomic with the state publication: a no-op
 		// transition (already settled, or closing) leaves the live pending
 		// set untouched rather than half-settling it against an unchanged
-		// state. setAskPendingLocked also clears askPendingCallArgs: pending
+		// state. replace also clears the live call arguments: pending
 		// is a re-derivation from the transcript, carrying no raw call
 		// arguments of its own to keep in step with it.
-		s.setAskPendingLocked(pending)
-		s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+		s.questions.replace(pending)
+		s.questions.setAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
+		s.syncIdleBlockedLocked()
 	}
 	release(transitioned, turnMS)
 	if transitioned && isAskRound && len(pending) == 0 {
@@ -846,7 +845,7 @@ func (s *Session) isClosingOrClosed() bool {
 func (s *Session) armAwaitingAtSettle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if (len(s.askPending) > 0 || s.awaitingAnswer) && s.state == SessionIdle && !s.closingOrClosedLocked() {
+	if s.questions.hasPendingAskOrAnswer() && s.state == SessionIdle && !s.closingOrClosedLocked() {
 		s.state = SessionAwaiting
 	}
 }

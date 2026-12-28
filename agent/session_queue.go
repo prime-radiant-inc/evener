@@ -1300,14 +1300,14 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		// one is active. That execution cannot be its own predecessor.
 		s.mu.Lock()
 		activeExecution := s.execution.turnID
-		s.mu.Unlock()
 		if t.AskResolution != nil {
-			t.AnswerToTurnIDs = askResolutionTurnIDs(t.AskResolution, activeExecution)
-			if awaitID := s.awaitingAnswerTurnIDValue(); awaitID != "" && awaitID != activeExecution {
-				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, awaitID)
-			}
+			ids := askResolutionTurnIDs(t.AskResolution, activeExecution)
+			t.AnswerToTurnIDs = s.questions.appendAwaitingAnswerLink(ids, activeExecution)
 		} else {
-			t.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
+			t.AnswerToTurnIDs = s.questions.answerTurnIDs()
+		}
+		s.mu.Unlock()
+		if t.AskResolution == nil {
 			if s.clientMutations != nil && msg.ClientMutationID != "" {
 				record := s.clientMutations.committed().Journal[msg.ClientMutationID]
 				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)
@@ -1647,7 +1647,7 @@ func (s *Session) hasPendingUserSteeringLocked() bool {
 		if msg.Source == events.SteeringSourceUser {
 			return true
 		}
-		if msg.Source == events.SteeringSourcePeer && len(s.askPending) == 0 {
+		if msg.Source == events.SteeringSourcePeer && !s.questions.hasQuestions() {
 			return true
 		}
 	}

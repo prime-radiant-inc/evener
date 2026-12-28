@@ -125,7 +125,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			want: true,
 			seed: func(_ *testing.T, s *Session) {
 				s.mu.Lock()
-				s.askPending = append(s.askPending, askQuestion{})
+				s.questions.pending = append(s.questions.pending, askQuestion{})
 				s.mu.Unlock()
 			},
 		},

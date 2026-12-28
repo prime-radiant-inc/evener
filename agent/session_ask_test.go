@@ -360,7 +360,7 @@ func TestAskUser_LongHeaderIsAcceptedAndPreserved(t *testing.T) {
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if got := sess.askPending[0].Header; got != wantHeader {
+	if got := sess.questions.pending[0].Header; got != wantHeader {
 		t.Fatalf("pending header = %q, want %q", got, wantHeader)
 	}
 }
@@ -377,7 +377,7 @@ func TestAskUser_OmittedHeaderUsesEmptyInternalHeader(t *testing.T) {
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if got := sess.askPending[0].Header; got != "" {
+	if got := sess.questions.pending[0].Header; got != "" {
 		t.Fatalf("pending header = %q, want empty internal header", got)
 	}
 }
@@ -1605,8 +1605,8 @@ func TestAskUser_RestoreResolvesAcrossInterrupt(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask)", restored.askPending)
+	if len(restored.questions.pending) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
@@ -1660,8 +1660,8 @@ func TestAskUser_RestoreResolvesAcrossInterruptSameRound(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask even mid-round)", restored.askPending)
+	if len(restored.questions.pending) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (an interrupt resolves the pending ask even mid-round)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q (the interrupt marker must be decisive before the scan ever reaches ask1's own ack)", got, SessionIdle)
@@ -1857,7 +1857,8 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 			// cache before injecting the marker failure so this exercises the
 			// transcript rebuild rather than the generic pending-set rule.
 			sess.mu.Lock()
-			sess.setAskPendingLocked(nil)
+			sess.questions.replace(nil)
+			sess.syncIdleBlockedLocked()
 			sess.mu.Unlock()
 			fs := attachEnvironmentFailureFS(t, sess)
 			fs.mu.Lock()
@@ -1884,7 +1885,7 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 	if result, ok := findToolResultInHistory(sess.history, "loop1"); !ok || result.IsError {
 		t.Fatalf("completed reply tool result = %+v, found=%v, want one non-error result", result, ok)
 	}
-	if pending := sess.askPending; len(pending) != 1 || pending[0].CallID != "ask2" {
+	if pending := sess.questions.pending; len(pending) != 1 || pending[0].CallID != "ask2" {
 		t.Fatalf("live pending questions = %+v, want only the second ask", pending)
 	}
 	if got := sess.State(); got != SessionAwaiting {
@@ -1919,7 +1920,7 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 	meta := sess.Meta()
 	sess.Close()
 	restored := restoreAskSession(t, meta, dir)
-	if pending := restored.askPending; len(pending) != 1 || pending[0].CallID != "ask2" {
+	if pending := restored.questions.pending; len(pending) != 1 || pending[0].CallID != "ask2" {
 		t.Fatalf("restored pending questions = %+v, want only the second ask", pending)
 	}
 	if got := restored.State(); got != SessionAwaiting {
@@ -2146,7 +2147,7 @@ func TestAskUser_InterruptMarkerRetainedWriteIsAdopted(t *testing.T) {
 
 // TestAskUser_RestoreResolvesAcrossUserSteer covers the accepted-user-steer
 // half of the same boundary: a steer enters processOneInput as EntryUserInput,
-// which clears s.askPending unconditionally on entry. Driven through the real
+// which clears s.questions.pending unconditionally on entry. Driven through the real
 // steering-carrier entry point (AcceptClientMutationSteer, claimSteeringCarrierTurn,
 // acceptSteeringCarrierInput — the same production path
 // session_notes_refine_test.go's TestNotificationWakeFirstRequestReflectsURLRemoval
@@ -2193,8 +2194,8 @@ func TestAskUser_RestoreResolvesAcrossUserSteer(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (an accepted user steer resolves the pending ask)", restored.askPending)
+	if len(restored.questions.pending) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (an accepted user steer resolves the pending ask)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
@@ -2268,8 +2269,8 @@ func TestAskUser_RestoreResolvesAcrossUserSteerFollowedBySameRoundDaemonReminder
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (the outer scan must pass the reminder and resolve at the user steer entry)", restored.askPending)
+	if len(restored.questions.pending) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (the outer scan must pass the reminder and resolve at the user steer entry)", restored.questions.pending)
 	}
 	// The round ends in a plain final response with nothing after it and no
 	// ask pending, so it restores idle: the reminder never lets the scan
@@ -2491,7 +2492,7 @@ func TestAcceptSteeringCarrierInput_PanicMidDrainStillClearsTheClaim(t *testing.
 
 // TestAskUser_RestoreResolvesAcrossFailedSteeringCarrier covers the case a
 // user steer's OWN turn fails outright before posting anything: processOneInput
-// clears s.askPending unconditionally on entry (session_lifecycle.go's
+// clears s.questions.pending unconditionally on entry (session_lifecycle.go's
 // "Pending asks resolve with this accepted turn" comment), before the turn's
 // model call ever runs, so a steering carrier that fails immediately ("it
 // carries no content of its own", session_lifecycle.go) has already resolved
@@ -2543,8 +2544,8 @@ func TestAskUser_RestoreResolvesAcrossFailedSteeringCarrier(t *testing.T) {
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (a failed steering carrier resolves the pending ask)", restored.askPending)
+	if len(restored.questions.pending) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (a failed steering carrier resolves the pending ask)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
@@ -2600,8 +2601,8 @@ func TestAskUser_RestoreResolvesAcrossFailedSteeringSelectionCarrier(t *testing.
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (a failed steering-selection carrier resolves the pending ask)", restored.askPending)
+	if len(restored.questions.pending) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (a failed steering-selection carrier resolves the pending ask)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q (deriveRestoredState and deriveRestoredAskPending must agree on this boundary)", got, SessionIdle)
@@ -2656,8 +2657,8 @@ func TestAskUser_RestoreDoesNotResolveAcrossAFailedHumanNoteCarrierAppend(t *tes
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 1 {
-		t.Fatalf("restored askPending = %+v, want 1 question (a failed human-note carrier append must not resolve the pending ask)", restored.askPending)
+	if len(restored.questions.pending) != 1 {
+		t.Fatalf("restored askPending = %+v, want 1 question (a failed human-note carrier append must not resolve the pending ask)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionAwaiting {
 		t.Fatalf("restored state = %q, want %q (a human-note carrier's own append failure must not resolve the ask either)", got, SessionAwaiting)
@@ -2705,8 +2706,8 @@ func TestAskUser_RecordFailedSteeringSelectionDoesNotTagAHumanNoteClaim(t *testi
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 1 {
-		t.Fatalf("restored askPending = %+v, want 1 question (a human-note claim's failed skill selection must not resolve the pending ask)", restored.askPending)
+	if len(restored.questions.pending) != 1 {
+		t.Fatalf("restored askPending = %+v, want 1 question (a human-note claim's failed skill selection must not resolve the pending ask)", restored.questions.pending)
 	}
 }
 
@@ -2758,8 +2759,8 @@ func TestAskUser_RestoreDoesNotResolveAcrossASuccessfulHumanNoteCarrierCompletio
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 1 {
-		t.Fatalf("restored askPending = %+v, want 1 question (a successful human-note carrier's own completion must not resolve the pending ask)", restored.askPending)
+	if len(restored.questions.pending) != 1 {
+		t.Fatalf("restored askPending = %+v, want 1 question (a successful human-note carrier's own completion must not resolve the pending ask)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionAwaiting {
 		t.Fatalf("restored state = %q, want %q", got, SessionAwaiting)
@@ -2772,7 +2773,7 @@ func TestAskUser_RestoreDoesNotResolveAcrossASuccessfulHumanNoteCarrierCompletio
 // clear is skipped), but its OWN round can post a second, unrelated
 // ask_user question (ask2) instead of just acknowledging the note --
 // ask_user's live Exec APPENDS to askPending (registerAskTool,
-// "s.askPending = append(s.askPending, parsed...)"), never replaces it, so
+// "s.questions.pending = append(s.questions.pending, parsed...)"), never replaces it, so
 // live askPending ends up [ask1, ask2]. deriveRestoredAskPending's backward
 // scan used to stop at the FIRST ask_user round it found (the newest,
 // ask2's) and return only its questions, silently dropping ask1. The scan
@@ -2823,15 +2824,15 @@ func TestAskUser_RestoreAccumulatesPendingQuestionsAcrossNonResolvingRounds(t *t
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if len(restored.askPending) != 2 {
-		t.Fatalf("restored askPending = %+v, want 2 questions (ask1 from before the note, ask2 from the note's own round)", restored.askPending)
+	if len(restored.questions.pending) != 2 {
+		t.Fatalf("restored askPending = %+v, want 2 questions (ask1 from before the note, ask2 from the note's own round)", restored.questions.pending)
 	}
 	headers := map[string]bool{}
-	for _, q := range restored.askPending {
+	for _, q := range restored.questions.pending {
 		headers[q.Header] = true
 	}
 	if !headers["DB choice"] || !headers["Naming"] {
-		t.Fatalf("restored askPending headers = %+v, want both %q and %q", restored.askPending, "DB choice", "Naming")
+		t.Fatalf("restored askPending headers = %+v, want both %q and %q", restored.questions.pending, "DB choice", "Naming")
 	}
 }
 
@@ -2946,8 +2947,8 @@ func TestAskUser_ForkedChildDoesNotApplyItsOwnJournalToAnInheritedAnsweringSteer
 	}
 	defer restored.Close()
 
-	if len(restored.askPending) != 0 {
-		t.Fatalf("restored askPending = %+v, want empty (the parent's real answering steer already resolved this; the child's own colliding journal record must not reclassify it as a note)", restored.askPending)
+	if len(restored.questions.pending) != 0 {
+		t.Fatalf("restored askPending = %+v, want empty (the parent's real answering steer already resolved this; the child's own colliding journal record must not reclassify it as a note)", restored.questions.pending)
 	}
 	if got := restored.State(); got != SessionIdle {
 		t.Fatalf("restored state = %q, want %q", got, SessionIdle)
@@ -2988,10 +2989,10 @@ func TestAskUser_RestoreDoesNotResolveAcrossAnUnrelatedTurnFailure(t *testing.T)
 
 	restored := restoreAskSession(t, meta, dir)
 
-	if got := len(restored.askPending); got != 1 {
-		t.Fatalf("restored askPending = %+v (len %d), want the one ask1 question still pending", restored.askPending, got)
+	if got := len(restored.questions.pending); got != 1 {
+		t.Fatalf("restored askPending = %+v (len %d), want the one ask1 question still pending", restored.questions.pending, got)
 	}
-	if got := restored.askPending[0].Header; got != "DB choice" {
+	if got := restored.questions.pending[0].Header; got != "DB choice" {
 		t.Fatalf("restored askPending[0].Header = %q, want %q", got, "DB choice")
 	}
 	if got := restored.State(); got != SessionAwaiting {
@@ -3332,7 +3333,7 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 // after a restart with an unanswered ask_user question. That alone is not
 // enough: every hold keyed on the pending SET rather than raw state — the
 // entry gate, the goal engine's arm-don't-kick
-// paths (session_goal.go:61,:246), and Compact's guard — reads len(s.askPending), which stayed empty
+// paths (session_goal.go:61,:246), and Compact's guard — reads len(s.questions.pending), which stayed empty
 // across every restore before this fix (askPending was written only by the
 // live ask_user Exec path and cleared at turn entry, session_lifecycle.go:783).
 // A restored session with a genuinely pending question therefore had every
@@ -3349,7 +3350,7 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 // itself, not just the derived SessionAwaiting state, survives restore. It
 // wires its own fakeAdapter for the restore (rather than newAskRestoreClient's
 // throwaway one) so it can assert on the request count: before the fix, the
-// entry gate's len(s.askPending)>0 condition reads false after restore, so
+// entry gate's len(s.questions.pending)>0 condition reads false after restore, so
 // the wake is wrongly accepted and reaches Complete.
 func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 	t.Parallel()
@@ -3404,7 +3405,7 @@ func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 // TestGoalHoldsAwaiting_SetGoalArmsWithoutKick): /goal issued against a
 // restored session with an unanswered ask_user question must arm (store the
 // goal, active) rather than kick. Before the fix, SetGoal's
-// len(s.askPending)>0 read is always false post-restore, so it would kick
+// len(s.questions.pending)>0 read is always false post-restore, so it would kick
 // immediately instead of arming.
 func TestAskUser_RestoreRebuildsPendingArmsSetGoalWithoutKick(t *testing.T) {
 	t.Parallel()
@@ -3521,7 +3522,7 @@ func TestAskUser_RestoreRebuildsPendingCountAndOrder(t *testing.T) {
 		t.Fatalf("restored askPendingCount = %d, want 2 (one question from each ask_user call in the round)", got)
 	}
 	restored.mu.Lock()
-	pending := append([]askQuestion{}, restored.askPending...)
+	pending := append([]askQuestion{}, restored.questions.pending...)
 	restored.mu.Unlock()
 	if len(pending) != 2 || pending[0].Header != "DB choice" || pending[1].Header != "Naming" {
 		t.Fatalf("restored askPending = %+v, want [{Header:DB choice ...} {Header:Naming ...}] in call order", pending)
@@ -3687,10 +3688,10 @@ func TestAskUser_ShorthandDecodesToBatchEquivalent(t *testing.T) {
 	// Verify the pending questions are equivalent
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if len(sess.askPending) < 1 {
+	if len(sess.questions.pending) < 1 {
 		t.Fatal("no pending questions after batch call")
 	}
-	lastPending := sess.askPending[len(sess.askPending)-1]
+	lastPending := sess.questions.pending[len(sess.questions.pending)-1]
 	if lastPending.Question != "Which datastore for the ingest path?" {
 		t.Fatalf("pending question = %q", lastPending.Question)
 	}
@@ -3763,11 +3764,11 @@ func TestAskUser_ShorthandWithAllOptionals(t *testing.T) {
 
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if len(sess.askPending) < 1 {
+	if len(sess.questions.pending) < 1 {
 		t.Fatal("no pending questions after shorthand call")
 	}
-	if sess.askPending[0].Header != "DB choice" {
-		t.Fatalf("pending header = %q, want 'DB choice'", sess.askPending[0].Header)
+	if sess.questions.pending[0].Header != "DB choice" {
+		t.Fatalf("pending header = %q, want 'DB choice'", sess.questions.pending[0].Header)
 	}
 }
 
@@ -3905,7 +3906,7 @@ func TestAskUser_NeitherFormPresentErrors(t *testing.T) {
 // to its starting value" -- so a generation counter set at the ask_user
 // append site (untouched by the clear) was proposed instead. Measured
 // directly: clearAskPendingForResolvingSteer's clear is unconditional
-// (s.askPending = nil, never selective) and always runs AFTER this round's
+// (s.questions.pending = nil, never selective) and always runs AFTER this round's
 // own ToolExec (which is where ask_user appends), so whenever a mid-round
 // clear fires the round's ending count is exactly 0 -- never able to land
 // back on a positive askBefore -- and askedThisRound=false at that point is
