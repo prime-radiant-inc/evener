@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -21,7 +22,7 @@ func TestNormalizeClientMutationError(t *testing.T) {
 		t.Fatalf("WireError should pass through: got %v", err)
 	}
 	// Mismatch error -> InvalidRequest.
-	if err := NormalizeClientMutationError("id_1", errClientMutationMismatch); err == nil {
+	if err := NormalizeClientMutationError("id_1", mutationstore.ErrMismatch); err == nil {
 		t.Fatal("mismatch should return error")
 	}
 	// Generic error -> InternalError.
@@ -70,49 +71,5 @@ func TestSessionIsQuiesced(t *testing.T) {
 	// Whitespace-only turn ID counts as empty.
 	if !sessionIsQuiesced(false, "  ") {
 		t.Fatal("whitespace-only turn ID should count as quiesced")
-	}
-}
-
-// TestNewClientMutationRequest covers all branches of newClientMutationRequest.
-func TestNewClientMutationRequest(t *testing.T) {
-	t.Parallel()
-	// Empty method -> error.
-	_, err := newClientMutationRequest("", "id_1", nil)
-	if err == nil {
-		t.Fatal("empty method should error")
-	}
-	// Empty ID -> error.
-	_, err = newClientMutationRequest("turn/start", "", nil)
-	if err == nil {
-		t.Fatal("empty ID should error")
-	}
-	// Valid request with nil payload.
-	req, err := newClientMutationRequest("turn/start", "id_1", nil)
-	if err != nil {
-		t.Fatalf("valid request: %v", err)
-	}
-	if req.ClientMutationID != "id_1" || req.Method != "turn/start" {
-		t.Fatalf("request = %+v", req)
-	}
-	if req.PayloadHash == "" {
-		t.Fatal("payload hash should not be empty")
-	}
-	// Valid request with a payload.
-	req, err = newClientMutationRequest("turn/steer", "id_2", map[string]any{"key": "value"})
-	if err != nil {
-		t.Fatalf("valid request with payload: %v", err)
-	}
-	if len(req.Payload) == 0 {
-		t.Fatal("payload should not be empty")
-	}
-	// Same payload should produce same hash.
-	req2, _ := newClientMutationRequest("turn/steer", "id_3", map[string]any{"key": "value"})
-	if req.PayloadHash != req2.PayloadHash {
-		t.Fatal("same payload should produce same hash")
-	}
-	// Unmarshalable payload (channel) -> error.
-	_, err = newClientMutationRequest("turn/start", "id_4", make(chan int))
-	if err == nil {
-		t.Fatal("unmarshalable payload should error")
 	}
 }

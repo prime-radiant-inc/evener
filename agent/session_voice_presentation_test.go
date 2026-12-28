@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -25,7 +26,7 @@ func TestVoicePresentationRetryRestoreAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	params.Input[0].VoicePresentation.Items[0].PlayedSamples = 0
-	pending := s.clientMutations.snapshot().PendingExecutions[params.ClientMutationID]
+	pending := s.clientMutations.Snapshot().PendingExecutions[params.ClientMutationID]
 	if !reflect.DeepEqual(pending.Input[0].VoicePresentation, want) {
 		t.Fatal("caller aliased durable input")
 	}
@@ -45,7 +46,7 @@ func TestVoicePresentationRetryRestoreAndAdmission(t *testing.T) {
 	}
 	wrong := params
 	wrong.ClientMutationID = "wrong-instance"
-	wrong.Input = cloneClientMutationInput(params.Input)
+	wrong.Input = mutationstore.CloneInput(params.Input)
 	wrong.Input[0].VoicePresentation.InstanceID = "other"
 	if _, err := s.AcceptClientMutationStart(wrong); err == nil {
 		t.Fatal("wrong instance admitted")
@@ -73,7 +74,7 @@ func TestVoicePresentationRetryRestoreAndAdmission(t *testing.T) {
 	if reclaimed.ClientMutationID != params.ClientMutationID || !reflect.DeepEqual(reclaimed.VoicePresentation, want) || restored.queueDepth() != 0 {
 		t.Fatal("start restore lost association or entered exposed queue")
 	}
-	steers := clientSteeringFromSnapshot(restored.clientMutations.snapshot())
+	steers := clientSteeringFromSnapshot(restored.clientMutations.Snapshot())
 	if len(steers) != 1 || !reflect.DeepEqual(steers[0].VoicePresentation, want) {
 		t.Fatalf("steer restore: %+v", steers)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -215,7 +216,7 @@ func (s *Session) settleEndedInput(turnID string) (bool, error) {
 	if s.clientMutations == nil {
 		return true, nil
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if stopEndsTurn(snapshot, turnID) {
 		return false, nil
 	}
@@ -227,7 +228,7 @@ func (s *Session) settleEndedInput(turnID string) (bool, error) {
 			return false, nil
 		}
 		if _, err := s.completeClientMutationTurnWithState(id, "terminal"); err != nil {
-			return errors.Is(err, errClientMutationUnsaved), err
+			return errors.Is(err, mutationstore.ErrUnsaved), err
 		}
 	}
 	return true, nil
@@ -237,13 +238,13 @@ func (s *Session) settleEndedInput(turnID string) (bool, error) {
 // the turn, or it has already settled the turn's message as interrupted, which
 // comes before the turn's completion is recorded. The Stop's own record proves
 // nothing: a message it put back on the queue runs again under the same name.
-func stopEndsTurn(snapshot clientMutationSnapshot, turnID string) bool {
+func stopEndsTurn(snapshot mutationstore.Snapshot, turnID string) bool {
 	if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == turnID {
 		return true
 	}
 	for _, record := range snapshot.Journal {
 		if record.StableTurnID == turnID && record.ExecutionState == "interrupted" &&
-			(record.Method == clientMutationMethodStart || record.Method == clientMutationMethodQueue) {
+			(record.Method == mutationstore.MethodStart || record.Method == mutationstore.MethodQueue) {
 			return true
 		}
 	}

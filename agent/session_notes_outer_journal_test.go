@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 // TestSetHumanNoteInterleavedRetryKeepsLatestNote verifies the outer journal:
@@ -130,7 +131,7 @@ func TestRemoveSessionURLReusedIDWithDifferentInputConflicts(t *testing.T) {
 		t.Fatalf("remove a = %v, %v; want true, nil", removed, err)
 	}
 	nextNotesEvent(t, s, events.EventUrlsUpdated)
-	if _, err := s.RemoveSessionURL("outer-rm-1", b.ID); !errors.Is(err, errClientMutationMismatch) {
+	if _, err := s.RemoveSessionURL("outer-rm-1", b.ID); !errors.Is(err, mutationstore.ErrMismatch) {
 		t.Fatalf("reused ID with different entry err = %v, want mismatch", err)
 	}
 	got := s.sessionURLsForTest()

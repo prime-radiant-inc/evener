@@ -35,7 +35,7 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	s.clientMutationsInitMu.Lock()
 	store := s.clientMutations
 	s.clientMutationsInitMu.Unlock()
-	if store != nil && store.retirementInputPending() {
+	if store != nil && store.RetirementInputPending() {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	return blockers
@@ -63,32 +63,4 @@ func (s *Session) retirementDelegateBlockers() []RetirementBlocker {
 		return []RetirementBlocker{{Category: "delegate", SessionID: s.id, DelegateID: s.owningDelegateID}}
 	}
 	return nil
-}
-
-// Read only eligibility evidence, not historical payloads/results/input bytes.
-// Like queueHeld, this reads the committed generation under stateMu, never the
-// serializer that may be holding an in-progress filesystem write.
-func (s *clientMutationStore) retirementInputPending() bool {
-	s.stateMu.RLock()
-	defer s.stateMu.RUnlock()
-	state := &s.state
-	if state.ActiveTurnID != "" || len(state.InputQueue) != 0 || len(state.PendingExecutions) != 0 || state.InterruptFence != nil || len(state.SteeringOrder) != 0 {
-		return true
-	}
-	// A dead process's request runs only if its client retries it, so neither it
-	// nor the turn it reserved owes this daemon anything.
-	for id := range state.BudgetReservations {
-		if !state.Journal[id].reservationReleased {
-			return true
-		}
-	}
-	for _, record := range state.Journal {
-		if record.reservationReleased {
-			continue
-		}
-		if record.OperationState == clientMutationOperationInFlight || record.ExecutionState == "accepted" || record.ExecutionState == "claimed" {
-			return true
-		}
-	}
-	return false
 }

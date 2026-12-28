@@ -12,7 +12,7 @@ func TestURLRemoveReservationCrashUnknownTarget(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
 	fault := errors.New("reservation interrupted")
-	s.clientMutations.faults.AfterReservation = func() error { return fault }
+	s.clientMutations.Faults.AfterReservation = func() error { return fault }
 	removed, err := s.RemoveSessionURL("remove-unknown", "never-existed")
 	var wire appwire.WireError
 	interruptedOrRejected := errors.Is(err, fault) || (errors.As(err, &wire) && wire.Code == appwire.CodeInvalidParams)
@@ -44,9 +44,9 @@ func TestURLRemoveExistingTargetRecovery(t *testing.T) {
 			fault := errors.New("removal interrupted")
 			switch boundary {
 			case "reservation":
-				s.clientMutations.faults.AfterReservation = func() error { return fault }
+				s.clientMutations.Faults.AfterReservation = func() error { return fault }
 			case "receipt":
-				s.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return fault }
+				s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return fault }
 			}
 			removed, err := s.RemoveSessionURL("remove-existing", entry.ID)
 			if boundary == "none" {

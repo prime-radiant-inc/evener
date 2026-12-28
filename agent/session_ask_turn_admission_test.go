@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -43,7 +44,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 	activeAtBoundary := ""
 	sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
 		boundaryOnce.Do(func() {
-			activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
+			activeAtBoundary = s.clientMutations.Snapshot().ActiveTurnID
 			answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
 				ClientMutationID: "answer-turn",
 				Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
@@ -69,7 +70,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 	if answer.Turn.ID == "" || answer.Turn.ID == start.Turn.ID {
 		t.Fatalf("answer turn = %+v, want a new turn distinct from %q", answer.Turn, start.Turn.ID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID after the ask turn settled = %q, want empty before the answer is claimed", got)
 	}
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -85,7 +86,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 	if claimed.ClientMutationID != "answer-turn" || claimed.StableTurnID != answer.Turn.ID {
 		t.Fatalf("claim = %#v, want the accepted answer %q", claimed, answer.Turn.ID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID after the answer claim = %q, want the answer turn %q", got, answer.Turn.ID)
 	}
 }
@@ -113,12 +114,12 @@ func TestAskAnswerStartAdmittedDuringMintedContinuationUnwind(t *testing.T) {
 	var activeAtBoundary string
 	sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
 		boundaryOnce.Do(func() {
-			activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
+			activeAtBoundary = s.clientMutations.Snapshot().ActiveTurnID
 			answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
 				ClientMutationID: "continuation-answer",
 				Input:            []appwire.InputItem{{Type: "text", Text: "yes"}},
 			})
-			mintedID = s.clientMutations.snapshot().ActiveTurnID
+			mintedID = s.clientMutations.Snapshot().ActiveTurnID
 		})
 	}
 	if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
@@ -139,7 +140,7 @@ func TestAskAnswerStartAdmittedDuringMintedContinuationUnwind(t *testing.T) {
 	if answer.Turn.ID == activeAtBoundary {
 		t.Fatalf("answer turn id = %q, want a new turn distinct from the minted turn", answer.Turn.ID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID after the continuation settled = %q, want empty before the answer is claimed", got)
 	}
 	claimed, ok, err := sess.claimClientMutationStart()
@@ -149,7 +150,7 @@ func TestAskAnswerStartAdmittedDuringMintedContinuationUnwind(t *testing.T) {
 	if claimed.ClientMutationID != "continuation-answer" || claimed.StableTurnID != answer.Turn.ID {
 		t.Fatalf("claim = %#v, want the accepted answer %q", claimed, answer.Turn.ID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID after the answer claim = %q, want the answer turn %q", got, answer.Turn.ID)
 	}
 }
@@ -168,7 +169,7 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWhileItClearsTheOldAsk(t *testin
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart(answer-turn): %v", err)
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending := snapshot.PendingExecutions["answer-turn"]
 		pending.ExecutionState = "claimed"
 		snapshot.PendingExecutions["answer-turn"] = pending
@@ -189,7 +190,7 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWhileItClearsTheOldAsk(t *testin
 	if err != nil {
 		t.Fatalf("follow-up during the answer turn's ask-clear window: %v", err)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID = %q, want the answer turn %q unchanged", got, answer.Turn.ID)
 	}
 }
@@ -228,7 +229,7 @@ func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
 			if !awaiting || turnID == "" {
 				t.Errorf("AwaitingAnswerState() = (%v, %q), want awaiting with a turn id", awaiting, turnID)
 			}
-			activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
+			activeAtBoundary = s.clientMutations.Snapshot().ActiveTurnID
 			if activeAtBoundary != start.Turn.ID {
 				t.Errorf("ActiveTurnID at the awaited boundary = %q, want the paused turn %q", activeAtBoundary, start.Turn.ID)
 			}
@@ -254,7 +255,7 @@ func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
 	if answer.Turn.ID == "" || answer.Turn.ID == start.Turn.ID {
 		t.Fatalf("answer turn = %+v, want a new turn distinct from %q", answer.Turn, start.Turn.ID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID after the awaited turn settled = %q, want empty before the answer is claimed", got)
 	}
 	claimed, ok, err := sess.claimClientMutationStart()
@@ -264,7 +265,7 @@ func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
 	if claimed.ClientMutationID != "await-answer" || claimed.StableTurnID != answer.Turn.ID {
 		t.Fatalf("claim = %#v, want the accepted answer %q", claimed, answer.Turn.ID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID after the answer claim = %q, want the answer turn %q", got, answer.Turn.ID)
 	}
 }
@@ -283,7 +284,7 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWithCalllessRestoredAsk(t *testi
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart(answer-turn): %v", err)
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending := snapshot.PendingExecutions["answer-turn"]
 		pending.ExecutionState = "claimed"
 		snapshot.PendingExecutions["answer-turn"] = pending
@@ -304,7 +305,7 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWithCalllessRestoredAsk(t *testi
 	if err != nil {
 		t.Fatalf("follow-up with a callless restored ask: %v", err)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID = %q, want the answer turn %q unchanged", got, answer.Turn.ID)
 	}
 }
@@ -339,7 +340,7 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("answer the queued turn's question: %v", err)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != queued.StableTurnID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != queued.StableTurnID {
 		t.Fatalf("ActiveTurnID = %q, want the queued turn %q until it settles", got, queued.StableTurnID)
 	}
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -348,7 +349,7 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	}); !isClientMutationConflict(err) {
 		t.Fatalf("second answer during the queued turn unwind = %v, want a conflict", err)
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending := snapshot.PendingExecutions["queued-turn"]
 		pending.ExecutionState = "incorporated"
 		snapshot.PendingExecutions["queued-turn"] = pending
@@ -359,7 +360,7 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	if _, err := sess.completeClientMutationTurnWithState("queued-turn", "completed"); err != nil {
 		t.Fatalf("settle queued turn: %v", err)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID after queued turn settles = %q, want empty before the answer is claimed", got)
 	}
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -375,7 +376,7 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	if claimed.ClientMutationID != "queued-answer" || claimed.StableTurnID != answer.Turn.ID {
 		t.Fatalf("claimed = %#v, want the accepted answer %q", claimed, answer.Turn.ID)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID after answer claim = %q, want the answer turn %q", got, answer.Turn.ID)
 	}
 }
@@ -416,7 +417,7 @@ func TestAskAnswerStartRestoresQueuedTurnBeforeAcceptedAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("answer the queued turn's question: %v", err)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != queued.StableTurnID {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != queued.StableTurnID {
 		t.Fatalf("ActiveTurnID = %q, want the queued turn %q before restore", got, queued.StableTurnID)
 	}
 	sess.Close()
@@ -430,7 +431,7 @@ func TestAskAnswerStartRestoresQueuedTurnBeforeAcceptedAnswer(t *testing.T) {
 	if resumed.ClientMutationID != "queued-turn" || resumed.StableTurnID != queued.StableTurnID {
 		t.Fatalf("first claim after restore = %#v, want the incorporated queued turn", resumed)
 	}
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != queued.StableTurnID {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != queued.StableTurnID {
 		t.Fatalf("ActiveTurnID after recovery claim = %q, want the queued turn %q", got, queued.StableTurnID)
 	}
 	if _, err := restored.completeClientMutationTurnWithState("queued-turn", "completed"); err != nil {

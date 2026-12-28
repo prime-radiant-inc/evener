@@ -403,7 +403,7 @@ func TestQueuedEnvironmentFailureReportsRollbackFailure(t *testing.T) {
 	environmentFailure := errors.New("environment transcript durability failure")
 	rollbackFailure := errors.New("queue rollback durability failure")
 	var failRollback atomic.Bool
-	sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		if failRollback.Swap(false) {
 			return rollbackFailure
 		}
@@ -414,7 +414,7 @@ func TestQueuedEnvironmentFailureReportsRollbackFailure(t *testing.T) {
 	if !ran || !errors.Is(err, environmentFailure) || !errors.Is(err, rollbackFailure) {
 		t.Fatalf("queued attempt ran=%v error=%v; want both environment and rollback failures", ran, err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if state := snapshot.Journal[mutationID].ExecutionState; state != "accepted" {
 		t.Fatalf("unincorporated queued attempt execution state = %q, want accepted", state)
 	}
@@ -454,7 +454,7 @@ func TestQueuedEnvironmentFailureReturnsRunnableClaimAndWakesRetry(t *testing.T)
 	if !ran || !errors.Is(err, failure) {
 		t.Fatalf("queued attempt ran=%v error=%v, want environment durability failure", ran, err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if snapshot.ActiveTurnID != "" {
 		t.Fatalf("returned claim still owns active turn %q", snapshot.ActiveTurnID)
 	}
@@ -472,7 +472,7 @@ func TestQueuedEnvironmentFailureReturnsRunnableClaimAndWakesRetry(t *testing.T)
 	if !ran || err != nil {
 		t.Fatalf("queued retry ran=%v error=%v, want accepted retry", ran, err)
 	}
-	snapshot = sess.clientMutations.snapshot()
+	snapshot = sess.clientMutations.Snapshot()
 	if sess.queueDepth() != 0 || snapshot.ActiveTurnID != "" || snapshot.Journal[mutationID].StableTurnID != stableTurnID {
 		t.Fatal("retry did not settle the original queued identity")
 	}
@@ -936,7 +936,7 @@ func TestReturnedDirectTurnClaimReleasesItsOwnUnit(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			sess := newQueuePersistTestSession(t, t.TempDir())
 			defer sess.Close()
-			start := sess.clientMutations.snapshot().AcceptedTurns
+			start := sess.clientMutations.Snapshot().AcceptedTurns
 
 			// Two direct inputs whose claims interleave: each read the turn
 			// counter before the other's turn was counted, so their floors
@@ -947,7 +947,7 @@ func TestReturnedDirectTurnClaimReleasesItsOwnUnit(t *testing.T) {
 					t.Fatalf("claim at floor %d: %v", floor, err)
 				}
 			}
-			if got := sess.clientMutations.snapshot().AcceptedTurns; got != start+2 {
+			if got := sess.clientMutations.Snapshot().AcceptedTurns; got != start+2 {
 				t.Fatalf("accepted turns while both claims stand = %d, want %d", got, start+2)
 			}
 
@@ -959,7 +959,7 @@ func TestReturnedDirectTurnClaimReleasesItsOwnUnit(t *testing.T) {
 					t.Fatalf("return the claim taken at floor %d: %v", floors[claim], err)
 				}
 			}
-			if got := sess.clientMutations.snapshot().AcceptedTurns; got != start {
+			if got := sess.clientMutations.Snapshot().AcceptedTurns; got != start {
 				t.Fatalf("accepted turns after both claims were returned = %d, want the %d they started from", got, start)
 			}
 		})
@@ -972,14 +972,14 @@ func TestReturnedDirectTurnClaimReleasesItsOwnUnit(t *testing.T) {
 func TestFailedDirectInputReturnsItsTurnClaim(t *testing.T) {
 	t.Parallel()
 	sess := newTestSessionForEnvctx(t)
-	start := sess.clientMutations.snapshot().AcceptedTurns
+	start := sess.clientMutations.Snapshot().AcceptedTurns
 	failure := errors.New("environment transcript durability failure")
 	attachEnvironmentSyncFailure(t, sess, failure, nil)
 
 	if _, err := sess.ProcessInput(t.Context(), "fails its environment append", nil); !errors.Is(err, failure) {
 		t.Fatalf("direct input error = %v, want the environment durability failure", err)
 	}
-	if got := sess.clientMutations.snapshot().AcceptedTurns; got != start {
+	if got := sess.clientMutations.Snapshot().AcceptedTurns; got != start {
 		t.Fatalf("accepted turns after the failed input = %d, want the %d it started from", got, start)
 	}
 }
@@ -1013,13 +1013,13 @@ func TestPoisonedWriterDoesNotClaimAStartMutation(t *testing.T) {
 		t.Fatalf("AcceptClientMutationStart: %v", err)
 	}
 	poisonSessionTranscript(t, sess)
-	start := sess.clientMutations.snapshot().AcceptedTurns
+	start := sess.clientMutations.Snapshot().AcceptedTurns
 
 	_, _, err := sess.ProcessClientMutationStart(t.Context(), nil)
 	if !errors.Is(err, transcript.ErrWriterPoisoned) {
 		t.Fatalf("start against a poisoned transcript = %v, want an error wrapping transcript.ErrWriterPoisoned", err)
 	}
-	if got := sess.clientMutations.snapshot().AcceptedTurns; got != start {
+	if got := sess.clientMutations.Snapshot().AcceptedTurns; got != start {
 		t.Fatalf("accepted turns after the refusal = %d, want the %d the refused start never spent", got, start)
 	}
 	if _, runnable := sess.runnableClientMutationStartTurnID(); !runnable {
@@ -1148,7 +1148,7 @@ func TestPoisonedWriterStandsDownOnParkedQueuedWork(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop over the queue: %v", err)
 	}
-	if !sess.clientMutations.queueHeld() {
+	if !sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("setup: the Stop did not park the queue")
 	}
 	poisonSessionTranscript(t, sess)
@@ -1160,7 +1160,7 @@ func TestPoisonedWriterStandsDownOnParkedQueuedWork(t *testing.T) {
 	if got := sess.queueDepth(); got != 1 {
 		t.Fatalf("queue depth after the stand-down = %d, want the parked message untouched", got)
 	}
-	if !sess.clientMutations.queueHeld() {
+	if !sess.clientMutations.Committed().QueueHeld {
 		t.Fatal("the stand-down released the Stop's hold on the queue")
 	}
 }
@@ -1186,7 +1186,7 @@ func TestPoisonedWriterStandsDownOnParkedSteering(t *testing.T) {
 	}, func() {}); err != nil {
 		t.Fatalf("stop over the steer: %v", err)
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("setup: the Stop did not park the steering rail")
 	}
 	poisonSessionTranscript(t, sess)
@@ -1198,7 +1198,7 @@ func TestPoisonedWriterStandsDownOnParkedSteering(t *testing.T) {
 	if !sess.hasPendingUserSteering() {
 		t.Fatal("the stand-down consumed the parked steer")
 	}
-	if !sess.clientMutations.steeringHeld() {
+	if !sess.clientMutations.Committed().SteeringHeld {
 		t.Fatal("the stand-down released the Stop's hold on the steering rail")
 	}
 }
@@ -1460,7 +1460,7 @@ func TestTurnWhoseOwnInputPoisonedTheTranscriptNeverRuns(t *testing.T) {
 	steps := countingFinalResponses(&requests, 3)
 	sess := newTestSessionForEnvctx(t, withSteps(steps...))
 	sendOneUserInput(t, sess, "first") // settles the environment block
-	before := sess.clientMutations.snapshot().AcceptedTurns
+	before := sess.clientMutations.Snapshot().AcceptedTurns
 	sess.mu.Lock()
 	turnsBefore, historyBefore := sess.turns, len(sess.history)
 	sess.mu.Unlock()
@@ -1491,7 +1491,7 @@ func TestTurnWhoseOwnInputPoisonedTheTranscriptNeverRuns(t *testing.T) {
 	if turnsAfter != turnsBefore {
 		t.Fatalf("accepted input turns = %d, want the %d the refused input never spent", turnsAfter, turnsBefore)
 	}
-	if got := sess.clientMutations.snapshot().AcceptedTurns; got != before {
+	if got := sess.clientMutations.Snapshot().AcceptedTurns; got != before {
 		t.Fatalf("durable accepted turns = %d, want the %d the returned claim restores", got, before)
 	}
 }

@@ -270,7 +270,7 @@ func (s *Session) validateRetirementRestore(ctx context.Context) error {
 	s.clientMutationsInitMu.Lock()
 	mutations := s.clientMutations
 	s.clientMutationsInitMu.Unlock()
-	if err := mutations.checkRetirementReady(); err != nil {
+	if err := mutations.CheckRetirementReady(); err != nil {
 		return fmt.Errorf("retirement preparation: client mutation reconstruction: %w", err)
 	}
 	return nil

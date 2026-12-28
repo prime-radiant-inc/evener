@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -57,13 +58,15 @@ type HeadlessRecovery struct {
 // and starts that no owner claimed are left as they were.
 func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscriptIndex) (HeadlessRecovery, error) {
 	var recovery HeadlessRecovery
-	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		// The next revision names the recovered queue, however much of it the
 		// recovery moved, as after a native restore. It is the revision a reader
 		// of the stopped session was shown this queue under, and no other queue
 		// may carry it.
 		recovered := snapshot.QueueRevision + 1
-		recovery.Outcomes = append(recovery.Outcomes, snapshot.RecoveryOutcomes...)
+		for _, outcome := range snapshot.RecoveryOutcomes {
+			recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome(outcome))
+		}
 		recordedSteering := func(id string) string {
 			turn, ok := index.Turns[id]
 			if !ok {
@@ -90,7 +93,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		}
 		// Daemon steering has no journal record: a transcript row proves it
 		// reached the harness, so it is not delivered a second time.
-		snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
+		snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry mutationstore.DaemonSteering) bool {
 			return recordedSteering(entry.ID) != ""
 		})
 		// A Stop fence left by the previous owner resolves each pending target
@@ -111,13 +114,13 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					settlePendingTurnFromCompletion(snapshot, id, pending, completion)
 					continue
 				}
-				if pending.Method == clientMutationMethodQueue && pending.ExecutionState == "claimed" && !recordedUser {
+				if pending.Method == mutationstore.MethodQueue && pending.ExecutionState == "claimed" && !recordedUser {
 					// finalizeClientMutationInterrupt returns this claimed queue
 					// entry to the queue rather than retiring it.
 					continue
 				}
 				record := snapshot.Journal[id]
-				record.OperationState = clientMutationOperationTerminal
+				record.OperationState = mutationstore.OperationTerminal
 				record.ExecutionState = "interrupted"
 				record.ProjectionState = appwire.MutationProjectionReflected
 				record.Payload = nil
@@ -133,9 +136,9 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					Status:           "interrupted",
 					Reason:           "owner stopped before completion",
 				}
-				if !recordedUser && pending.Method == clientMutationMethodStart {
+				if !recordedUser && pending.Method == mutationstore.MethodStart {
 					outcome.Reason = "owner stopped before dispatch"
-					outcome.WriteUserText = queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input}).Text
+					outcome.WriteUserText = queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input}).Text
 				}
 				recovery.Outcomes = append(recovery.Outcomes, outcome)
 			}
@@ -145,7 +148,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					claimedRecorded[id] = true
 				}
 			}
-			if _, err := finalizeClientMutationInterrupt(snapshot, s.store.sessionID, recordedSteering, claimedRecorded); err != nil {
+			if _, err := finalizeClientMutationInterrupt(snapshot, s.store.SessionID(), recordedSteering, claimedRecorded); err != nil {
 				return err
 			}
 		}
@@ -161,14 +164,14 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			if !ok {
 				continue
 			}
-			if pending.Method != clientMutationMethodStart && pending.Method != clientMutationMethodQueue {
+			if pending.Method != mutationstore.MethodStart && pending.Method != mutationstore.MethodQueue {
 				continue
 			}
 			mark, hasMark := index.Turns[id]
 			recordedUser := hasMark && mark.User &&
 				(mark.StableTurnID == "" || mark.StableTurnID == pending.TurnID)
 			if !recordedUser && pending.ExecutionState != "incorporated" {
-				if pending.Method == clientMutationMethodStart && pending.ExecutionState == "accepted" {
+				if pending.Method == mutationstore.MethodStart && pending.ExecutionState == "accepted" {
 					// Every owner claims a start before it records or sends it, so
 					// nothing of this one has happened.
 					continue
@@ -199,7 +202,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				Reason:           "owner stopped after dispatch became possible",
 			}
 			if !recordedUser {
-				outcome.WriteUserText = queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input}).Text
+				outcome.WriteUserText = queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input}).Text
 			}
 			recovery.Outcomes = append(recovery.Outcomes, outcome)
 		}
@@ -246,14 +249,17 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			uniqueOutcomes = append(uniqueOutcomes, outcome)
 		}
 		recovery.Outcomes = uniqueOutcomes
-		snapshot.RecoveryOutcomes = slices.Clone(recovery.Outcomes)
+		snapshot.RecoveryOutcomes = make([]mutationstore.RecoveredOutcome, len(recovery.Outcomes))
+		for i, outcome := range recovery.Outcomes {
+			snapshot.RecoveryOutcomes[i] = mutationstore.RecoveredOutcome(outcome)
+		}
 
 		// A dangling active slot names no pending start or queue turn.
 		if snapshot.ActiveTurnID != "" {
 			ownerExists := false
 			for _, pending := range snapshot.PendingExecutions {
 				if pending.TurnID == snapshot.ActiveTurnID &&
-					(pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
+					(pending.Method == mutationstore.MethodStart || pending.Method == mutationstore.MethodQueue) {
 					ownerExists = true
 					break
 				}
@@ -277,7 +283,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 	return recovery, nil
 }
 
-func settlePendingTurnFromCompletion(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation, completion HeadlessCompletion) {
+func settlePendingTurnFromCompletion(snapshot *mutationstore.Snapshot, id string, pending appwire.PendingMutation, completion HeadlessCompletion) {
 	executionState := "uncertain"
 	switch completion.Status {
 	case schema.TurnCompleted:
@@ -292,8 +298,8 @@ func settlePendingTurnFromCompletion(snapshot *clientMutationSnapshot, id string
 	settlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], executionState)
 }
 
-func settlePendingTurnRecord(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation, record clientMutationRecord, executionState string) {
-	record.OperationState = clientMutationOperationTerminal
+func settlePendingTurnRecord(snapshot *mutationstore.Snapshot, id string, pending appwire.PendingMutation, record mutationstore.Record, executionState string) {
+	record.OperationState = mutationstore.OperationTerminal
 	record.ExecutionState = executionState
 	record.ProjectionState = appwire.MutationProjectionReflected
 	record.Payload = nil
@@ -309,8 +315,8 @@ func settlePendingTurnRecord(snapshot *clientMutationSnapshot, id string, pendin
 // owner wrote its transcript rows. A crash or write fault before the ack
 // replays the outcome on the next recovery instead of losing the rows.
 func (s *HeadlessClientMutationStore) AcknowledgeRecoveryOutcome(outcome HeadlessRecoveredOutcome) error {
-	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.RecoveryOutcomes = slices.DeleteFunc(snapshot.RecoveryOutcomes, func(existing HeadlessRecoveredOutcome) bool {
+	return s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.RecoveryOutcomes = slices.DeleteFunc(snapshot.RecoveryOutcomes, func(existing mutationstore.RecoveredOutcome) bool {
 			return existing.TurnID == outcome.TurnID && existing.ClientMutationID == outcome.ClientMutationID
 		})
 		return nil

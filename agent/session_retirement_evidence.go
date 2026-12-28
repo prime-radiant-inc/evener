@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/task"
 )
 
@@ -399,7 +400,7 @@ func retirementColdEvidence(stateDir, sessionID, delegateID string) ([]Retiremen
 	// never repair a partial write, and a missing file is not an error: only a
 	// present-but-corrupt store is evidence the restore cannot reconstruct the
 	// member.
-	if _, err := loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, sessionID); err != nil {
+	if _, err := mutationstore.Load(afero.NewOsFs(), stateDir, sessionID); err != nil {
 		return append(blockers, RetirementBlocker{Category: "unsupported", SessionID: sessionID, DelegateID: delegateID}), fmt.Errorf("retirement cold evidence: client mutation snapshot: %w", err)
 	}
 	if err := task.NewTaskStore(stateDir, sessionID).Load(); err != nil {

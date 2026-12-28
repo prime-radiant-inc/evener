@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -14,14 +15,14 @@ import (
 // armStopFence journals an accepted but unfinished interrupt of the turn.
 func armStopFence(t *testing.T, store *HeadlessClientMutationStore, id, turnID string) {
 	t.Helper()
-	if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: id, ExpectedTurnID: turnID}
+	if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: id, ExpectedTurnID: turnID}
 		payload := json.RawMessage(`{"clientMutationId":"` + id + `"}`)
 		payloadHash := sha256.Sum256(payload)
-		snapshot.Journal[id] = clientMutationRecord{
+		snapshot.Journal[id] = mutationstore.Record{
 			ClientMutationID:  id,
-			Method:            clientMutationMethodInterrupt,
-			OperationState:    clientMutationOperationInFlight,
+			Method:            mutationstore.MethodInterrupt,
+			OperationState:    mutationstore.OperationInFlight,
 			ExecutionState:    "interruptRequested",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			Payload:           payload,
@@ -61,7 +62,7 @@ func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
 	if len(recovery.Outcomes) != 1 || recovery.Outcomes[0].TurnID != claim.TurnID || recovery.Outcomes[0].Status != "interrupted" {
 		t.Fatalf("fenced recovery outcomes = %+v, want one interrupted turn", recovery.Outcomes)
 	}
-	if _, pending := store.store.snapshot().PendingExecutions["start-fenced"]; pending {
+	if _, pending := store.store.Snapshot().PendingExecutions["start-fenced"]; pending {
 		t.Fatal("fenced turn stayed pending after recovery")
 	}
 
@@ -110,7 +111,7 @@ func TestHeadlessRecoveryStopFenceHonorsRecordedCompletion(t *testing.T) {
 	if len(recovery.Outcomes) != 0 {
 		t.Fatalf("completed fenced turn emitted recovery outcomes: %+v", recovery.Outcomes)
 	}
-	snapshot := store.store.snapshot()
+	snapshot := store.store.Snapshot()
 	if snapshot.InterruptFence != nil {
 		t.Fatal("fence survived recovery")
 	}

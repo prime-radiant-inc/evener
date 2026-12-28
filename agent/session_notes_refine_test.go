@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -13,8 +14,8 @@ import (
 func TestSetHumanNoteRefusalDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop"}
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -25,7 +26,7 @@ func TestSetHumanNoteRefusalDoesNotPublish(t *testing.T) {
 	if note, _ := s.notesSnapshot(); note != "" {
 		t.Fatalf("refused note = %q", note)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 0 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 0 {
 		t.Fatal("refused save queued notification")
 	}
 	for len(s.Events()) > 0 {
@@ -38,8 +39,8 @@ func TestSetHumanNoteRefusalDoesNotPublish(t *testing.T) {
 func TestSetHumanNoteRejectedReplayKeepsNewer(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop"}
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestSetHumanNoteRejectedReplayKeepsNewer(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "old"); !isHumanNoteConflict(err) {
 		t.Fatalf("refusal = %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error { snapshot.InterruptFence = nil; return nil }); err != nil {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.InterruptFence = nil; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SetHumanNote("newer", "latest"); err != nil {
@@ -59,7 +60,7 @@ func TestSetHumanNoteRejectedReplayKeepsNewer(t *testing.T) {
 	if note, _ := s.notesSnapshot(); note != "latest" {
 		t.Fatalf("rejected retry changed note to %q", note)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 1 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
 		t.Fatal("rejected retry queued notification")
 	}
 }
@@ -72,17 +73,17 @@ func TestNotesPersistenceFailureBlocksSuccessJournal(t *testing.T) {
 	s := newDurableHumanNoteSession(t)
 	defer s.Close()
 	injected := errors.New("injected meta save failure")
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return injected }
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return injected }
 	s.cfg.testOnly.notesAutoSaveFault = func() error { return injected }
 	if _, err := s.SetHumanNote("outer-f4a", "doomed note"); err == nil {
 		t.Fatalf("human save err = %v, want injected failure", err)
 	}
-	if _, ok := s.clientMutations.snapshot().Journal["outer-f4a"]; !ok {
+	if _, ok := s.clientMutations.Snapshot().Journal["outer-f4a"]; !ok {
 		t.Fatalf("outer record missing after failed save (reservation must survive for retry)")
-	} else if s.clientMutations.snapshot().Journal["outer-f4a"].OperationState == clientMutationOperationApplied {
+	} else if s.clientMutations.Snapshot().Journal["outer-f4a"].OperationState == mutationstore.OperationApplied {
 		t.Fatalf("failed save journaled applied success")
 	}
-	s.clientMutations.faults = clientMutationFaults{}
+	s.clientMutations.Faults = mutationstore.Faults{}
 	entry, err := s.addSessionURL("https://x.test/y", "")
 	if err != nil {
 		t.Fatalf("add: %v", err)
@@ -90,8 +91,8 @@ func TestNotesPersistenceFailureBlocksSuccessJournal(t *testing.T) {
 	if _, err := s.RemoveSessionURL("outer-f4b", entry.ID); !errors.Is(err, injected) {
 		t.Fatalf("url remove err = %v, want injected failure", err)
 	}
-	if rec, ok := s.clientMutations.snapshot().Journal["outer-f4b"]; ok &&
-		rec.OperationState == clientMutationOperationApplied {
+	if rec, ok := s.clientMutations.Snapshot().Journal["outer-f4b"]; ok &&
+		rec.OperationState == mutationstore.OperationApplied {
 		t.Fatalf("failed url remove journaled applied success")
 	}
 	// Recovery completes the durable write: with the fault cleared, the
@@ -100,7 +101,7 @@ func TestNotesPersistenceFailureBlocksSuccessJournal(t *testing.T) {
 	if _, err := s.SetHumanNote("outer-f4a", "doomed note"); err != nil {
 		t.Fatalf("retry after fault cleared: %v", err)
 	}
-	if rec := s.clientMutations.snapshot().Journal["outer-f4a"]; rec.OperationState != clientMutationOperationApplied {
+	if rec := s.clientMutations.Snapshot().Journal["outer-f4a"]; rec.OperationState != mutationstore.OperationApplied {
 		t.Fatalf("retry state = %q, want applied", rec.OperationState)
 	}
 }

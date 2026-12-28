@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -12,19 +13,19 @@ import (
 func TestReconcileClientSteeringTable(t *testing.T) {
 	t.Parallel()
 	const id, turn = "cm-steer", "turn_m7"
-	build := func(pending, held bool) clientMutationSnapshot {
-		s := newEmptyClientMutationSnapshot("s1")
+	build := func(pending, held bool) mutationstore.Snapshot {
+		s := mutationstore.NewEmptySnapshot("s1")
 		s.SteeringOrder = []string{id}
 		s.SteeringHeld = held
 		if pending {
 			s.PendingExecutions[id] = appwire.PendingMutation{
 				ClientMutationID: id,
-				Method:           clientMutationMethodSteer,
+				Method:           mutationstore.MethodSteer,
 				TurnID:           turn,
 				ExecutionState:   "accepted",
 				ProjectionState:  appwire.MutationProjectionPending,
 			}
-			s.Journal[id] = clientMutationRecord{ClientMutationID: id, Method: clientMutationMethodSteer, StableTurnID: turn, OperationState: clientMutationOperationApplied, ExecutionState: "accepted"}
+			s.Journal[id] = mutationstore.Record{ClientMutationID: id, Method: mutationstore.MethodSteer, StableTurnID: turn, OperationState: mutationstore.OperationApplied, ExecutionState: "accepted"}
 		}
 		return s
 	}
@@ -69,48 +70,9 @@ func TestReconcileClientSteeringTable(t *testing.T) {
 					inOrder, pending, snapshot.SteeringHeld, tc.wantInOrder, tc.wantPending, tc.wantHeld)
 			}
 			if tc.pending && !tc.wantPending {
-				if snapshot.Journal[id].ExecutionState != tc.recorded(id) || snapshot.Journal[id].OperationState != clientMutationOperationTerminal {
+				if snapshot.Journal[id].ExecutionState != tc.recorded(id) || snapshot.Journal[id].OperationState != mutationstore.OperationTerminal {
 					t.Fatalf("retired steer's journal = %q/%q, want terminal/%s", snapshot.Journal[id].OperationState, snapshot.Journal[id].ExecutionState, tc.recorded(id))
 				}
-			}
-		})
-	}
-}
-
-// TestLoadReleasesASlotOnlyAUserTurnOwns is the load-time slot sweep
-// (forgetRunningTurnNoOneOwns): a pending turn/start or turn/queue naming the
-// active turn keeps it -- restore re-runs that turn by its id -- and any other
-// name is an orphan, a steering carrier's claim included (#1342).
-func TestLoadReleasesASlotOnlyAUserTurnOwns(t *testing.T) {
-	t.Parallel()
-	const turn = "turn_m7"
-	build := func(method string) clientMutationSnapshot {
-		s := newEmptyClientMutationSnapshot("s1")
-		s.ActiveTurnID = turn
-		if method != "" {
-			s.PendingExecutions["cm"] = appwire.PendingMutation{ClientMutationID: "cm", Method: method, TurnID: turn, ExecutionState: "accepted"}
-			if method == clientMutationMethodSteer {
-				s.SteeringOrder = []string{"cm"}
-			}
-		}
-		return s
-	}
-	cases := []struct {
-		name     string
-		method   string
-		wantKept bool
-	}{
-		{"no pending execution names it: released", "", false},
-		{"a pending turn/start names it: kept for restore to re-run", clientMutationMethodStart, true},
-		{"a pending turn/queue names it: kept", clientMutationMethodQueue, true},
-		{"a pending steer names it (a carrier claim the process died under): released", clientMutationMethodSteer, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			snapshot := build(tc.method)
-			forgetRunningTurnNoOneOwns(&snapshot)
-			if kept := snapshot.ActiveTurnID == turn; kept != tc.wantKept {
-				t.Fatalf("ActiveTurnID=%q, want kept=%v", snapshot.ActiveTurnID, tc.wantKept)
 			}
 		})
 	}

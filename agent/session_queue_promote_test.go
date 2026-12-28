@@ -108,7 +108,7 @@ func TestSession_PromoteQueuedAsSteer_AcceptsIdle(t *testing.T) {
 	if preview := sess.QueuePreview(); len(preview) != 0 {
 		t.Fatalf("QueuePreview after idle promote: got %#v, want []", preview)
 	}
-	if pending := len(sess.clientMutations.snapshot().PendingExecutions); pending != 1 {
+	if pending := len(sess.clientMutations.Snapshot().PendingExecutions); pending != 1 {
 		t.Fatalf("pending steering after idle promote = %d, want 1", pending)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -56,8 +57,8 @@ func TestAskFenceAdmissionRefusesStalePair(t *testing.T) {
 			if got := s.askPendingCount(); got != 2 {
 				t.Fatalf("pending questions = %d, want 2", got)
 			}
-			snapshot := s.clientMutations.snapshot()
-			if snapshot.Journal["stale-answer"].OperationState != clientMutationOperationRejected || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
+			snapshot := s.clientMutations.Snapshot()
+			if snapshot.Journal["stale-answer"].OperationState != mutationstore.OperationRejected || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
 				t.Fatalf("refused mutation has runnable work: %+v", snapshot)
 			}
 			if got := s.clientMutationTranscriptItems("stale-answer", ""); got.User || got.Steering {

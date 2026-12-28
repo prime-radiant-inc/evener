@@ -35,7 +35,7 @@ func TestSystemSteeringDoesNotProvokeATurn(t *testing.T) {
 		t.Fatal("system steering provoked a user turn of its own; it is meant to ride the next real turn")
 	}
 
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after startup steering, want empty", got)
 	}
 	// The symptom this protects: the user's first turn/start is refused because
@@ -120,7 +120,7 @@ func TestNoTurnRunsBeforeTheUsersFirstPrompt(t *testing.T) {
 		t.Fatal("the pending-user-input path would run a turn for the daemon's own startup context")
 	}
 
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after startup context was delivered, want empty", got)
 	}
 	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{

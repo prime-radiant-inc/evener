@@ -51,6 +51,7 @@ native:agent:./schema:FuzzSessionDisplayName
 native:agent:./schema:FuzzHookAnnouncement
 native:agent:./internal/jobstore:FuzzJobEventLogReplay
 native:agent:./internal/jobstore:FuzzStoreClonesShareNoMutableState
+native:agent:./internal/mutationstore:FuzzMutationSnapshotDecode
 native:agent:./internal/delegatestore:FuzzFold
 native:agent:./internal/delegatestore:FuzzDelegateEventEnvelope
 native:agent:./internal/delegatestore:FuzzStoreReplay

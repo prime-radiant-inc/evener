@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 )
@@ -73,7 +74,7 @@ func assertMentionRecoveryQueue(t *testing.T, s *Session, ids, mutationIDs []str
 					t.Errorf("queue pending mutation = %+v", mutation)
 				}
 				// Read the authoritative pending payload, not a copy from the runtime queue.
-				projected := queuedInputFromClientMutation(clientMutationQueueEntry{Input: mutation.Input})
+				projected := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: mutation.Input})
 				if projected.Text != expected.Text || !reflect.DeepEqual(projected.Images, expected.Images) || !reflect.DeepEqual(projected.SkillNames, expected.SkillNames) || !reflect.DeepEqual(projected.CommandNames, expected.CommandNames) || !reflect.DeepEqual(projected.Mentions, expected.Mentions) {
 					t.Errorf("pending queue input[%d] = %+v, want %+v", i, projected, expected)
 				}
@@ -145,7 +146,7 @@ func TestClientMutationMentionsClaimReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertMentionRecoveryQueue(t, s, ids, mutations, want)
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if snapshot.QueueRevision != 4 || snapshot.AcceptedTurns != 0 || snapshot.Journal[params.ClientMutationID].StableTurnID != claimed.StableTurnID {
 		t.Fatalf("claim return changed revision, budget or identity: %+v", snapshot)
 	}
@@ -278,17 +279,17 @@ func TestClientMutationMentionsDrain(t *testing.T) {
 		},
 		SkillNames: []string{"same", "tail", "same"}, CommandNames: []string{"same", "same", "extra"},
 	}
-	assertMentionRecoverySteering(t, s, params.ClientMutationID, clientMutationMethodDrain, accepted.Receipt.TurnID, wantInput, wantSteering)
+	assertMentionRecoverySteering(t, s, params.ClientMutationID, mutationstore.MethodDrain, accepted.Receipt.TurnID, wantInput, wantSteering)
 	stop()
 	assertMentionRecoveryQueueEvent(t, *captured, nil)
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	assertMentionRecoverySteering(t, restored, params.ClientMutationID, clientMutationMethodDrain, accepted.Receipt.TurnID, wantInput, wantSteering)
+	assertMentionRecoverySteering(t, restored, params.ClientMutationID, mutationstore.MethodDrain, accepted.Receipt.TurnID, wantInput, wantSteering)
 	replayed, err := restored.AcceptClientMutationDrainAsSteer(params)
 	if err != nil || replayed.Receipt.Disposition != appwire.MutationDispositionReplayed || replayed.Receipt.TurnID != accepted.Receipt.TurnID {
 		t.Fatalf("drain replay = %+v, err = %v", replayed, err)
 	}
-	assertMentionRecoverySteering(t, restored, params.ClientMutationID, clientMutationMethodDrain, accepted.Receipt.TurnID, wantInput, wantSteering)
+	assertMentionRecoverySteering(t, restored, params.ClientMutationID, mutationstore.MethodDrain, accepted.Receipt.TurnID, wantInput, wantSteering)
 }
 
 func TestClientMutationMentionsDirectPromote(t *testing.T) {
@@ -317,15 +318,15 @@ func TestClientMutationMentionsDirectPromote(t *testing.T) {
 		SkillNames: []string{"same", "tail"}, CommandNames: []string{"same"},
 	}
 	// Direct promotion owns the raw, multi-text-item input, not a reserialization.
-	assertMentionRecoverySteering(t, s, params.ClientMutationID, clientMutationMethodPromote, accepted.Receipt.TurnID, input, want)
+	assertMentionRecoverySteering(t, s, params.ClientMutationID, mutationstore.MethodPromote, accepted.Receipt.TurnID, input, want)
 	stop()
 	assertMentionRecoveryQueueEvent(t, *captured, nil)
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	assertMentionRecoverySteering(t, restored, params.ClientMutationID, clientMutationMethodPromote, accepted.Receipt.TurnID, input, want)
+	assertMentionRecoverySteering(t, restored, params.ClientMutationID, mutationstore.MethodPromote, accepted.Receipt.TurnID, input, want)
 	replayed, err := restored.AcceptClientMutationPromoteQueuedAsSteer(params)
 	if err != nil || replayed.Receipt.Disposition != appwire.MutationDispositionReplayed || replayed.Receipt.TurnID != accepted.Receipt.TurnID {
 		t.Fatalf("promote replay = %+v, err = %v", replayed, err)
 	}
-	assertMentionRecoverySteering(t, restored, params.ClientMutationID, clientMutationMethodPromote, accepted.Receipt.TurnID, input, want)
+	assertMentionRecoverySteering(t, restored, params.ClientMutationID, mutationstore.MethodPromote, accepted.Receipt.TurnID, input, want)
 }

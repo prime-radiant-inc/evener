@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -580,7 +581,7 @@ func TestReplayedStopParksWhileASteeringHoldStands(t *testing.T) {
 	}
 
 	// The asymmetric hold: steering standing, queue released.
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = false
 		snapshot.SteeringHeld = true
 		return nil
@@ -878,7 +879,7 @@ func TestAttentionRailParkedIsAProjectionOfTheDurableHolds(t *testing.T) {
 	}
 	// The hold arrives through the store only — the way a Stop's admission
 	// writes it — with no park call.
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {
@@ -887,7 +888,7 @@ func TestAttentionRailParkedIsAProjectionOfTheDurableHolds(t *testing.T) {
 	if !s.rootAttentionRailParked() {
 		t.Fatal("a standing durable hold must park the rail with no in-memory park write; a stored flag could disagree with the holds")
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = false
 		return nil
 	}); err != nil {

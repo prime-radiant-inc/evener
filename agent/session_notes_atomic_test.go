@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -52,8 +53,8 @@ func TestHumanNoteFenceRejectsWholeSave(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop"}
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -65,7 +66,7 @@ func TestHumanNoteFenceRejectsWholeSave(t *testing.T) {
 	if human != "" {
 		t.Fatalf("refused save changed note to %q", human)
 	}
-	if n := len(s.clientMutations.snapshot().SteeringOrder); n != 0 {
+	if n := len(s.clientMutations.Snapshot().SteeringOrder); n != 0 {
 		t.Fatalf("refused save queued %d notifications", n)
 	}
 }
@@ -81,16 +82,16 @@ func TestHumanNoteAtomicDurability(t *testing.T) {
 			fault := func() error { return errors.New("filesystem boundary") }
 			switch boundary {
 			case "reservation":
-				s.clientMutations.faults.AfterReservation = fault
+				s.clientMutations.Faults.AfterReservation = fault
 			case "before-effect":
-				s.clientMutations.faults.BeforeEffectSnapshotRename = fault
+				s.clientMutations.Faults.BeforeEffectSnapshotRename = fault
 			case "after-effect":
-				s.clientMutations.faults.AfterEffectSnapshotRename = fault
+				s.clientMutations.Faults.AfterEffectSnapshotRename = fault
 			}
 			if _, err := s.SetHumanNote("save", " new\nvalue "); err == nil {
 				t.Fatal("fault was not reported")
 			}
-			disk, err := loadClientMutationSnapshotFS(afero.NewOsFs(), s.stateDir, s.ID())
+			disk, err := mutationstore.Load(afero.NewOsFs(), s.stateDir, s.ID())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +134,7 @@ func TestHumanNoteAtomicDurability(t *testing.T) {
 			if live, _ := s.notesSnapshot(); live != "latest" {
 				t.Fatalf("retry reverted note: %q", live)
 			}
-			disk, err = loadClientMutationSnapshotFS(afero.NewOsFs(), s.stateDir, s.ID())
+			disk, err = mutationstore.Load(afero.NewOsFs(), s.stateDir, s.ID())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +154,7 @@ func TestHumanNoteRecoveryChecksEffectFence(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	s.clientMutations.faults.AfterReservation = func() error { return errors.New("reservation crash") }
+	s.clientMutations.Faults.AfterReservation = func() error { return errors.New("reservation crash") }
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("missing reservation fault")
 	}
@@ -162,8 +163,8 @@ func TestHumanNoteRecoveryChecksEffectFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.clientMutations = store
-	if err := store.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop"}
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -174,7 +175,7 @@ func TestHumanNoteRecoveryChecksEffectFence(t *testing.T) {
 	if human, _ := s.notesSnapshot(); human != "" {
 		t.Fatalf("refused recovery stored %q", human)
 	}
-	if len(store.snapshot().SteeringOrder) != 0 {
+	if len(store.Snapshot().SteeringOrder) != 0 {
 		t.Fatal("refused recovery queued notification")
 	}
 }
@@ -185,7 +186,7 @@ func TestHumanNoteAtomicNoOpHeldAndConsumedReceipt(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error { snapshot.SteeringHeld = true; return nil }); err != nil {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.SteeringHeld = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	first, err := s.SetHumanNote("save", " sentinel ")
@@ -202,14 +203,14 @@ func TestHumanNoteAtomicNoOpHeldAndConsumedReceipt(t *testing.T) {
 	if same.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
 		t.Fatalf("noop = %+v", same)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if !snapshot.SteeringHeld || len(snapshot.SteeringOrder) != 1 || len(snapshot.PendingExecutions) != 1 {
 		t.Fatalf("held noop state = %+v", snapshot)
 	}
 	if _, err := s.SetHumanNote("save", " sentinel "); err != nil {
 		t.Fatal(err)
 	}
-	if !s.clientMutations.steeringHeld() {
+	if !s.clientMutations.Committed().SteeringHeld {
 		t.Fatal("replay unparked steering")
 	}
 	if turnID, ok := s.claimSteeringCarrierTurn(); ok {
@@ -218,7 +219,7 @@ func TestHumanNoteAtomicNoOpHeldAndConsumedReceipt(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("different raw payload reused ID")
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error { snapshot.SteeringHeld = false; return nil }); err != nil {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.SteeringHeld = false; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	drained := s.drainSteering()
@@ -232,7 +233,7 @@ func TestHumanNoteAtomicNoOpHeldAndConsumedReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replay.Receipt.ProjectionState != appwire.MutationProjectionReflected || len(s.clientMutations.snapshot().PendingExecutions) != 0 {
+	if replay.Receipt.ProjectionState != appwire.MutationProjectionReflected || len(s.clientMutations.Snapshot().PendingExecutions) != 0 {
 		t.Fatalf("consumed receipt = %+v", replay)
 	}
 }
@@ -283,7 +284,7 @@ func TestHumanNoteRestoreCanonicalFixtures(t *testing.T) {
 			if note != "" && !strings.Contains(context, note) {
 				t.Fatal("committed sentinel missing from model context")
 			}
-			snapshot := restored.clientMutations.snapshot()
+			snapshot := restored.clientMutations.Snapshot()
 			*snapshot.HumanNote = "mutated copy"
 			if got, _ := restored.notesSnapshot(); got != note {
 				t.Fatal("snapshot clone aliases canonical authority")
@@ -298,7 +299,7 @@ func TestHumanNoteReadAuthorityRejectsUnknownFields(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "sentinel"); err != nil {
 		t.Fatal(err)
 	}
-	path := clientMutationFilePath(s.stateDir, s.ID())
+	path := mutationstore.FilePath(s.stateDir, s.ID())
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +326,7 @@ func TestHumanNoteCommittedErrorPublishesAcceptance(t *testing.T) {
 	for len(s.Events()) > 0 {
 		<-s.Events()
 	}
-	s.clientMutations.faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
+	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("missing uncertainty")
 	}
@@ -383,7 +384,7 @@ func TestHumanNoteCleanCutoverRejectsOldJournalFields(t *testing.T) {
 			if _, err := s.SetHumanNote("save", "sentinel"); err != nil {
 				t.Fatal(err)
 			}
-			path := clientMutationFilePath(s.stateDir, s.ID())
+			path := mutationstore.FilePath(s.stateDir, s.ID())
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)

@@ -207,7 +207,7 @@ func (s *Session) endTurnCutByDisk(ctx context.Context, message queuedClientMuta
 	}
 	owed := message.ClientMutationID != "" && !message.SteeringCarrier
 	if owed && (!s.clientMutationUserTranscriptIncorporated(message.ClientMutationID, message.StableTurnID) ||
-		stopEndsTurn(s.clientMutations.committed(), message.StableTurnID)) {
+		stopEndsTurn(s.clientMutations.Committed(), message.StableTurnID)) {
 		return false
 	}
 	goalStatus, _, _ := s.GoalStatus()
@@ -261,7 +261,7 @@ func (s *Session) reconcileCutTurn(cut *cutTurn) (finished bool, err error) {
 		s.mu.Unlock()
 		if pending := s.turnsPendingWork()[cut.name]; !pending || !reopens {
 			cut.reply.Store(nil)
-			return !pending && !stopEndsTurn(s.clientMutations.committed(), cut.name), nil
+			return !pending && !stopEndsTurn(s.clientMutations.Committed(), cut.name), nil
 		}
 		rec, err := s.recordInTurn(cut.name, schema.Turn{Kind: schema.TurnReopen})
 		cut.reopened.Store(rec.Recorded)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 // TestRetirementColdEvidenceValidatesRestoreCriticalStores proves a cold
@@ -58,7 +59,7 @@ func TestRetirementColdEvidenceValidatesRestoreCriticalStores(t *testing.T) {
 		name string
 		rel  string
 	}{
-		{"client mutation snapshot", filepath.Join(clientMutationPersistSubdir, sessionID+".json")},
+		{"client mutation snapshot", mutationstore.FilePath("", sessionID)},
 		{"task store", filepath.Join("tasks", sessionID+".json")},
 	} {
 		t.Run("malformed "+tc.name+" blocks", func(t *testing.T) {

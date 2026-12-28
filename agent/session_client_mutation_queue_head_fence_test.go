@@ -3,6 +3,8 @@ package agent
 import (
 	"slices"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
@@ -21,8 +23,8 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		if err := sess.pushQueueHead(claimed); err != nil {
 			t.Fatalf("pushQueueHead: %v", err)
 		}
-		if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-			snapshot.InterruptFence = &clientMutationInterruptFence{
+		if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+			snapshot.InterruptFence = &mutationstore.InterruptFence{
 				ClientMutationID: "stop-1",
 				ExpectedTurnID:   claimed.StableTurnID,
 			}
@@ -34,7 +36,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		if turnID, runnable := sess.runnableClientMutationStartTurnID(); runnable {
 			t.Fatalf("runnableClientMutationStartTurnID = (%q, true), want false while InterruptFence is active", turnID)
 		}
-		snapshot := sess.clientMutations.snapshot()
+		snapshot := sess.clientMutations.Snapshot()
 		if unfinishedInputRuns(&snapshot) {
 			t.Fatal("unfinishedInputRuns = true, want false while InterruptFence is active")
 		}
@@ -45,7 +47,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		if ok {
 			t.Fatalf("claimClientMutationStart claimed %#v while InterruptFence is active", got)
 		}
-		after := sess.clientMutations.snapshot()
+		after := sess.clientMutations.Snapshot()
 		if len(after.InputQueue) != 1 || after.InputQueue[0].ClientMutationID != "queued-head-fenced" {
 			t.Fatalf("InputQueue = %+v, want queued head preserved", after.InputQueue)
 		}
@@ -68,7 +70,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		if err := sess.pushQueueHead(claimed); err != nil {
 			t.Fatalf("pushQueueHead: %v", err)
 		}
-		if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 			snapshot.QueueHeld = true
 			return nil
 		}); err != nil {
@@ -78,7 +80,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		if turnID, runnable := sess.runnableClientMutationStartTurnID(); runnable {
 			t.Fatalf("runnableClientMutationStartTurnID = (%q, true), want false while QueueHeld is true", turnID)
 		}
-		snapshot := sess.clientMutations.snapshot()
+		snapshot := sess.clientMutations.Snapshot()
 		if unfinishedInputRuns(&snapshot) {
 			t.Fatal("unfinishedInputRuns = true, want false while QueueHeld is true")
 		}
@@ -89,7 +91,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		if ok {
 			t.Fatalf("claimClientMutationStart claimed %#v while QueueHeld is true", got)
 		}
-		after := sess.clientMutations.snapshot()
+		after := sess.clientMutations.Snapshot()
 		if !after.QueueHeld {
 			t.Fatal("QueueHeld cleared by refused claim")
 		}
@@ -128,7 +130,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 		if !runnable || turnID != claimed.StableTurnID {
 			t.Fatalf("runnableClientMutationStartTurnID = (%q, %v), want (%q, true)", turnID, runnable, claimed.StableTurnID)
 		}
-		snapshot := sess.clientMutations.snapshot()
+		snapshot := sess.clientMutations.Snapshot()
 		if !unfinishedInputRuns(&snapshot) {
 			t.Fatal("unfinishedInputRuns = false, want true for unfenced unheld queue head")
 		}

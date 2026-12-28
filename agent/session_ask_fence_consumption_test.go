@@ -58,7 +58,7 @@ func TestAskFenceRefusedAnswerStaysPendingAcrossRestore(t *testing.T) {
 					t.Fatalf("refused answer became durable: %+v", turn)
 				}
 			}
-			if len(restored.clientMutations.snapshot().PendingExecutions) != 0 {
+			if len(restored.clientMutations.Snapshot().PendingExecutions) != 0 {
 				t.Fatal("refusal replay created pending execution")
 			}
 		})

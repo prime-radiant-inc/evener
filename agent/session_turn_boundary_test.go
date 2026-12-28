@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
 )
@@ -184,7 +185,7 @@ func TestNotificationTurnReleasesItsTurnID(t *testing.T) {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
 
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the notification turn ended, want it released", got)
 	}
 }
@@ -207,7 +208,7 @@ func TestRefusedNotificationWakeAnnouncesNoBoundary(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after a refused wake, want empty", got)
 	}
 }
@@ -245,7 +246,7 @@ func TestRefusedDurableAppendAnnouncesNoBoundary(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after a refused wake; the id was minted above the refusal and leaked", got)
 	}
 }
@@ -282,13 +283,13 @@ func TestWakeStandsDownWhileAUserTurnIsClaimed(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		snapshot.ActiveTurnID = turnID
 		snapshot.PendingExecutions["cm-user"] = appwire.PendingMutation{
 			ClientMutationID: "cm-user",
-			Method:           clientMutationMethodStart,
+			Method:           mutationstore.MethodStart,
 			ExecutionState:   "accepted",
 			TurnID:           turnID,
 			ProjectionState:  appwire.MutationProjectionPending,
@@ -334,7 +335,7 @@ func TestStandDownConsumesNoWakeState(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -372,7 +373,7 @@ func TestStandDownSettlesTheProcessingTransition(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -429,7 +430,7 @@ func TestStandDownReArmsTheWake(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		turnID := appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		snapshot.ActiveTurnID = turnID
@@ -438,7 +439,7 @@ func TestStandDownReArmsTheWake(t *testing.T) {
 		// nothing to wait for -- see TestStandDownDoesNotSpinOnAStaleName.
 		snapshot.PendingExecutions["cm-user"] = appwire.PendingMutation{
 			ClientMutationID: "cm-user",
-			Method:           clientMutationMethodStart,
+			Method:           mutationstore.MethodStart,
 			ExecutionState:   "accepted",
 			TurnID:           turnID,
 			ProjectionState:  appwire.MutationProjectionPending,
@@ -497,7 +498,7 @@ func TestStandDownDoesNotSpinOnAStaleName(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -540,7 +541,7 @@ func TestWakeResumesOnceTheUserTurnReleasesTheName(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		return nil
@@ -553,7 +554,7 @@ func TestWakeResumesOnceTheUserTurnReleasesTheName(t *testing.T) {
 	}
 
 	// The user's turn ends and hands the name back.
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.ActiveTurnID = ""
 		return nil
 	}); err != nil {

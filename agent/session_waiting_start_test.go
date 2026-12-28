@@ -190,7 +190,7 @@ func TestAStartHoldsNothingUpWithoutAServeLoop(t *testing.T) {
 			if !slices.Equal(opened, tc.want) {
 				t.Fatalf("turns ran as %q, want %q", opened, tc.want)
 			}
-			if left := restored.clientMutations.snapshot().PendingExecutions["cm-left"]; left.ExecutionState != "accepted" {
+			if left := restored.clientMutations.Snapshot().PendingExecutions["cm-left"]; left.ExecutionState != "accepted" {
 				t.Fatalf("the start is %q, want it still accepted", left.ExecutionState)
 			}
 		})

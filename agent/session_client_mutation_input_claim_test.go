@@ -303,7 +303,7 @@ func TestHeadlessInterruptKeepsTheFenceWhenDurabilityRefuses(t *testing.T) {
 	if !cancelled {
 		t.Fatal("the refusal skipped the cancellation")
 	}
-	snapshot := store.store.committed()
+	snapshot := store.store.Committed()
 	if snapshot.InterruptFence == nil || snapshot.InterruptFence.ExpectedTurnID != active.TurnID {
 		t.Fatalf("fence after the refusal = %+v, want it pending on %s", snapshot.InterruptFence, active.TurnID)
 	}

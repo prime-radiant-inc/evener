@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/llm"
 )
 
@@ -116,7 +117,7 @@ func TestRetirementPreparationMetadataWriteFailureStaysResident(t *testing.T) {
 // file, so preparation must refuse it.
 func TestRetirementPreparationCorruptMutationStaysResident(t *testing.T) {
 	root, c, claim := retirementPrepareFixture(t)
-	path := clientMutationFilePath(root.stateDir, root.id)
+	path := mutationstore.FilePath(root.stateDir, root.id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}

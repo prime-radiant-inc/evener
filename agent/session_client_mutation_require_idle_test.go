@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -73,8 +74,8 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 	t.Run("rejects when interrupt fence is pending", func(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
-			snap.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop-1"}
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
+			snap.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop-1"}
 			return nil
 		}); err != nil {
 			t.Fatalf("mutate: %v", err)
@@ -88,7 +89,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		s := newSess(t)
 		// Simulate InterruptClientMutation + finalizeClientMutationInterrupt leaving
 		// QueueHeld=true on an empty queue (e.g. after max_run timeout or empty-queue Stop).
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 			snap.QueueHeld = true
 			snap.InputQueue = nil
 			return nil
@@ -103,7 +104,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 			t.Fatal("expected non-empty Turn.ID")
 		}
 		var held bool
-		s.clientMutations.read(func(snap *clientMutationSnapshot) {
+		s.clientMutations.Read(func(snap *mutationstore.Snapshot) {
 			held = snap.QueueHeld
 		})
 		if !held {
@@ -147,9 +148,9 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 	t.Run("rejects resting queue and preserves QueueHeld", func(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 			snap.QueueHeld = true
-			snap.InputQueue = []clientMutationQueueEntry{{ID: "q-1", ClientMutationID: "m-q"}}
+			snap.InputQueue = []mutationstore.QueueEntry{{ID: "q-1", ClientMutationID: "m-q"}}
 			return nil
 		}); err != nil {
 			t.Fatalf("mutate: %v", err)
@@ -157,7 +158,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		_, err := s.AcceptClientMutationStart(startParams("mut-queue"))
 		assertBusyError(t, err)
 		var held bool
-		s.clientMutations.read(func(snap *clientMutationSnapshot) {
+		s.clientMutations.Read(func(snap *mutationstore.Snapshot) {
 			held = snap.QueueHeld
 		})
 		if !held {
@@ -181,7 +182,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				s := newSess(t)
-				if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+				if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 					snap.SteeringHeld = true
 					snap.PendingExecutions["parked-1"] = appwire.PendingMutation{
 						ClientMutationID: "parked-1",
@@ -195,7 +196,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 				_, err := s.AcceptClientMutationStart(startParams("mut-" + tc.name))
 				assertBusyError(t, err)
 				var held bool
-				s.clientMutations.read(func(snap *clientMutationSnapshot) {
+				s.clientMutations.Read(func(snap *mutationstore.Snapshot) {
 					held = snap.SteeringHeld
 				})
 				if !held {
@@ -209,7 +210,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
 		s.cfg.MaxTurns = 1
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 			snap.AcceptedTurns = 1
 			return nil
 		}); err != nil {
@@ -269,7 +270,7 @@ func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing
 		if data.Cause == appwire.JournaledRejectionCause {
 			t.Fatalf("transient RequireIdle refusal carried journaled rejection cause: %+v", data)
 		}
-		s.clientMutations.read(func(snap *clientMutationSnapshot) {
+		s.clientMutations.Read(func(snap *mutationstore.Snapshot) {
 			if _, exists := snap.Journal[id]; exists {
 				t.Fatalf("transient RequireIdle refusal journaled %q: %+v", id, snap.Journal[id])
 			}
@@ -279,14 +280,14 @@ func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing
 	t.Run("interrupt fence retries after clear", func(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
-			snap.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop-1"}
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
+			snap.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop-1"}
 			return nil
 		}); err != nil {
 			t.Fatalf("mutate fence: %v", err)
 		}
 		assertBusyAndNotJournaled(t, s, "mut-fence-retry")
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 			snap.InterruptFence = nil
 			return nil
 		}); err != nil {
@@ -319,14 +320,14 @@ func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing
 	t.Run("active turn retries after idle", func(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 			snap.ActiveTurnID = "turn-live"
 			return nil
 		}); err != nil {
 			t.Fatalf("set active turn: %v", err)
 		}
 		assertBusyAndNotJournaled(t, s, "mut-active-retry")
-		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 			snap.ActiveTurnID = ""
 			return nil
 		}); err != nil {

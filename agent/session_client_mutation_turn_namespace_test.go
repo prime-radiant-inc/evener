@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -36,9 +37,9 @@ func TestClientMutation_ReservedTurnIDsCannotNameATranscriptEntry(t *testing.T) 
 		entryForID[fmt.Sprintf("turn_%d", entryIndex)] = entryIndex
 	}
 
-	snapshot := &clientMutationSnapshot{}
+	snapshot := &mutationstore.Snapshot{}
 	for range 100 {
-		record := &clientMutationRecord{}
+		record := &mutationstore.Record{}
 		reserveClientMutationTurnID(snapshot, record)
 		if entryIndex, collides := entryForID[record.StableTurnID]; collides {
 			t.Fatalf("reservation %d minted turn id %q, which transcript entry %d already carries — the reply merges into that entry's turn after any restart",

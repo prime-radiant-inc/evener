@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -119,19 +120,19 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 		t.Fatalf("cancelled turn error = %v, want context.Canceled", err)
 	}
 
-	snapshot := f.session.clientMutations.snapshot()
+	snapshot := f.session.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions[f.mutationID]
 	if !ok {
 		t.Fatalf("signal-cancelled turn was finalized instead of preserved: %+v", snapshot)
 	}
-	if pending.TurnID != f.started.Turn.ID || pending.Method != clientMutationMethodStart || pending.ExecutionState != "incorporated" {
+	if pending.TurnID != f.started.Turn.ID || pending.Method != mutationstore.MethodStart || pending.ExecutionState != "incorporated" {
 		t.Fatalf("preserved pending = %+v, want the in-flight turn %q incorporated", pending, f.started.Turn.ID)
 	}
 	if snapshot.ActiveTurnID != f.started.Turn.ID {
 		t.Fatalf("ActiveTurnID = %q, want the preserved turn %q", snapshot.ActiveTurnID, f.started.Turn.ID)
 	}
 	record := snapshot.Journal[f.mutationID]
-	if record.OperationState == clientMutationOperationTerminal {
+	if record.OperationState == mutationstore.OperationTerminal {
 		t.Fatalf("journal record was finalized: %+v", record)
 	}
 
@@ -181,12 +182,12 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	if err != nil || !ran {
 		t.Fatalf("reclaim ran %v err %v, want preserved turn %q to run", ran, err, f.started.Turn.ID)
 	}
-	settled := restored.clientMutations.snapshot()
+	settled := restored.clientMutations.Snapshot()
 	if len(settled.PendingExecutions) != 0 || settled.ActiveTurnID != "" {
 		t.Fatalf("reclaimed turn did not settle: %+v", settled)
 	}
 	record = settled.Journal[f.mutationID]
-	if record.OperationState != clientMutationOperationTerminal {
+	if record.OperationState != mutationstore.OperationTerminal {
 		t.Fatalf("reclaimed journal record = %+v, want terminal", record)
 	}
 	_, entries, _, err = readTranscript(context.Background(), schema.SessionTranscriptPath(f.dir, restored.ID()), f.dir)
@@ -196,7 +197,7 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	if transcript.ExecutionTurns(slices.All(entries))[f.started.Turn.ID] {
 		t.Fatalf("reclaimed turn %q is still open after completion", f.started.Turn.ID)
 	}
-	if restored.clientMutations.retirementInputPending() {
+	if restored.clientMutations.RetirementInputPending() {
 		t.Fatal("completed reclaimed turn still blocks idle retirement")
 	}
 	controller, err := NewRetirementController(0, clock.Real())
@@ -239,12 +240,12 @@ func TestExplicitStopStillFinalizesUnderSignalMarkedContext(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped turn returned %v, want context.Canceled", err)
 	}
-	snapshot := f.session.clientMutations.snapshot()
+	snapshot := f.session.clientMutations.Snapshot()
 	if len(snapshot.PendingExecutions) != 0 || snapshot.ActiveTurnID != "" || snapshot.InterruptFence != nil {
 		t.Fatalf("explicit Stop left durable work unsettled: %+v", snapshot)
 	}
 	record := snapshot.Journal[f.mutationID]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "interrupted" {
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "interrupted" {
 		t.Fatalf("explicit Stop record = %+v, want terminal interrupted", record)
 	}
 }

@@ -133,7 +133,7 @@ func TestTheMessageThatWakesASessionRunsBehindTheWorkItLeft(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stop: %v", err)
 		}
-		if got := restored.clientMutations.snapshot().Journal["cm-stopped"].StableTurnID; stopped.Receipt.TurnID != got {
+		if got := restored.clientMutations.Snapshot().Journal["cm-stopped"].StableTurnID; stopped.Receipt.TurnID != got {
 			t.Fatalf("Stop ended turn %q, want the message that was waiting first, %q", stopped.Receipt.TurnID, got)
 		}
 		runServeProbes(t, restored)

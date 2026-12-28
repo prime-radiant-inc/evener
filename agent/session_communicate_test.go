@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -882,12 +883,12 @@ func TestCommunicate_TerminalClientSteeringRunsAfterTheTerminalResult(t *testing
 		t.Fatal("the wake ran a second carrier for steering the input already carried")
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.PendingExecutions) != 0 || len(snapshot.SteeringOrder) != 0 {
 		t.Fatalf("client steering remains pending after carrier: pending=%v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
 	}
 	record := snapshot.Journal["steer_terminal_race"]
-	if record.ExecutionState != "incorporated" || record.OperationState != clientMutationOperationTerminal {
+	if record.ExecutionState != "incorporated" || record.OperationState != mutationstore.OperationTerminal {
 		t.Fatalf("steering mutation state = operation=%q execution=%q, want terminal/incorporated", record.OperationState, record.ExecutionState)
 	}
 }

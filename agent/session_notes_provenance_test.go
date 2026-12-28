@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -24,24 +25,24 @@ func TestRestoredKindlessOrdinarySteerWithNotePrefixKeepsBytes(t *testing.T) {
 	defer s.Close()
 	const text = "human updated their whiteboard: \x1b[31mred\x1b[0m bytes"
 
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodSteer, "cm-steer", appwire.TurnSteerParams{
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodSteer, "cm-steer", appwire.TurnSteerParams{
 			ClientMutationID: "cm-steer",
 			Input:            []appwire.InputItem{{Type: "text", Text: text}},
 		})
-		snapshot.Journal["cm-steer"] = clientMutationRecord{
+		snapshot.Journal["cm-steer"] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationApplied,
+			OperationState:    mutationstore.OperationApplied,
 			ExecutionState:    "accepted",
 			ProjectionState:   appwire.MutationProjectionPending,
 			AttemptGeneration: 1,
 		}
 		snapshot.PendingExecutions["cm-steer"] = appwire.PendingMutation{
 			ClientMutationID: "cm-steer",
-			Method:           clientMutationMethodSteer,
+			Method:           mutationstore.MethodSteer,
 			Input:            []appwire.InputItem{{Type: "text", Text: text}},
 			ExecutionState:   "accepted",
 		}
@@ -73,12 +74,12 @@ func TestRestoredKindlessOrdinarySteerWithNotePrefixKeepsBytes(t *testing.T) {
 // proves the text came from the whiteboard and the load path strips it.
 func TestRebuiltKindlessNoteSteerWithMethodStillNormalizes(t *testing.T) {
 	t.Parallel()
-	snapshot := clientMutationSnapshot{
+	snapshot := mutationstore.Snapshot{
 		SteeringOrder: []string{"cm-note"},
-		Journal: map[string]clientMutationRecord{
-			"cm-note": {ClientMutationID: "cm-note", Method: clientMutationMethodNotesHumanSet, ExecutionState: "accepted"},
+		Journal: map[string]mutationstore.Record{
+			"cm-note": {ClientMutationID: "cm-note", Method: mutationstore.MethodNotesHumanSet, ExecutionState: "accepted"},
 		},
-		PendingExecutions: clientMutationPendingExecutions{
+		PendingExecutions: mutationstore.PendingExecutions{
 			"cm-note": appwire.PendingMutation{
 				ExecutionState: "accepted",
 				Input:          []appwire.InputItem{{Type: "text", Text: "human updated their whiteboard: \x1b[31mnote\x1b[0m"}},
@@ -110,10 +111,10 @@ func TestRebuiltKindlessNoteSteerWithMethodStillNormalizes(t *testing.T) {
 func TestRebuiltSteerWithoutProvenanceKeepsPrefixFallback(t *testing.T) {
 	t.Parallel()
 	rebuild := func(text string) string {
-		snapshot := clientMutationSnapshot{
+		snapshot := mutationstore.Snapshot{
 			SteeringOrder: []string{"cm-legacy"},
-			Journal:       map[string]clientMutationRecord{"cm-legacy": {ClientMutationID: "cm-legacy"}},
-			PendingExecutions: clientMutationPendingExecutions{
+			Journal:       map[string]mutationstore.Record{"cm-legacy": {ClientMutationID: "cm-legacy"}},
+			PendingExecutions: mutationstore.PendingExecutions{
 				"cm-legacy": appwire.PendingMutation{
 					ExecutionState: "accepted",
 					Input:          []appwire.InputItem{{Type: "text", Text: text}},
@@ -156,16 +157,16 @@ func TestRestoredHistoryCopyKeepsOrdinarySteerThatImitatesTheNotePrefix(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodSteer, "cm-steer", appwire.TurnSteerParams{
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodSteer, "cm-steer", appwire.TurnSteerParams{
 			ClientMutationID: "cm-steer",
 			Input:            []appwire.InputItem{{Type: "text", Text: text}},
 		})
-		snapshot.Journal["cm-steer"] = clientMutationRecord{
+		snapshot.Journal["cm-steer"] = mutationstore.Record{
 			ClientMutationID:  "cm-steer",
-			Method:            clientMutationMethodSteer,
+			Method:            mutationstore.MethodSteer,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -217,8 +218,8 @@ func TestHistoryCopyDecidesKindlessSteerProvenanceFromTheRecord(t *testing.T) {
 		return schema.Turn{Kind: schema.TurnSteering, ClientMutationID: id, Message: llm.User(text)}
 	}
 	origins := map[string]steeringOrigin{
-		"cm-steer": {method: clientMutationMethodSteer},
-		"cm-note":  {method: clientMutationMethodNotesHumanSet},
+		"cm-steer": {method: mutationstore.MethodSteer},
+		"cm-note":  {method: mutationstore.MethodNotesHumanSet},
 		"cm-kind":  {kind: events.SteeringKindHumanNote},
 	}
 	cases := map[string]struct {
@@ -265,12 +266,12 @@ func TestRebuiltSteerWithNoteSteerSuffixButNoOuterRecordKeepsBytes(t *testing.T)
 	t.Parallel()
 	const id = "cm-impostor/note-steer"
 	const text = "human updated their whiteboard: \x1b[31mtyped\x1b[0m bytes"
-	snapshot := clientMutationSnapshot{
+	snapshot := mutationstore.Snapshot{
 		SteeringOrder: []string{id},
-		Journal: map[string]clientMutationRecord{
-			id: {ClientMutationID: id, Method: clientMutationMethodSteer, ExecutionState: "accepted"},
+		Journal: map[string]mutationstore.Record{
+			id: {ClientMutationID: id, Method: mutationstore.MethodSteer, ExecutionState: "accepted"},
 		},
-		PendingExecutions: clientMutationPendingExecutions{
+		PendingExecutions: mutationstore.PendingExecutions{
 			id: appwire.PendingMutation{
 				ExecutionState: "accepted",
 				Input:          []appwire.InputItem{{Type: "text", Text: text}},
@@ -307,7 +308,7 @@ func TestHistoryCopyKeepsTheTurnsOwnNoteKindOverAKindlessRecord(t *testing.T) {
 				Kind: schema.TurnSteering, SteeringKind: events.SteeringKindHumanNote,
 				ClientMutationID: "cm-note", Message: llm.User(text),
 			},
-			origins: map[string]steeringOrigin{"cm-note": {method: clientMutationMethodSteer}},
+			origins: map[string]steeringOrigin{"cm-note": {method: mutationstore.MethodSteer}},
 		},
 		"a record that proves note origin still strips": {
 			turn: schema.Turn{
@@ -338,7 +339,7 @@ func TestHistoryCopyKeepsARecordsNoteMethodOverAnUnrelatedTurnKind(t *testing.T)
 		ClientMutationID: "cm-note",
 		Message:          llm.User("human updated their whiteboard: \x1b[31mnote\x1b[0m"),
 	}
-	origins := map[string]steeringOrigin{"cm-note": {method: clientMutationMethodNotesHumanSet}}
+	origins := map[string]steeringOrigin{"cm-note": {method: mutationstore.MethodNotesHumanSet}}
 
 	out := escapeNotesHistoryTurns([]schema.Turn{turn}, origins)
 	if got := out[0].Message.Text(); strings.ContainsRune(got, 0x1b) {
@@ -391,16 +392,16 @@ func TestRestoredForkEscapesItsInheritedPrefixWithoutTheChildJournal(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.mutate(func(snapshot *clientMutationSnapshot) error {
-		colliding := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, inheritedID, struct{ Note string }{Note: "a note this session never wrote"})
-		own := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, ownID, struct{ Note string }{Note: "own note"})
-		for _, req := range []clientMutationRequest{colliding, own} {
-			snapshot.Journal[req.ClientMutationID] = clientMutationRecord{
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		colliding := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, inheritedID, struct{ Note string }{Note: "a note this session never wrote"})
+		own := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, ownID, struct{ Note string }{Note: "own note"})
+		for _, req := range []mutationstore.Request{colliding, own} {
+			snapshot.Journal[req.ClientMutationID] = mutationstore.Record{
 				ClientMutationID:  req.ClientMutationID,
 				Method:            req.Method,
 				Payload:           req.Payload,
 				PayloadHash:       req.PayloadHash,
-				OperationState:    clientMutationOperationTerminal,
+				OperationState:    mutationstore.OperationTerminal,
 				ExecutionState:    "incorporated",
 				ProjectionState:   appwire.MutationProjectionReflected,
 				AttemptGeneration: 1,
@@ -464,14 +465,14 @@ func TestRestoredCompactedForkKeepsItsOwnTurnProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.mutate(func(snapshot *clientMutationSnapshot) error {
-		own := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, ownID, struct{ Note string }{Note: "own note"})
-		snapshot.Journal[ownID] = clientMutationRecord{
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		own := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, ownID, struct{ Note string }{Note: "own note"})
+		snapshot.Journal[ownID] = mutationstore.Record{
 			ClientMutationID:  ownID,
 			Method:            own.Method,
 			Payload:           own.Payload,
 			PayloadHash:       own.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -535,14 +536,14 @@ func TestRestoredForkBoundaryCountsRepairInsertions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.mutate(func(snapshot *clientMutationSnapshot) error {
-		collide := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, collideID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[collideID] = clientMutationRecord{
+	if err := store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		collide := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, collideID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[collideID] = mutationstore.Record{
 			ClientMutationID:  collideID,
 			Method:            collide.Method,
 			Payload:           collide.Payload,
 			PayloadHash:       collide.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -604,16 +605,16 @@ func TestRebuiltSteerImitatingTheGrammarBesideAModernNoteRecordKeepsBytes(t *tes
 	t.Parallel()
 	const id = "cm-note/note-steer"
 	const text = "human updated their whiteboard: \x1b[31mforged\x1b[0m bytes"
-	snapshot := clientMutationSnapshot{
+	snapshot := mutationstore.Snapshot{
 		SteeringOrder: []string{id},
-		Journal: map[string]clientMutationRecord{
+		Journal: map[string]mutationstore.Record{
 			"cm-note": {
-				ClientMutationID: "cm-note", Method: clientMutationMethodNotesHumanSet,
+				ClientMutationID: "cm-note", Method: mutationstore.MethodNotesHumanSet,
 				SteeringKind: events.SteeringKindHumanNote, ExecutionState: "accepted",
 			},
-			id: {ClientMutationID: id, Method: clientMutationMethodSteer, ExecutionState: "accepted"},
+			id: {ClientMutationID: id, Method: mutationstore.MethodSteer, ExecutionState: "accepted"},
 		},
-		PendingExecutions: clientMutationPendingExecutions{
+		PendingExecutions: mutationstore.PendingExecutions{
 			id: appwire.PendingMutation{
 				ExecutionState: "accepted",
 				Input:          []appwire.InputItem{{Type: "text", Text: text}},

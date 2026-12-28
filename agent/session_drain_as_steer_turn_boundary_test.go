@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -130,7 +131,7 @@ func drainMidHeldLeg(ctx context.Context, t *testing.T, s *Session, adapter *hel
 	// TRIPWIRE: scripted in-process adapter, no real I/O; only a genuine hang gets here.
 	testwait.Receive(t, "the first model call to arrive", adapter.entered)
 	queueOneMutation(t, s, "cm-queued-second-pass", "second pass")
-	revision := s.clientMutations.snapshot().QueueRevision
+	revision := s.clientMutations.Snapshot().QueueRevision
 	drain, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "cm-drain-mid-leg",
 		ExpectedQueueRevision: revision,
@@ -325,7 +326,7 @@ func TestSteeringCarrierAppendFailureFailsTheTurnAndTheNextRunCarriesTheSteer(t 
 	if got := refusal.refusals.Load(); got != 1 {
 		t.Fatalf("steer appends attempted = %d within the input, want 1: the failed steer was tried again before the next run", got)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if pending, ok := snapshot.PendingExecutions["cm-drain-mid-leg"]; !ok || pending.ExecutionState != "accepted" {
 		t.Fatalf("the undelivered steer is pending=%v state=%q, want accepted", ok, pending.ExecutionState)
 	}
@@ -354,7 +355,7 @@ func TestSteeringCarrierAppendFailureFailsTheTurnAndTheNextRunCarriesTheSteer(t 
 	if requests := adapter.Requests(); len(requests) != 2 || !requestContainsText(requests[1], "second pass") {
 		t.Fatalf("the wake made %d request(s) in total and did not carry %q", len(requests), "second pass")
 	}
-	if _, still := s.clientMutations.snapshot().PendingExecutions["cm-drain-mid-leg"]; still {
+	if _, still := s.clientMutations.Snapshot().PendingExecutions["cm-drain-mid-leg"]; still {
 		t.Fatal("the steer is still pending after the wake delivered it")
 	}
 
@@ -415,7 +416,7 @@ func TestStopInTheCarrierClaimWindowParksTheSteerForTheNextUserRun(t *testing.T)
 		t.Fatalf("InterruptClientMutation: %v", err)
 	}
 
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if pending, ok := snapshot.PendingExecutions["cm-drain-mid-leg"]; !ok || pending.ExecutionState != "accepted" {
 		t.Fatalf("the steer the cancelled carrier never took is pending=%v state=%q, want accepted", ok, pending.ExecutionState)
 	}
@@ -471,7 +472,7 @@ func TestStopWhileTheCarrierIsAppendingParksTheSteer(t *testing.T) {
 		t.Fatalf("steer appends refused = %d, want 1; this test is not in the window it means to be", got)
 	}
 
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if pending, ok := snapshot.PendingExecutions["cm-drain-mid-leg"]; !ok || pending.ExecutionState != "accepted" {
 		t.Fatalf("the steer is pending=%v state=%q, want accepted", ok, pending.ExecutionState)
 	}
@@ -510,8 +511,8 @@ func runUserTurnAndExpectTheSteerCarried(t *testing.T, s *Session, adapter *held
 	if requests := adapter.Requests(); len(requests) != 2 || !requestContainsText(requests[1], "second pass") {
 		t.Fatalf("the user's next run made %d request(s) and did not carry the parked steer (want the second request to carry %q)", len(requests), "second pass")
 	}
-	if _, still := s.clientMutations.snapshot().PendingExecutions["cm-drain-mid-leg"]; still || s.clientMutations.steeringHeld() {
-		t.Fatalf("after the run: steer still pending=%v held=%v, want delivered and released", still, s.clientMutations.steeringHeld())
+	if _, still := s.clientMutations.Snapshot().PendingExecutions["cm-drain-mid-leg"]; still || s.clientMutations.Committed().SteeringHeld {
+		t.Fatalf("after the run: steer still pending=%v held=%v, want delivered and released", still, s.clientMutations.Committed().SteeringHeld)
 	}
 }
 
@@ -564,7 +565,7 @@ func TestRestoreReleasesACarrierClaimThatNeverRan(t *testing.T) {
 	crashed.Close()
 
 	restored := restoreWithScriptedModel(t, dir, id)
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after restore, want released: a carrier claim that never ran holds the slot against every later turn/start (#1342)", got)
 	}
 	if !restored.hasPendingUserSteering() {
@@ -577,7 +578,7 @@ func TestRestoreReleasesACarrierClaimThatNeverRan(t *testing.T) {
 		t.Fatalf("turn/start after the restart: %v", err)
 	}
 	runServeProbes(t, restored)
-	if pending := restored.clientMutations.snapshot().PendingExecutions; len(pending) != 0 {
+	if pending := restored.clientMutations.Snapshot().PendingExecutions; len(pending) != 0 {
 		t.Fatalf("still pending after the session ran: %v; want the steer carried and the start run", pending)
 	}
 }
@@ -593,15 +594,15 @@ func recordSteerWithFailedIncorporation(t *testing.T, s *Session, clientMutation
 	if !ok || msg.ClientMutationID != clientMutationID {
 		t.Fatalf("popSteeringHead took %q (ok=%v), want %q", msg.ClientMutationID, ok, clientMutationID)
 	}
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		return errors.New("injected: incorporation write refused")
 	}
 	recorded := s.consumeSteeringMessage(msg)
-	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	if recorded != steeringDelivered {
 		t.Fatalf("consumeSteeringMessage = %v; this test wants the steer delivered", recorded)
 	}
-	if state := s.clientMutations.snapshot().PendingExecutions[clientMutationID].ExecutionState; state != "accepted" {
+	if state := s.clientMutations.Snapshot().PendingExecutions[clientMutationID].ExecutionState; state != "accepted" {
 		t.Fatalf("the steer reads %q, want accepted: the fault did not land on the incorporation write", state)
 	}
 	s.mu.Lock()
@@ -642,17 +643,17 @@ func TestRestoreFinalizesARecordedSteerAndReleasesItsCarrierSlot(t *testing.T) {
 		t.Fatal("the steer could not claim a carrier turn; this test is not in the state it means to be")
 	}
 	recordSteerWithFailedIncorporation(t, crashed, "cm-recorded-carrier")
-	if got := crashed.clientMutations.snapshot().ActiveTurnID; got != carrier {
+	if got := crashed.clientMutations.Snapshot().ActiveTurnID; got != carrier {
 		t.Fatalf("ActiveTurnID = %q before the crash, want the carrier %q", got, carrier)
 	}
 	crashed.Close()
 
 	restored := restoreWithScriptedModel(t, dir, id)
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["cm-recorded-carrier"]; still {
 		t.Fatal("restore left a steer the transcript holds pending")
 	}
-	if record := snapshot.Journal["cm-recorded-carrier"]; record.ExecutionState != "incorporated" || record.OperationState != clientMutationOperationTerminal {
+	if record := snapshot.Journal["cm-recorded-carrier"]; record.ExecutionState != "incorporated" || record.OperationState != mutationstore.OperationTerminal {
 		t.Fatalf("the recorded steer's journal = %q/%q after restore, want terminal/incorporated", record.OperationState, record.ExecutionState)
 	}
 	if restored.hasPendingUserSteering() {
@@ -701,7 +702,7 @@ func TestStopFinalizationMarksARecordedSteerAndReleasesTheHold(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-recorded-inline"]; still {
 		t.Fatal("the completion's finalization did not mark the recorded steer incorporated")
 	}
@@ -752,13 +753,13 @@ func TestReleaseRetryWakesTheSteerBehindAStaleSlot(t *testing.T) {
 	}
 	// The carrier's release write is refused: the slot is stale, the release
 	// retry is armed.
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		return errors.New("injected: release write refused")
 	}
 	if got := s.releaseRunningTurnID(carrier); got != turnNameReleaseStoreFailed {
 		t.Fatalf("releaseRunningTurnID = %v, want the store failure that arms the release retry", got)
 	}
-	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	wakes := countingUserInputWake(s)
 	drainWakes(wakes)
 
@@ -766,7 +767,7 @@ func TestReleaseRetryWakesTheSteerBehindAStaleSlot(t *testing.T) {
 	// callback has run.
 	clk.Advance(jobNotificationRetryInitialDelay)
 	clk.Drain()
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the release retry, want released; this test is not in the state it means to be", got)
 	}
 	select {
@@ -812,7 +813,7 @@ func TestInjectDrainedSteeringStopsAtTheFirstFailedAppend(t *testing.T) {
 	if got := refusal.refusals.Load(); got != 1 {
 		t.Fatalf("steer appends attempted = %d after one drain, want 1: the loop re-popped the failed steer", got)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	for _, id := range []string{"steer-first", "steer-second"} {
 		if state := snapshot.PendingExecutions[id].ExecutionState; state != "accepted" {
 			t.Fatalf("%s reads %q after the drain, want accepted (first returned, second untouched)", id, state)
@@ -847,7 +848,7 @@ func TestCarrierClaimSkipsASteerInFlight(t *testing.T) {
 	if carrier, _ := s.claimSteeringCarrierInput(); carrier.SteeringCarrier {
 		t.Fatalf("claimSteeringCarrierInput claimed %q with only an in-flight steer in the store; the carrier would drain nothing and fail", carrier.ClientMutationID)
 	}
-	if got := s.clientMutations.snapshot().ActiveTurnID; got != "" {
+	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after a refused claim, want empty", got)
 	}
 	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
@@ -885,7 +886,7 @@ func TestFailedSteeringSelectionLandsTheSteer(t *testing.T) {
 	if got := s.consumeSteeringMessage(msg); got != steeringRetired {
 		t.Fatalf("consumeSteeringMessage = %v, want the steer retired: the failure record landed", got)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-bad-skill"]; still || snapshot.Journal["steer-bad-skill"].ExecutionState != "failed" {
 		t.Fatalf("the steer reads pending=%v journal=%q, want retired as failed", still, snapshot.Journal["steer-bad-skill"].ExecutionState)
 	}
@@ -965,7 +966,7 @@ func TestCarrierProceedsWhenOnlyTheIncorporationWriteFails(t *testing.T) {
 	s.cfg.testOnly.steeringCarrierClaimed = func(string) {
 		// The first store write after the claim is the incorporation mark.
 		writes := 0
-		s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+		s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 			writes++
 			if writes == 1 {
 				return errors.New("injected: incorporation write refused")
@@ -982,7 +983,7 @@ func TestCarrierProceedsWhenOnlyTheIncorporationWriteFails(t *testing.T) {
 	if requests := adapter.Requests(); len(requests) != 2 || !requestContainsText(requests[1], "second pass") {
 		t.Fatalf("provider requests = %d, want 2 with the second carrying the steer: it is in the transcript and the model must read it", len(requests))
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["cm-drain-mid-leg"]; still {
 		t.Fatal("the recorded steer is still pending after the input settled: nothing reconciled the failed incorporation write")
 	}
@@ -1072,7 +1073,7 @@ func TestPersistentSteeringAppendFailureRunsOneCarrierPerExternalWake(t *testing
 	if requests := adapter.Requests(); len(requests) != 2 || !requestContainsText(requests[1], "second pass") {
 		t.Fatalf("provider requests = %d after the external wake, want 2 with the steer carried", len(requests))
 	}
-	if _, still := s.clientMutations.snapshot().PendingExecutions["cm-drain-mid-leg"]; still {
+	if _, still := s.clientMutations.Snapshot().PendingExecutions["cm-drain-mid-leg"]; still {
 		t.Fatal("the steer is still pending after it was carried")
 	}
 }
@@ -1121,7 +1122,7 @@ func TestFailedSelectionRecordParksTheSteerUntilTheNextExternalWake(t *testing.T
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 || refusals.Load() != 1 {
 		t.Fatalf("runs=%d failure records attempted=%d after the acceptance wake, want 1 and 1", runs, refusals.Load())
 	}
-	if state := s.clientMutations.snapshot().PendingExecutions["steer-bad-skill"].ExecutionState; state != "accepted" || !s.hasPendingUserSteering() {
+	if state := s.clientMutations.Snapshot().PendingExecutions["steer-bad-skill"].ExecutionState; state != "accepted" || !s.hasPendingUserSteering() {
 		t.Fatalf("state=%q queued=%v after the carrier exited, want accepted and queued", state, s.hasPendingUserSteering())
 	}
 	if _, inFlight := s.steeringInFlightSample()["steer-bad-skill"]; inFlight {
@@ -1137,7 +1138,7 @@ func TestFailedSelectionRecordParksTheSteerUntilTheNextExternalWake(t *testing.T
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 {
 		t.Fatalf("external wake runs = %d, want 1", runs)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-bad-skill"]; still || snapshot.Journal["steer-bad-skill"].ExecutionState != "failed" {
 		t.Fatalf("pending=%v journal=%q after the external wake, want retired as failed", still, snapshot.Journal["steer-bad-skill"].ExecutionState)
 	}
@@ -1162,12 +1163,12 @@ func TestFailedRecordedSteerMarkRetriesAtTheNextWake(t *testing.T) {
 	recordSteerWithFailedIncorporation(t, s, "steer-recorded")
 
 	// The mark's first retry, at a wake, is refused too.
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		return errors.New("injected: store still refusing")
 	}
 	s.wakeForPendingSteering()
-	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
-	if state := s.clientMutations.snapshot().PendingExecutions["steer-recorded"].ExecutionState; state != "accepted" {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
+	if state := s.clientMutations.Snapshot().PendingExecutions["steer-recorded"].ExecutionState; state != "accepted" {
 		t.Fatalf("state=%q after the refused retry, want still accepted (unmarked)", state)
 	}
 	if recorded, inFlight := s.steeringInFlightSample()["steer-recorded"]; !inFlight || recorded != "incorporated" {
@@ -1184,7 +1185,7 @@ func TestFailedRecordedSteerMarkRetriesAtTheNextWake(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("steer: %v", err)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-recorded"]; still || snapshot.Journal["steer-recorded"].ExecutionState != "incorporated" {
 		t.Fatalf("pending=%v journal=%q after the next wake, want marked incorporated", still, snapshot.Journal["steer-recorded"].ExecutionState)
 	}
@@ -1203,15 +1204,15 @@ func recordFailedSelectionWithFailedRetirement(t *testing.T, s *Session, clientM
 	if !ok || msg.ClientMutationID != clientMutationID {
 		t.Fatalf("popSteeringHead took %q (ok=%v), want %q", msg.ClientMutationID, ok, clientMutationID)
 	}
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		return errors.New("injected: retirement write refused")
 	}
 	recorded := s.consumeSteeringMessage(msg)
-	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	if recorded != steeringRetired {
 		t.Fatalf("consumeSteeringMessage = %v; this test wants the failure recorded and the steer retired", recorded)
 	}
-	if state := s.clientMutations.snapshot().PendingExecutions[clientMutationID].ExecutionState; state != "accepted" {
+	if state := s.clientMutations.Snapshot().PendingExecutions[clientMutationID].ExecutionState; state != "accepted" {
 		t.Fatalf("the steer reads %q, want accepted: the fault did not land on the retirement write", state)
 	}
 }
@@ -1240,7 +1241,7 @@ func TestRecordedSelectionFailureIsMarkedFailedNotIncorporated(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("steer: %v", err)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-bad-skill"]; still {
 		t.Fatal("the recorded failure is still pending after the next wake")
 	}
@@ -1271,7 +1272,7 @@ func TestRestoreMarksARecordedSelectionFailureFailed(t *testing.T) {
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-bad-skill"]; still || restored.hasPendingUserSteering() {
 		t.Fatalf("pending=%v queued=%v after restore, want the recorded failure retired", still, restored.hasPendingUserSteering())
 	}
@@ -1312,7 +1313,7 @@ func TestCarrierProceedsWhenALaterSteerWasDeliveredBehindAFailedSelection(t *tes
 	if len(requests) != 1 || !requestContainsText(requests[0], "carry me") {
 		t.Fatalf("provider requests = %d, want 1 carrying the delivered steer: it is in the transcript and no request has read it", len(requests))
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-behind"]; still || snapshot.Journal["steer-behind"].ExecutionState != "incorporated" {
 		t.Fatalf("the delivered steer reads pending=%v journal=%q, want incorporated", still, snapshot.Journal["steer-behind"].ExecutionState)
 	}
@@ -1346,14 +1347,14 @@ func TestRefusedCarrierClaimParksTheSteerForTheNextExternalWake(t *testing.T) {
 		t.Fatalf("steer: %v", err)
 	}
 	drainWakes(wakes)
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		return errors.New("injected: claim write refused")
 	}
 	if _, ran, err := s.ProcessPendingUserInput(context.Background(), nil); err != nil || ran {
 		t.Fatalf("the wake with the claim refused: ran=%v err=%v, want a stand-down", ran, err)
 	}
-	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
-	snapshot := s.clientMutations.snapshot()
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
+	snapshot := s.clientMutations.Snapshot()
 	if state := snapshot.PendingExecutions["steer-first"].ExecutionState; state != "accepted" || snapshot.ActiveTurnID != "" || !s.hasPendingUserSteering() {
 		t.Fatalf("state=%q active=%q queued=%v after the refused claim, want accepted, no slot, queued", state, snapshot.ActiveTurnID, s.hasPendingUserSteering())
 	}
@@ -1421,7 +1422,7 @@ func TestRestoreFinalizesARecordedSteerCompactedOutOfHistory(t *testing.T) {
 	if inHistory {
 		t.Fatal("the resumed history still holds the steering turn; the compaction did not cut it, so this test measures nothing")
 	}
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if _, still := snapshot.PendingExecutions["steer-compacted"]; still || restored.hasPendingUserSteering() {
 		t.Fatalf("pending=%v queued=%v after restore, want the recorded steer finalized: queued, it is delivered a second time", still, restored.hasPendingUserSteering())
 	}
@@ -1457,7 +1458,7 @@ func TestRefusedLadderClaimRunsNoAutonomousTurnBehindIt(t *testing.T) {
 	// After the leg completes: popQueueHead writes (1), the carrier claim
 	// writes (2). Refuse the claim alone.
 	var writes atomic.Int32
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		if writes.Add(1) == 2 {
 			return errors.New("injected: claim write refused")
 		}
@@ -1465,7 +1466,7 @@ func TestRefusedLadderClaimRunsNoAutonomousTurnBehindIt(t *testing.T) {
 	}
 	close(adapter.release)
 	err := awaitInput(t, done)
-	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 	t.Logf("trace: ProcessInput err=%v store writes=%d carrier claimed=%v model calls=%d", err, writes.Load(), claimed, len(adapter.Requests()))
 	if claimed {
 		t.Fatal("the carrier claim landed; this measurement is not in the state it means to be")
@@ -1488,7 +1489,7 @@ func TestRefusedLadderClaimRunsNoAutonomousTurnBehindIt(t *testing.T) {
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("model calls = %d, want 1: an autonomous turn ran behind the refused claim", got)
 	}
-	if state := s.clientMutations.snapshot().PendingExecutions["cm-drain-mid-leg"].ExecutionState; state != "accepted" || !s.hasPendingUserSteering() {
+	if state := s.clientMutations.Snapshot().PendingExecutions["cm-drain-mid-leg"].ExecutionState; state != "accepted" || !s.hasPendingUserSteering() {
 		t.Fatalf("state=%q queued=%v, want the steer parked accepted and queued", state, s.hasPendingUserSteering())
 	}
 	if s.peekNotifications() != 1 {
@@ -1559,8 +1560,8 @@ func refuseTheNextCarrierClaimWrite(s *Session) {
 	var claimOnce sync.Once
 	s.cfg.testOnly.steeringCarrierClaiming = func() {
 		claimOnce.Do(func() {
-			s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
-				s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+			s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
+				s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 				return errors.New("injected: claim write refused")
 			}
 		})
@@ -1721,7 +1722,7 @@ func TestParkedSteeringRefusesADaemonNotificationTurn(t *testing.T) {
 	if runs := runPendingInputOnEachWake(t, s, wakes, 5); runs != 1 {
 		t.Fatalf("external wake runs = %d, want 1", runs)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	owner, delivered := steeringTurnOwner(s, "steer-parked")
 	if !delivered || owner != snapshot.Journal["steer-parked"].StableTurnID {
 		t.Fatalf("delivered=%v owner=%q, want the steer delivered under its receipt's %q", delivered, owner, snapshot.Journal["steer-parked"].StableTurnID)
@@ -1774,7 +1775,7 @@ func TestUserTurnWhoseDrainFailedDoesNotReclaimTheSteerInline(t *testing.T) {
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("model calls = %d, want 1 (the user's turn alone)", got)
 	}
-	if state := s.clientMutations.snapshot().PendingExecutions["steer-passenger"].ExecutionState; state != "accepted" || !s.hasPendingUserSteering() {
+	if state := s.clientMutations.Snapshot().PendingExecutions["steer-passenger"].ExecutionState; state != "accepted" || !s.hasPendingUserSteering() {
 		t.Fatalf("state=%q queued=%v, want the steer parked accepted and queued", state, s.hasPendingUserSteering())
 	}
 

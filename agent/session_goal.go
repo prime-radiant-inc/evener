@@ -419,7 +419,7 @@ func (s *Session) hasRunnableUserInput() bool {
 	if s.pendingQueueDepth() > 0 {
 		return true
 	}
-	if s.steeringParkedNow() || (s.clientMutations != nil && s.clientMutations.queueHeld()) {
+	if s.steeringParkedNow() || (s.clientMutations != nil && s.clientMutations.Committed().QueueHeld) {
 		return false
 	}
 	return s.hasPendingUserSteering()

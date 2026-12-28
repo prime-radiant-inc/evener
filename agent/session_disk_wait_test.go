@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -200,7 +201,11 @@ func TestInputTheStoreCannotSaveRunsOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 				var storeFull, healed atomic.Bool
-				s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}
+				store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}, s.stateDir, s.id, mutationstore.Faults{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.clientMutations = store
 				useTranscriptDisk(t, s, guardedFs{Fs: afero.NewOsFs(), write: func() error {
 					if fill != nil && !healed.Load() && fill(&storeFull) {
 						return syscall.ENOSPC
@@ -263,7 +268,11 @@ func TestAClaimOfNothingDoesNotWaitForTheDisk(t *testing.T) {
 			}
 			var full atomic.Bool
 			full.Store(true)
-			s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &full}
+			store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: &full}, s.stateDir, s.id, mutationstore.Faults{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.clientMutations = store
 
 			before := clk.BlockedCount()
 			claim(s)
@@ -284,7 +293,11 @@ func TestARetryOfASlowDiskRunsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var storeFull, slow atomic.Bool
-	s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}
+	store, err := mutationstore.New(fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}, s.stateDir, s.id, mutationstore.Faults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.clientMutations = store
 	syncing, synced := make(chan struct{}), make(chan struct{})
 	endSync := sync.OnceFunc(func() { close(synced) })
 	defer endSync()
@@ -314,7 +327,7 @@ func TestARetryOfASlowDiskRunsAlone(t *testing.T) {
 	<-syncing
 	armed := clk.PendingCallbacks()
 	storeFull.Store(true)
-	if err := s.returnUnrunStartClaim(claimed); !errors.Is(err, errClientMutationUnsaved) {
+	if err := s.returnUnrunStartClaim(claimed); !errors.Is(err, mutationstore.ErrUnsaved) {
 		t.Fatalf("setup: the full disk took the returned claim: %v", err)
 	}
 	storeFull.Store(false)

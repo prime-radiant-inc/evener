@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -128,8 +129,8 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 // applyStartInput is the shared effect of a turn/start acceptance.
 func applyStartInput(
 	threadID string,
-	snapshot *clientMutationSnapshot,
-	record *clientMutationRecord,
+	snapshot *mutationstore.Snapshot,
+	record *mutationstore.Record,
 	params *appwire.TurnStartParams,
 	response *appwire.TurnStartResponse,
 ) error {
@@ -138,7 +139,7 @@ func applyStartInput(
 			ID:     record.StableTurnID,
 			Status: appwire.TurnStatusInProgress,
 		},
-		Receipt: mutationReceipt(threadID, *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method)),
+		Receipt: mutationstore.Receipt(threadID, *record, appwire.MutationDispositionApplied, mutationstore.AcceptedProjection(record.Method)),
 	}
 	result, marshalErr := json.Marshal(response)
 	if marshalErr != nil {
@@ -157,19 +158,19 @@ func applyStartInput(
 		Actor:            wireSessionActor(record.Actor),
 		ClientMutationID: record.ClientMutationID,
 		Method:           record.Method,
-		Input:            cloneClientMutationInput(params.Input),
+		Input:            mutationstore.CloneInput(params.Input),
 		ExecutionState:   "accepted",
 		TurnID:           record.StableTurnID,
-		ProjectionState:  acceptedClientMutationProjection(record.Method),
+		ProjectionState:  mutationstore.AcceptedProjection(record.Method),
 	}
-	applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
+	mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
 	return nil
 }
 
 // headlessStartStatus maps a settled start record back to the turn status a
 // replayed TurnStartResponse reports.
-func headlessStartStatus(record clientMutationRecord) string {
-	if record.OperationState != clientMutationOperationTerminal {
+func headlessStartStatus(record mutationstore.Record) string {
+	if record.OperationState != mutationstore.OperationTerminal {
 		return appwire.TurnStatusInProgress
 	}
 	switch record.ExecutionState {
@@ -194,16 +195,16 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 	var response appwire.TurnStartResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
-		method:        clientMutationMethodStart,
+		method:        mutationstore.MethodStart,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
 		requireIdle:   params.RequireIdle,
 		idleBlocked:   idleBlocked,
-		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+		preconditions: mutationstore.Preconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if len(params.Input) == 0 {
-			rejectClientMutation(record, appwire.InvalidParams("input is required"))
+			mutationstore.Reject(record, appwire.InvalidParams("input is required"))
 			return nil
 		}
 		if params.RequireIdle {
@@ -214,7 +215,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 		// A question takes one reply, as in Session.AcceptClientMutationStartAs.
 		// Everything else waits behind the turn that runs.
 		if answersQuestion(params) && (snapshot.ActiveTurnID != "" || startWaitsToRun(snapshot)) {
-			rejectClientMutation(record, appwire.Conflict("turn is already active"))
+			mutationstore.Reject(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
 		reserveClientMutationTurnID(snapshot, record)
@@ -225,20 +226,20 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 			releaseHoldsBehindStart(snapshot)
 		}
 		record.ExecutionState = "accepted"
-		snapshot.BudgetReservations[record.ClientMutationID] = clientMutationBudgetReservation{
+		snapshot.BudgetReservations[record.ClientMutationID] = mutationstore.BudgetReservation{
 			TurnID: record.StableTurnID,
 			Slots:  1,
 		}
 		return nil
-	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyStartInput(s.store.sessionID, snapshot, record, &params, &response)
+	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		return applyStartInput(s.store.SessionID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnStartResponse{}, err
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
+	if lookup.Disposition == mutationstore.DispositionReplayed {
 		var replayed appwire.TurnStartResponse
-		if err := replayClientMutation(lookup.Record, &replayed, &replayed.Receipt); err != nil {
+		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
 			return replayed, err
 		}
 		replayed.Turn.Status = headlessStartStatus(lookup.Record)
@@ -251,7 +252,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 // SteeringOrder, the same order native drains them, then daemon steering.
 // While askPending, other sessions' messages stay pending unless the batch holds
 // the user's answer.
-func headlessSteeringInputs(snapshot *clientMutationSnapshot, askPending bool) []HeadlessSteeringInput {
+func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) []HeadlessSteeringInput {
 	var out []HeadlessSteeringInput
 	holdPeers := askPending && !slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
 		origin := steeringOriginFromJournal(snapshot.Journal, id)
@@ -262,10 +263,10 @@ func headlessSteeringInputs(snapshot *clientMutationSnapshot, askPending bool) [
 		if !ok || pending.ExecutionState != "accepted" {
 			continue
 		}
-		if holdPeers && pending.Method == clientMutationMethodSessionMessage {
+		if holdPeers && pending.Method == mutationstore.MethodSessionMessage {
 			continue
 		}
-		queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
+		queued := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input})
 		origin := steeringOriginFromJournal(snapshot.Journal, id)
 		out = append(out, HeadlessSteeringInput{
 			ClientMutationID:     id,
@@ -315,7 +316,7 @@ func joinHeadlessSteering(steering []HeadlessSteeringInput) string {
 func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessInputClaim, bool, error) {
 	var claim HeadlessInputClaim
 	found := false
-	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		if snapshot.InterruptFence != nil || !activeSlotFree(snapshot) {
 			return nil
 		}
@@ -323,7 +324,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		// claimable start ordering.
 		startIDs := make([]string, 0, 1)
 		for id, pending := range snapshot.PendingExecutions {
-			if pending.Method != clientMutationMethodStart || pending.ExecutionState != "accepted" || startParked(snapshot, pending) {
+			if pending.Method != mutationstore.MethodStart || pending.ExecutionState != "accepted" || startParked(snapshot, pending) {
 				continue
 			}
 			startIDs = append(startIDs, id)
@@ -352,7 +353,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 			pending := snapshot.PendingExecutions[id]
 			record := snapshot.Journal[id]
 			record.ExecutionState = "claimed"
-			projection := acceptedClientMutationProjection(record.Method)
+			projection := mutationstore.AcceptedProjection(record.Method)
 			record.ProjectionState = projection
 			pending.ExecutionState = "claimed"
 			pending.ProjectionState = projection
@@ -361,7 +362,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 			snapshot.Journal[id] = record
 			snapshot.PendingExecutions[id] = pending
 			snapshot.ActiveTurnID = pending.TurnID
-			queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
+			queued := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input})
 			claim = HeadlessInputClaim{
 				Kind:             HeadlessInputStart,
 				ClientMutationID: id,
@@ -424,10 +425,10 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 // were written to the transcript: a start or queue entry becomes
 // incorporated and each delivered steer is finalized.
 func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim) error {
-	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+	return s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		if pending, ok := snapshot.PendingExecutions[claim.ClientMutationID]; ok {
 			switch pending.Method {
-			case clientMutationMethodStart, clientMutationMethodQueue:
+			case mutationstore.MethodStart, mutationstore.MethodQueue:
 				record, ok := snapshot.Journal[claim.ClientMutationID]
 				if !ok {
 					return fmt.Errorf("claimed client mutation %q has no journal record", claim.ClientMutationID)
@@ -452,7 +453,7 @@ func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim)
 			finalizeSteeringInSnapshot(snapshot, steer.ClientMutationID, "incorporated")
 		}
 		if len(deliveredDaemon) > 0 {
-			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
+			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry mutationstore.DaemonSteering) bool {
 				return deliveredDaemon[entry.ID]
 			})
 		}
@@ -465,7 +466,7 @@ func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim)
 // and a steering carrier releases its active slot while leaving its steering
 // entries pending.
 func (s *HeadlessClientMutationStore) ReturnClaim(claim HeadlessInputClaim) error {
-	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+	return s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending, ok := snapshot.PendingExecutions[claim.ClientMutationID]
 		if ok && pending.ExecutionState == "claimed" {
 			record := snapshot.Journal[claim.ClientMutationID]
@@ -483,17 +484,17 @@ func (s *HeadlessClientMutationStore) ReturnClaim(claim HeadlessInputClaim) erro
 // returnClaimedInput undoes one unrecorded claim: a queue entry returns to the
 // head with a fresh revision, and a start returns to accepted with its budget
 // reservation restored.
-func returnClaimedInput(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation, record *clientMutationRecord) error {
+func returnClaimedInput(snapshot *mutationstore.Snapshot, id string, pending appwire.PendingMutation, record *mutationstore.Record) error {
 	switch pending.Method {
-	case clientMutationMethodQueue:
+	case mutationstore.MethodQueue:
 		if err := returnClaimedQueuedMutation(snapshot, id, pending, record); err != nil {
 			return err
 		}
 		record.ExecutionState = "accepted"
 		snapshot.QueueRevision++
-	case clientMutationMethodStart:
+	case mutationstore.MethodStart:
 		record.ExecutionState = "accepted"
-		projection := acceptedClientMutationProjection(record.Method)
+		projection := mutationstore.AcceptedProjection(record.Method)
 		record.ProjectionState = projection
 		pending.ExecutionState = "accepted"
 		pending.ProjectionState = projection
@@ -501,7 +502,7 @@ func returnClaimedInput(snapshot *clientMutationSnapshot, id string, pending app
 		if snapshot.AcceptedTurns > 0 {
 			snapshot.AcceptedTurns--
 		}
-		snapshot.BudgetReservations[id] = clientMutationBudgetReservation{
+		snapshot.BudgetReservations[id] = mutationstore.BudgetReservation{
 			TurnID: pending.TurnID,
 			Slots:  1,
 		}
@@ -515,11 +516,11 @@ func returnClaimedInput(snapshot *clientMutationSnapshot, id string, pending app
 // "failed" for a refused one, or "uncertain" when no outcome was confirmed.
 // Completing the turn a Stop fenced finalizes that Stop.
 func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, executionState string) error {
-	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+	return s.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		if pending, ok := snapshot.PendingExecutions[claim.ClientMutationID]; ok {
 			record := snapshot.Journal[claim.ClientMutationID]
 			switch pending.Method {
-			case clientMutationMethodQueue, clientMutationMethodStart:
+			case mutationstore.MethodQueue, mutationstore.MethodStart:
 				if pending.ExecutionState == "claimed" {
 					// The transcript never recorded this turn, so it did not
 					// run: return the claim instead of spending it.
@@ -527,7 +528,7 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 						return err
 					}
 				} else {
-					record.OperationState = clientMutationOperationTerminal
+					record.OperationState = mutationstore.OperationTerminal
 					record.ExecutionState = executionState
 					if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID && executionState != "terminal" {
 						record.ExecutionState = "interrupted"
@@ -545,7 +546,7 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 		}
 		if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == claim.TurnID {
 			recorded := func(string) string { return "" }
-			if _, err := finalizeClientMutationInterrupt(snapshot, s.store.sessionID, recorded, nil); err != nil {
+			if _, err := finalizeClientMutationInterrupt(snapshot, s.store.SessionID(), recorded, nil); err != nil {
 				return err
 			}
 		}
@@ -560,17 +561,17 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 	params appwire.TurnInterruptParams,
 	sample HeadlessInterruptSample,
 ) (appwire.TurnInterruptResponse, error) {
-	request, err := newClientMutationRequest(clientMutationMethodInterrupt, params.ClientMutationID, params)
+	request, err := mutationstore.NewRequest(mutationstore.MethodInterrupt, params.ClientMutationID, params)
 	if err != nil {
 		return appwire.TurnInterruptResponse{}, err
 	}
-	lookup, err := s.store.reservePrepared(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+	lookup, err := s.store.ReservePrepared(request, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if snapshot.InterruptFence != nil {
-			rejectClientMutation(record, appwire.Conflict("turn interrupt is already pending"))
+			mutationstore.Reject(record, appwire.Conflict("turn interrupt is already pending"))
 			return nil
 		}
 		if sessionIsQuiesced(sample.Running, snapshot.ActiveTurnID) {
-			rejectClientMutation(record, appwire.TurnNotRunning())
+			mutationstore.Reject(record, appwire.TurnNotRunning())
 			return nil
 		}
 		target := snapshot.ActiveTurnID
@@ -583,7 +584,7 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 		}
 		record.StableTurnID = target
 		record.ExecutionState = "interruptRequested"
-		snapshot.InterruptFence = &clientMutationInterruptFence{
+		snapshot.InterruptFence = &mutationstore.InterruptFence{
 			ClientMutationID: params.ClientMutationID,
 			ExpectedTurnID:   target,
 		}
@@ -596,19 +597,19 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 	if err != nil {
 		return appwire.TurnInterruptResponse{}, err
 	}
-	if lookup.Record.OperationState == clientMutationOperationRejected {
-		return appwire.TurnInterruptResponse{}, clientMutationRejectionError(lookup.Record)
+	if lookup.Record.OperationState == mutationstore.OperationRejected {
+		return appwire.TurnInterruptResponse{}, mutationstore.RejectionError(lookup.Record)
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
-		s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
+	if lookup.Disposition == mutationstore.DispositionReplayed {
+		s.store.ClearInterruptCallbackCompleted(params.ClientMutationID)
 		return interruptResponseFromRecord(lookup.Record, appwire.MutationDispositionReplayed)
 	}
-	if lookup.Disposition == clientMutationDispositionJoined {
+	if lookup.Disposition == mutationstore.DispositionJoined {
 		// The original Stop is still cancelling its turn. A retry must not
 		// wait on it or cancel again; answer the already-admitted target
 		// turn immediately.
 		return appwire.TurnInterruptResponse{
-			Receipt: mutationReceipt(s.store.sessionID, lookup.Record, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected),
+			Receipt: mutationstore.Receipt(s.store.SessionID(), lookup.Record, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected),
 		}, nil
 	}
 	if lookup.Lease == nil {
@@ -624,24 +625,24 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 // abandoning it would leave the fence in flight and let a retry take over and
 // report applied instead of replayed.
 func (s *HeadlessClientMutationStore) finishInterruptMutation(
-	lookup clientMutationLookup,
+	lookup mutationstore.Lookup,
 	params appwire.TurnInterruptParams,
 	sample HeadlessInterruptSample,
 ) (appwire.TurnInterruptResponse, error) {
-	if sample.CancelAndWait != nil && !s.store.interruptCallbackCompleted(params.ClientMutationID) {
+	if sample.CancelAndWait != nil && !s.store.InterruptCallbackCompleted(params.ClientMutationID) {
 		sample.CancelAndWait()
-		current, terminal, err := s.store.markInterruptCallbackCompleted(lookup.Lease)
+		current, terminal, err := s.store.MarkInterruptCallbackCompleted(lookup.Lease)
 		if err != nil {
 			return appwire.TurnInterruptResponse{}, err
 		}
 		if terminal {
-			s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
+			s.store.ClearInterruptCallbackCompleted(params.ClientMutationID)
 			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
 		}
 	}
-	current := s.store.committed().Journal[params.ClientMutationID]
-	if current.OperationState == clientMutationOperationTerminal {
-		s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
+	current := s.store.Committed().Journal[params.ClientMutationID]
+	if current.OperationState == mutationstore.OperationTerminal {
+		s.store.ClearInterruptCallbackCompleted(params.ClientMutationID)
 		return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
 	}
 	// The fence retires pending executions against transcript rows the
@@ -658,8 +659,8 @@ func (s *HeadlessClientMutationStore) finishInterruptMutation(
 	if recorded == nil {
 		recorded = func(string) string { return "" }
 	}
-	if err := s.store.update(lookup.Lease, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		if _, err := finalizeClientMutationInterrupt(snapshot, s.store.sessionID, recorded, sample.ClaimedQueuedRecorded); err != nil {
+	if err := s.store.Update(lookup.Lease, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+		if _, err := finalizeClientMutationInterrupt(snapshot, s.store.SessionID(), recorded, sample.ClaimedQueuedRecorded); err != nil {
 			return err
 		}
 		terminal, ok := snapshot.Journal[record.ClientMutationID]
@@ -669,13 +670,13 @@ func (s *HeadlessClientMutationStore) finishInterruptMutation(
 		*record = terminal
 		return nil
 	}); err != nil {
-		current := s.store.committed().Journal[params.ClientMutationID]
-		if current.OperationState == clientMutationOperationTerminal {
-			s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
+		current := s.store.Committed().Journal[params.ClientMutationID]
+		if current.OperationState == mutationstore.OperationTerminal {
+			s.store.ClearInterruptCallbackCompleted(params.ClientMutationID)
 			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
 		}
 		return appwire.TurnInterruptResponse{}, err
 	}
-	s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
-	return interruptResponseFromRecord(s.store.committed().Journal[params.ClientMutationID], appwire.MutationDispositionApplied)
+	s.store.ClearInterruptCallbackCompleted(params.ClientMutationID)
+	return interruptResponseFromRecord(s.store.Committed().Journal[params.ClientMutationID], appwire.MutationDispositionApplied)
 }

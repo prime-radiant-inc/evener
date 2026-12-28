@@ -11,7 +11,7 @@ import (
 )
 
 // strictSnapshotJSON renders a mutation-snapshot document the strict
-// decodeClientMutationSnapshot accepts, carrying note as the committed human
+// mutationstore.Decode accepts, carrying note as the committed human
 // note. It mirrors the fixture used by TestHumanNoteRestoreCanonicalFixtures.
 func strictSnapshotJSON(sessionID, note string) string {
 	return fmt.Sprintf(`{"version":1,"session_id":%q,"human_note":%q,"accepted_turns":0,"journal":{},"input_queue":[],"queue_revision":0,"next_turn_sequence":0,"next_queue_entry_sequence":0,"budget_reservations":{},"pending_executions":{}}`, sessionID, note)
