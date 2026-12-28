@@ -3,9 +3,23 @@ package agent
 import (
 	"slices"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
+
+// clientMutationCommittedHumanNote reads the store's committed canonical human
+// note without cloning the journal. Absence and a saved clear both read as "",
+// which no caller of this accessor distinguishes.
+func clientMutationCommittedHumanNote(store *mutationstore.Store) string {
+	if store == nil {
+		return ""
+	}
+	if canonical := store.Committed().HumanNote; canonical != nil {
+		return *canonical
+	}
+	return ""
+}
 
 // notesSnapshot reads the committed human and agent notes.
 func (s *Session) notesSnapshot() (human, agentNote string) {
@@ -68,10 +82,7 @@ func (s *Session) publishCommittedNotesLocked() {
 // committed human note, and every notes publisher holds notesUpdateMu, so the
 // carried fields cannot move underneath this publish.
 func (s *Session) publishCommittedHumanNoteLocked() {
-	human := ""
-	if s.clientMutations != nil {
-		human = s.clientMutations.committedHumanNote()
-	}
+	human := clientMutationCommittedHumanNote(s.clientMutations)
 	next := s.committedNotesBaseLocked(&human)
 	s.notesCommitted.Store(&next)
 }
@@ -81,10 +92,7 @@ func (s *Session) publishCommittedHumanNoteLocked() {
 // committed human note. It runs before the session serves any reader, so it
 // needs no publisher lock.
 func (s *Session) seedCommittedNotes() {
-	human := ""
-	if s.clientMutations != nil {
-		human = s.clientMutations.committedHumanNote()
-	}
+	human := clientMutationCommittedHumanNote(s.clientMutations)
 	next := s.committedNotesBaseLocked(&human)
 	s.notesCommitted.Store(&next)
 }
@@ -99,9 +107,7 @@ func (s *Session) notesLiveSnapshot() (human, agent string, urls []schema.Sessio
 	agent, everProjected = s.agentNote, s.notesEverProjected
 	urls = append([]schema.SessionURL(nil), s.sessionURLs...)
 	s.mu.Unlock()
-	if s.clientMutations != nil {
-		human = s.clientMutations.committedHumanNote()
-	}
+	human = clientMutationCommittedHumanNote(s.clientMutations)
 	return human, agent, urls, everProjected
 }
 
@@ -130,13 +136,7 @@ func (s *Session) notesProjectionSnapshot() (human, agent string, urls []schema.
 	agent, everProjected = s.agentNote, s.notesEverProjected
 	urls = append([]schema.SessionURL(nil), s.sessionURLs...)
 	s.mu.Unlock()
-	if s.clientMutations != nil {
-		s.clientMutations.stateMu.RLock()
-		if canonical := s.clientMutations.state.HumanNote; canonical != nil {
-			human = *canonical
-		}
-		s.clientMutations.stateMu.RUnlock()
-	}
+	human = clientMutationCommittedHumanNote(s.clientMutations)
 	return human, agent, urls, everProjected
 }
 

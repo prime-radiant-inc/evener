@@ -1,4 +1,4 @@
-package agent
+package mutationstore
 
 // compactSettledClientMutationJournal sheds request payloads and prepared
 // command output from settled records while keeping every receipt in the
@@ -8,7 +8,7 @@ package agent
 // so is one still in flight. Every other record has settled: a retry is
 // recognised by its payload hash, and its whole answer stays, including the
 // removed text of a turn/cancelQueued.
-func compactSettledClientMutationJournal(snapshot *clientMutationSnapshot) {
+func compactSettledClientMutationJournal(snapshot *Snapshot) {
 	live := make(map[string]bool, len(snapshot.PendingExecutions)+len(snapshot.InputQueue)+len(snapshot.SteeringOrder))
 	for id := range snapshot.PendingExecutions {
 		live[id] = true
@@ -30,13 +30,13 @@ func compactSettledClientMutationJournal(snapshot *clientMutationSnapshot) {
 	}
 
 	for id, record := range snapshot.Journal {
-		if live[id] || record.OperationState == clientMutationOperationInFlight {
+		if live[id] || record.OperationState == OperationInFlight {
 			continue
 		}
 		if record.Payload == nil && record.CommandPreparations == nil {
 			continue
 		}
-		settlePeerMessagePayloadHash(&record)
+		SettlePeerMessagePayloadHash(&record)
 		record.Payload = nil
 		record.CommandPreparations = nil
 		snapshot.Journal[id] = record

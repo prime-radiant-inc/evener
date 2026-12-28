@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -247,15 +249,46 @@ type steeringOrigin struct {
 // record: its recorded kind, else the method that wrote it. A record that kept
 // only the steer method is ordinary steering, whatever its id spells, and one
 // that kept no provenance at all leaves the caller's own rule to decide.
-func steeringOriginFromJournal(journal map[string]clientMutationRecord, id string) steeringOrigin {
+func steeringOriginFromJournal(journal map[string]mutationstore.Record, id string) steeringOrigin {
 	record := journal[id]
 	return steeringOrigin{kind: record.SteeringKind, method: record.Method}
+}
+
+// clientMutationSteeringOrigins reports the persisted steering provenance of
+// every journal record that keeps one, keyed by client mutation id. A steering
+// turn's own provenance is its kind, but a turn written before kinds were
+// stamped kept none, and only the record of the mutation that wrote it can
+// still say whether it was a notes update or an ordinary steer. The reader
+// takes only stateMu and does not clone the journal: history escaping runs once
+// per restore over every restored steering turn, and the journal can outgrow
+// the rest of the snapshot. A record that kept neither field cannot decide
+// anything and is left out, so the caller falls back to the turn's own kind and
+// then the write-path text shape. Only the record stored under the client
+// mutation id decides, and the id's spelling is not evidence of anything.
+func clientMutationSteeringOrigins(store *mutationstore.Store) map[string]steeringOrigin {
+	if store == nil {
+		return nil
+	}
+	var origins map[string]steeringOrigin
+	store.Read(func(snapshot *mutationstore.Snapshot) {
+		for id := range snapshot.Journal {
+			origin := steeringOriginFromJournal(snapshot.Journal, id)
+			if origin.kind == "" && origin.method == "" {
+				continue
+			}
+			if origins == nil {
+				origins = make(map[string]steeringOrigin, len(snapshot.Journal))
+			}
+			origins[id] = origin
+		}
+	})
+	return origins
 }
 
 // source names who a journaled steering entry speaks for. Another session's
 // message is journaled beside the user's steering but never speaks for them.
 func (o steeringOrigin) source() string {
-	if o.method == clientMutationMethodSessionMessage {
+	if o.method == mutationstore.MethodSessionMessage {
 		return events.SteeringSourcePeer
 	}
 	return events.SteeringSourceUser
@@ -279,7 +312,7 @@ func (o steeringOrigin) isHumanNoteSteer(text string) bool {
 	if o.method != "" {
 		// The mutation journal's method distinguishes the note write from
 		// ordinary steering even when no kind was recorded.
-		return o.method == clientMutationMethodNotesHumanSet
+		return o.method == mutationstore.MethodNotesHumanSet
 	}
 	// Neither provenance was persisted, so the exact shape the write path emits
 	// is the only marker left: the prefix followed by the space the note text
@@ -294,7 +327,7 @@ func rebuiltSteeringText(origin steeringOrigin, text string) string {
 	if !origin.isHumanNoteSteer(text) {
 		return text
 	}
-	return stripTextControls(text)
+	return runetrim.StripTextControls(text)
 }
 
 // steeringKind returns the kind a rebuilt entry carries. The recorded kind
@@ -305,7 +338,7 @@ func (o steeringOrigin) steeringKind() string {
 	if o.kind != "" {
 		return o.kind
 	}
-	if o.method == clientMutationMethodNotesHumanSet {
+	if o.method == mutationstore.MethodNotesHumanSet {
 		return events.SteeringKindHumanNote
 	}
 	return ""
@@ -329,7 +362,7 @@ func steeringOriginForTurn(turn schema.Turn, origins map[string]steeringOrigin) 
 		return origin
 	}
 	if recorded.kind == events.SteeringKindHumanNote ||
-		(recorded.kind == "" && recorded.method == clientMutationMethodNotesHumanSet) {
+		(recorded.kind == "" && recorded.method == mutationstore.MethodNotesHumanSet) {
 		return recorded
 	}
 	if origin.kind != "" {
@@ -366,7 +399,7 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			// The copy is still the harness's machinery text, as the live
 			// projection's is, so only the text parts are rewritten.
 			out[i].Message, _ = rewriteTextParts(out[i].Message, func(p llm.ContentPart) string {
-				return escapeNotesContextBlock(stripTextControls(p.Text))
+				return escapeNotesContextBlock(runetrim.StripTextControls(p.Text))
 			})
 			// The model copy's bytes no longer match the persisted raw block,
 			// so the seed range (if any) cannot restore this turn.
@@ -394,7 +427,7 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			// image-bearing input drained as steer), which is data loss on
 			// restore or fork. The stored turn keeps its bytes.
 			if rewritten, changed := rewriteTextParts(out[i].Message, func(p llm.ContentPart) string {
-				return stripTextControls(p.Text)
+				return runetrim.StripTextControls(p.Text)
 			}); changed {
 				out[i].Message = rewritten
 				// The text parts no longer match the persisted turn, so the

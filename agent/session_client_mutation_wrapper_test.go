@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -23,9 +24,9 @@ func newHeadlessStoreForTest(t *testing.T, cfg HeadlessClientMutationConfig) (*H
 	return store, stateDir
 }
 
-func loadHeadlessSnapshot(t *testing.T, stateDir string) clientMutationSnapshot {
+func loadHeadlessSnapshot(t *testing.T, stateDir string) mutationstore.Snapshot {
 	t.Helper()
-	snapshot, err := loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, headlessSessionID)
+	snapshot, err := mutationstore.Load(afero.NewOsFs(), stateDir, headlessSessionID)
 	if err != nil {
 		t.Fatalf("load client mutation snapshot: %v", err)
 	}
@@ -70,7 +71,7 @@ func TestHeadlessClientMutationNoteArmsSteering(t *testing.T) {
 		t.Fatalf("headless note steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
 	}
 	record := snapshot.Journal["save"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionPending || record.SteeringKind != events.SteeringKindHumanNote {
+	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionPending || record.SteeringKind != events.SteeringKindHumanNote {
 		t.Fatalf("journal record = %+v, want an applied pending note with steering kind", record)
 	}
 
@@ -191,7 +192,7 @@ func TestHeadlessClientMutationPersistenceFailureLeavesURLRemoveInFlight(t *test
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record, ok := snapshot.Journal["rm-fail"]
-	if !ok || record.OperationState != clientMutationOperationInFlight || record.ProjectionState == appwire.MutationProjectionReflected {
+	if !ok || record.OperationState != mutationstore.OperationInFlight || record.ProjectionState == appwire.MutationProjectionReflected {
 		t.Fatalf("journal record after metadata write failure = %+v (ok=%t), want in_flight and not reflected", record, ok)
 	}
 	if len(persisted.SessionURLs) != 2 {
@@ -287,7 +288,7 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record := snapshot.Journal["urls-retry"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("retry journal record = %+v, want an applied reflected removal", record)
 	}
 }
@@ -425,7 +426,7 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 		},
 	})
 	failReceipt := true
-	store.store.faults.BeforeEffectSnapshotRename = func() error {
+	store.store.Faults.BeforeEffectSnapshotRename = func() error {
 		if failReceipt {
 			return errors.New("injected receipt write failure")
 		}
@@ -440,7 +441,7 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record := snapshot.Journal["urls-receipt-fail"]
-	if record.OperationState != clientMutationOperationInFlight {
+	if record.OperationState != mutationstore.OperationInFlight {
 		t.Fatalf("journal state after failed receipt write = %q, want in_flight", record.OperationState)
 	}
 
@@ -451,7 +452,7 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 	}
 	snapshot = loadHeadlessSnapshot(t, stateDir)
 	record = snapshot.Journal["urls-receipt-fail"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("journal state after retry = %+v, want applied reflected", record)
 	}
 }

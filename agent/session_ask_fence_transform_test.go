@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -42,7 +43,7 @@ func TestAskFenceDrainAndPromoteCarryCapturesAndUnfencedDominates(t *testing.T) 
 			if mode == "promote_fenced" || mode == "promote_unfenced" {
 				_, err = s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "replacement", Index: 0})
 			} else {
-				snapshot := s.clientMutations.snapshot()
+				snapshot := s.clientMutations.Snapshot()
 				p := appwire.TurnDrainAsSteerParams{ClientMutationID: "replacement", ExpectedQueueRevision: snapshot.QueueRevision}
 				if mode == "drain_extra_unfenced" {
 					p.Input = clientMutationInput("new unfenced input", nil, nil)
@@ -56,14 +57,14 @@ func TestAskFenceDrainAndPromoteCarryCapturesAndUnfencedDominates(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			record := reopened.snapshot().Journal["replacement"]
+			record := reopened.Snapshot().Journal["replacement"]
 			fenced := mode == "drain_fenced" || mode == "promote_fenced"
 			if fenced {
 				captures := 1
 				if mode == "drain_fenced" {
 					captures = 2
 				}
-				if len(record.Preconditions.AskCaptures) != captures || !reflect.DeepEqual(record.Preconditions.askResolution().Calls, want) {
+				if len(record.Preconditions.AskCaptures) != captures || !reflect.DeepEqual(record.Preconditions.AskResolution().Calls, want) {
 					t.Fatalf("replacement lost captures %+v", record.Preconditions)
 				}
 			} else if len(record.Preconditions.AskCaptures) != 0 {
@@ -108,13 +109,13 @@ func TestAskFenceCaptureUnionUsesCompositeAndLegacyMaximum(t *testing.T) {
 	t.Parallel()
 	q1 := appwire.PendingAskCall{TurnID: "same-turn", CallID: "one"}
 	q2 := appwire.PendingAskCall{TurnID: "same-turn", CallID: "two"}
-	snapshot := clientMutationSnapshot{Journal: map[string]clientMutationRecord{
-		"a": {Preconditions: clientMutationPreconditions{AskCaptures: []clientMutationAskCapture{{BootGeneration: "1", Revision: 4, Resolution: schema.AskResolution{Calls: []appwire.PendingAskCall{q1}, LegacyCount: 3}}}}},
-		"b": {Preconditions: clientMutationPreconditions{AskCaptures: []clientMutationAskCapture{{BootGeneration: "2", Revision: 1, Resolution: schema.AskResolution{Calls: []appwire.PendingAskCall{q1, q2}, LegacyCount: 2}}}}},
+	snapshot := mutationstore.Snapshot{Journal: map[string]mutationstore.Record{
+		"a": {Preconditions: mutationstore.Preconditions{AskCaptures: []mutationstore.AskCapture{{BootGeneration: "1", Revision: 4, Resolution: schema.AskResolution{Calls: []appwire.PendingAskCall{q1}, LegacyCount: 3}}}}},
+		"b": {Preconditions: mutationstore.Preconditions{AskCaptures: []mutationstore.AskCapture{{BootGeneration: "2", Revision: 1, Resolution: schema.AskResolution{Calls: []appwire.PendingAskCall{q1, q2}, LegacyCount: 2}}}}},
 	}}
-	var record clientMutationRecord
-	carryAskCaptures(&snapshot, &record, []clientMutationQueueEntry{{ClientMutationID: "a"}, {ClientMutationID: "b"}}, false)
-	resolution := record.Preconditions.askResolution()
+	var record mutationstore.Record
+	carryAskCaptures(&snapshot, &record, []mutationstore.QueueEntry{{ClientMutationID: "a"}, {ClientMutationID: "b"}}, false)
+	resolution := record.Preconditions.AskResolution()
 	if resolution == nil || resolution.LegacyCount != 3 || !reflect.DeepEqual(resolution.Calls, []appwire.PendingAskCall{q1, q2}) {
 		t.Fatalf("union=%+v", resolution)
 	}

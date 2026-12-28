@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -41,7 +42,7 @@ func TestConversationProvenance_LegacyPendingIdentityIsUnknown(t *testing.T) {
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "old", Input: []appwire.InputItem{{Type: "text", Text: "old pending input"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		record := snapshot.Journal["old"]
 		record.ConversationInputIDs = nil
 		snapshot.Journal["old"] = record

@@ -238,7 +238,7 @@ func (s *Session) steeringCarrierClaimAnswersAsk(identity queuedClientMutationId
 	if !identity.SteeringCarrier || identity.ClientMutationID == "" || s.clientMutations == nil {
 		return true
 	}
-	journal := s.clientMutations.committed().Journal
+	journal := s.clientMutations.Committed().Journal
 	if _, ok := journal[identity.ClientMutationID]; !ok {
 		return false
 	}
@@ -475,7 +475,7 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
 // once so the two can never independently narrow it and drift apart.
 //
 // origins is the client-mutation journal's steering provenance by mutation
-// id (clientMutationStore.steeringOrigins(), nil when there is nothing to
+// id (mutationstore.Store.steeringOrigins(), nil when there is nothing to
 // look up): a steering turn persisted before SteeringKind was stamped keeps
 // none of its own, and only the record of the mutation that wrote it can
 // still say whether it was a notes update or an ordinary steer

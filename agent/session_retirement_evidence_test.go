@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
@@ -461,7 +462,7 @@ func TestRetirementRootAttentionRetrySeamSkipsParkedCallback(t *testing.T) {
 
 	// Park the rail before the armed callback fires; the parked timer is not
 	// cancelled, so it still runs and reads the hold.
-	if err := root.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := root.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {

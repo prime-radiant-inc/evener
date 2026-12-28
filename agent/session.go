@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -722,7 +723,7 @@ type Session struct {
 	// materialized client-side queue projection. It has its own serializer;
 	// callers must not hold Session.mu while reserving or updating it because
 	// persistence performs filesystem I/O.
-	clientMutations       *clientMutationStore
+	clientMutations       *mutationstore.Store
 	clientMutationsInitMu sync.Mutex
 	// clientMutationTranscriptAppend is a deterministic test seam for the
 	// durable append boundary. Nil in production.

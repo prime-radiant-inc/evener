@@ -60,14 +60,14 @@ drain:
 func TestFailedNoteSaveRetryDelivers(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return errors.New("failed rename") }
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return errors.New("failed rename") }
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("missing fault")
 	}
 	if note, _ := s.notesSnapshot(); note != "" {
 		t.Fatalf("failed save stored %q", note)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 0 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 0 {
 		t.Fatal("failed save queued notification")
 	}
 	reloadHumanNoteStore(t, s)
@@ -78,7 +78,7 @@ func TestFailedNoteSaveRetryDelivers(t *testing.T) {
 	if response.Note != "sentinel" {
 		t.Fatalf("retry = %+v", response)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 1 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
 		t.Fatal("retry lost or duplicated notification")
 	}
 	nextNotesEvent(t, s, events.EventNotesUpdated)
@@ -128,7 +128,7 @@ drain:
 func TestNotesSingleIdentitySurvivesAcceptedRestart(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	s.clientMutations.faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
+	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("missing fault")
 	}
@@ -140,7 +140,7 @@ func TestNotesSingleIdentitySurvivesAcceptedRestart(t *testing.T) {
 	if response.Receipt.ClientMutationID != "save" {
 		t.Fatalf("receipt = %+v", response.Receipt)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if len(snapshot.Journal) != 1 || len(snapshot.SteeringOrder) != 1 || snapshot.SteeringOrder[0] != "save" {
 		t.Fatalf("nested or duplicate mutation: %v", snapshot.SteeringOrder)
 	}

@@ -7,32 +7,26 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/command"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
-// The accepted input owns these bytes before transcript admission. An in-progress
-// row without a completed save is uncertain: external shell effects and our
-// snapshot cannot commit atomically, so that row never authorizes another run.
-type selectedCommandPreparation struct {
-	Name  string `json:"name"`
-	State string `json:"state"`
-	Body  string `json:"body,omitempty"`
+func clientMutationCommandPreparations(store *mutationstore.Store, id string) []mutationstore.CommandPreparation {
+	var preparations []mutationstore.CommandPreparation
+	store.Read(func(snapshot *mutationstore.Snapshot) {
+		preparations = slices.Clone(snapshot.Journal[id].CommandPreparations)
+	})
+	return preparations
 }
 
-func (s *clientMutationStore) commandPreparations(id string) []selectedCommandPreparation {
-	s.stateMu.RLock()
-	defer s.stateMu.RUnlock()
-	return slices.Clone(s.state.Journal[id].CommandPreparations)
-}
-
-func (s *clientMutationStore) saveCommandPreparation(id string, prepared selectedCommandPreparation) error {
-	return s.mutate(func(snapshot *clientMutationSnapshot) error {
+func saveClientMutationCommandPreparation(store *mutationstore.Store, id string, prepared mutationstore.CommandPreparation) error {
+	return store.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		record, ok := snapshot.Journal[id]
 		if !ok {
 			return fmt.Errorf("selected command input %q has no durable owner", id)
 		}
-		index := slices.IndexFunc(record.CommandPreparations, func(row selectedCommandPreparation) bool { return row.Name == prepared.Name })
+		index := slices.IndexFunc(record.CommandPreparations, func(row mutationstore.CommandPreparation) bool { return row.Name == prepared.Name })
 		if index < 0 {
 			record.CommandPreparations = append(record.CommandPreparations, prepared)
 		} else {
@@ -49,10 +43,10 @@ func (s *clientMutationStore) saveCommandPreparation(id string, prepared selecte
 // A transformation changes input ownership, not the external effects already
 // attempted by its sources. Uncertainty dominates completed evidence for the
 // same name, regardless of queue order: dedup must never conceal an unknown run.
-func carrySelectedCommandPreparations(snapshot *clientMutationSnapshot, record *clientMutationRecord, entries []clientMutationQueueEntry) {
+func carrySelectedCommandPreparations(snapshot *mutationstore.Snapshot, record *mutationstore.Record, entries []mutationstore.QueueEntry) {
 	for _, entry := range entries {
 		for _, prepared := range snapshot.Journal[entry.ClientMutationID].CommandPreparations {
-			index := slices.IndexFunc(record.CommandPreparations, func(row selectedCommandPreparation) bool { return row.Name == prepared.Name })
+			index := slices.IndexFunc(record.CommandPreparations, func(row mutationstore.CommandPreparation) bool { return row.Name == prepared.Name })
 			if index < 0 {
 				record.CommandPreparations = append(record.CommandPreparations, prepared)
 			} else if prepared.State != "completed" {
@@ -77,9 +71,9 @@ func (s *Session) prepareSelectedCommands(ctx context.Context, names []string) (
 		return nil, nil
 	}
 	owner := queuedClientMutationFromContext(ctx).ClientMutationID
-	prepared := make(map[string]selectedCommandPreparation)
+	prepared := make(map[string]mutationstore.CommandPreparation)
 	if owner != "" {
-		for _, row := range s.clientMutations.commandPreparations(owner) {
+		for _, row := range clientMutationCommandPreparations(s.clientMutations, owner) {
 			prepared[row.Name] = row
 		}
 	}
@@ -88,7 +82,7 @@ func (s *Session) prepareSelectedCommands(ctx context.Context, names []string) (
 			if row.State != "completed" {
 				if row.State == "in_progress" {
 					row.State = "uncertain"
-					if err := s.clientMutations.saveCommandPreparation(owner, row); err != nil {
+					if err := saveClientMutationCommandPreparation(s.clientMutations, owner, row); err != nil {
 						return nil, fmt.Errorf("selected command %q has an uncertain outcome, preserve evidence: %w", name, err)
 					}
 				}
@@ -118,7 +112,7 @@ func (s *Session) prepareSelectedCommands(ctx context.Context, names []string) (
 		var body string
 		if cmd.Source == "plugin" {
 			if owner != "" {
-				if err := s.clientMutations.saveCommandPreparation(owner, selectedCommandPreparation{Name: name, State: "in_progress"}); err != nil {
+				if err := saveClientMutationCommandPreparation(s.clientMutations, owner, mutationstore.CommandPreparation{Name: name, State: "in_progress"}); err != nil {
 					return nil, fmt.Errorf("persist selected command %q before expansion: %w", name, err)
 				}
 			}
@@ -134,7 +128,7 @@ func (s *Session) prepareSelectedCommands(ctx context.Context, names []string) (
 			body = command.ExpandArgs(cmd.Body, "")
 		}
 		if owner != "" {
-			if err := s.clientMutations.saveCommandPreparation(owner, selectedCommandPreparation{Name: name, State: "completed", Body: body}); err != nil {
+			if err := saveClientMutationCommandPreparation(s.clientMutations, owner, mutationstore.CommandPreparation{Name: name, State: "completed", Body: body}); err != nil {
 				return nil, fmt.Errorf("persist selected command %q completion, outcome uncertain until durable evidence is confirmed: %w", name, err)
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -128,9 +129,9 @@ func setInterruptFence(t *testing.T, sess *Session, on bool) {
 	if err := sess.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		if on {
-			snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop"}
+			snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
 		} else {
 			snapshot.InterruptFence = nil
 		}
@@ -152,7 +153,7 @@ func TestClientMutationHandlers_ReplayReturnsTheOriginalReceiptWithoutRepeatingT
 			if err != nil {
 				t.Fatalf("first call: %v", err)
 			}
-			afterFirst := sess.clientMutations.snapshot()
+			afterFirst := sess.clientMutations.Snapshot()
 			replayed, err := tc.call(sess, "m-replay")
 			if err != nil {
 				t.Fatalf("replayed call: %v", err)
@@ -166,7 +167,7 @@ func TestClientMutationHandlers_ReplayReturnsTheOriginalReceiptWithoutRepeatingT
 			if replayed.TurnID != first.TurnID || !reflect.DeepEqual(replayed.QueueEntryIDs, first.QueueEntryIDs) {
 				t.Fatalf("replay receipt %+v does not carry the original identity %+v", replayed, first)
 			}
-			afterReplay := sess.clientMutations.snapshot()
+			afterReplay := sess.clientMutations.Snapshot()
 			if afterReplay.QueueRevision != afterFirst.QueueRevision || len(afterReplay.InputQueue) != len(afterFirst.InputQueue) {
 				t.Fatalf("replay repeated the effect: revision %d -> %d", afterFirst.QueueRevision, afterReplay.QueueRevision)
 			}
@@ -182,7 +183,7 @@ func TestClientMutationHandlers_PendingInterruptRefusesExceptCancel(t *testing.T
 			sess := newTestSession(t)
 			tc.seed(t, sess)
 			setInterruptFence(t, sess, true)
-			before := sess.clientMutations.snapshot()
+			before := sess.clientMutations.Snapshot()
 
 			receipt, err := tc.call(sess, "m-fenced")
 			if tc.fenceExempt {
@@ -197,7 +198,7 @@ func TestClientMutationHandlers_PendingInterruptRefusesExceptCancel(t *testing.T
 			if code := wireCode(t, err); code != appwire.CodeConflict {
 				t.Fatalf("refusal code = %d, want conflict", code)
 			}
-			after := sess.clientMutations.snapshot()
+			after := sess.clientMutations.Snapshot()
 			if after.QueueRevision != before.QueueRevision || len(after.InputQueue) != len(before.InputQueue) {
 				t.Fatalf("a refused call changed the queue: revision %d -> %d", before.QueueRevision, after.QueueRevision)
 			}
@@ -222,16 +223,16 @@ func TestClientMutationHandlers_InvalidInputIsRefusedBeforeAnythingIsJournaled(t
 			t.Parallel()
 			sess := newTestSession(t)
 			tc.seed(t, sess)
-			before := sess.clientMutations.snapshot()
+			before := sess.clientMutations.Snapshot()
 
 			err := tc.callInvalid(sess, "m-invalid")
 			if code := wireCode(t, err); code != appwire.CodeInvalidParams {
 				t.Fatalf("code = %d, want invalid params", code)
 			}
-			if _, journaled := sess.clientMutations.snapshot().Journal["m-invalid"]; journaled {
+			if _, journaled := sess.clientMutations.Snapshot().Journal["m-invalid"]; journaled {
 				t.Fatal("an input the daemon boundary refuses was journaled")
 			}
-			if after := sess.clientMutations.snapshot(); after.QueueRevision != before.QueueRevision {
+			if after := sess.clientMutations.Snapshot(); after.QueueRevision != before.QueueRevision {
 				t.Fatalf("queue revision %d -> %d", before.QueueRevision, after.QueueRevision)
 			}
 		})
@@ -260,8 +261,8 @@ func TestClientMutationHandlers_EmptyInputIsAJournaledRejection(t *testing.T) {
 		if code := wireCode(t, call(id)); code != appwire.CodeInvalidParams {
 			t.Fatalf("%s: code = %d, want invalid params", name, code)
 		}
-		record, journaled := sess.clientMutations.snapshot().Journal[id]
-		if !journaled || record.OperationState != clientMutationOperationRejected {
+		record, journaled := sess.clientMutations.Snapshot().Journal[id]
+		if !journaled || record.OperationState != mutationstore.OperationRejected {
 			t.Fatalf("%s: record = %+v (journaled %v), want a journaled rejection", name, record, journaled)
 		}
 		if code := wireCode(t, call(id)); code != appwire.CodeInvalidParams {

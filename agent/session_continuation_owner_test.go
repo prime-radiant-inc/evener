@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -78,7 +79,7 @@ func TestUnnamedContinuationOwnsItsSteering(t *testing.T) {
 				text, owners[text], runningID, held)
 		}
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != held {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != held {
 		t.Fatalf("ActiveTurnID = %q after the continuation, want the held %q untouched", got, held)
 	}
 }
@@ -101,7 +102,7 @@ func TestStopDuringUnnamedContinuationTargetsRunningTurn(t *testing.T) {
 		// cancellation and finalized after it, so this is the only point where
 		// it is still visible.
 		cancelAndWait := func() {
-			if fence := sess.clientMutations.snapshot().InterruptFence; fence != nil {
+			if fence := sess.clientMutations.Snapshot().InterruptFence; fence != nil {
 				fencedID = fence.ExpectedTurnID
 			}
 		}
@@ -174,7 +175,7 @@ func TestStopDuringRecoveredLegacyTurnFencesThePendingMutation(t *testing.T) {
 	// Rewrite the incorporated start to the legacy spelling a pre-identity
 	// store carries: the pending mutation keeps turn_11 while a resumed
 	// execution mints a fresh t_* id.
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending := snapshot.PendingExecutions[start.ClientMutationID]
 		pending.TurnID = "turn_11"
 		snapshot.PendingExecutions[start.ClientMutationID] = pending
@@ -196,14 +197,14 @@ func TestStopDuringRecoveredLegacyTurnFencesThePendingMutation(t *testing.T) {
 	}
 
 	injected := errors.New("crash after the legacy interrupt fence")
-	sess.clientMutations.faults.AfterReservation = func() error { return injected }
+	sess.clientMutations.Faults.AfterReservation = func() error { return injected }
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-legacy-recovery",
 	}
 	if _, err := sess.InterruptClientMutation(context.Background(), interrupt, func() {}); !errors.Is(err, injected) {
 		t.Fatalf("InterruptClientMutation error = %v, want %v", err, injected)
 	}
-	fenced := sess.clientMutations.snapshot()
+	fenced := sess.clientMutations.Snapshot()
 	if fenced.InterruptFence == nil {
 		t.Fatal("no interrupt fence was persisted")
 	}
@@ -214,7 +215,7 @@ func TestStopDuringRecoveredLegacyTurnFencesThePendingMutation(t *testing.T) {
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	recovered := restored.clientMutations.snapshot()
+	recovered := restored.clientMutations.Snapshot()
 	if got := recovered.Journal[start.ClientMutationID].ExecutionState; got != "interrupted" {
 		t.Fatalf("recovered target execution state = %q, want interrupted", got)
 	}
@@ -304,7 +305,7 @@ func TestStopAfterSamplingFencesTheSuccessorClaim(t *testing.T) {
 	if successorID == runningID {
 		t.Fatalf("successor claimed the running turn's id %q; the window was not exercised", successorID)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if got := snapshot.Journal[interrupt.ClientMutationID].StableTurnID; got != successorID {
 		t.Fatalf("interrupt finalized against %q, want the claimed successor %q (sampled execution %q)", got, successorID, runningID)
 	}
@@ -354,7 +355,7 @@ func TestStopDuringContinuationAdmissionKeepsTheReservedStart(t *testing.T) {
 	if _, err := sess.InterruptClientMutation(context.Background(), interrupt, nil); err != nil {
 		t.Fatalf("InterruptClientMutation: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions[reserved.ClientMutationID]
 	if !ok {
 		t.Fatal("the accepted start was deleted by an interrupt that never ran it")
@@ -372,7 +373,7 @@ func TestStopDuringContinuationAdmissionKeepsTheReservedStart(t *testing.T) {
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	recovered := restored.clientMutations.snapshot()
+	recovered := restored.clientMutations.Snapshot()
 	recoveredPending, ok := recovered.PendingExecutions[reserved.ClientMutationID]
 	if !ok || recoveredPending.ExecutionState != "accepted" {
 		t.Fatalf("recovered accepted start = %#v, present=%v; want an accepted pending execution", recoveredPending, ok)
@@ -425,7 +426,7 @@ func TestStopAtCommunicateBoundaryKeepsTheReservedStart(t *testing.T) {
 	if interruptErr != nil {
 		t.Fatalf("InterruptClientMutation at the communicate boundary: %v", interruptErr)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions[reserved.ClientMutationID]
 	if !ok || pending.ExecutionState != "accepted" {
 		t.Fatalf("reserved start at the boundary = %#v, present=%v; want an accepted pending execution", pending, ok)

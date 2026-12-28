@@ -10,7 +10,7 @@ import (
 func TestSetHumanNoteJournalFaultRetryDeliversWithoutRewrite(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	s.clientMutations.faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
+	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
 	if _, err := s.SetHumanNote("save", " note\nvalue "); err == nil {
 		t.Fatal("missing fault")
 	}
@@ -25,7 +25,7 @@ func TestSetHumanNoteJournalFaultRetryDeliversWithoutRewrite(t *testing.T) {
 	if replay.Note != "note\nvalue" || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("replay = %+v", replay)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 1 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
 		t.Fatal("retry duplicated notification")
 	}
 }
@@ -33,7 +33,7 @@ func TestSetHumanNoteJournalFaultRetryDeliversWithoutRewrite(t *testing.T) {
 func TestSetHumanNoteJournalFaultInterveningSaveKeepsNewer(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
-	s.clientMutations.faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
+	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
 	if _, err := s.SetHumanNote("save", "note A"); err == nil {
 		t.Fatal("missing fault")
 	}
@@ -51,7 +51,7 @@ func TestSetHumanNoteJournalFaultInterveningSaveKeepsNewer(t *testing.T) {
 	if note, _ := s.notesSnapshot(); note != "note B" {
 		t.Fatalf("retry reverted note to %q", note)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 2 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 2 {
 		t.Fatal("retry duplicated notification")
 	}
 }

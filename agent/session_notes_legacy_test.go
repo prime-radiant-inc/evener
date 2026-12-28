@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
@@ -130,11 +131,14 @@ func TestReplayedLegacyHumanNoteIsSanitized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal legacy result: %v", err)
 	}
-	s.clientMutations.stateMu.Lock()
-	record := s.clientMutations.state.Journal["outer-legacy"]
-	record.Result = raw
-	s.clientMutations.state.Journal["outer-legacy"] = record
-	s.clientMutations.stateMu.Unlock()
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		record := snapshot.Journal["outer-legacy"]
+		record.Result = raw
+		snapshot.Journal["outer-legacy"] = record
+		return nil
+	}); err != nil {
+		t.Fatalf("record legacy human note result: %v", err)
+	}
 
 	response, err := s.SetHumanNote("outer-legacy", payload)
 	if err != nil {
@@ -214,9 +218,9 @@ func TestNotesHistoryCopyStripsLegacyControls(t *testing.T) {
 func TestRestoredLegacySteeringTextCarriesNoControls(t *testing.T) {
 	t.Parallel()
 	const payload = "human updated their whiteboard: legacy\x1b]0;owned\x07\u0085note"
-	snapshot := clientMutationSnapshot{
+	snapshot := mutationstore.Snapshot{
 		SteeringOrder: []string{"cm_legacy"},
-		PendingExecutions: clientMutationPendingExecutions{
+		PendingExecutions: mutationstore.PendingExecutions{
 			"cm_legacy": appwire.PendingMutation{
 				ExecutionState: "accepted",
 				Input:          []appwire.InputItem{{Type: "text", Text: payload}},

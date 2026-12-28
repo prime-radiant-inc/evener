@@ -963,7 +963,7 @@ func TestSteeringQueuedMessagesWhileWaitingRetriesOnce(t *testing.T) {
 		{"drain as steer", func(t *testing.T, s *Session) {
 			t.Helper()
 			if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
-				ClientMutationID: "drain-during-wait", ExpectedQueueRevision: s.clientMutations.snapshot().QueueRevision,
+				ClientMutationID: "drain-during-wait", ExpectedQueueRevision: s.clientMutations.Snapshot().QueueRevision,
 			}); err != nil {
 				t.Fatalf("drain as steer: %v", err)
 			}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 // A turn's identity has one owner: whatever opened it. A client's turn/start
@@ -80,7 +81,7 @@ func (s *Session) mintRunningTurnID() (string, turnNameRefusal) {
 	}
 	var turnID string
 	refusal := turnNameMinted
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		// Both refusals mirror every other durable entry point: an interrupt
 		// is already ending a turn, or a mutation already owns the slot.
 		// Running unnamed is the pre-existing behaviour for this turn kind, so
@@ -94,7 +95,7 @@ func (s *Session) mintRunningTurnID() (string, turnNameRefusal) {
 			refusal = turnNameHeld
 			return nil
 		}
-		var record clientMutationRecord
+		var record mutationstore.Record
 		reserveClientMutationTurnID(snapshot, &record)
 		snapshot.ActiveTurnID = record.StableTurnID
 		turnID = record.StableTurnID
@@ -196,7 +197,7 @@ func (s *Session) runningTurnNameHasOwner() bool {
 	if s.clientMutations == nil {
 		return false
 	}
-	snapshot := s.clientMutations.committed()
+	snapshot := s.clientMutations.Committed()
 	if snapshot.ActiveTurnID == "" {
 		return false
 	}
@@ -244,7 +245,7 @@ func (s *Session) releaseRunningTurnID(turnID string) turnNameReleaseResult {
 		return turnNameReleaseNoop
 	}
 	clearing := false
-	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		if snapshot.ActiveTurnID != turnID {
 			return nil
 		}

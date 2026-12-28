@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -54,7 +55,7 @@ func (s *Session) restoreConversation(entries iter.Seq2[int, transcript.Entry]) 
 		s.noteConversationTurnLocked(t)
 	}
 	if s.conversation.frontierID != "" && !s.conversation.unknown {
-		if _, ok := appwire.ResolveConversationFrontier(s.conversationSnapshot(clientMutationSnapshot{}), s.conversation.frontierID); !ok {
+		if _, ok := appwire.ResolveConversationFrontier(s.conversationSnapshot(mutationstore.Snapshot{}), s.conversation.frontierID); !ok {
 			s.conversation.unknown = true
 			s.conversation.revision++
 		}
@@ -167,24 +168,21 @@ func (s *Session) retainRetractedFrontierLocked(node *schema.ConversationFrontie
 // locks or waiting for the filesystem serializer.
 func (s *Session) ConversationProvenance() *appwire.ConversationProvenanceState {
 	for {
-		var journal clientMutationSnapshot
+		var journal mutationstore.Snapshot
 		if s.clientMutations != nil {
-			journal = s.clientMutations.committed()
+			journal = s.clientMutations.Committed()
 		}
 		state := s.conversationSnapshot(journal)
 		if s.clientMutations == nil {
 			return state
 		}
-		s.clientMutations.stateMu.RLock()
-		unchanged := journal.ConversationRevision == s.clientMutations.state.ConversationRevision
-		s.clientMutations.stateMu.RUnlock()
-		if unchanged {
+		if journal.ConversationRevision == s.clientMutations.Committed().ConversationRevision {
 			return state
 		}
 	}
 }
 
-func (s *Session) conversationSnapshot(journal clientMutationSnapshot) *appwire.ConversationProvenanceState {
+func (s *Session) conversationSnapshot(journal mutationstore.Snapshot) *appwire.ConversationProvenanceState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cached := s.conversation.snapshot; cached != nil && cached.Revision == s.conversation.revision+journal.ConversationRevision {
@@ -204,12 +202,12 @@ func (s *Session) conversationSnapshot(journal clientMutationSnapshot) *appwire.
 		}
 	}
 	for id, pending := range journal.PendingExecutions {
-		if pending.Method != clientMutationMethodSessionMessage && len(pending.Input) > 0 && len(journal.Journal[id].ConversationInputIDs) == 0 {
+		if pending.Method != mutationstore.MethodSessionMessage && len(pending.Input) > 0 && len(journal.Journal[id].ConversationInputIDs) == 0 {
 			state.Authoritative = false
 		}
 	}
 	for _, record := range journal.Journal {
-		if record.OperationState == clientMutationOperationRejected || record.OperationState == clientMutationOperationInFlight {
+		if record.OperationState == mutationstore.OperationRejected || record.OperationState == mutationstore.OperationInFlight {
 			continue
 		}
 		for _, id := range record.ConversationInputIDs {
@@ -217,7 +215,7 @@ func (s *Session) conversationSnapshot(journal clientMutationSnapshot) *appwire.
 			// Failed preparation and interruption can end an input before it
 			// reaches canonical history. Only those terminal journal-only IDs
 			// can no longer be consumed; recorded inputs still fence stale replies.
-			unrecordedTerminal := record.OperationState == clientMutationOperationTerminal &&
+			unrecordedTerminal := record.OperationState == mutationstore.OperationTerminal &&
 				(record.ExecutionState == "interrupted" || record.ExecutionState == "failed") && !s.conversation.admitted[id]
 			if record.ExecutionState == "canceled" || unrecordedTerminal {
 				retired[id] = true
@@ -415,7 +413,7 @@ func (s *Session) conversationInputIDs(mutationID string) []string {
 		if s.clientMutations == nil {
 			return nil
 		}
-		return s.clientMutations.conversationInputIDs(mutationID)
+		return s.clientMutations.ConversationInputIDs(mutationID)
 	}
 	return []string{identifier.MustNewTurnID()}
 }

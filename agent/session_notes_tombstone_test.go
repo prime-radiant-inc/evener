@@ -19,7 +19,7 @@ func TestHumanNoteRecordedResultSurvivesNewerWrites(t *testing.T) {
 				if _, err := s.SetHumanNote("seed", "seed"); err != nil {
 					t.Fatal(err)
 				}
-				s.clientMutations.faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
+				s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
 				if _, err := s.SetHumanNote("original", original); err == nil {
 					t.Fatal("missing fault")
 				}
@@ -36,7 +36,7 @@ func TestHumanNoteRecordedResultSurvivesNewerWrites(t *testing.T) {
 					t.Fatal(err)
 				}
 				reloadHumanNoteStore(t, s)
-				before := len(s.clientMutations.snapshot().SteeringOrder)
+				before := len(s.clientMutations.Snapshot().SteeringOrder)
 				// Clear prior notifications before asserting replay emits nothing.
 				for len(s.Events()) > 0 {
 					<-s.Events()
@@ -51,7 +51,7 @@ func TestHumanNoteRecordedResultSurvivesNewerWrites(t *testing.T) {
 				if note, _ := s.notesSnapshot(); note != "D" {
 					t.Fatalf("retry reverted note to %q", note)
 				}
-				if len(s.clientMutations.snapshot().SteeringOrder) != before {
+				if len(s.clientMutations.Snapshot().SteeringOrder) != before {
 					t.Fatal("retry duplicated notification")
 				}
 				select {
@@ -75,7 +75,7 @@ func TestHumanNoteFailedRewritePreservesEarlierRecordedResult(t *testing.T) {
 	if _, err := s.SetHumanNote("latest", "X"); err != nil {
 		t.Fatal(err)
 	}
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return errors.New("failed rewrite") }
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return errors.New("failed rewrite") }
 	if _, err := s.SetHumanNote("rewrite", "A"); err == nil {
 		t.Fatal("missing fault")
 	}
@@ -90,7 +90,7 @@ func TestHumanNoteFailedRewritePreservesEarlierRecordedResult(t *testing.T) {
 	if note, _ := s.notesSnapshot(); note != "X" {
 		t.Fatalf("failed rewrite/retry changed note to %q", note)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 2 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 2 {
 		t.Fatal("failed rewrite or replay queued notification")
 	}
 }

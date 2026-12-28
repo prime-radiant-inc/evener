@@ -25,7 +25,7 @@ func TestHumanNoteConcurrentSameValueNotifiesOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if len(snapshot.Journal) != 8 || len(snapshot.PendingExecutions) != 1 || len(snapshot.SteeringOrder) != 1 {
 		t.Fatalf("same-value saves = %d records, %v steering", len(snapshot.Journal), snapshot.SteeringOrder)
 	}
@@ -42,7 +42,7 @@ func TestHumanNoteConcurrentSameValueNotifiesOnce(t *testing.T) {
 	if note, _ := s.notesSnapshot(); note != "shared\nvalue" {
 		t.Fatalf("restored note = %q", note)
 	}
-	if len(s.clientMutations.snapshot().SteeringOrder) != 1 {
+	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
 		t.Fatal("restore duplicated notification")
 	}
 }

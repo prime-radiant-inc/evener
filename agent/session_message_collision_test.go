@@ -78,9 +78,9 @@ func TestAStartThatMeetsATurnRunsBehindIt(t *testing.T) {
 		t.Parallel()
 		sess := newOrderTestSession(t, t.TempDir(), nil)
 		startMutation(t, sess, "first")
-		first := sess.clientMutations.snapshot().ActiveTurnID
+		first := sess.clientMutations.Snapshot().ActiveTurnID
 		startMutation(t, sess, "second")
-		if got := sess.clientMutations.snapshot().ActiveTurnID; got == "" || got != first {
+		if got := sess.clientMutations.Snapshot().ActiveTurnID; got == "" || got != first {
 			t.Fatalf("ActiveTurnID = %q, want the first message's turn %q", got, first)
 		}
 
@@ -133,13 +133,13 @@ func TestAStartThatCannotWaitIsRefused(t *testing.T) {
 	}
 	notAccepted := func(t *testing.T, sess *Session, params appwire.TurnStartParams) appwire.WireError {
 		t.Helper()
-		before := sess.clientMutations.snapshot()
+		before := sess.clientMutations.Snapshot()
 		_, err := sess.AcceptClientMutationStart(params)
 		wire, ok := errors.AsType[appwire.WireError](err)
 		if data, _ := wire.Data.(appwire.ErrorData); !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
 			t.Fatalf("turn/start = %v, want a refusal that says it was not accepted", err)
 		}
-		after := sess.clientMutations.snapshot()
+		after := sess.clientMutations.Snapshot()
 		if after.ActiveTurnID != before.ActiveTurnID || len(after.PendingExecutions) != len(before.PendingExecutions) {
 			t.Fatalf("the refused start left work behind: %+v", after.PendingExecutions)
 		}
@@ -227,7 +227,7 @@ func TestAReplyWaitsForATurnThatDoesNotAnswerIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("answer the open question: %v", err)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != name {
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != name {
 		t.Fatalf("ActiveTurnID = %q, want the daemon's turn %q", got, name)
 	}
 }
@@ -251,7 +251,7 @@ func TestADrainRejectsAStaleQueueRevisionAndAcceptsTheCurrentOne(t *testing.T) {
 			}); !isClientMutationConflict(err) {
 				t.Errorf("stale drain = %v, want conflict", err)
 			}
-			current := sess.clientMutations.snapshot().QueueRevision
+			current := sess.clientMutations.Snapshot().QueueRevision
 			receipt := drainMutation(t, sess, current, "draft")
 			if !slices.Equal(receipt.ConsumedClientMutationIDs, []string{"cm-waits", "cm-unseen"}) {
 				t.Errorf("the drain took %q, want the messages that still waited", receipt.ConsumedClientMutationIDs)
@@ -260,7 +260,7 @@ func TestADrainRejectsAStaleQueueRevisionAndAcceptsTheCurrentOne(t *testing.T) {
 		})
 		queueOneMutation(t, sess, "cm-runs", "runs")
 		queueOneMutation(t, sess, "cm-waits", "waits")
-		seen = sess.clientMutations.snapshot().QueueRevision
+		seen = sess.clientMutations.Snapshot().QueueRevision
 
 		runServeProbes(t, sess)
 		assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits\n\nunseen\n\ndraft"})
@@ -280,7 +280,7 @@ func TestADrainRejectsAStaleQueueRevisionAndAcceptsTheCurrentOne(t *testing.T) {
 			return agenttest.FinalResponse("done")
 		})
 		queueOneMutation(t, sess, "cm-runs", "runs")
-		seen = sess.clientMutations.snapshot().QueueRevision
+		seen = sess.clientMutations.Snapshot().QueueRevision
 
 		runServeProbes(t, sess)
 		assertTurnsSaid(t, sess, []string{"runs"})
@@ -291,7 +291,7 @@ func TestADrainRejectsAStaleQueueRevisionAndAcceptsTheCurrentOne(t *testing.T) {
 		sess := newOrderTestSession(t, t.TempDir(), nil)
 		steerMutation(t, sess, "steer")
 		queueOneMutation(t, sess, "cm-cancelled", "cancelled")
-		seen := sess.clientMutations.snapshot().QueueRevision
+		seen := sess.clientMutations.Snapshot().QueueRevision
 		if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
 			t.Fatalf("stop: %v", err)
 		}
@@ -304,7 +304,7 @@ func TestADrainRejectsAStaleQueueRevisionAndAcceptsTheCurrentOne(t *testing.T) {
 		}); !isClientMutationConflict(err) {
 			t.Fatalf("stale drain = %v, want conflict", err)
 		}
-		if !sess.clientMutations.steeringHeld() {
+		if !sess.clientMutations.Committed().SteeringHeld {
 			t.Fatal("a refused stale drain released the steer the Stop parked")
 		}
 	})

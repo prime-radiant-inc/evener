@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -28,7 +29,7 @@ func TestRestoreQueuesALegacyClaimedSteerOnce(t *testing.T) {
 		t.Fatalf("steer: %v", err)
 	}
 	// The pre-series claimed-mark, as the old popSteeringHead wrote it.
-	if err := crashed.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := crashed.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		pending := snapshot.PendingExecutions["steer-legacy-claimed"]
 		pending.ExecutionState = "claimed"
 		snapshot.PendingExecutions["steer-legacy-claimed"] = pending
@@ -43,7 +44,7 @@ func TestRestoreQueuesALegacyClaimedSteerOnce(t *testing.T) {
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions["steer-legacy-claimed"]
 	if !ok || pending.ExecutionState != "accepted" || snapshot.Journal["steer-legacy-claimed"].ExecutionState != "accepted" {
 		t.Fatalf("the legacy claimed steer reads pending=%v state=%q journal=%q after restore, want accepted in both", ok, pending.ExecutionState, snapshot.Journal["steer-legacy-claimed"].ExecutionState)

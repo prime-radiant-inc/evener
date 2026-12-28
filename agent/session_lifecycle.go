@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -691,7 +692,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				ranClientMutation.ClientMutationID,
 				terminalState,
 			)
-			if errors.Is(completeErr, errClientMutationUnsaved) {
+			if errors.Is(completeErr, mutationstore.ErrUnsaved) {
 				s.emit(events.WarningData{Message: fmt.Sprintf("complete client mutation turn: %v", completeErr)})
 			} else if completeErr != nil {
 				err = errors.Join(err, fmt.Errorf("complete client mutation turn: %w", completeErr))
@@ -1740,8 +1741,8 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 		return nil
 	}
 	s.transcriptRefusedInput()
-	pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
-	if pending.Method == clientMutationMethodStart {
+	pending := s.clientMutations.Committed().PendingExecutions[queuedIdentity.ClientMutationID]
+	if pending.Method == mutationstore.MethodStart {
 		if err := s.returnClaimedClientMutationStart(queuedIdentity.ClientMutationID); err != nil {
 			return fmt.Errorf("return claimed client start: %w", err)
 		}
@@ -2018,7 +2019,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
 		}
-		pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
+		pending := s.clientMutations.Committed().PendingExecutions[queuedIdentity.ClientMutationID]
 		// A start or queued input whose attachment bytes vanished from the
 		// scratch fails here, before any turn records the missing path, and the
 		// mutation is retired instead of being returned to the queue to fail
@@ -2030,7 +2031,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		if preAppendFailure == nil {
 			preAppendFailure = missingScratchAttachment(queuedIdentity.Files)
 		}
-		if (pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) && preAppendFailure != nil {
+		if (pending.Method == mutationstore.MethodStart || pending.Method == mutationstore.MethodQueue) && preAppendFailure != nil {
 			failure := preAppendFailure
 			if err := s.beginClientMutationFailure(queuedIdentity.ClientMutationID, failure); err != nil {
 				return errors.Join(failure, fmt.Errorf("persist client start failure intent: %w", err))
@@ -2071,7 +2072,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		// The claimed user turn is now durable. Resolve the pending ask only
 		// after this admission point; failures before it must preserve the ask.
 		s.clearAskPendingResolution(turn.AskResolution)
-		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); errors.Is(err, errClientMutationUnsaved) {
+		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); errors.Is(err, mutationstore.ErrUnsaved) {
 			s.emit(events.WarningData{Message: fmt.Sprintf("incorporate claimed user input: %v", err)})
 		} else if err != nil {
 			return fmt.Errorf("incorporate claimed user input: %w", err)

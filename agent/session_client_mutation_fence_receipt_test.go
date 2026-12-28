@@ -27,7 +27,7 @@ func TestClientMutationQueueReceiptIsTerminalAppliedEvidence(t *testing.T) {
 	if first.Receipt.Disposition != appwire.MutationDispositionApplied {
 		t.Fatalf("first disposition = %q, want applied", first.Receipt.Disposition)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("queue depth after acceptance = %d, want 1 (the input has not run)", len(snapshot.InputQueue))
 	}

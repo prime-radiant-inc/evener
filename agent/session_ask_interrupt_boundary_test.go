@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -471,14 +472,14 @@ func TestRestoredFailureBoundaryMapsCompactedForkDivergence(t *testing.T) {
 	}
 
 	const noteID = "cm-compacted-fork-note"
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -544,14 +545,14 @@ func TestRestoredFailureBoundaryShiftsDivergencePastRepairs(t *testing.T) {
 	}
 
 	const noteID = "cm-repair-shift-note"
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,
@@ -643,14 +644,14 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 	// The child's journal carries a notes/human/set record under the same
 	// client mutation ID the inherited steer references.
 	const noteID = "cm-shared-note-id"
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		req := testClientMutationRequest(t, clientMutationMethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
-		snapshot.Journal[noteID] = clientMutationRecord{
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		req := testClientMutationRequest(t, mutationstore.MethodNotesHumanSet, noteID, struct{ Note string }{Note: "child note"})
+		snapshot.Journal[noteID] = mutationstore.Record{
 			ClientMutationID:  req.ClientMutationID,
 			Method:            req.Method,
 			Payload:           req.Payload,
 			PayloadHash:       req.PayloadHash,
-			OperationState:    clientMutationOperationTerminal,
+			OperationState:    mutationstore.OperationTerminal,
 			ExecutionState:    "incorporated",
 			ProjectionState:   appwire.MutationProjectionReflected,
 			AttemptGeneration: 1,

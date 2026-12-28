@@ -320,7 +320,7 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 		meta, snapshot, toolOutput := readNotesReaders(t, s)
 		// Guard against a vacuous pass: the mutation must really be in flight,
 		// holding its reservation, or the parked window proves nothing.
-		if _, ok := s.clientMutations.snapshot().Journal["tentative-human"]; !ok {
+		if _, ok := s.clientMutations.Snapshot().Journal["tentative-human"]; !ok {
 			t.Fatalf("the parked human-note mutation left no journal record, so the window under test is not real")
 		}
 		if strings.Contains(toolOutput, "tentative human note") {
@@ -374,7 +374,7 @@ func parkHumanNoteSave(t *testing.T, s *Session, mutate func(*Session) error) fu
 	entered := make(chan struct{})
 	releaseCh := make(chan error, 1)
 	var signaled sync.Once
-	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		signaled.Do(func() { close(entered) })
 		return <-releaseCh
 	}
@@ -383,7 +383,7 @@ func parkHumanNoteSave(t *testing.T, s *Session, mutate func(*Session) error) fu
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second): // TRIPWIRE: the entry signal is the awaitable completion
-		s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+		s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 		close(releaseCh)
 		<-done
 		t.Fatalf("human-note mutation never reached its snapshot write")
@@ -394,7 +394,7 @@ func parkHumanNoteSave(t *testing.T, s *Session, mutate func(*Session) error) fu
 	)
 	release := func(faultErr error) error {
 		releaseOnce.Do(func() {
-			s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+			s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 			releaseCh <- faultErr
 			releaseErr = <-done
 		})

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -65,13 +66,13 @@ func TestProcessInputCompletedTurnDrainsCommandOnlyQueuedInput(t *testing.T) {
 	if _, err := s.AcceptClientMutationQueue(params); err != nil {
 		t.Fatalf("queue during active provider request: %v", err)
 	}
-	readSnapshot := func() clientMutationSnapshot {
+	readSnapshot := func() mutationstore.Snapshot {
 		t.Helper()
-		data, err := os.ReadFile(clientMutationFilePath(root, s.ID()))
+		data, err := os.ReadFile(mutationstore.FilePath(root, s.ID()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		snapshot, err := decodeClientMutationSnapshot(data, s.ID())
+		snapshot, err := mutationstore.Decode(data, s.ID())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -22,7 +23,7 @@ func TestRetirementParkedRootAttentionDoesNotBlock(t *testing.T) {
 	// An accepted Stop of a running turn writes the durable queue hold and
 	// parks the rail; with no queued message left behind, this is the whole
 	// state it leaves.
-	if err := root.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := root.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {

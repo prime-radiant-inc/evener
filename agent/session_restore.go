@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -631,7 +633,7 @@ func resolveRestoredResources(cfg *SessionConfig, env execenv.ExecutionEnvironme
 	return store, ownsArtifactStore, workerPool, ownsCodeWorkerPool, artifactStoreErr
 }
 
-func loadRestoredClientMutationStore(cfg *SessionConfig, meta *schema.SessionMeta) (*clientMutationStore, error) {
+func loadRestoredClientMutationStore(cfg *SessionConfig, meta *schema.SessionMeta) (*mutationstore.Store, error) {
 	clientMutations, err := newClientMutationStore(cfg.StateDir, meta.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
@@ -639,7 +641,7 @@ func loadRestoredClientMutationStore(cfg *SessionConfig, meta *schema.SessionMet
 	return clientMutations, nil
 }
 
-func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, clientMutations *clientMutationStore) (*transcript.Writer, *transcript.Entries, []schema.TurnStored, *transcript.FailureCounter, error) {
+func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, clientMutations *mutationstore.Store) (*transcript.Writer, *transcript.Entries, []schema.TurnStored, *transcript.FailureCounter, error) {
 	// Validate and reserve the existing transcript before initialization can
 	// mutate any session artifacts. Missing transcripts are created later;
 	// every other open or parse error fails the resume closed.
@@ -659,7 +661,7 @@ func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, client
 	}
 	// A fork's copied prefix names turns this session's store never reserved;
 	// its own turns are named above them.
-	clientMutations.raiseTurnSequence(highestClientMutationTurnSequence(transcriptEntries.All()))
+	clientMutations.RaiseTurnSequence(highestClientMutationTurnSequence(transcriptEntries.All()))
 	return resumeTranscript, transcriptEntries, resumeStored, failures, nil
 }
 
@@ -696,7 +698,7 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	return nil
 }
 
-func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *clientMutationStore, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
+func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
 	// Recover history from transcript JSONL. No snapshot fallback.
 	var resumeHistory []schema.Turn
 	var repairInsertions []int
@@ -745,7 +747,7 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 		// mechanism).
 		divergenceTurn = resumedDivergence(transcriptEntries, divergenceTurn, repairInsertions, superseded)
 	}
-	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutations.steeringOrigins())
+	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
 	if transcriptEntries.Len() > 0 {
 		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits, store)
 	}
@@ -983,7 +985,7 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// Strip rather than normalize: the persisted value already carries the write
 	// path's collapse and clamp, and re-normalizing could reshape it (a clamped
 	// note can end in a space that a second collapse would drop).
-	s.agentNote = stripTextControls(meta.AgentNote)
+	s.agentNote = runetrim.StripTextControls(meta.AgentNote)
 	s.sessionURLs = sanitizeRestoredURLs(meta.SessionURLs)
 	// Seed the notes-projection record from the raw form captured above, so the
 	// change-gated projection (maybeAppendNotesContext) does not re-emit a
@@ -1226,7 +1228,7 @@ func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg *Rest
 func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenceTurn int, transcriptEntries *transcript.Entries, restoreCfg *RestoreSessionConfig) {
 	// Only an unanswered ask can restore awaiting. The divergence scopes
 	// steering provenance to this session's own turns, never its inherited prefix.
-	steeringProvenance := s.clientMutations.steeringOrigins()
+	steeringProvenance := clientMutationSteeringOrigins(s.clientMutations)
 	restoredState, restoredAskPending, isAskRound := deriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.

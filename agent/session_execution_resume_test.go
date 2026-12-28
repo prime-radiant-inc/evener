@@ -254,11 +254,11 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testin
 	// as restore runs it) fails at the store's own commit. Both items are
 	// already recorded, so "own" is false, and wasOpen && err == nil is the
 	// only outcome that ever completes the turn.
-	sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return errors.New("store commit failure") }
+	sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return errors.New("store commit failure") }
 	if err := sess.recoverClientMutationFailures(false); err == nil {
 		t.Fatal("recovery reported success despite the store commit failing")
 	}
-	sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 
 	sess.mu.Lock()
 	stillOpen := sess.openPendingExecutions[started.Turn.ID]
@@ -608,8 +608,8 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			send: func(t *testing.T, s *Session) {
 				acceptStart(t, s, "cm-answered")
 				store := s.clientMutations
-				store.faults.BeforeEffectSnapshotRename = func() error {
-					if store.state.PendingExecutions["cm-answered"].ExecutionState == "incorporated" {
+				store.Faults.BeforeEffectSnapshotRename = func() error {
+					if store.Committed().PendingExecutions["cm-answered"].ExecutionState == "incorporated" {
 						return syscall.ENOSPC
 					}
 					return nil
@@ -807,7 +807,7 @@ func TestResumeFinishesAnAnsweredTurnAnEarlierResumeLeftOpen(t *testing.T) {
 			if ends := completionsOf(transcriptTurnsOf(t, resumed), answered); len(ends) != 0 {
 				t.Fatalf("setup: the refused recovery left the completions %v", ends)
 			}
-			if owed := resumed.clientMutations.snapshot(); len(owed.PendingExecutions) != 0 || len(owed.InputQueue) != 0 || owed.ActiveTurnID != "" {
+			if owed := resumed.clientMutations.Snapshot(); len(owed.PendingExecutions) != 0 || len(owed.InputQueue) != 0 || owed.ActiveTurnID != "" {
 				t.Errorf("the refused recovery left pending %v, queue %v, active turn %q, want nothing owed", owed.PendingExecutions, owed.InputQueue, owed.ActiveTurnID)
 			}
 			refuseEntries(t, resumed, "") // the disk takes every entry again
@@ -934,7 +934,7 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 					t.Error("the steer was recorded inside the answered turn")
 				}
 			}
-			if s := restored.clientMutations.snapshot(); len(s.PendingExecutions) != 0 || s.InterruptFence != nil {
+			if s := restored.clientMutations.Snapshot(); len(s.PendingExecutions) != 0 || s.InterruptFence != nil {
 				t.Errorf("work left after resume = %+v, fence %+v", s.PendingExecutions, s.InterruptFence)
 			}
 		})

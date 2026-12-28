@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -15,23 +16,20 @@ import (
 // after reserving the mutation but before its receipt is persisted.
 func seedInFlightURLRemove(t *testing.T, stateDir, sessionID, outerID, entryID string) {
 	t.Helper()
-	request, err := newClientMutationRequest(clientMutationMethodUrlsRemove, outerID, struct{ ID string }{ID: entryID})
+	request, err := mutationstore.NewRequest(mutationstore.MethodUrlsRemove, outerID, struct{ ID string }{ID: entryID})
 	if err != nil {
 		t.Fatalf("build the urls/remove request: %v", err)
 	}
-	snapshot := newEmptyClientMutationSnapshot(sessionID)
-	snapshot.Journal[outerID] = clientMutationRecord{
-		ClientMutationID:  outerID,
-		Method:            request.Method,
-		Payload:           request.Payload,
-		PayloadHash:       request.PayloadHash,
-		OperationState:    clientMutationOperationInFlight,
-		ExecutionState:    "pending",
-		ProjectionState:   appwire.MutationProjectionPending,
-		AttemptGeneration: 1,
+	store, err := mutationstore.New(afero.NewOsFs(), stateDir, sessionID, mutationstore.Faults{})
+	if err != nil {
+		t.Fatalf("open mutation store: %v", err)
 	}
-	if _, err := saveClientMutationSnapshotFS(afero.NewOsFs(), stateDir, sessionID, snapshot, clientMutationWriteReservation, clientMutationFaults{}); err != nil {
+	lookup, err := store.ReservePrepared(request, nil)
+	if err != nil {
 		t.Fatalf("seed the in-flight journal record: %v", err)
+	}
+	if lookup.Lease != nil {
+		lookup.Lease.Release()
 	}
 }
 
@@ -68,7 +66,7 @@ func TestHeadlessURLRemoveTakeoverReappliesAfterCrash(t *testing.T) {
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record := snapshot.Journal["urls-takeover"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+	if record.OperationState != mutationstore.OperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("takeover journal record = %+v, want an applied reflected removal", record)
 	}
 }
@@ -112,7 +110,7 @@ func TestHeadlessURLRemoveReusedIDWithAbsentDifferentIDConflicts(t *testing.T) {
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
 	record := snapshot.Journal["urls-reuse"]
-	if record.OperationState != clientMutationOperationApplied {
+	if record.OperationState != mutationstore.OperationApplied {
 		t.Fatalf("journal record after the conflict = %+v, want the original applied removal", record)
 	}
 }

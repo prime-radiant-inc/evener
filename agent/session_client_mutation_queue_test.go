@@ -17,9 +17,12 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -35,7 +38,7 @@ func TestClientMutation_QueuePublicPathUsesDurableAuthority(t *testing.T) {
 		t.Fatalf("Enqueue: %v", err)
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("durable queue length = %d, want 1", len(snapshot.InputQueue))
 	}
@@ -100,7 +103,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 					}
 				})
 			}
-			if snapshot := sess.clientMutations.snapshot(); len(snapshot.Journal) != 0 {
+			if snapshot := sess.clientMutations.Snapshot(); len(snapshot.Journal) != 0 {
 				t.Fatalf("invalid inputs reached durable journal: %#v", snapshot.Journal)
 			}
 		})
@@ -127,7 +130,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				if !reflect.DeepEqual(got, valid.input) {
 					t.Fatalf("accepted input = %#v, want %#v", got, valid.input)
 				}
-				record := sess.clientMutations.snapshot().Journal[mutationID]
+				record := sess.clientMutations.Snapshot().Journal[mutationID]
 				if len(record.Payload) == 0 {
 					t.Fatal("accepted mutation has no journal payload")
 				}
@@ -151,7 +154,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "start", Input: valid.input}); err != nil {
 					t.Fatalf("AcceptClientMutationStart: %v", err)
 				}
-				assertAccepted(t, sess, "start", sess.clientMutations.snapshot().PendingExecutions["start"].Input)
+				assertAccepted(t, sess, "start", sess.clientMutations.Snapshot().PendingExecutions["start"].Input)
 			})
 			t.Run("steer", func(t *testing.T) {
 				sess := newQueuePersistTestSession(t, t.TempDir())
@@ -160,7 +163,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "steer", Input: valid.input}); err != nil {
 					t.Fatalf("AcceptClientMutationSteer: %v", err)
 				}
-				assertAccepted(t, sess, "steer", sess.clientMutations.snapshot().PendingExecutions["steer"].Input)
+				assertAccepted(t, sess, "steer", sess.clientMutations.Snapshot().PendingExecutions["steer"].Input)
 			})
 			t.Run("queue", func(t *testing.T) {
 				sess := newQueuePersistTestSession(t, t.TempDir())
@@ -169,7 +172,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "queue", Input: valid.input}); err != nil {
 					t.Fatalf("AcceptClientMutationQueue: %v", err)
 				}
-				snapshot := sess.clientMutations.snapshot()
+				snapshot := sess.clientMutations.Snapshot()
 				if len(snapshot.InputQueue) != 1 {
 					t.Fatalf("durable queue length = %d, want 1", len(snapshot.InputQueue))
 				}
@@ -186,7 +189,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
 				}
-				assertAccepted(t, sess, "drain", sess.clientMutations.snapshot().PendingExecutions["drain"].Input)
+				assertAccepted(t, sess, "drain", sess.clientMutations.Snapshot().PendingExecutions["drain"].Input)
 			})
 		})
 	}
@@ -199,7 +202,7 @@ func TestClientMutation_SkillInputRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := queuedInputFromClientMutation(clientMutationQueueEntry{Input: normalized.Items})
+	input := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: normalized.Items})
 	got := clientMutationInput(input.Text, input.Images, input.SkillNames)
 	if !reflect.DeepEqual(got, items) {
 		t.Fatalf("round-trip=%#v", got)
@@ -244,7 +247,7 @@ func TestClientMutation_CanonicalTextAndImagePayloadsArePreserved(t *testing.T) 
 		if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "canonical-start", Input: input}); err != nil {
 			t.Fatalf("AcceptClientMutationStart: %v", err)
 		}
-		assertInput(t, sess.clientMutations.snapshot().PendingExecutions["canonical-start"].Input)
+		assertInput(t, sess.clientMutations.Snapshot().PendingExecutions["canonical-start"].Input)
 	})
 	t.Run("steer", func(t *testing.T) {
 		sess := newQueuePersistTestSession(t, t.TempDir())
@@ -253,7 +256,7 @@ func TestClientMutation_CanonicalTextAndImagePayloadsArePreserved(t *testing.T) 
 		if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "canonical-steer", Input: input}); err != nil {
 			t.Fatalf("AcceptClientMutationSteer: %v", err)
 		}
-		assertInput(t, sess.clientMutations.snapshot().PendingExecutions["canonical-steer"].Input)
+		assertInput(t, sess.clientMutations.Snapshot().PendingExecutions["canonical-steer"].Input)
 	})
 	t.Run("queue", func(t *testing.T) {
 		sess := newQueuePersistTestSession(t, t.TempDir())
@@ -262,7 +265,7 @@ func TestClientMutation_CanonicalTextAndImagePayloadsArePreserved(t *testing.T) 
 		if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "canonical-queue", Input: input}); err != nil {
 			t.Fatalf("AcceptClientMutationQueue: %v", err)
 		}
-		assertInput(t, sess.clientMutations.snapshot().InputQueue[0].Input)
+		assertInput(t, sess.clientMutations.Snapshot().InputQueue[0].Input)
 	})
 }
 
@@ -294,8 +297,8 @@ func armTestInterruptFence(t *testing.T, sess *Session, clientMutationID string)
 	if err := sess.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: clientMutationID}
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: clientMutationID}
 		return nil
 	}); err != nil {
 		t.Fatalf("arm interrupt fence: %v", err)
@@ -308,7 +311,7 @@ func armTestInterruptFence(t *testing.T, sess *Session, clientMutationID string)
 // pass whether the record replayed or was re-evaluated.
 func disarmTestInterruptFence(t *testing.T, sess *Session) {
 	t.Helper()
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.InterruptFence = nil
 		return nil
 	}); err != nil {
@@ -332,12 +335,12 @@ func TestClientMutation_QueueRejectionIsRecordedDurably(t *testing.T) {
 	_, firstErr := sess.AcceptClientMutationQueue(params)
 	assertClientMutationConflict(t, firstErr)
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	record, ok := snapshot.Journal[params.ClientMutationID]
 	if !ok {
 		t.Fatal("rejection was not recorded durably")
 	}
-	if record.OperationState != clientMutationOperationRejected {
+	if record.OperationState != mutationstore.OperationRejected {
 		t.Fatalf("operation state = %q, want rejected", record.OperationState)
 	}
 	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 0 {
@@ -349,7 +352,7 @@ func TestClientMutation_QueueRejectionIsRecordedDurably(t *testing.T) {
 	disarmTestInterruptFence(t, sess)
 	_, replayErr := sess.AcceptClientMutationQueue(params)
 	assertClientMutationConflict(t, replayErr)
-	if got := sess.clientMutations.snapshot(); len(got.InputQueue) != 0 || got.QueueRevision != 0 {
+	if got := sess.clientMutations.Snapshot(); len(got.InputQueue) != 0 || got.QueueRevision != 0 {
 		t.Fatalf("replayed rejection changed queue: depth=%d revision=%d", len(got.InputQueue), got.QueueRevision)
 	}
 }
@@ -357,7 +360,7 @@ func TestClientMutation_QueueRejectionIsRecordedDurably(t *testing.T) {
 // TestClientMutation_RejectionCarriesJournaledRejectionCause pins the
 // round-14 positive stamp: a journaled rejection is the ONLY refusal a client
 // may treat as certain for the wire, so the choke point that creates it -
-// rejectClientMutation, inside the same snapshot save that journals the
+// mutationstore.Reject, inside the same snapshot save that journals the
 // record - stamps Cause journaledRejection into the rejection's data. Both
 // the in-band response and a journal replay of the record carry the stamp,
 // because both rebuild from record.Rejection.
@@ -384,12 +387,12 @@ func TestClientMutation_RejectionCarriesJournaledRejectionCause(t *testing.T) {
 		t.Fatalf("in-band cause = %q, want journaledRejection", data.Cause)
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	record, ok := snapshot.Journal[params.ClientMutationID]
 	if !ok {
 		t.Fatal("rejection was not recorded durably")
 	}
-	if record.OperationState != clientMutationOperationRejected {
+	if record.OperationState != mutationstore.OperationRejected {
 		t.Fatalf("operation state = %q, want rejected", record.OperationState)
 	}
 	journalData, ok := appwire.ErrorDataOf(record.Rejection.Data)
@@ -420,7 +423,7 @@ func TestClientMutation_RejectionCarriesJournaledRejectionCause(t *testing.T) {
 // TestClientMutation_PreUpgradeRejectionReplayCarriesTheStamp pins the
 // round-15 migration corner: a rejection PERSISTED by pre-upgrade code
 // carries Rejection.Data without the cause, executeAtomic's replay switch
-// returns the recorded record without calling rejectClientMutation, and the
+// returns the recorded record without calling mutationstore.Reject, and the
 // render path must not trust the persisted bytes - it KNOWS it renders a
 // journal-held rejection, so the stamp is set at render, covering pre-upgrade
 // and restored records by construction. RED pre-fix: the replay rendered
@@ -441,7 +444,7 @@ func TestClientMutation_PreUpgradeRejectionReplayCarriesTheStamp(t *testing.T) {
 	// the persisted record's cause: the pre-upgrade on-disk shape.
 	_, firstErr := sess.AcceptClientMutationQueue(params)
 	assertClientMutationConflict(t, firstErr)
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		record, ok := snapshot.Journal[params.ClientMutationID]
 		if !ok {
 			return errors.New("rejection was not recorded durably")
@@ -480,8 +483,8 @@ func TestClientMutation_PreUpgradeRejectionReplayCarriesTheStamp(t *testing.T) {
 // stale cause would reclassify a journaled rejection on the client.
 func TestClientMutation_RejectionCauseOverwritesInheritedCause(t *testing.T) {
 	t.Parallel()
-	record := &clientMutationRecord{ClientMutationID: "mutation-overwrite"}
-	rejectClientMutation(record, appwire.WireError{
+	record := &mutationstore.Record{ClientMutationID: "mutation-overwrite"}
+	mutationstore.Reject(record, appwire.WireError{
 		Code:    appwire.CodeConflict,
 		Message: "refused",
 		Data:    appwire.ErrorData{Cause: "someInheritedCause"},
@@ -510,7 +513,7 @@ func TestClientMutation_QueueRejectedImagePayloadIsCompactedAndReplayable(t *tes
 	if _, err := sess.AcceptClientMutationQueue(params); err == nil {
 		t.Fatal("refused image queue unexpectedly succeeded")
 	}
-	record := sess.clientMutations.snapshot().Journal[params.ClientMutationID]
+	record := sess.clientMutations.Snapshot().Journal[params.ClientMutationID]
 	if len(record.Payload) != 0 || record.PayloadHash == "" || record.Rejection == nil {
 		t.Fatalf("rejected compacted record payload=%d hash=%q rejection=%#v", len(record.Payload), record.PayloadHash, record.Rejection)
 	}
@@ -520,8 +523,8 @@ func TestClientMutation_QueueRejectedImagePayloadIsCompactedAndReplayable(t *tes
 	}
 	mismatch := params
 	mismatch.Input[0].Data = []byte("different")
-	if _, err := sess.AcceptClientMutationQueue(mismatch); !errors.Is(err, errClientMutationMismatch) {
-		t.Fatalf("rejected mismatch error = %v, want %v", err, errClientMutationMismatch)
+	if _, err := sess.AcceptClientMutationQueue(mismatch); !errors.Is(err, mutationstore.ErrMismatch) {
+		t.Fatalf("rejected mismatch error = %v, want %v", err, mutationstore.ErrMismatch)
 	}
 }
 
@@ -548,7 +551,7 @@ func TestClientMutation_QueueReplayDoesNotDuplicateEffect(t *testing.T) {
 	if replayed.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("replay disposition = %q, want replayed", replayed.Receipt.Disposition)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.QueueRevision != 1 {
 		t.Fatalf("replay duplicated effect: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
@@ -595,12 +598,12 @@ func TestClientMutation_BudgetSerializesConcurrentFinalSlot(t *testing.T) {
 	if accepted != 1 || rejected != 1 {
 		t.Fatalf("accepted=%d rejected=%d, want 1 and 1", accepted, rejected)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || reservedClientMutationTurns(&snapshot) != 1 {
 		t.Fatalf("durable final-slot state: depth=%d reserved=%d", len(snapshot.InputQueue), reservedClientMutationTurns(&snapshot))
 	}
 	for id, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationRejected {
+		if record.OperationState != mutationstore.OperationRejected {
 			continue
 		}
 		_, replayErr := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -611,9 +614,6 @@ func TestClientMutation_BudgetSerializesConcurrentFinalSlot(t *testing.T) {
 		if !errors.As(replayErr, &firstShape) || firstShape.Code != appwire.CodeConflict {
 			t.Fatalf("replayed budget rejection = %v, want stored conflict", replayErr)
 		}
-	}
-	if len(sess.clientMutations.owners) != 0 {
-		t.Fatalf("owners after terminal outcomes = %d, want 0", len(sess.clientMutations.owners))
 	}
 }
 
@@ -654,7 +654,7 @@ func TestClientMutation_BudgetSerializesDirectTurnAgainstQueuedFinalSlot(t *test
 	if accepted != 1 || rejected != 1 {
 		t.Fatalf("accepted=%d rejected=%d, want exactly one final-slot winner", accepted, rejected)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if got := snapshot.AcceptedTurns + reservedClientMutationTurns(&snapshot); got != 1 {
 		t.Fatalf("durable turn allocation = %d, want 1", got)
 	}
@@ -675,7 +675,7 @@ func TestClientMutation_CancelPublicPathReleasesDurableReservation(t *testing.T)
 	if removed != "cancel me" || images != 0 {
 		t.Fatalf("removed=(%q,%d), want (cancel me,0)", removed, images)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
 		t.Fatalf("durable cancel state: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
@@ -698,7 +698,7 @@ func TestClientMutation_DrainPublicPathReleasesDurableReservations(t *testing.T)
 	if err := sess.DrainAsSteer(context.Background()); err != nil {
 		t.Fatalf("DrainAsSteer: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 3 {
 		t.Fatalf("durable drain state: depth=%d revision=%d, want 0 and 3", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
@@ -722,7 +722,7 @@ func TestClientMutation_PromotePublicPathReleasesDurableReservation(t *testing.T
 	if err := sess.PromoteQueuedAsSteer(context.Background(), 0, id); err != nil {
 		t.Fatalf("PromoteQueuedAsSteer: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
 		t.Fatalf("durable promote state: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
@@ -741,7 +741,7 @@ func TestClientMutation_SteerPublicPathUsesDurableAuthority(t *testing.T) {
 
 	sess.SteerFromUser("durable steer")
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.PendingExecutions) != 1 {
 		t.Fatalf("durable steering executions = %d, want 1", len(snapshot.PendingExecutions))
 	}
@@ -765,11 +765,11 @@ func TestClientMutation_DrainRejectsStaleQueueRevisionDurably(t *testing.T) {
 		ExpectedQueueRevision: 0,
 	})
 	assertClientMutationConflict(t, err)
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.QueueRevision != 1 {
 		t.Fatalf("stale drain changed queue: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
-	if snapshot.Journal["drain-stale"].OperationState != clientMutationOperationRejected {
+	if snapshot.Journal["drain-stale"].OperationState != mutationstore.OperationRejected {
 		t.Fatalf("stale drain state = %q, want rejected", snapshot.Journal["drain-stale"].OperationState)
 	}
 }
@@ -784,7 +784,7 @@ func TestClientMutation_DrainPreservesMessageBoundaries(t *testing.T) {
 	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
 		t.Fatalf("Enqueue bravo: %v", err)
 	}
-	revision := sess.clientMutations.snapshot().QueueRevision
+	revision := sess.clientMutations.Snapshot().QueueRevision
 
 	_, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-boundaries",
@@ -794,8 +794,8 @@ func TestClientMutation_DrainPreservesMessageBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
 	}
-	pending := sess.clientMutations.snapshot().PendingExecutions["drain-boundaries"]
-	queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
+	pending := sess.clientMutations.Snapshot().PendingExecutions["drain-boundaries"]
+	queued := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input})
 	if queued.Text != "alpha\n\nbravo\n\ncharlie" {
 		t.Fatalf("drained text = %q, want blank-line message boundaries", queued.Text)
 	}
@@ -815,7 +815,7 @@ func TestClientMutation_DrainEmitsConsumedClientMutationIDs(t *testing.T) {
 	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
 		t.Fatalf("Enqueue bravo: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	wantConsumed := make([]string, len(snapshot.InputQueue))
 	for i, entry := range snapshot.InputQueue {
 		wantConsumed[i] = entry.ClientMutationID
@@ -862,7 +862,7 @@ func TestClientMutation_DrainReplayCarriesConsumedClientMutationIDs(t *testing.T
 	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
 		t.Fatalf("Enqueue bravo: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	wantConsumed := make([]string, len(snapshot.InputQueue))
 	for i, entry := range snapshot.InputQueue {
 		wantConsumed[i] = entry.ClientMutationID
@@ -898,7 +898,7 @@ func TestClientMutation_CancelEmitsConsumedClientMutationID(t *testing.T) {
 	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Enqueue alpha: %v", err)
 	}
-	entry := sess.clientMutations.snapshot().InputQueue[0]
+	entry := sess.clientMutations.Snapshot().InputQueue[0]
 	params := appwire.TurnCancelQueuedParams{
 		ClientMutationID: "cancel-consumed",
 		Index:            0,
@@ -947,7 +947,7 @@ func TestClientMutation_PromoteEmitsConsumedClientMutationID(t *testing.T) {
 	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Enqueue alpha: %v", err)
 	}
-	entry := sess.clientMutations.snapshot().InputQueue[0]
+	entry := sess.clientMutations.Snapshot().InputQueue[0]
 	params := appwire.TurnPromoteQueuedAsSteerParams{
 		ClientMutationID: "promote-consumed",
 		Index:            0,
@@ -1002,7 +1002,7 @@ func TestClientMutation_PromoteRejectsShiftedEntryDurably(t *testing.T) {
 	if err != nil || promoted.Receipt.TurnID != "" {
 		t.Fatalf("promote of a message that is gone = %+v %v, want nothing to do", promoted.Receipt, err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.SteeringOrder) != 0 {
 		t.Fatalf("steering = %v, want none", snapshot.SteeringOrder)
 	}
@@ -1031,7 +1031,7 @@ func TestClientMutation_PromoteSteeringUsesQueuedAuthor(t *testing.T) {
 	}, promotedBy); err != nil {
 		t.Fatalf("AcceptClientMutationPromoteQueuedAsSteerAs: %v", err)
 	}
-	pending := sess.clientMutations.snapshot().PendingExecutions["promote-authored"]
+	pending := sess.clientMutations.Snapshot().PendingExecutions["promote-authored"]
 	want := wireSessionActor(queuedBy)
 	if pending.Actor != want {
 		t.Fatalf("pending steering actor = %#v, want queued author %#v", pending.Actor, want)
@@ -1084,7 +1084,7 @@ func TestClientMutation_QueueReplayReportsRemovedAfterTransform(t *testing.T) {
 				replayed.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
 				t.Fatalf("source replay receipt = %#v, want replayed/removed", replayed.Receipt)
 			}
-			snapshot := sess.clientMutations.snapshot()
+			snapshot := sess.clientMutations.Snapshot()
 			if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
 				t.Fatalf("source replay changed queue: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
 			}
@@ -1112,10 +1112,9 @@ func TestClientMutation_PromoteSerializerSpansValidationAndEffect(t *testing.T) 
 	firstID := sess.QueueIDs()[0]
 
 	checkedSerializer := false
-	sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+	sess.clientMutations.Faults.BeforeEffectSnapshotRename = func() error {
 		checkedSerializer = true
-		if sess.clientMutations.mu.TryLock() {
-			sess.clientMutations.mu.Unlock()
+		if sess.clientMutations.SerializerFreeForTest() {
 			return errors.New("mutation serializer was released before effect commit")
 		}
 		return nil
@@ -1138,7 +1137,7 @@ func TestClientMutation_PromoteSerializerSpansValidationAndEffect(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("second promote: %v", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if !slices.Equal(snapshot.SteeringOrder, []string{"promote-first"}) {
 		t.Fatalf("steering = %v, want the message steered once", snapshot.SteeringOrder)
 	}
@@ -1151,25 +1150,25 @@ func TestClientMutation_QueueCrashBoundariesDoNotDuplicateEffect(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
-		setFault   func(*clientMutationFaults, func() error)
+		setFault   func(*mutationstore.Faults, func() error)
 		firstDepth int
 	}{
 		{
 			name: "after reservation",
-			setFault: func(faults *clientMutationFaults, fail func() error) {
+			setFault: func(faults *mutationstore.Faults, fail func() error) {
 				faults.AfterReservation = fail
 			},
 		},
 		{
 			name: "before effect rename",
-			setFault: func(faults *clientMutationFaults, fail func() error) {
+			setFault: func(faults *mutationstore.Faults, fail func() error) {
 				faults.BeforeEffectSnapshotRename = fail
 			},
 		},
 		{
 			name:       "after effect rename",
 			firstDepth: 1,
-			setFault: func(faults *clientMutationFaults, fail func() error) {
+			setFault: func(faults *mutationstore.Faults, fail func() error) {
 				faults.AfterEffectSnapshotRename = fail
 			},
 		},
@@ -1180,7 +1179,7 @@ func TestClientMutation_QueueCrashBoundariesDoNotDuplicateEffect(t *testing.T) {
 			defer sess.Close()
 			setTestClientMutationActiveTurn(t, sess, "turn-1")
 			var once sync.Once
-			tt.setFault(&sess.clientMutations.faults, func() error {
+			tt.setFault(&sess.clientMutations.Faults, func() error {
 				var err error
 				once.Do(func() { err = fmt.Errorf("injected %s crash", tt.name) })
 				return err
@@ -1193,13 +1192,13 @@ func TestClientMutation_QueueCrashBoundariesDoNotDuplicateEffect(t *testing.T) {
 			if _, err := sess.AcceptClientMutationQueue(params); err == nil {
 				t.Fatal("first queue unexpectedly succeeded")
 			}
-			if depth := len(sess.clientMutations.snapshot().InputQueue); depth != tt.firstDepth {
+			if depth := len(sess.clientMutations.Snapshot().InputQueue); depth != tt.firstDepth {
 				t.Fatalf("depth after injected crash = %d, want %d", depth, tt.firstDepth)
 			}
 			if _, err := sess.AcceptClientMutationQueue(params); err != nil {
 				t.Fatalf("retry queue: %v", err)
 			}
-			snapshot := sess.clientMutations.snapshot()
+			snapshot := sess.clientMutations.Snapshot()
 			if len(snapshot.InputQueue) != 1 || snapshot.QueueRevision != 1 {
 				t.Fatalf("retry duplicated effect: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
 			}
@@ -1213,7 +1212,7 @@ func TestClientMutation_QueueRecoveryRunsAfterReservationSeamOnTakeover(t *testi
 	defer sess.Close()
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
 	calls := 0
-	sess.clientMutations.faults.AfterReservation = func() error {
+	sess.clientMutations.Faults.AfterReservation = func() error {
 		calls++
 		if calls <= 2 {
 			return fmt.Errorf("injected reservation crash %d", calls)
@@ -1236,7 +1235,7 @@ func TestClientMutation_QueueRecoveryRunsAfterReservationSeamOnTakeover(t *testi
 	if calls != 3 {
 		t.Fatalf("AfterReservation calls = %d, want first attempt plus both takeovers", calls)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.QueueRevision != 1 {
 		t.Fatalf("takeover duplicated effect: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
 	}
@@ -1267,7 +1266,7 @@ func TestClientMutation_TransformTakeoverTargetsReservedEntryIDs(t *testing.T) {
 			}
 
 			failed := false
-			sess.clientMutations.faults.AfterReservation = func() error {
+			sess.clientMutations.Faults.AfterReservation = func() error {
 				if !failed {
 					failed = true
 					return errors.New("crash after transform reservation")
@@ -1356,13 +1355,13 @@ func TestClientMutation_TransformTakeoverTargetsReservedEntryIDs(t *testing.T) {
 				t.Fatalf("transform takeover: %v", err)
 			}
 
-			snapshot := sess.clientMutations.snapshot()
+			snapshot := sess.clientMutations.Snapshot()
 			if len(snapshot.InputQueue) != 1 || queuedInputFromClientMutation(snapshot.InputQueue[0]).Text != "charlie" {
 				t.Fatalf("takeover targeted shifted/new entry: %#v", snapshot.InputQueue)
 			}
 			if transform != "cancel" {
 				pending := snapshot.PendingExecutions[transform+"-reserved"]
-				steered := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
+				steered := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input})
 				want := "bravo"
 				if transform == "drain" {
 					want = "alpha\n\nbravo"
@@ -1391,7 +1390,7 @@ func TestClientMutation_QueueClaimAndTranscriptIncorporationRetainsRunnableIdent
 	if queued.ClientMutationID != params.ClientMutationID || queued.StableTurnID == "" {
 		t.Fatalf("claimed identity = (%q,%q)", queued.ClientMutationID, queued.StableTurnID)
 	}
-	claimed := sess.clientMutations.snapshot()
+	claimed := sess.clientMutations.Snapshot()
 	if claimed.QueueRevision != 2 || claimed.PendingExecutions[params.ClientMutationID].ExecutionState != "claimed" {
 		t.Fatalf("claimed snapshot: revision=%d pending=%#v", claimed.QueueRevision, claimed.PendingExecutions[params.ClientMutationID])
 	}
@@ -1403,13 +1402,13 @@ func TestClientMutation_QueueClaimAndTranscriptIncorporationRetainsRunnableIdent
 	if err := sess.acceptUserInput(ctx, queued.Text, queued.Images, nil, false); err != nil {
 		t.Fatalf("acceptUserInput: %v", err)
 	}
-	incorporated := sess.clientMutations.snapshot()
+	incorporated := sess.clientMutations.Snapshot()
 	pending, ok := incorporated.PendingExecutions[params.ClientMutationID]
 	if !ok || pending.ExecutionState != "incorporated" || pending.TurnID != queued.StableTurnID {
 		t.Fatalf("incorporated pending execution = %#v, ok=%v", pending, ok)
 	}
 	record := incorporated.Journal[params.ClientMutationID]
-	if record.OperationState != clientMutationOperationApplied || record.ExecutionState != "incorporated" {
+	if record.OperationState != mutationstore.OperationApplied || record.ExecutionState != "incorporated" {
 		t.Fatalf("incorporated record = (%q,%q), want applied/incorporated", record.OperationState, record.ExecutionState)
 	}
 	last := sess.history[len(sess.history)-1]
@@ -1487,7 +1486,7 @@ func TestClientMutation_QueueReplayStaysPendingWhileClaimed(t *testing.T) {
 		replayed.Receipt.ProjectionState != appwire.MutationProjectionPending {
 		t.Fatalf("claimed replay receipt = %#v, want replayed/pending", replayed.Receipt)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if got := snapshot.PendingExecutions[params.ClientMutationID].ProjectionState; got != appwire.MutationProjectionPending {
 		t.Fatalf("claimed pending projection = %q, want pending", got)
 	}
@@ -1511,9 +1510,9 @@ func TestClientMutation_CompletedQueueReplayStaysReflectedByTranscript(t *testin
 		t.Fatalf("completeClientMutationTurn: %v", err)
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	record := snapshot.Journal[params.ClientMutationID]
-	if record.OperationState != clientMutationOperationTerminal ||
+	if record.OperationState != mutationstore.OperationTerminal ||
 		record.ExecutionState != "terminal" ||
 		record.ProjectionState != appwire.MutationProjectionReflected ||
 		len(record.Payload) != 0 {
@@ -1551,7 +1550,7 @@ func TestClientMutation_QueueAppendFailureReturnsSameIdentityRunnable(t *testing
 	if err := sess.acceptUserInput(ctx, queued.Text, queued.Images, nil, false); err == nil {
 		t.Fatal("acceptUserInput unexpectedly succeeded")
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.InputQueue[0].ClientMutationID != queued.ClientMutationID ||
 		snapshot.InputQueue[0].ID != queued.ID {
 		t.Fatalf("runnable queue identity = %#v, want original", snapshot.InputQueue)
@@ -1592,7 +1591,7 @@ func TestClientMutation_SteerStaysAcceptedUntilDurableAppend(t *testing.T) {
 	if !ok {
 		t.Fatal("popSteeringHead returned empty")
 	}
-	popped := sess.clientMutations.snapshot()
+	popped := sess.clientMutations.Snapshot()
 	if popped.PendingExecutions[params.ClientMutationID].ExecutionState != "accepted" {
 		t.Fatalf("a popped steer is not accepted in the store: %#v", popped.PendingExecutions[params.ClientMutationID])
 	}
@@ -1607,12 +1606,12 @@ func TestClientMutation_SteerStaysAcceptedUntilDurableAppend(t *testing.T) {
 	}
 
 	sess.consumeSteeringMessage(msg)
-	incorporated := sess.clientMutations.snapshot()
+	incorporated := sess.clientMutations.Snapshot()
 	if _, ok := incorporated.PendingExecutions[params.ClientMutationID]; ok {
 		t.Fatal("incorporated steering remained pending")
 	}
 	record := incorporated.Journal[params.ClientMutationID]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "incorporated" {
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "incorporated" {
 		t.Fatalf("steering terminal record = (%q,%q)", record.OperationState, record.ExecutionState)
 	}
 	last := sess.history[len(sess.history)-1]
@@ -1655,7 +1654,7 @@ func TestClientMutation_SteerAppendFailureReturnsSameIdentityRunnable(t *testing
 	}
 	sess.consumeSteeringMessage(msg)
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions[params.ClientMutationID]
 	if !ok || pending.ExecutionState != "accepted" || pending.TurnID != response.Receipt.TurnID {
 		t.Fatalf("runnable steering = %#v, ok=%v", pending, ok)
@@ -1679,7 +1678,7 @@ func TestClientMutation_SteeringClaimRestoreDoesNotConsumeTurnBudget(t *testing.
 	if _, ok := sess.popSteeringHead(); !ok {
 		t.Fatal("popSteeringHead returned empty")
 	}
-	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.AcceptedTurns = 3
 		return nil
 	}); err != nil {
@@ -1687,7 +1686,7 @@ func TestClientMutation_SteeringClaimRestoreDoesNotConsumeTurnBudget(t *testing.
 	}
 
 	sess.restoreDurableClientMutationQueues()
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	pending := snapshot.PendingExecutions[params.ClientMutationID]
 	if pending.ExecutionState != "accepted" {
 		t.Fatalf("restored steering = %#v", pending)
@@ -1749,9 +1748,9 @@ func TestClientMutation_CommunicateEndTurnDefersClientSteering(t *testing.T) {
 		t.Fatalf("communicate inbox = %#v, want %#v", got, want)
 	}
 
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	record := snapshot.Journal[params.ClientMutationID]
-	if record.OperationState != clientMutationOperationApplied ||
+	if record.OperationState != mutationstore.OperationApplied ||
 		record.ExecutionState != "accepted" {
 		t.Fatalf("deferred steering record = (%q,%q), want applied/accepted",
 			record.OperationState, record.ExecutionState)
@@ -1806,7 +1805,7 @@ func TestClientMutation_SteeringProducerReplayStaysReflectedAfterTranscriptIncor
 				}
 				params := appwire.TurnDrainAsSteerParams{
 					ClientMutationID:      mutationID,
-					ExpectedQueueRevision: sess.clientMutations.snapshot().QueueRevision,
+					ExpectedQueueRevision: sess.clientMutations.Snapshot().QueueRevision,
 				}
 				if _, err := sess.AcceptClientMutationDrainAsSteer(params); err != nil {
 					t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
@@ -1853,8 +1852,8 @@ func TestClientMutation_SteeringProducerReplayStaysReflectedAfterTranscriptIncor
 				receipt.ProjectionState != appwire.MutationProjectionReflected {
 				t.Fatalf("incorporated %s replay receipt = %#v, want replayed/reflected", operation, receipt)
 			}
-			record := sess.clientMutations.snapshot().Journal[mutationID]
-			if record.OperationState != clientMutationOperationTerminal ||
+			record := sess.clientMutations.Snapshot().Journal[mutationID]
+			if record.OperationState != mutationstore.OperationTerminal ||
 				record.ExecutionState != "incorporated" ||
 				record.ProjectionState != appwire.MutationProjectionReflected ||
 				len(record.Payload) != 0 {
@@ -1881,7 +1880,7 @@ func TestClientMutation_QueueRecoveryUsesFullTranscriptIdentityAfterCompaction(t
 	}
 
 	sess.restoreDurableClientMutationQueues()
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	pending := snapshot.PendingExecutions[queued.ClientMutationID]
 	if pending.ExecutionState != "incorporated" || pending.TurnID != queued.StableTurnID {
 		t.Fatalf("full-transcript recovery identity = %#v", pending)
@@ -1899,12 +1898,12 @@ func TestClientMutation_QueueRestoreFencesPreRestartRevision(t *testing.T) {
 	if err := sess.Enqueue(context.Background(), "accepted"); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
-	preRestartRevision := sess.clientMutations.snapshot().QueueRevision
+	preRestartRevision := sess.clientMutations.Snapshot().QueueRevision
 	sess.Close()
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if snapshot.QueueRevision != preRestartRevision+1 {
 		t.Fatalf("restored queue revision = %d, want %d", snapshot.QueueRevision, preRestartRevision+1)
 	}
@@ -1924,12 +1923,12 @@ func TestClientMutation_EmptyQueueRestoreStillFencesRevision(t *testing.T) {
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
 	id := sess.ID()
-	before := sess.clientMutations.snapshot().QueueRevision
+	before := sess.clientMutations.Snapshot().QueueRevision
 	sess.Close()
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	if got := restored.clientMutations.snapshot().QueueRevision; got != before+1 {
+	if got := restored.clientMutations.Snapshot().QueueRevision; got != before+1 {
 		t.Fatalf("empty restore revision = %d, want %d", got, before+1)
 	}
 }
@@ -1957,7 +1956,7 @@ func TestClientMutation_CancelCompactsImagePayloadButKeepsHashReplay(t *testing.
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationCancelQueued: %v", err)
 	}
-	record := sess.clientMutations.snapshot().Journal[params.ClientMutationID]
+	record := sess.clientMutations.Snapshot().Journal[params.ClientMutationID]
 	if len(record.Payload) != 0 || record.PayloadHash == "" || len(record.Result) == 0 {
 		t.Fatalf("compacted record payload=%d hash=%q result=%d", len(record.Payload), record.PayloadHash, len(record.Result))
 	}
@@ -1971,8 +1970,8 @@ func TestClientMutation_CancelCompactsImagePayloadButKeepsHashReplay(t *testing.
 	}
 	mismatch := params
 	mismatch.Input[0].Data = []byte("different-image")
-	if _, err := sess.AcceptClientMutationQueue(mismatch); !errors.Is(err, errClientMutationMismatch) {
-		t.Fatalf("mismatched compacted replay error = %v, want %v", err, errClientMutationMismatch)
+	if _, err := sess.AcceptClientMutationQueue(mismatch); !errors.Is(err, mutationstore.ErrMismatch) {
+		t.Fatalf("mismatched compacted replay error = %v, want %v", err, mutationstore.ErrMismatch)
 	}
 }
 
@@ -2006,8 +2005,8 @@ func TestClientMutation_CancelOperationIsCompactRemovedTombstone(t *testing.T) {
 		t.Fatalf("initial cancel response = %#v, want applied/removed with one image", initial)
 	}
 
-	record := sess.clientMutations.snapshot().Journal[params.ClientMutationID]
-	if record.OperationState != clientMutationOperationTerminal ||
+	record := sess.clientMutations.Snapshot().Journal[params.ClientMutationID]
+	if record.OperationState != mutationstore.OperationTerminal ||
 		record.ExecutionState != "canceled" ||
 		record.ProjectionState != appwire.MutationProjectionRemoved ||
 		len(record.Payload) != 0 ||
@@ -2028,8 +2027,8 @@ func TestClientMutation_CancelOperationIsCompactRemovedTombstone(t *testing.T) {
 
 	mismatch := params
 	mismatch.ExpectedEntryID = "different-entry"
-	if _, err := sess.AcceptClientMutationCancelQueued(mismatch); !errors.Is(err, errClientMutationMismatch) {
-		t.Fatalf("mismatched compacted cancel error = %v, want %v", err, errClientMutationMismatch)
+	if _, err := sess.AcceptClientMutationCancelQueued(mismatch); !errors.Is(err, mutationstore.ErrMismatch) {
+		t.Fatalf("mismatched compacted cancel error = %v, want %v", err, mutationstore.ErrMismatch)
 	}
 }
 
@@ -2050,7 +2049,7 @@ func TestClientMutation_QueueRestoreKeepsIncorporatedTurnWithoutDuplicateInput(t
 		t.Fatalf("acceptUserInput: %v", err)
 	}
 	stableTurnID := queued.StableTurnID
-	beforeRestart := sess.clientMutations.snapshot()
+	beforeRestart := sess.clientMutations.Snapshot()
 	if got := beforeRestart.PendingExecutions[params.ClientMutationID].ProjectionState; got != appwire.MutationProjectionReflected {
 		t.Fatalf("incorporated projection before restart = %q, want reflected", got)
 	}
@@ -2058,7 +2057,7 @@ func TestClientMutation_QueueRestoreKeepsIncorporatedTurnWithoutDuplicateInput(t
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	pending, ok := snapshot.PendingExecutions[params.ClientMutationID]
 	if !ok || pending.ExecutionState != "incorporated" || pending.TurnID != stableTurnID {
 		t.Fatalf("restored runnable turn = %#v, ok=%v", pending, ok)
@@ -2144,7 +2143,7 @@ func TestClientMutation_QueueClaimedWithoutTranscriptRestoresPendingOnRequeue(t 
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 ||
 		snapshot.InputQueue[0].ClientMutationID != params.ClientMutationID ||
 		snapshot.InputQueue[0].ID != claimed.ID {
@@ -2182,9 +2181,12 @@ func assertUserInputEventIdentity(t *testing.T, sess *Session, mutationID, stabl
 
 func setTestClientMutationActiveTurn(t *testing.T, sess *Session, turnID string) {
 	t.Helper()
-	sess.clientMutations.mu.Lock()
-	sess.clientMutations.state.ActiveTurnID = turnID
-	sess.clientMutations.mu.Unlock()
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.ActiveTurnID = turnID
+		return nil
+	}); err != nil {
+		t.Fatalf("set active turn: %v", err)
+	}
 }
 
 func assertClientMutationConflict(t *testing.T, err error) {
@@ -2574,7 +2576,7 @@ func TestClientMutation_SkillSelectionMissingSecondNameFailsVisible(t *testing.T
 	if !recordedFailure {
 		t.Fatal("failed selection recorded no turn failure")
 	}
-	if _, stillPending := s.clientMutations.snapshot().PendingExecutions[mutationID]; stillPending {
+	if _, stillPending := s.clientMutations.Snapshot().PendingExecutions[mutationID]; stillPending {
 		t.Fatal("failed selection mutation is still pending execution")
 	}
 	stop()
@@ -2654,9 +2656,9 @@ func TestClientMutation_SkillSelectionSteerDeliveredIntoRunningTurn(t *testing.T
 		t.Fatalf("steering turn = %+v, want the typed selection with original prose", steering)
 	}
 	assertSelectionObligation(t, s, steerTurnID+":probe", steerTurnID, mutationID)
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	record := snapshot.Journal[mutationID]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "incorporated" {
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "incorporated" {
 		t.Fatalf("delivered steer record = (%q,%q), want terminal/incorporated", record.OperationState, record.ExecutionState)
 	}
 	if _, stillPending := snapshot.PendingExecutions[mutationID]; stillPending {
@@ -2724,7 +2726,7 @@ func TestClientMutation_SkillSelectionSteerFailedPreparationKeepsTurnRunning(t *
 	if steering := findClientMutationTurn(s, mutationID, schema.TurnSteering); steering != nil {
 		t.Fatalf("failed steering was downgraded to a text steering turn: %+v", steering)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, stillPending := snapshot.PendingExecutions[mutationID]; stillPending {
 		t.Fatal("failed steering is still pending execution")
 	}
@@ -2732,7 +2734,7 @@ func TestClientMutation_SkillSelectionSteerFailedPreparationKeepsTurnRunning(t *
 		t.Fatalf("failed steering left steering order = %#v", snapshot.SteeringOrder)
 	}
 	record := snapshot.Journal[mutationID]
-	if record.OperationState != clientMutationOperationTerminal {
+	if record.OperationState != mutationstore.OperationTerminal {
 		t.Fatalf("failed steering record operation state = %q, want terminal", record.OperationState)
 	}
 	if inventory := lifecycleInventory(s); len(inventory) != 0 {
@@ -2768,12 +2770,12 @@ func TestClientMutation_SkillSelectionDrainCombinesQueueAndExtraSelections(t *te
 	const mutationID = "skill-drain-combined"
 	if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      mutationID,
-		ExpectedQueueRevision: s.clientMutations.snapshot().QueueRevision,
+		ExpectedQueueRevision: s.clientMutations.Snapshot().QueueRevision,
 		Input:                 []appwire.InputItem{{Type: "skill", Name: "probe2"}},
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
 	}
-	pending, ok := s.clientMutations.snapshot().PendingExecutions[mutationID]
+	pending, ok := s.clientMutations.Snapshot().PendingExecutions[mutationID]
 	if !ok {
 		t.Fatal("drain produced no pending execution")
 	}
@@ -2853,11 +2855,11 @@ func TestClientMutation_SkillSelectionCancelThenDrainUsesRemainingSelection(t *t
 	const mutationID = "skill-drain-after-edit"
 	if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      mutationID,
-		ExpectedQueueRevision: s.clientMutations.snapshot().QueueRevision,
+		ExpectedQueueRevision: s.clientMutations.Snapshot().QueueRevision,
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
 	}
-	pending, ok := s.clientMutations.snapshot().PendingExecutions[mutationID]
+	pending, ok := s.clientMutations.Snapshot().PendingExecutions[mutationID]
 	if !ok {
 		t.Fatal("drain produced no pending execution")
 	}
@@ -2900,7 +2902,7 @@ func TestClientMutation_SkillSelectionQueueReturnKeepsSelectionRunnable(t *testi
 		t.Fatalf("popQueueHead claimed = %#v", claimed)
 	}
 	s.pushQueueHead(claimed)
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("returned queue length = %d, want 1", len(snapshot.InputQueue))
 	}
@@ -2934,10 +2936,10 @@ func TestClientMutation_SkillSelectionSameIDAlteredSelectionConflicts(t *testing
 	}
 	params.Input[1].Name = "other"
 	_, err := sess.AcceptClientMutationQueue(params)
-	if !errors.Is(err, errClientMutationMismatch) {
-		t.Fatalf("altered selection error = %v, want errClientMutationMismatch", err)
+	if !errors.Is(err, mutationstore.ErrMismatch) {
+		t.Fatalf("altered selection error = %v, want mutationstore.ErrMismatch", err)
 	}
-	snapshot := sess.clientMutations.snapshot()
+	snapshot := sess.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 || snapshot.InputQueue[0].Input[1].Name != "probe" {
 		t.Fatalf("queue after conflict = %#v, want the original selection only", snapshot.InputQueue)
 	}
@@ -3011,7 +3013,7 @@ func TestClientMutation_SkillSelectionRestartAfterClaimRequeuesSelection(t *test
 
 	restored := restoreSkillSelectionDiskSession(t, dir, sess.ID(), adapter)
 	defer restored.Close()
-	snapshot := restored.clientMutations.snapshot()
+	snapshot := restored.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("restored queue length = %d, want the requeued claim", len(snapshot.InputQueue))
 	}
@@ -3078,7 +3080,7 @@ func TestClientMutationFileRejectionLeavesNoUploads(t *testing.T) {
 	if entries := uploadsEntries(t, s); len(entries) != 0 {
 		t.Fatalf("rejected mutation left %d entries in uploads (want 0): %v", len(entries), entries)
 	}
-	if record := s.clientMutations.snapshot().Journal["cm-rejected-file"]; len(record.Files) != 0 {
+	if record := s.clientMutations.Snapshot().Journal["cm-rejected-file"]; len(record.Files) != 0 {
 		t.Fatalf("rejected mutation recorded %d files", len(record.Files))
 	}
 }
@@ -3098,20 +3100,20 @@ func TestClientMutationFileInFlightTakeoverPromotesIdempotently(t *testing.T) {
 		Input:            fileInputMutation("keep going", "takeover.csv", data, "2"),
 	}
 	crash := errors.New("crash after reservation")
-	s.clientMutations.faults.AfterReservation = func() error { return crash }
+	s.clientMutations.Faults.AfterReservation = func() error { return crash }
 	if _, err := s.AcceptClientMutationStart(params); !errors.Is(err, crash) {
 		t.Fatalf("accept with injected crash: err = %v, want %v", err, crash)
 	}
-	if record := s.clientMutations.snapshot().Journal["cm-file-takeover"]; record.OperationState != clientMutationOperationInFlight {
+	if record := s.clientMutations.Snapshot().Journal["cm-file-takeover"]; record.OperationState != mutationstore.OperationInFlight {
 		t.Fatalf("reserved record operation state = %q, want inFlight", record.OperationState)
 	}
-	s.clientMutations.faults.AfterReservation = nil
+	s.clientMutations.Faults.AfterReservation = nil
 
 	response, err := s.AcceptClientMutationStart(params)
 	if err != nil {
 		t.Fatalf("takeover retry: %v", err)
 	}
-	record := s.clientMutations.snapshot().Journal["cm-file-takeover"]
+	record := s.clientMutations.Snapshot().Journal["cm-file-takeover"]
 	if len(record.Files) != 1 || record.Files[0].SHA != sha256Hex(data) {
 		t.Fatalf("takeover recorded files = %+v, want one sha %q", record.Files, sha256Hex(data))
 	}
@@ -3169,7 +3171,7 @@ func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *tes
 		}
 	}
 
-	drainRev := s.clientMutations.snapshot().QueueRevision
+	drainRev := s.clientMutations.Snapshot().QueueRevision
 	_, drainErr := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "cm-drain-promote-fail",
 		ExpectedQueueRevision: drainRev,
@@ -3187,12 +3189,12 @@ func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *tes
 		t.Fatalf("drain promotion failure error data = %+v, want cause %q", errData, appwire.JournaledRejectionCause)
 	}
 
-	snap := s.clientMutations.snapshot()
+	snap := s.clientMutations.Snapshot()
 	failedRec := snap.Journal["cm-drain-promote-fail"]
-	if failedRec.OperationState != clientMutationOperationRejected {
-		t.Fatalf("failed drain operation state = %q, want %q", failedRec.OperationState, clientMutationOperationRejected)
+	if failedRec.OperationState != mutationstore.OperationRejected {
+		t.Fatalf("failed drain operation state = %q, want %q", failedRec.OperationState, mutationstore.OperationRejected)
 	}
-	if clientMutationQueueEntryReserved(&snap, entryID) {
+	if mutationstore.QueueEntryReserved(&snap, entryID) {
 		t.Fatalf("queued entry %q stayed reserved after promotion failure", entryID)
 	}
 
@@ -3204,18 +3206,18 @@ func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *tes
 	if startErr == nil {
 		t.Fatal("AcceptClientMutationStart succeeded despite blocked promotion targets, want error")
 	}
-	snap = s.clientMutations.snapshot()
+	snap = s.clientMutations.Snapshot()
 	if _, reserved := snap.BudgetReservations["cm-start-promote-fail"]; reserved {
 		t.Fatal("failed turn/start left a budget reservation behind")
 	}
 
 	// Simulate daemon restart by reloading persisted snapshot and confirming the
 	// queued entry can still be promoted or cancelled freely.
-	reloaded, err := loadClientMutationSnapshotFS(s.clientMutations.fs, s.stateDir, s.ID())
+	reloaded, err := mutationstore.Load(afero.NewOsFs(), s.stateDir, s.ID())
 	if err != nil {
 		t.Fatalf("reload mutation snapshot: %v", err)
 	}
-	if clientMutationQueueEntryReserved(&reloaded, entryID) {
+	if mutationstore.QueueEntryReserved(&reloaded, entryID) {
 		t.Fatalf("queued entry %q stayed reserved after reload", entryID)
 	}
 	if _, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
@@ -3270,7 +3272,7 @@ func TestClientMutationFileStagingFailureReturnsNotAcceptedAndAllowsSameIDRetry(
 	if errData.Cause == appwire.JournaledRejectionCause {
 		t.Fatalf("pre-admission staging failure should not carry %q", appwire.JournaledRejectionCause)
 	}
-	if _, exists := s.clientMutations.snapshot().Journal[params.ClientMutationID]; exists {
+	if _, exists := s.clientMutations.Snapshot().Journal[params.ClientMutationID]; exists {
 		t.Fatalf("pre-admission staging failure wrote a journal record for %q", params.ClientMutationID)
 	}
 
@@ -3312,7 +3314,7 @@ func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptClientMutationPromoteQueuedAsSteer: %v", err)
 	}
-	promoteRecord := s.clientMutations.snapshot().Journal["cm-file-promote"]
+	promoteRecord := s.clientMutations.Snapshot().Journal["cm-file-promote"]
 	if len(promoteRecord.Files) != 1 || promoteRecord.Files[0].SHA != sha256Hex(promotedData) {
 		t.Fatalf("promoted steering files = %+v", promoteRecord.Files)
 	}
@@ -3327,7 +3329,7 @@ func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationQueue(drain): %v", err)
 	}
-	revision := s.clientMutations.snapshot().QueueRevision
+	revision := s.clientMutations.Snapshot().QueueRevision
 	if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "cm-file-drain",
 		ExpectedQueueRevision: revision,
@@ -3335,7 +3337,7 @@ func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
 	}
-	drainRecord := s.clientMutations.snapshot().Journal["cm-file-drain"]
+	drainRecord := s.clientMutations.Snapshot().Journal["cm-file-drain"]
 	if len(drainRecord.Files) != 1 || drainRecord.Files[0].SHA != sha256Hex(drainedData) {
 		t.Fatalf("drained steering files = %+v", drainRecord.Files)
 	}
@@ -3402,18 +3404,18 @@ func TestMissingScratchFileFailsStartTerminally(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claimClientMutationStart: ok=%v err=%v", ok, err)
 	}
-	record := s.clientMutations.snapshot().Journal["cm-file-start-gone"]
+	record := s.clientMutations.Snapshot().Journal["cm-file-start-gone"]
 	if err := os.Remove(record.Files[0].Path); err != nil {
 		t.Fatalf("remove scratch file: %v", err)
 	}
 	if err := s.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); err == nil {
 		t.Fatal("acceptUserInput ran a turn whose scratch file is gone")
 	}
-	record = s.clientMutations.snapshot().Journal["cm-file-start-gone"]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" {
+	record = s.clientMutations.Snapshot().Journal["cm-file-start-gone"]
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" {
 		t.Fatalf("missing-file start left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
 	}
-	if _, pending := s.clientMutations.snapshot().PendingExecutions["cm-file-start-gone"]; pending {
+	if _, pending := s.clientMutations.Snapshot().PendingExecutions["cm-file-start-gone"]; pending {
 		t.Fatal("missing-file start is still pending and would be requeued")
 	}
 }
@@ -3436,18 +3438,18 @@ func TestMissingScratchFileFailsQueuedTurnTerminally(t *testing.T) {
 	if claimed.ClientMutationID != "cm-file-queue-gone" {
 		t.Fatalf("claimed %q, want cm-file-queue-gone", claimed.ClientMutationID)
 	}
-	record := s.clientMutations.snapshot().Journal["cm-file-queue-gone"]
+	record := s.clientMutations.Snapshot().Journal["cm-file-queue-gone"]
 	if err := os.Remove(record.Files[0].Path); err != nil {
 		t.Fatalf("remove scratch file: %v", err)
 	}
 	if err := s.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); err == nil {
 		t.Fatal("acceptUserInput ran a queued turn whose scratch file is gone")
 	}
-	record = s.clientMutations.snapshot().Journal["cm-file-queue-gone"]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" {
+	record = s.clientMutations.Snapshot().Journal["cm-file-queue-gone"]
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" {
 		t.Fatalf("missing-file queue left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
 	}
-	if _, pending := s.clientMutations.snapshot().PendingExecutions["cm-file-queue-gone"]; pending {
+	if _, pending := s.clientMutations.Snapshot().PendingExecutions["cm-file-queue-gone"]; pending {
 		t.Fatal("missing-file queue mutation is still pending and would be requeued")
 	}
 	s.mu.Lock()
@@ -3478,7 +3480,7 @@ func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationSteer: %v", err)
 	}
-	record := s.clientMutations.snapshot().Journal["cm-file-steer-gone"]
+	record := s.clientMutations.Snapshot().Journal["cm-file-steer-gone"]
 	if err := os.Remove(record.Files[0].Path); err != nil {
 		t.Fatalf("remove scratch file: %v", err)
 	}
@@ -3488,11 +3490,11 @@ func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
 	if got := s.consumeSteeringMessage(msg); got != steeringRetired {
 		t.Fatalf("consumeSteeringMessage = %v, want steeringRetired", got)
 	}
-	record = s.clientMutations.snapshot().Journal["cm-file-steer-gone"]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" {
+	record = s.clientMutations.Snapshot().Journal["cm-file-steer-gone"]
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "failed" {
 		t.Fatalf("missing-file steer left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if _, pending := snapshot.PendingExecutions["cm-file-steer-gone"]; pending {
 		t.Fatal("missing-file steer is still pending and would be requeued")
 	}
@@ -3528,11 +3530,11 @@ func TestClientMutationFileOnlyQueuedInputRunsThroughProcessPendingUserInput(t *
 	if depth := s.queueDepth(); depth != 0 {
 		t.Fatalf("queue depth = %d after the file-only input ran, want 0", depth)
 	}
-	record := s.clientMutations.snapshot().Journal["cm-file-only-run"]
-	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "terminal" {
+	record := s.clientMutations.Snapshot().Journal["cm-file-only-run"]
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "terminal" {
 		t.Fatalf("file-only mutation operation=%q execution=%q, want terminal/terminal", record.OperationState, record.ExecutionState)
 	}
-	if _, pending := s.clientMutations.snapshot().PendingExecutions["cm-file-only-run"]; pending {
+	if _, pending := s.clientMutations.Snapshot().PendingExecutions["cm-file-only-run"]; pending {
 		t.Fatal("file-only mutation is still pending after running")
 	}
 	s.mu.Lock()
@@ -3681,25 +3683,25 @@ func TestClientMutationStatusEmptyIsNonNil(t *testing.T) {
 // terminal records are settled and reported.
 func TestClientMutationReceiptsSkipsInFlightAndRejected(t *testing.T) {
 	t.Parallel()
-	snapshot := clientMutationSnapshot{Journal: map[string]clientMutationRecord{
+	snapshot := mutationstore.Snapshot{Journal: map[string]mutationstore.Record{
 		"cm-in-flight": {
 			ClientMutationID: "cm-in-flight",
-			OperationState:   clientMutationOperationInFlight,
+			OperationState:   mutationstore.OperationInFlight,
 		},
 		"cm-rejected": {
 			ClientMutationID: "cm-rejected",
-			OperationState:   clientMutationOperationRejected,
-			Rejection:        &clientMutationRejection{Code: 400},
+			OperationState:   mutationstore.OperationRejected,
+			Rejection:        &mutationstore.Rejection{Code: 400},
 		},
 		"cm-applied": {
 			ClientMutationID: "cm-applied",
-			OperationState:   clientMutationOperationApplied,
+			OperationState:   mutationstore.OperationApplied,
 			StableTurnID:     "turn-applied",
 			ProjectionState:  appwire.MutationProjectionPending,
 		},
 		"cm-terminal": {
 			ClientMutationID: "cm-terminal",
-			OperationState:   clientMutationOperationTerminal,
+			OperationState:   mutationstore.OperationTerminal,
 			StableTurnID:     "turn-terminal",
 			ProjectionState:  appwire.MutationProjectionRemoved,
 		},
@@ -3737,7 +3739,7 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 	}
 	if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "cm-file-drain-input",
-		ExpectedQueueRevision: s.clientMutations.snapshot().QueueRevision,
+		ExpectedQueueRevision: s.clientMutations.Snapshot().QueueRevision,
 		Input:                 fileInputMutation("and this", "extra.csv", []byte("extra bytes"), "3"),
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
@@ -3769,7 +3771,7 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 	if len(fileItems) != len(want) {
 		t.Fatalf("pending file items = %+v, want %d (drained first, then the drain's own)", fileItems, len(want))
 	}
-	drainedFiles := s.clientMutations.snapshot().Journal["cm-file-drain-input"].Files
+	drainedFiles := s.clientMutations.Snapshot().Journal["cm-file-drain-input"].Files
 	for i, w := range want {
 		item := fileItems[i]
 		if item.Name != w.name || item.MediaType != "text/csv" || item.Metadata["marker"] != w.marker {
@@ -3813,7 +3815,7 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 		deployOffset := len(utf16.Encode([]rune("Compare (attached file 9: report.csv) via ")))
 		if _, err := s2.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 			ClientMutationID:      "cm-collide-drain",
-			ExpectedQueueRevision: s2.clientMutations.snapshot().QueueRevision,
+			ExpectedQueueRevision: s2.clientMutations.Snapshot().QueueRevision,
 			Input: []appwire.InputItem{
 				{
 					Type:     "text",
@@ -3827,7 +3829,7 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 			t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
 		}
 
-		snap := s2.clientMutations.snapshot()
+		snap := s2.clientMutations.Snapshot()
 		rec := snap.Journal["cm-collide-drain"]
 		if len(rec.Files) != 2 {
 			t.Fatalf("drain record.Files = %+v, want 2 files", rec.Files)
@@ -3908,7 +3910,7 @@ func TestClientMutationPushQueueHeadKeepsFileItems(t *testing.T) {
 	if err := s.pushQueueHead(claimed); err != nil {
 		t.Fatalf("pushQueueHead: %v", err)
 	}
-	queue := s.clientMutations.snapshot().InputQueue
+	queue := s.clientMutations.Snapshot().InputQueue
 	if len(queue) != 1 {
 		t.Fatalf("requeued queue = %#v, want the returned claim at the head", queue)
 	}
@@ -4002,7 +4004,7 @@ func TestClientMutationFileProjectionCarriesAttachmentReferenceAndHash(t *testin
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationQueue: %v", err)
 	}
-	wantPath := s.clientMutations.snapshot().Journal["cm-file-identity"].Files[0].Path
+	wantPath := s.clientMutations.Snapshot().Journal["cm-file-identity"].Files[0].Path
 	if wantPath == "" {
 		t.Fatal("staged file has no materialized path")
 	}
@@ -4025,7 +4027,7 @@ func TestClientMutationFileProjectionCarriesAttachmentReferenceAndHash(t *testin
 	queued := projectedPendingFiles(t, s, "cm-file-identity", "review.csv")["review.csv"]
 	assertProjected(t, queued)
 
-	entryID := s.clientMutations.snapshot().InputQueue[0].ID
+	entryID := s.clientMutations.Snapshot().InputQueue[0].ID
 	if _, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
 		ClientMutationID: "cm-file-identity-promoted",
 		Index:            0,

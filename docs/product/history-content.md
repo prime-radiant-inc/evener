@@ -1080,7 +1080,7 @@ change) and the acknowledged question of a canceled round. The stopped
 session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
 its recovery: it retries with backoff while it stays open, reopening a poisoned
 writer, and admits input again once the
-[mutation journal](../../agent/session_client_mutation.go) holds that the
+[mutation journal](../../agent/internal/mutationstore/store.go) holds that the
 stopped turn is over, so nothing runs that turn again, and the transcript takes
 entries and holds the completion it owes, with the status it ended with. Every
 later entry therefore follows that completion, and history never misses what a

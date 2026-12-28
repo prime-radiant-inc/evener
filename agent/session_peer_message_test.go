@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -109,7 +110,7 @@ func TestPeerMessageAfterStopWaitsForTheUser(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {
@@ -139,15 +140,15 @@ func TestPeerMessageDuringStopIsAConflict(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop-1"}
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop-1"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := s.AcceptPeerMessage(peerMessageForTest("m1", "hello"))
 	requireWireCode(t, err, appwire.CodeConflict)
-	if n := len(s.clientMutations.snapshot().Journal); n != 0 {
+	if n := len(s.clientMutations.Snapshot().Journal); n != 0 {
 		t.Fatalf("a refused message left %d journal records, which block retirement", n)
 	}
 }
@@ -207,7 +208,7 @@ func TestPeerMessageBacklogIsBounded(t *testing.T) {
 	}
 	_, err := s.AcceptPeerMessage(peerMessageForTest("one-too-many", "hello"))
 	requireWireCode(t, err, appwire.CodeConflict)
-	if _, reserved := s.clientMutations.snapshot().Journal["one-too-many"]; reserved {
+	if _, reserved := s.clientMutations.Snapshot().Journal["one-too-many"]; reserved {
 		t.Fatal("a refused message left a journal record, which blocks retirement")
 	}
 }
@@ -219,7 +220,7 @@ func TestInterruptedPeerAcceptanceLeavesNothingUnfinished(t *testing.T) {
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	s.clientMutations.faults.AfterReservation = func() error { return errors.New("process died") }
+	s.clientMutations.Faults.AfterReservation = func() error { return errors.New("process died") }
 	_, _ = s.AcceptPeerMessage(peerMessageForTest("m1", "hello"))
 	id := s.ID()
 	s.Close()
@@ -229,8 +230,8 @@ func TestInterruptedPeerAcceptanceLeavesNothingUnfinished(t *testing.T) {
 	if err := restored.ensureClientMutationStore(); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := restored.clientMutations.snapshot()
-	if record, ok := snapshot.Journal["m1"]; ok && (record.OperationState == clientMutationOperationInFlight || unreadPeerMessages(&snapshot) != 1) {
+	snapshot := restored.clientMutations.Snapshot()
+	if record, ok := snapshot.Journal["m1"]; ok && (record.OperationState == mutationstore.OperationInFlight || unreadPeerMessages(&snapshot) != 1) {
 		t.Fatalf("recovered record = %+v with %d unread, want no record or a readable message", record, unreadPeerMessages(&snapshot))
 	}
 }
@@ -242,7 +243,7 @@ func TestStopHoldsPeerMessagesBeforeItFinalizes(t *testing.T) {
 	s := newQueuePersistTestSession(t, t.TempDir())
 	defer s.Close()
 	acceptPeerMessageForTest(t, s, peerMessageForTest("m1", "hello"))
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld = true
 		return nil
 	}); err != nil {
@@ -267,7 +268,7 @@ func TestHeldPeerMessageStaysOutOfOtherTurns(t *testing.T) {
 			name: "stopped",
 			arm: func(t *testing.T, s *Session) {
 				t.Helper()
-				if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+				if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 					snapshot.QueueHeld = true
 					return nil
 				}); err != nil {
@@ -276,7 +277,7 @@ func TestHeldPeerMessageStaysOutOfOtherTurns(t *testing.T) {
 			},
 			release: func(t *testing.T, s *Session) {
 				t.Helper()
-				if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+				if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 					snapshot.QueueHeld, snapshot.SteeringHeld = false, false
 					return nil
 				}); err != nil {

@@ -1,4 +1,4 @@
-package agent
+package mutationstore
 
 import (
 	"bytes"
@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -14,28 +15,28 @@ import (
 
 // validPersistRecord builds an in-flight journal record that
 // validateClientMutationSnapshot accepts.
-func validPersistRecord(id string) clientMutationRecord {
+func validPersistRecord(id string) Record {
 	payload := json.RawMessage(`{"ok":true}`)
 	sum := sha256.Sum256(payload)
-	return clientMutationRecord{
+	return Record{
 		ClientMutationID:  id,
 		Method:            "turn/start",
 		Payload:           payload,
 		PayloadHash:       hex.EncodeToString(sum[:]),
-		OperationState:    clientMutationOperationInFlight,
+		OperationState:    OperationInFlight,
 		ExecutionState:    "pending",
 		ProjectionState:   appwire.MutationProjectionPending,
 		AttemptGeneration: 1,
 	}
 }
 
-func validPersistSnapshot(sessionID string) clientMutationSnapshot {
-	return clientMutationSnapshot{
-		Version:            clientMutationSnapshotVersion,
+func validPersistSnapshot(sessionID string) Snapshot {
+	return Snapshot{
+		Version:            snapshotVersion,
 		SessionID:          sessionID,
-		Journal:            map[string]clientMutationRecord{"mutation-1": validPersistRecord("mutation-1")},
-		BudgetReservations: make(map[string]clientMutationBudgetReservation),
-		PendingExecutions:  make(clientMutationPendingExecutions),
+		Journal:            map[string]Record{"mutation-1": validPersistRecord("mutation-1")},
+		BudgetReservations: make(map[string]BudgetReservation),
+		PendingExecutions:  make(PendingExecutions),
 	}
 }
 
@@ -45,17 +46,17 @@ func validPersistSnapshot(sessionID string) clientMutationSnapshot {
 func TestValidateClientMutationSnapshot_Accepts(t *testing.T) {
 	t.Parallel()
 	s := validPersistSnapshot("session-1")
-	for id, state := range map[string]clientMutationOperationState{
-		"applied":  clientMutationOperationApplied,
-		"terminal": clientMutationOperationTerminal,
-		"rejected": clientMutationOperationRejected,
+	for id, state := range map[string]OperationState{
+		"applied":  OperationApplied,
+		"terminal": OperationTerminal,
+		"rejected": OperationRejected,
 	} {
 		rec := validPersistRecord(id)
 		// A settled record sheds its payload and is recognized by the hash alone.
 		rec.Payload = nil
 		rec.OperationState = state
-		if state == clientMutationOperationRejected {
-			rec.Rejection = &clientMutationRejection{Code: 1, Message: "rejected"}
+		if state == OperationRejected {
+			rec.Rejection = &Rejection{Code: 1, Message: "rejected"}
 		}
 		s.Journal[id] = rec
 	}
@@ -65,18 +66,18 @@ func TestValidateClientMutationSnapshot_Accepts(t *testing.T) {
 		s.Journal[string(state)] = rec
 	}
 	prepared := validPersistRecord("prepared")
-	prepared.CommandPreparations = []selectedCommandPreparation{
+	prepared.CommandPreparations = []CommandPreparation{
 		{Name: "first", State: "completed", Body: "expanded"},
 		{Name: "second", State: "in_progress"},
 		{Name: "third", State: "uncertain"},
 	}
 	s.Journal["prepared"] = prepared
 	s.PendingExecutions["mutation-1"] = appwire.PendingMutation{ClientMutationID: "mutation-1"}
-	s.DaemonSteering = []headlessDaemonSteering{
+	s.DaemonSteering = []DaemonSteering{
 		{ID: "steer-1", TurnID: "turn-1", Text: "one"},
 		{ID: "steer-2", TurnID: "turn-1", Text: "two"},
 	}
-	s.RecoveryOutcomes = []HeadlessRecoveredOutcome{{TurnID: "turn-1", Status: "interrupted"}}
+	s.RecoveryOutcomes = []RecoveredOutcome{{TurnID: "turn-1", Status: "interrupted"}}
 	if err := validateClientMutationSnapshot(s, "session-1"); err != nil {
 		t.Fatalf("valid snapshot refused: %v", err)
 	}
@@ -87,77 +88,77 @@ func TestValidateClientMutationSnapshot_Accepts(t *testing.T) {
 // missing maps, execution state and projection state.
 func TestValidateClientMutationSnapshot_Refuses(t *testing.T) {
 	t.Parallel()
-	record := func(mutate func(*clientMutationRecord)) func(*clientMutationSnapshot) {
-		return func(s *clientMutationSnapshot) {
+	record := func(mutate func(*Record)) func(*Snapshot) {
+		return func(s *Snapshot) {
 			rec := s.Journal["mutation-1"]
 			mutate(&rec)
 			s.Journal["mutation-1"] = rec
 		}
 	}
-	prepared := func(preparations ...selectedCommandPreparation) func(*clientMutationSnapshot) {
-		return record(func(r *clientMutationRecord) { r.CommandPreparations = preparations })
+	prepared := func(preparations ...CommandPreparation) func(*Snapshot) {
+		return record(func(r *Record) { r.CommandPreparations = preparations })
 	}
-	steering := func(entries ...headlessDaemonSteering) func(*clientMutationSnapshot) {
-		return func(s *clientMutationSnapshot) { s.DaemonSteering = entries }
+	steering := func(entries ...DaemonSteering) func(*Snapshot) {
+		return func(s *Snapshot) { s.DaemonSteering = entries }
 	}
-	recovered := func(outcome HeadlessRecoveredOutcome) func(*clientMutationSnapshot) {
-		return func(s *clientMutationSnapshot) { s.RecoveryOutcomes = []HeadlessRecoveredOutcome{outcome} }
+	recovered := func(outcome RecoveredOutcome) func(*Snapshot) {
+		return func(s *Snapshot) { s.RecoveryOutcomes = []RecoveredOutcome{outcome} }
 	}
 	for _, tc := range []struct {
 		name   string
-		mutate func(*clientMutationSnapshot)
+		mutate func(*Snapshot)
 	}{
-		{"unsupported version", func(s *clientMutationSnapshot) { s.Version = 999 }},
-		{"another session's snapshot", func(s *clientMutationSnapshot) { s.SessionID = "session-other" }},
-		{"journal key names another record", record(func(r *clientMutationRecord) { r.ClientMutationID = "different-id" })},
-		{"empty journal key", func(s *clientMutationSnapshot) { s.Journal[""] = validPersistRecord("") }},
-		{"no method", record(func(r *clientMutationRecord) { r.Method = "" })},
-		{"in-flight record without its payload", record(func(r *clientMutationRecord) { r.Payload = nil })},
-		{"terminal record without payload or hash", record(func(r *clientMutationRecord) {
-			r.OperationState = clientMutationOperationTerminal
+		{"unsupported version", func(s *Snapshot) { s.Version = 999 }},
+		{"another session's snapshot", func(s *Snapshot) { s.SessionID = "session-other" }},
+		{"journal key names another record", record(func(r *Record) { r.ClientMutationID = "different-id" })},
+		{"empty journal key", func(s *Snapshot) { s.Journal[""] = validPersistRecord("") }},
+		{"no method", record(func(r *Record) { r.Method = "" })},
+		{"in-flight record without its payload", record(func(r *Record) { r.Payload = nil })},
+		{"terminal record without payload or hash", record(func(r *Record) {
+			r.OperationState = OperationTerminal
 			r.Payload, r.PayloadHash = nil, ""
 		})},
-		{"rejected record without payload or hash", record(func(r *clientMutationRecord) {
-			r.OperationState = clientMutationOperationRejected
-			r.Rejection = &clientMutationRejection{Code: 1, Message: "no"}
+		{"rejected record without payload or hash", record(func(r *Record) {
+			r.OperationState = OperationRejected
+			r.Rejection = &Rejection{Code: 1, Message: "no"}
 			r.Payload, r.PayloadHash = nil, ""
 		})},
-		{"payload is not JSON", record(func(r *clientMutationRecord) {
+		{"payload is not JSON", record(func(r *Record) {
 			r.Payload = json.RawMessage(`{not json`)
 			sum := sha256.Sum256(r.Payload)
 			r.PayloadHash = hex.EncodeToString(sum[:])
 		})},
-		{"payload hash of other bytes", record(func(r *clientMutationRecord) { r.PayloadHash = "deadbeef" })},
-		{"no attempt generation", record(func(r *clientMutationRecord) { r.AttemptGeneration = 0 })},
-		{"unnamed command preparation", prepared(selectedCommandPreparation{State: "completed"})},
+		{"payload hash of other bytes", record(func(r *Record) { r.PayloadHash = "deadbeef" })},
+		{"no attempt generation", record(func(r *Record) { r.AttemptGeneration = 0 })},
+		{"unnamed command preparation", prepared(CommandPreparation{State: "completed"})},
 		{"command prepared twice", prepared(
-			selectedCommandPreparation{Name: "build", State: "completed"},
-			selectedCommandPreparation{Name: "build", State: "completed"},
+			CommandPreparation{Name: "build", State: "completed"},
+			CommandPreparation{Name: "build", State: "completed"},
 		)},
-		{"command body while still running", prepared(selectedCommandPreparation{Name: "build", State: "in_progress", Body: "partial"})},
-		{"command body of uncertain origin", prepared(selectedCommandPreparation{Name: "build", State: "uncertain", Body: "partial"})},
-		{"unknown command preparation state", prepared(selectedCommandPreparation{Name: "build", State: "bogus"})},
-		{"rejection on a record that was not rejected", record(func(r *clientMutationRecord) {
-			r.Rejection = &clientMutationRejection{Code: 1, Message: "no"}
+		{"command body while still running", prepared(CommandPreparation{Name: "build", State: "in_progress", Body: "partial"})},
+		{"command body of uncertain origin", prepared(CommandPreparation{Name: "build", State: "uncertain", Body: "partial"})},
+		{"unknown command preparation state", prepared(CommandPreparation{Name: "build", State: "bogus"})},
+		{"rejection on a record that was not rejected", record(func(r *Record) {
+			r.Rejection = &Rejection{Code: 1, Message: "no"}
 		})},
-		{"rejected record without its rejection", record(func(r *clientMutationRecord) {
-			r.OperationState = clientMutationOperationRejected
+		{"rejected record without its rejection", record(func(r *Record) {
+			r.OperationState = OperationRejected
 		})},
-		{"unknown operation state", record(func(r *clientMutationRecord) { r.OperationState = "bogus" })},
-		{"unknown projection state", record(func(r *clientMutationRecord) { r.ProjectionState = "bogus" })},
-		{"pending execution key names another mutation", func(s *clientMutationSnapshot) {
+		{"unknown operation state", record(func(r *Record) { r.OperationState = "bogus" })},
+		{"unknown projection state", record(func(r *Record) { r.ProjectionState = "bogus" })},
+		{"pending execution key names another mutation", func(s *Snapshot) {
 			s.PendingExecutions["pending-1"] = appwire.PendingMutation{ClientMutationID: "different-id"}
 		}},
-		{"empty pending execution key", func(s *clientMutationSnapshot) { s.PendingExecutions[""] = appwire.PendingMutation{} }},
-		{"daemon steering without an id", steering(headlessDaemonSteering{TurnID: "turn-1", Text: "steer"})},
-		{"daemon steering without a turn", steering(headlessDaemonSteering{ID: "steer-1", Text: "steer"})},
-		{"daemon steering with blank text", steering(headlessDaemonSteering{ID: "steer-1", TurnID: "turn-1", Text: " \n"})},
+		{"empty pending execution key", func(s *Snapshot) { s.PendingExecutions[""] = appwire.PendingMutation{} }},
+		{"daemon steering without an id", steering(DaemonSteering{TurnID: "turn-1", Text: "steer"})},
+		{"daemon steering without a turn", steering(DaemonSteering{ID: "steer-1", Text: "steer"})},
+		{"daemon steering with blank text", steering(DaemonSteering{ID: "steer-1", TurnID: "turn-1", Text: " \n"})},
 		{"daemon steering id used twice", steering(
-			headlessDaemonSteering{ID: "steer-1", TurnID: "turn-1", Text: "one"},
-			headlessDaemonSteering{ID: "steer-1", TurnID: "turn-2", Text: "two"},
+			DaemonSteering{ID: "steer-1", TurnID: "turn-1", Text: "one"},
+			DaemonSteering{ID: "steer-1", TurnID: "turn-2", Text: "two"},
 		)},
-		{"recovery outcome without a turn", recovered(HeadlessRecoveredOutcome{Status: "interrupted"})},
-		{"recovery outcome without a status", recovered(HeadlessRecoveredOutcome{TurnID: "turn-1"})},
+		{"recovery outcome without a turn", recovered(RecoveredOutcome{Status: "interrupted"})},
+		{"recovery outcome without a status", recovered(RecoveredOutcome{TurnID: "turn-1"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -216,7 +217,7 @@ func TestClientMutationRejectionUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	t.Run("valid", func(t *testing.T) {
 		data := `{"code":42,"message":"no","data":{"evener_error_info":"invalidParams","client_mutation_id":"m1","mutation_outcome":"notAccepted","retry_disposition":"automatic","cause":"because"}}`
-		var r clientMutationRejection
+		var r Rejection
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
@@ -226,20 +227,20 @@ func TestClientMutationRejectionUnmarshalJSON(t *testing.T) {
 	})
 	t.Run("unknown field rejected", func(t *testing.T) {
 		data := `{"code":1,"message":"no","data":{},"unknown":1}`
-		var r clientMutationRejection
+		var r Rejection
 		if err := json.Unmarshal([]byte(data), &r); err == nil {
 			t.Fatal("expected error for unknown field")
 		}
 	})
 	t.Run("trailing data rejected", func(t *testing.T) {
 		data := `{"code":1,"message":"no","data":{}}{}`
-		var r clientMutationRejection
+		var r Rejection
 		if err := json.Unmarshal([]byte(data), &r); err == nil {
 			t.Fatal("expected error for trailing data")
 		}
 	})
 	t.Run("invalid json rejected", func(t *testing.T) {
-		var r clientMutationRejection
+		var r Rejection
 		if err := json.Unmarshal([]byte(`{not json`), &r); err == nil {
 			t.Fatal("expected error for invalid json")
 		}
@@ -249,7 +250,7 @@ func TestClientMutationRejectionUnmarshalJSON(t *testing.T) {
 // TestClientMutationRejectionMarshalJSON covers the rejection marshal path.
 func TestClientMutationRejectionMarshalJSON(t *testing.T) {
 	t.Parallel()
-	r := clientMutationRejection{
+	r := Rejection{
 		Code:    7,
 		Message: "denied",
 		Data: appwire.ErrorData{
@@ -261,11 +262,11 @@ func TestClientMutationRejectionMarshalJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if !contains(string(data), `"code":7`) || !contains(string(data), `"message":"denied"`) {
+	if !strings.Contains(string(data), `"code":7`) || !strings.Contains(string(data), `"message":"denied"`) {
 		t.Fatalf("unexpected json: %s", data)
 	}
 	// Round-trip.
-	var r2 clientMutationRejection
+	var r2 Rejection
 	if err := json.Unmarshal(data, &r2); err != nil {
 		t.Fatalf("unmarshal round-trip: %v", err)
 	}
@@ -278,7 +279,7 @@ func TestClientMutationRejectionMarshalJSON(t *testing.T) {
 func TestClientMutationPendingExecutionsMarshalJSON(t *testing.T) {
 	t.Parallel()
 	t.Run("nil marshals to null", func(t *testing.T) {
-		var pending clientMutationPendingExecutions
+		var pending PendingExecutions
 		data, err := json.Marshal(pending)
 		if err != nil {
 			t.Fatalf("marshal nil: %v", err)
@@ -288,7 +289,7 @@ func TestClientMutationPendingExecutionsMarshalJSON(t *testing.T) {
 		}
 	})
 	t.Run("non-nil marshals map", func(t *testing.T) {
-		pending := clientMutationPendingExecutions{
+		pending := PendingExecutions{
 			"m1": appwire.PendingMutation{
 				ClientMutationID: "m1",
 				Method:           "turn/start",
@@ -300,7 +301,7 @@ func TestClientMutationPendingExecutionsMarshalJSON(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
-		if !contains(string(data), `"client_mutation_id":"m1"`) {
+		if !strings.Contains(string(data), `"client_mutation_id":"m1"`) {
 			t.Fatalf("expected m1 in json: %s", data)
 		}
 	})
@@ -310,7 +311,7 @@ func TestClientMutationPendingExecutionsMarshalJSON(t *testing.T) {
 func TestClientMutationPendingExecutionsUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	t.Run("null yields nil", func(t *testing.T) {
-		var pending clientMutationPendingExecutions
+		var pending PendingExecutions
 		if err := json.Unmarshal([]byte(`null`), &pending); err != nil {
 			t.Fatalf("unmarshal null: %v", err)
 		}
@@ -320,7 +321,7 @@ func TestClientMutationPendingExecutionsUnmarshalJSON(t *testing.T) {
 	})
 	t.Run("valid map", func(t *testing.T) {
 		data := `{"m1":{"client_mutation_id":"m1","method":"turn/start","execution_state":"pending","projection_state":"pending"}}`
-		var pending clientMutationPendingExecutions
+		var pending PendingExecutions
 		if err := json.Unmarshal([]byte(data), &pending); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
@@ -329,21 +330,21 @@ func TestClientMutationPendingExecutionsUnmarshalJSON(t *testing.T) {
 		}
 	})
 	t.Run("invalid json rejected", func(t *testing.T) {
-		var pending clientMutationPendingExecutions
+		var pending PendingExecutions
 		if err := json.Unmarshal([]byte(`{not json`), &pending); err == nil {
 			t.Fatal("expected error for invalid json")
 		}
 	})
 	t.Run("entry unknown field rejected", func(t *testing.T) {
 		data := `{"m1":{"client_mutation_id":"m1","method":"turn/start","execution_state":"pending","projection_state":"pending","unknown":1}}`
-		var pending clientMutationPendingExecutions
+		var pending PendingExecutions
 		if err := json.Unmarshal([]byte(data), &pending); err == nil {
 			t.Fatal("expected error for unknown field in entry")
 		}
 	})
 	t.Run("entry invalid json rejected", func(t *testing.T) {
 		data := `{"m1":{not json}`
-		var pending clientMutationPendingExecutions
+		var pending PendingExecutions
 		if err := json.Unmarshal([]byte(data), &pending); err == nil {
 			t.Fatal("expected error for invalid entry json")
 		}
@@ -354,14 +355,14 @@ func TestClientMutationPendingExecutionsUnmarshalJSON(t *testing.T) {
 func TestForgetRunningTurnNoOneOwns(t *testing.T) {
 	t.Parallel()
 	t.Run("empty active turn is noop", func(t *testing.T) {
-		s := newEmptyClientMutationSnapshot("s1")
+		s := NewEmptySnapshot("s1")
 		forgetRunningTurnNoOneOwns(&s)
 		if s.ActiveTurnID != "" {
 			t.Fatalf("expected empty active turn")
 		}
 	})
 	t.Run("owned turn is kept", func(t *testing.T) {
-		s := newEmptyClientMutationSnapshot("s1")
+		s := NewEmptySnapshot("s1")
 		s.ActiveTurnID = "turn-1"
 		s.PendingExecutions["m1"] = appwire.PendingMutation{
 			ClientMutationID: "m1",
@@ -376,7 +377,7 @@ func TestForgetRunningTurnNoOneOwns(t *testing.T) {
 		}
 	})
 	t.Run("unowned turn is dropped", func(t *testing.T) {
-		s := newEmptyClientMutationSnapshot("s1")
+		s := NewEmptySnapshot("s1")
 		s.ActiveTurnID = "turn-1"
 		s.PendingExecutions["m1"] = appwire.PendingMutation{
 			ClientMutationID: "m1",
@@ -395,7 +396,7 @@ func TestForgetRunningTurnNoOneOwns(t *testing.T) {
 // TestClientMutationFilePath covers the path constructor.
 func TestClientMutationFilePath(t *testing.T) {
 	t.Parallel()
-	got := clientMutationFilePath("/state", "sess-1")
+	got := FilePath("/state", "sess-1")
 	want := "/state/mutations/sess-1.json"
 	if got != want {
 		t.Fatalf("clientMutationFilePath = %q, want %q", got, want)

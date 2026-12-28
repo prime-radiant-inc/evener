@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -21,7 +22,7 @@ func seedRunningTurn(t *testing.T, s *Session) string {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
 	var running string
-	if err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.NextTurnSequence++
 		snapshot.ActiveTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 		running = snapshot.ActiveTurnID
@@ -45,7 +46,7 @@ func TestSteerLandsIntoWhateverTurnIsRunning(t *testing.T) {
 		t.Fatalf("steer against the running turn: %v", err)
 	}
 
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if len(snapshot.SteeringOrder) != 1 || snapshot.SteeringOrder[0] != "cm-steer-session-scoped" {
 		t.Fatalf("steering order = %v, want the steer queued for delivery", snapshot.SteeringOrder)
 	}
@@ -64,7 +65,7 @@ func TestQueueLandsWhateverTurnIsRunning(t *testing.T) {
 		t.Fatalf("queue against the running turn: %v", err)
 	}
 
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.Snapshot()
 	if len(snapshot.InputQueue) != 1 {
 		t.Fatalf("input queue = %v, want the message queued", snapshot.InputQueue)
 	}
