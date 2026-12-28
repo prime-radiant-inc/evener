@@ -1495,24 +1495,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 	}
 
-	// A clamped continuation exits successfully; only a live goal resumes
-	// silently.
-	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
-	if goalControlsCap && goalLive {
-		s.noteGoalBoundary(moreWork)
-	} else {
-		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
-		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
-	}
-	s.finishProcessingAtFailureBoundary(ctx)
-	if goalControlsCap {
-		return st.lastText, progressed, nil
-	}
-	return st.lastText, progressed, &budgetExhaustionError{
-		Budget:    exhaustedBudgetToolRounds,
-		Limit:     s.cfg.MaxToolRoundsPerInput,
-		Resumable: true,
-	}
+	return s.finalizeInputRounds(ctx, goalControlsCap, st)
 }
 
 // Slash-command interception (design §10, P3). Gated on EntryUserInput so
@@ -2569,6 +2552,27 @@ func (s *Session) executeRoundTools(ctx context.Context, kind EntryKind, st *inp
 		return "", nil, true
 	}
 	return "", nil, false
+}
+
+func (s *Session) finalizeInputRounds(ctx context.Context, goalControlsCap bool, st *inputTurnState) (out string, progressed bool, err error) {
+	// A clamped continuation exits successfully; only a live goal resumes
+	// silently.
+	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
+	if goalControlsCap && goalLive {
+		s.noteGoalBoundary(moreWork)
+	} else {
+		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
+		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
+	}
+	s.finishProcessingAtFailureBoundary(ctx)
+	if goalControlsCap {
+		return st.lastText, st.progressed, nil
+	}
+	return st.lastText, st.progressed, &budgetExhaustionError{
+		Budget:    exhaustedBudgetToolRounds,
+		Limit:     s.cfg.MaxToolRoundsPerInput,
+		Resumable: true,
+	}
 }
 
 // acceptUserInput records a new user input at the start of an input turn: it
