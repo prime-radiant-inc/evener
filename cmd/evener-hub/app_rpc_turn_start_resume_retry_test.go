@@ -724,6 +724,309 @@ func TestCorrelateRetryFailureReadsMapShapedWireData(t *testing.T) {
 	}
 }
 
+// TestCorrelateRetryFailureAcrossWireDataShapes pins that retry correlation
+// reads both decoded wire data shapes -- the typed appwire.ErrorData a local
+// source raises and the map[string]any a remote-hub relay decodes -- and
+// preserves a shape refusal only when it is this caller's to own.
+//
+// A true shape refusal that names NO mutation, or the caller's own, keeps its
+// own meaning: resending the identical payload can never answer differently,
+// and the client already recovers from an uncorrelated invalid-params. One that
+// names a DIFFERENT mutation belongs to that other caller; the client
+// dispatcher correlates by that id alone, so it would treat this refusal as
+// unrelated to its record and skip its no-id recovery path, leaving this
+// caller's mutation stuck submitting. It is wrapped as this caller's
+// blocked-unknown instead.
+//
+// A relayed failure crosses the wire and comes back as a map, so a decision
+// that only understood the typed shape would misclassify every failure relayed
+// from another hub -- wrapping an already-correlated refusal, or restamping a
+// deletion that names a different mutation and thereby settling that other
+// caller's record as orphaned.
+//
+// Each case runs over both data shapes and asserts the three fields the client's
+// mutation dispatcher actually reads: clientMutationId, mutationOutcome and
+// retryDisposition.
+func TestCorrelateRetryFailureAcrossWireDataShapes(t *testing.T) {
+	const shapeRefusalMutationID = "mutation-shape-refusal-scope"
+	const mapShapedMutationID = "mutation-map-shaped-data"
+
+	cases := []struct {
+		name             string
+		callerID         string
+		code             int
+		message          string
+		info             appwire.ErrorInfo
+		inputID          string
+		inputOutcome     appwire.MutationOutcome
+		inputDisposition appwire.RetryDisposition
+		wantPreserved    bool
+		wantCode         int
+		wantID           string
+		wantOutcome      appwire.MutationOutcome
+		wantDisposition  appwire.RetryDisposition
+	}{
+		{
+			name:            "unnamed shape refusal is preserved",
+			callerID:        shapeRefusalMutationID,
+			code:            appwire.CodeInvalidParams,
+			message:         "input item type is not supported",
+			info:            appwire.ErrorInvalidParams,
+			wantPreserved:   true,
+			wantCode:        appwire.CodeInvalidParams,
+			wantID:          "",
+			wantOutcome:     "",
+			wantDisposition: "",
+		},
+		{
+			name:            "shape refusal naming this caller's mutation is preserved",
+			callerID:        shapeRefusalMutationID,
+			code:            appwire.CodeInvalidParams,
+			message:         "input item type is not supported",
+			info:            appwire.ErrorInvalidParams,
+			inputID:         shapeRefusalMutationID,
+			wantPreserved:   true,
+			wantCode:        appwire.CodeInvalidParams,
+			wantID:          shapeRefusalMutationID,
+			wantOutcome:     "",
+			wantDisposition: "",
+		},
+		{
+			name:            "shape refusal naming a different mutation is blocked-unknown",
+			callerID:        shapeRefusalMutationID,
+			code:            appwire.CodeInvalidParams,
+			message:         "input item type is not supported",
+			info:            appwire.ErrorInvalidParams,
+			inputID:         "some-other-mutation",
+			wantPreserved:   false,
+			wantCode:        appwire.CodeInternalError,
+			wantID:          shapeRefusalMutationID,
+			wantOutcome:     appwire.MutationOutcomeUnknown,
+			wantDisposition: appwire.RetryDispositionBlocked,
+		},
+		{
+			// The daemon trims the id before naming it, so the hub holds a padded
+			// caller id while the refusal names the normalized form. The
+			// comparison is canonical (see mutationIDsMatch), so the refusal is
+			// still recognized as this caller's rather than another caller's.
+			name:            "padded caller id recognizes the daemon-normalized shape refusal",
+			callerID:        " " + shapeRefusalMutationID + " ",
+			code:            appwire.CodeInvalidParams,
+			message:         "input item type is not supported",
+			info:            appwire.ErrorInvalidParams,
+			inputID:         shapeRefusalMutationID,
+			wantPreserved:   true,
+			wantCode:        appwire.CodeInvalidParams,
+			wantID:          shapeRefusalMutationID,
+			wantOutcome:     "",
+			wantDisposition: "",
+		},
+		{
+			name:            "padded caller id still blocks a genuinely different mutation",
+			callerID:        " " + shapeRefusalMutationID + " ",
+			code:            appwire.CodeInvalidParams,
+			message:         "input item type is not supported",
+			info:            appwire.ErrorInvalidParams,
+			inputID:         "some-other-mutation",
+			wantPreserved:   false,
+			wantCode:        appwire.CodeInternalError,
+			wantID:          " " + shapeRefusalMutationID + " ",
+			wantOutcome:     appwire.MutationOutcomeUnknown,
+			wantDisposition: appwire.RetryDispositionBlocked,
+		},
+		{
+			name:            "uncorrelated relayed failure is wrapped blocked-unknown",
+			callerID:        mapShapedMutationID,
+			code:            appwire.CodeInternalError,
+			message:         "relayed retry failure names no mutation",
+			info:            appwire.ErrorInternal,
+			wantPreserved:   false,
+			wantCode:        appwire.CodeInternalError,
+			wantID:          mapShapedMutationID,
+			wantOutcome:     appwire.MutationOutcomeUnknown,
+			wantDisposition: appwire.RetryDispositionBlocked,
+		},
+		{
+			name:             "already-correlated relayed refusal passes through",
+			callerID:         mapShapedMutationID,
+			code:             appwire.CodeConflict,
+			message:          "relayed refusal names this caller's mutation",
+			info:             appwire.ErrorConflict,
+			inputID:          mapShapedMutationID,
+			inputOutcome:     appwire.MutationOutcomeNotAccepted,
+			inputDisposition: appwire.RetryDispositionNone,
+			wantPreserved:    true,
+			wantCode:         appwire.CodeConflict,
+			wantID:           mapShapedMutationID,
+			wantOutcome:      appwire.MutationOutcomeNotAccepted,
+			wantDisposition:  appwire.RetryDispositionNone,
+		},
+		{
+			name:             "relayed target deletion naming no mutation is enriched",
+			callerID:         mapShapedMutationID,
+			code:             appwire.CodeUnavailable,
+			message:          "target has been deleted: local:th",
+			info:             appwire.ErrorActionUnavailable,
+			inputOutcome:     appwire.MutationOutcomeTargetDeleted,
+			inputDisposition: appwire.RetryDispositionNone,
+			wantPreserved:    false,
+			wantCode:         appwire.CodeUnavailable,
+			wantID:           mapShapedMutationID,
+			wantOutcome:      appwire.MutationOutcomeTargetDeleted,
+			wantDisposition:  appwire.RetryDispositionNone,
+		},
+		{
+			name:             "relayed target deletion naming a different mutation is blocked-unknown",
+			callerID:         mapShapedMutationID,
+			code:             appwire.CodeUnavailable,
+			message:          "target has been deleted: local:th",
+			info:             appwire.ErrorActionUnavailable,
+			inputID:          "some-other-mutation",
+			inputOutcome:     appwire.MutationOutcomeTargetDeleted,
+			inputDisposition: appwire.RetryDispositionNone,
+			wantPreserved:    false,
+			wantCode:         appwire.CodeInternalError,
+			wantID:           mapShapedMutationID,
+			wantOutcome:      appwire.MutationOutcomeUnknown,
+			wantDisposition:  appwire.RetryDispositionBlocked,
+		},
+		{
+			name:            "relayed shape refusal passes through",
+			callerID:        mapShapedMutationID,
+			code:            appwire.CodeInvalidParams,
+			message:         "relayed shape refusal",
+			info:            appwire.ErrorInvalidParams,
+			wantPreserved:   true,
+			wantCode:        appwire.CodeInvalidParams,
+			wantID:          "",
+			wantOutcome:     "",
+			wantDisposition: "",
+		},
+		{
+			name:            "relayed shape refusal naming this caller's mutation passes through",
+			callerID:        mapShapedMutationID,
+			code:            appwire.CodeInvalidParams,
+			message:         "relayed shape refusal for this caller",
+			info:            appwire.ErrorInvalidParams,
+			inputID:         mapShapedMutationID,
+			wantPreserved:   true,
+			wantCode:        appwire.CodeInvalidParams,
+			wantID:          mapShapedMutationID,
+			wantOutcome:     "",
+			wantDisposition: "",
+		},
+		{
+			name:            "relayed shape refusal naming a different mutation is blocked-unknown",
+			callerID:        mapShapedMutationID,
+			code:            appwire.CodeInvalidParams,
+			message:         "relayed shape refusal for another caller",
+			info:            appwire.ErrorInvalidParams,
+			inputID:         "some-other-mutation",
+			wantPreserved:   false,
+			wantCode:        appwire.CodeInternalError,
+			wantID:          mapShapedMutationID,
+			wantOutcome:     appwire.MutationOutcomeUnknown,
+			wantDisposition: appwire.RetryDispositionBlocked,
+		},
+		{
+			// A padded caller id against a relayed refusal that names the
+			// daemon-normalized id: the canonical comparison recognizes it as this
+			// caller's, so the refusal keeps its own outcome instead of being
+			// wrapped blocked-unknown.
+			name:             "padded caller id recognizes a relayed refusal naming the normalized id",
+			callerID:         " " + mapShapedMutationID + " ",
+			code:             appwire.CodeConflict,
+			message:          "relayed refusal names the normalized caller mutation",
+			info:             appwire.ErrorConflict,
+			inputID:          mapShapedMutationID,
+			inputOutcome:     appwire.MutationOutcomeNotAccepted,
+			inputDisposition: appwire.RetryDispositionNone,
+			wantPreserved:    true,
+			wantCode:         appwire.CodeConflict,
+			wantID:           mapShapedMutationID,
+			wantOutcome:      appwire.MutationOutcomeNotAccepted,
+			wantDisposition:  appwire.RetryDispositionNone,
+		},
+		{
+			name:             "padded caller id still blocks a relayed refusal naming a different mutation",
+			callerID:         " " + mapShapedMutationID + " ",
+			code:             appwire.CodeConflict,
+			message:          "relayed refusal names another mutation",
+			info:             appwire.ErrorConflict,
+			inputID:          "some-other-mutation",
+			inputOutcome:     appwire.MutationOutcomeNotAccepted,
+			inputDisposition: appwire.RetryDispositionNone,
+			wantPreserved:    false,
+			wantCode:         appwire.CodeInternalError,
+			wantID:           " " + mapShapedMutationID + " ",
+			wantOutcome:      appwire.MutationOutcomeUnknown,
+			wantDisposition:  appwire.RetryDispositionBlocked,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, shape := range []string{"typed ErrorData", "relayed map"} {
+				t.Run(shape, func(t *testing.T) {
+					var data any
+					if shape == "typed ErrorData" {
+						data = appwire.ErrorData{
+							EvenerErrorInfo:  tc.info,
+							ClientMutationID: tc.inputID,
+							MutationOutcome:  tc.inputOutcome,
+							RetryDisposition: tc.inputDisposition,
+						}
+					} else {
+						relayed := map[string]any{"evenerErrorInfo": string(tc.info)}
+						if tc.inputID != "" {
+							relayed["clientMutationId"] = tc.inputID
+						}
+						if tc.inputOutcome != "" {
+							relayed["mutationOutcome"] = string(tc.inputOutcome)
+						}
+						if tc.inputDisposition != "" {
+							relayed["retryDisposition"] = string(tc.inputDisposition)
+						}
+						data = relayed
+					}
+					retryErr := appwire.WireError{Code: tc.code, Message: tc.message, Data: data}
+					// A nil correlateRetryFailure return means the failure keeps its
+					// own meaning; the finished failure is then the retry error itself.
+					wrapped := correlateRetryFailure(tc.callerID, retryErr)
+					preserved := wrapped == nil
+					if preserved != tc.wantPreserved {
+						t.Fatalf("preserved=%v, want %v (shape %s, wire=%+v)", preserved, tc.wantPreserved, shape, retryErr)
+					}
+					var final error = retryErr
+					if wrapped != nil {
+						final = wrapped
+					}
+					var wire appwire.WireError
+					if !errors.As(final, &wire) {
+						t.Fatalf("finished error %T=%v, want a WireError", final, final)
+					}
+					if wire.Code != tc.wantCode {
+						t.Fatalf("wire=%+v, want code %d", wire, tc.wantCode)
+					}
+					if shape == "typed ErrorData" {
+						if _, ok := wire.Data.(appwire.ErrorData); !ok {
+							t.Fatalf("wire data %#v is not appwire.ErrorData", wire.Data)
+						}
+					}
+					decoded := relayedWireDataMap(t, wire.Data)
+					gotID, _ := decoded["clientMutationId"].(string)
+					gotOutcome, _ := decoded["mutationOutcome"].(string)
+					gotDisposition, _ := decoded["retryDisposition"].(string)
+					if gotID != tc.wantID || gotOutcome != string(tc.wantOutcome) || gotDisposition != string(tc.wantDisposition) {
+						t.Fatalf("clientMutationId=%q mutationOutcome=%q retryDisposition=%q, want %q/%q/%q (wire=%+v data=%#v)",
+							gotID, gotOutcome, gotDisposition, tc.wantID, tc.wantOutcome, tc.wantDisposition, wire, wire.Data)
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestAdoptCallerMutationIDRestoresVerbatimCallerID pins that an error naming
 // the daemon's normalized id is handed back carrying the caller's own,
 // verbatim id, so the response echoes exactly what the caller submitted.
@@ -1025,6 +1328,7 @@ func TestAdoptCallerMutationResultPreservesReceipt(t *testing.T) {
 		{"canonical caller", normalized, normalized, normalized, nil},
 		{"verbatim receipt", verbatim, verbatim, verbatim, nil},
 		{"foreign receipt", verbatim, "foreign-mutation", "foreign-mutation", nil},
+		{"ids differing inside", "mutation padded", "mutationpadded", "mutationpadded", nil},
 		{"unnamed receipt", verbatim, "", "", nil},
 		{"empty caller", "", normalized, normalized, nil},
 		{"failed result", verbatim, normalized, normalized, failure},
@@ -1365,6 +1669,337 @@ func TestAdoptCallerMutationResultStampsUnnamedTargetDeletion(t *testing.T) {
 				t.Fatalf("retryDisposition=%q, want %q: only the id may change (wire=%+v)", gotDisposition, tc.wantDisposition, wire)
 			}
 		})
+	}
+}
+
+// TestAdoptCallerMutationResultFailureAdoption pins how the response adapter
+// adopts the caller's verbatim id onto a FAILURE as well as onto a receipt,
+// and that it leaves alone every failure adoptCallerMutationID must not touch.
+//
+// A direct (non-retry) refusal never passes through the resume-retry adoption,
+// so without this the daemon's normalized id would come back to a padded caller
+// and its outbox record would stay submitting with nothing to settle it -- the
+// same failure the receipt path and the retry paths already prevent.
+//
+// A direct mutation path's ID-LESS target deletion comes back naming the
+// caller's own id -- with the deletion's outcome intact -- while a deletion
+// that names a DIFFERENT mutation is left exactly as it is and an ID-LESS error
+// that is not a deletion never acquires an id.
+//
+// An id-less deletion is the shape a remote hub relays: the preflight
+// thread/read that discovered the deleted target names no mutation, so without
+// the stamp the client cannot correlate the failure and the record stays
+// submitting instead of being reconciled as orphaned.
+func TestAdoptCallerMutationResultFailureAdoption(t *testing.T) {
+	const verbatim = " mutation-padded "
+	const normalized = "mutation-padded"
+
+	refusal := func(id string) error {
+		return appwire.MutationNotAccepted(id, "the daemon refused the mutation")
+	}
+	mapData := func(id string, outcome appwire.MutationOutcome) map[string]any {
+		data := map[string]any{
+			"evenerErrorInfo":  string(appwire.ErrorConflict),
+			"mutationOutcome":  string(outcome),
+			"retryDisposition": string(appwire.RetryDispositionNone),
+			"cause":            "daemon-cause", "extension": []any{"extension-value"},
+		}
+		if id != "" {
+			data["clientMutationId"] = id
+		}
+		return data
+	}
+	typedData := appwire.HostFieldErrorData{
+		EvenerErrorInfo:  appwire.ErrorInvalidHostField,
+		ClientMutationID: normalized,
+		MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+		RetryDisposition: appwire.RetryDispositionNone,
+		Cause:            "daemon-cause",
+		Field:            "hostname",
+	}
+	typedDeletion := appwire.HostFieldErrorData{
+		EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+		MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+		RetryDisposition: appwire.RetryDispositionNone,
+		Field:            "hostname",
+	}
+	deletion := func(data any) error {
+		return appwire.WireError{
+			Code:    appwire.CodeUnavailable,
+			Message: "target has been deleted: local:th",
+			Data:    data,
+		}
+	}
+	withTurn := func() appwire.TurnStartResponse {
+		return appwire.TurnStartResponse{
+			Turn:    appwire.Turn{ID: "turn_1"},
+			Receipt: appwire.MutationReceipt{ClientMutationID: normalized, InstanceID: "inst_1", QueueEntryIDs: []string{"q1"}},
+		}
+	}
+	receiptOnly := func() appwire.TurnStartResponse {
+		return appwire.TurnStartResponse{Receipt: appwire.MutationReceipt{ClientMutationID: normalized}}
+	}
+
+	cases := []struct {
+		name        string
+		callerID    string
+		err         error
+		resp        func() appwire.TurnStartResponse
+		wantCode    int
+		wantMessage string
+		wantData    any
+	}{
+		{
+			name:        "a daemon refusal naming the normalized caller id adopts the verbatim id",
+			callerID:    verbatim,
+			err:         refusal(normalized),
+			resp:        withTurn,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "the daemon refused the mutation",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorConflict,
+				ClientMutationID: verbatim,
+				MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+		{
+			name:        "a hub-minted refusal already naming the caller is unchanged",
+			callerID:    verbatim,
+			err:         refusal(verbatim),
+			resp:        withTurn,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "the daemon refused the mutation",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorConflict,
+				ClientMutationID: verbatim,
+				MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+		{
+			name:        "a refusal naming a different mutation is left alone",
+			callerID:    verbatim,
+			err:         refusal("some-other-mutation"),
+			resp:        withTurn,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "the daemon refused the mutation",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorConflict,
+				ClientMutationID: "some-other-mutation",
+				MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+		{
+			name:        "a refusal naming no mutation is left alone",
+			callerID:    verbatim,
+			err:         appwire.Unavailable("no mutation id here"),
+			resp:        withTurn,
+			wantCode:    appwire.CodeUnavailable,
+			wantMessage: "no mutation id here",
+			wantData:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorActionUnavailable},
+		},
+		{
+			name:        "an empty caller id leaves the refusal alone",
+			callerID:    "",
+			err:         refusal(normalized),
+			resp:        withTurn,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "the daemon refused the mutation",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorConflict,
+				ClientMutationID: normalized,
+				MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+		// Error adoption preserves concrete extensions and clones decoded maps
+		// rather than changing the daemon's error data in place.
+		{
+			name:        "decoded refusal",
+			callerID:    verbatim,
+			err:         appwire.WireError{Code: appwire.CodeConflict, Message: "daemon refusal", Data: mapData(normalized, appwire.MutationOutcomeNotAccepted)},
+			resp:        receiptOnly,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "daemon refusal",
+			wantData:    mapData(verbatim, appwire.MutationOutcomeNotAccepted),
+		},
+		{
+			name:        "decoded id-less deletion",
+			callerID:    verbatim,
+			err:         appwire.WireError{Code: appwire.CodeConflict, Message: "daemon refusal", Data: mapData("", appwire.MutationOutcomeTargetDeleted)},
+			resp:        receiptOnly,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "daemon refusal",
+			wantData:    mapData(verbatim, appwire.MutationOutcomeTargetDeleted),
+		},
+		{
+			name:        "typed extension keeps canonical ID",
+			callerID:    verbatim,
+			err:         appwire.WireError{Code: appwire.CodeConflict, Message: "daemon refusal", Data: typedData},
+			resp:        receiptOnly,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "daemon refusal",
+			wantData:    typedData,
+		},
+		{
+			name:        "typed extension deletion remains id-less",
+			callerID:    verbatim,
+			err:         appwire.WireError{Code: appwire.CodeConflict, Message: "daemon refusal", Data: typedDeletion},
+			resp:        receiptOnly,
+			wantCode:    appwire.CodeConflict,
+			wantMessage: "daemon refusal",
+			wantData:    typedDeletion,
+		},
+		{
+			name:     "an id-less typed deletion is stamped with the caller's verbatim id",
+			callerID: verbatim,
+			err: deletion(appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			}),
+			resp:        withTurn,
+			wantCode:    appwire.CodeUnavailable,
+			wantMessage: "target has been deleted: local:th",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				ClientMutationID: verbatim,
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+		{
+			name:     "an id-less relayed (map-shaped) deletion is stamped too",
+			callerID: verbatim,
+			err: deletion(map[string]any{
+				"evenerErrorInfo":  string(appwire.ErrorActionUnavailable),
+				"mutationOutcome":  string(appwire.MutationOutcomeTargetDeleted),
+				"retryDisposition": string(appwire.RetryDispositionNone),
+			}),
+			resp:        withTurn,
+			wantCode:    appwire.CodeUnavailable,
+			wantMessage: "target has been deleted: local:th",
+			wantData: map[string]any{
+				"evenerErrorInfo":  string(appwire.ErrorActionUnavailable),
+				"clientMutationId": verbatim,
+				"mutationOutcome":  string(appwire.MutationOutcomeTargetDeleted),
+				"retryDisposition": string(appwire.RetryDispositionNone),
+			},
+		},
+		{
+			name:     "a deletion naming a different mutation is untouched",
+			callerID: verbatim,
+			err: deletion(appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				ClientMutationID: "some-other-mutation",
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			}),
+			resp:        withTurn,
+			wantCode:    appwire.CodeUnavailable,
+			wantMessage: "target has been deleted: local:th",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				ClientMutationID: "some-other-mutation",
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+		{
+			name:     "a deletion naming the caller's normalized id adopts the verbatim id",
+			callerID: verbatim,
+			err: deletion(appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				ClientMutationID: normalized,
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			}),
+			resp:        withTurn,
+			wantCode:    appwire.CodeUnavailable,
+			wantMessage: "target has been deleted: local:th",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				ClientMutationID: verbatim,
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+		{
+			name:     "an id-less non-deletion error is left alone",
+			callerID: verbatim,
+			err: appwire.WireError{
+				Code:    appwire.CodeInternalError,
+				Message: "the daemon failed without naming a mutation",
+				Data:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorInternal},
+			},
+			resp:        withTurn,
+			wantCode:    appwire.CodeInternalError,
+			wantMessage: "the daemon failed without naming a mutation",
+			wantData:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorInternal},
+		},
+		{
+			name:     "an empty caller id leaves the deletion alone",
+			callerID: "",
+			err: deletion(appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			}),
+			resp:        withTurn,
+			wantCode:    appwire.CodeUnavailable,
+			wantMessage: "target has been deleted: local:th",
+			wantData: appwire.ErrorData{
+				EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+				MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+				RetryDisposition: appwire.RetryDispositionNone,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inputWire, ok := wireErrorFromError(tc.err)
+			if !ok {
+				t.Fatalf("input error %T=%v, want a WireError", tc.err, tc.err)
+			}
+			originalData := relayedWireDataMap(t, inputWire.Data)
+			resp := tc.resp()
+			original := resp
+			gotErr := adoptCallerMutationResult(&resp.Receipt, tc.err, tc.callerID)
+			if gotErr == nil {
+				t.Fatal("the adapter dropped the failure")
+			}
+			if !reflect.DeepEqual(resp, original) {
+				t.Fatalf("response = %+v, want the given response unchanged (%+v)", resp, original)
+			}
+			wire, ok := wireErrorFromError(gotErr)
+			if !ok {
+				t.Fatalf("adopted error %T=%v, want a WireError", gotErr, gotErr)
+			}
+			// Only the id in the error's data may change (adopt rebuilds the
+			// WireError value, so identity is not preserved); the refusal's message
+			// and code must survive.
+			if wire.Code != tc.wantCode || wire.Message != tc.wantMessage {
+				t.Fatalf("adopted failure = %+v, want code=%d message=%q", wire, tc.wantCode, tc.wantMessage)
+			}
+			if !reflect.DeepEqual(wire.Data, tc.wantData) {
+				t.Fatalf("adopted data = %#v, want %#v", wire.Data, tc.wantData)
+			}
+			if data, ok := wire.Data.(map[string]any); ok {
+				data["clientMutationId"] = "changed-returned-map"
+			}
+			if got := relayedWireDataMap(t, inputWire.Data); !reflect.DeepEqual(got, originalData) {
+				t.Fatalf("original failure data changed: %+v, want %+v", got, originalData)
+			}
+		})
+	}
+
+	plain := errors.New("plain failure")
+	resp := appwire.TurnStartResponse{}
+	if gotErr := adoptCallerMutationResult(&resp.Receipt, plain, verbatim); !errors.Is(gotErr, plain) {
+		t.Fatalf("a non-WireError must be returned unchanged, got %v", gotErr)
 	}
 }
 

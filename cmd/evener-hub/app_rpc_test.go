@@ -1652,3 +1652,129 @@ func TestHubRPCUrlsRemoveGatedByCapability(t *testing.T) {
 		t.Fatalf("wire=%+v", wire)
 	}
 }
+
+// TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource pins that every
+// sibling thread action is pre-flight gated by the source's ThreadRead
+// capabilities: a source whose caps omit the action's capability (e.g. codex
+// without Goal, or shared-notes without SharedNotes) must have the call
+// rejected with a structured Unavailable BEFORE it reaches the source's
+// handler.
+func TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource(t *testing.T) {
+	cases := []struct {
+		name    string
+		pid     int
+		caps    appwire.ThreadCapabilities
+		method  string
+		handler func(*appserver.Router, *bool)
+		call    func(context.Context, *appwire.Client) error
+	}{
+		{
+			name:   "thread/shutdown without Shutdown capability is rejected before reaching source",
+			pid:    105,
+			caps:   appwire.ThreadCapabilities{Send: true, Compact: true},
+			method: appwire.MethodThreadShutdown,
+			handler: func(router *appserver.Router, reached *bool) {
+				appserver.HandleTyped(router, appwire.MethodThreadShutdown, func(_ context.Context, params appwire.ThreadShutdownParams) (appwire.EmptyResponse, error) {
+					*reached = true
+					return appwire.EmptyResponse{}, nil
+				})
+			},
+			call: func(ctx context.Context, client *appwire.Client) error {
+				return client.ThreadShutdown(ctx, appwire.ThreadShutdownParams{Ref: "local:th_1"})
+			},
+		},
+		{
+			name:   "goal/set without Goal capability is rejected before reaching source",
+			pid:    106,
+			caps:   appwire.ThreadCapabilities{Send: true}, // no Goal
+			method: appwire.MethodGoalSet,
+			handler: func(router *appserver.Router, reached *bool) {
+				appserver.HandleTyped(router, appwire.MethodGoalSet, func(_ context.Context, _ appwire.GoalSetParams) (appwire.GoalSetResponse, error) {
+					*reached = true
+					return appwire.GoalSetResponse{Started: true}, nil
+				})
+			},
+			call: func(ctx context.Context, client *appwire.Client) error {
+				_, err := client.GoalSet(ctx, appwire.GoalSetParams{Ref: "local:th_1", Objective: "do it"})
+				return err
+			},
+		},
+		{
+			name:   "notes/human/set without SharedNotes capability is rejected before reaching source",
+			pid:    106,
+			caps:   appwire.ThreadCapabilities{Send: true}, // no SharedNotes
+			method: appwire.MethodNotesHumanSet,
+			handler: func(router *appserver.Router, reached *bool) {
+				appserver.HandleTyped(router, appwire.MethodNotesHumanSet, func(_ context.Context, _ appwire.NotesHumanSetParams) (appwire.NotesHumanSetResponse, error) {
+					*reached = true
+					return appwire.NotesHumanSetResponse{Note: "x"}, nil
+				})
+			},
+			call: func(ctx context.Context, client *appwire.Client) error {
+				_, err := client.NotesHumanSet(ctx, appwire.NotesHumanSetParams{Ref: "local:th_1", ClientMutationID: "m1", ExpectedInstanceID: "sess_1", Note: "hi"})
+				return err
+			},
+		},
+		{
+			name:   "urls/remove without SharedNotes capability is rejected before reaching source",
+			pid:    106,
+			caps:   appwire.ThreadCapabilities{Send: true}, // no SharedNotes
+			method: appwire.MethodUrlsRemove,
+			handler: func(router *appserver.Router, reached *bool) {
+				appserver.HandleTyped(router, appwire.MethodUrlsRemove, func(_ context.Context, _ appwire.UrlsRemoveParams) (appwire.UrlsRemoveResponse, error) {
+					*reached = true
+					return appwire.UrlsRemoveResponse{}, nil
+				})
+			},
+			call: func(ctx context.Context, client *appwire.Client) error {
+				_, err := client.UrlsRemove(ctx, appwire.UrlsRemoveParams{Ref: "local:th_1", ClientMutationID: "m1", ExpectedInstanceID: "sess_1", ID: "u1"})
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+			reached := false
+			appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				if params.Ref != "local:th_1" {
+					t.Errorf("read ref=%q", params.Ref)
+					return appwire.ThreadReadResponse{}, errCallbackCheckFailed
+				}
+				return appwire.ThreadReadResponse{Thread: appwire.Thread{
+					ID:        "th_1",
+					SessionID: "sess_1",
+					Evener: appwire.EvenerThread{
+						Ref:          "local:th_1",
+						Capabilities: tc.caps,
+					},
+				}}, nil
+			})
+			tc.handler(daemon.Router(), &reached)
+			_, roster, runDir := startDaemonRoster(t, daemon, tc.pid, "th_1", "sess_1")
+
+			hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+			err := tc.call(context.Background(), client)
+			if err == nil {
+				t.Fatalf("%s succeeded despite missing capability", tc.method)
+			}
+			if reached {
+				t.Fatalf("gated %s still reached the source", tc.method)
+			}
+			var wire appwire.WireError
+			if !errors.As(err, &wire) {
+				t.Fatalf("error %T does not preserve WireError: %v", err, err)
+			}
+			if wire.Code != appwire.CodeUnavailable {
+				t.Fatalf("wire=%+v", wire)
+			}
+			data, ok := wire.Data.(map[string]any)
+			if !ok || data["evenerErrorInfo"] != string(appwire.ErrorActionUnavailable) {
+				t.Fatalf("wire data=%#v", wire.Data)
+			}
+		})
+	}
+}
