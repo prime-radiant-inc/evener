@@ -108,6 +108,35 @@ describe("createDocumentReadDemand", () => {
     }
   });
 
+  describe("retiring a demand before deferred dispatch starts no physical read", () => {
+    test.each([
+      {
+        title: "hiding before deferred dispatch does not start a retired physical read",
+        retire: (demand: DocumentReadDemand) => demand.setActive(false),
+      },
+      {
+        title: "disposal before deferred dispatch does not start a retired physical read",
+        retire: (demand: DocumentReadDemand) => demand.dispose(),
+      },
+    ])("$title", async ({ retire }) => {
+      vi.useFakeTimers();
+      const attempts: DocumentReadAttempt[] = [];
+      const demand = createDocumentReadDemand(async (attempt) => {
+        attempts.push(attempt);
+        return "success";
+      });
+
+      try {
+        demand.setActive(true);
+        retire(demand);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toHaveLength(0);
+      } finally {
+        await release(demand, []);
+      }
+    });
+  });
+
   test("hiding before deferred dispatch does not start a retired physical read", async () => {
     vi.useFakeTimers();
     const attempts: DocumentReadAttempt[] = [];
@@ -142,6 +171,42 @@ describe("createDocumentReadDemand", () => {
     } finally {
       await release(demand, []);
     }
+  });
+
+  describe("changing a demand before deferred dispatch starts only the current physical read", () => {
+    test.each([
+      {
+        title: "replacement before deferred dispatch starts only the current physical read",
+        act: (demand: DocumentReadDemand) => demand.replace(),
+      },
+      {
+        title: "immediate hide and reactivation starts only the current physical read",
+        act: (demand: DocumentReadDemand) => {
+          demand.setActive(false);
+          demand.setActive(true);
+        },
+      },
+    ])("$title", async ({ act }) => {
+      vi.useFakeTimers();
+      const operations: Deferred<DocumentReadOutcome>[] = [];
+      const attempts: DocumentReadAttempt[] = [];
+      const demand = createDocumentReadDemand(async (attempt) => {
+        attempts.push(attempt);
+        const operation = deferred<DocumentReadOutcome>();
+        operations.push(operation);
+        return operation.promise;
+      });
+
+      try {
+        demand.setActive(true);
+        act(demand);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toHaveLength(1);
+        expect(attempts[0]?.isCurrent()).toBe(true);
+      } finally {
+        await release(demand, operations);
+      }
+    });
   });
 
   test("replacement before deferred dispatch starts only the current physical read", async () => {
