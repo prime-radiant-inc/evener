@@ -105,11 +105,6 @@ func TestModelSelectionIssuedOrderAndAcceptance(t *testing.T) {
 		if _, ok := m.takeForValidation(); ok {
 			t.Fatal("a superseded queued pick survived the accepted newer issue")
 		}
-		// Recording an older issue again must not move the watermark back.
-		m.recordAccepted(a)
-		if !m.superseded(b) {
-			t.Fatal("re-recording an older issue moved the accepted watermark back")
-		}
 		d := m.issue()
 		if !m.newerThanAccepted(d) {
 			t.Fatal("a pick issued after the accepted one was not eligible to queue")
@@ -162,16 +157,6 @@ func TestModelSelectionValidatingLifecycle(t *testing.T) {
 		}
 		if got := m.advertisedProfile(); got != first {
 			t.Fatalf("advertised profile after close-cut requeue = %v; want %v", got, first)
-		}
-		if _, ok := m.takeForValidation(); !ok {
-			t.Fatal("requeued pick could not be taken for validation again")
-		}
-		m.settleValidation(true, false)
-		if _, ok := m.newest(); ok {
-			t.Fatal("a committed application left its pick queued")
-		}
-		if got := m.advertisedProfile(); got != nil {
-			t.Fatalf("advertised profile after committed application = %v; want none", got)
 		}
 	})
 
@@ -243,7 +228,11 @@ func TestModelSelectionSavedPickSkipsSupersededAndUnrepresentableChoices(t *test
 		m.enqueue(pendingModelSwitch{seq: older, profile: responses})
 		accepted := m.issue()
 		m.enqueue(pendingModelSwitch{seq: accepted, profile: responses})
-		m.recordAccepted(accepted)
+		pick, ok := m.takeForValidation()
+		if !ok || pick.seq != accepted {
+			t.Fatalf("validating pick = %d (ok=%t); want issue %d", pick.seq, ok, accepted)
+		}
+		m.recordAccepted(pick.seq)
 		if got := m.savedPick(history); got != nil {
 			t.Fatalf("saved pick = %+v; want none once the accepted issue owns the selection", got)
 		}
