@@ -1069,70 +1069,13 @@ func loadSessionMetaForRestore(restoreCfg RestoreSessionConfig, stateDir, id str
 // exists, the session starts with empty history (no snapshot fallback).
 // restoreCfg carries the runtime-only restore configuration.
 func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, restoreCfg RestoreSessionConfig) (*Session, error) {
-	if err := requireSessionDeps(client, profile, env); err != nil {
-		return nil, err
-	}
-	// meta arrives from a caller, not from a load this function performs itself,
-	// so validate before meta.ID is joined into any transcript path below.
-	if err := schema.ValidateSessionID(meta.ID); err != nil {
-		return nil, fmt.Errorf("invalid session id: %w", err)
-	}
-	if err := validateVertexInteractionsModel(client, profile); err != nil {
+	if err := validateRestoreInputs(client, profile, env, meta); err != nil {
 		return nil, err
 	}
 	restoreComplete := false
-	ownershipAcquired := false
-	if restoreCfg.AcquireSessionOwnership != nil {
-		if !restoreCfg.OwnershipAlreadyAcquired {
-			if err := restoreCfg.AcquireSessionOwnership(meta.ID); err != nil {
-				return nil, fmt.Errorf("acquire session ownership: %w", err)
-			}
-			ownershipAcquired = true
-		}
-		if restoreCfg.StateDir != "" {
-			var currentMeta schema.SessionMeta
-			var err error
-			if fs := restoreCfg.testOnly.metaFS; fs != nil {
-				currentMeta, err = schema.LoadSessionMetaWithFS(fs, restoreCfg.StateDir, meta.ID)
-			} else {
-				currentMeta, err = schema.LoadSessionMeta(restoreCfg.StateDir, meta.ID)
-			}
-			if err != nil {
-				if ownershipAcquired {
-					_ = client.ReleaseSessionAPILog(meta.ID)
-				}
-				return nil, fmt.Errorf("reload session metadata after ownership: %w", err)
-			}
-			meta = currentMeta
-		}
-	}
-	// A delegate's own environment was named when it was prepared, and a shared
-	// delegate is handed its parent's, so only a restore with no live spawn
-	// carrier names env.
-	//
-	// Scratch ownership is durable: it is recorded from the environment when the
-	// scratch is created (SessionMeta.ScratchDirSessionID), and a resume with no
-	// live spawn carrier — the only kind that reconstructs a scratch here —
-	// reads it back from that same record. A restore that has only the meta to go
-	// on would otherwise name the environment after the session itself and mint a
-	// second, empty directory beside the one its transcript names — flipping the
-	// recorded owner to unowned on the next save. Both identity halves therefore
-	// come from the record: the tree the scratch lives in, and the session whose
-	// directory in that tree it occupies. A restore with a live spawn parent
-	// instead keeps the identity of the environment that parent handed it.
-	//
-	// This runs AFTER the reload above, and must: the caller's copy of meta can
-	// predate the record (a daemon that recorded an owner after the caller read
-	// the file), and naming from that copy would reopen the wrong directory and
-	// clear the owner this very restore is supposed to honor. Naming stays ahead
-	// of every mint — provisionRestoredSandbox and initSessionState both come
-	// later — and nameRootScratch leaves an already-named environment alone.
-	//
-	// A delegate's bare resume is refused before it reaches here
-	// (refuseBareDelegateResume in cmd/evener), so this branch is reached by the
-	// restore constructor's own contract, not by that command.
-	if restoreCfg.spawn.parentSessionID == "" {
-		nameRootScratch(env, meta.RestoredScratchTreeRoot(), meta.RestoredScratchDirSession(), meta.ScratchTempDir)
+	meta, ownershipAcquired, err := acquireRestoredSessionOwnership(client, env, meta, restoreCfg)
+	if err != nil {
+		return nil, err
 	}
 	defer func() {
 		if !restoreComplete && ownershipAcquired {
@@ -2016,6 +1959,78 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	restoreComplete = true
 	return s, nil
+}
+
+func validateRestoreInputs(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta) error {
+	if err := requireSessionDeps(client, profile, env); err != nil {
+		return err
+	}
+	// meta arrives from a caller, not from a load this function performs itself,
+	// so validate before meta.ID is joined into any transcript path below.
+	if err := schema.ValidateSessionID(meta.ID); err != nil {
+		return fmt.Errorf("invalid session id: %w", err)
+	}
+	if err := validateVertexInteractionsModel(client, profile); err != nil {
+		return err
+	}
+	return nil
+}
+
+func acquireRestoredSessionOwnership(client *llm.Client, env execenv.ExecutionEnvironment, meta schema.SessionMeta, restoreCfg RestoreSessionConfig) (schema.SessionMeta, bool, error) {
+	ownershipAcquired := false
+	if restoreCfg.AcquireSessionOwnership != nil {
+		if !restoreCfg.OwnershipAlreadyAcquired {
+			if err := restoreCfg.AcquireSessionOwnership(meta.ID); err != nil {
+				return meta, false, fmt.Errorf("acquire session ownership: %w", err)
+			}
+			ownershipAcquired = true
+		}
+		if restoreCfg.StateDir != "" {
+			var currentMeta schema.SessionMeta
+			var err error
+			if fs := restoreCfg.testOnly.metaFS; fs != nil {
+				currentMeta, err = schema.LoadSessionMetaWithFS(fs, restoreCfg.StateDir, meta.ID)
+			} else {
+				currentMeta, err = schema.LoadSessionMeta(restoreCfg.StateDir, meta.ID)
+			}
+			if err != nil {
+				if ownershipAcquired {
+					_ = client.ReleaseSessionAPILog(meta.ID)
+				}
+				return meta, ownershipAcquired, fmt.Errorf("reload session metadata after ownership: %w", err)
+			}
+			meta = currentMeta
+		}
+	}
+	// A delegate's own environment was named when it was prepared, and a shared
+	// delegate is handed its parent's, so only a restore with no live spawn
+	// carrier names env.
+	//
+	// Scratch ownership is durable: it is recorded from the environment when the
+	// scratch is created (SessionMeta.ScratchDirSessionID), and a resume with no
+	// live spawn carrier — the only kind that reconstructs a scratch here —
+	// reads it back from that same record. A restore that has only the meta to go
+	// on would otherwise name the environment after the session itself and mint a
+	// second, empty directory beside the one its transcript names — flipping the
+	// recorded owner to unowned on the next save. Both identity halves therefore
+	// come from the record: the tree the scratch lives in, and the session whose
+	// directory in that tree it occupies. A restore with a live spawn parent
+	// instead keeps the identity of the environment that parent handed it.
+	//
+	// This runs AFTER the reload above, and must: the caller's copy of meta can
+	// predate the record (a daemon that recorded an owner after the caller read
+	// the file), and naming from that copy would reopen the wrong directory and
+	// clear the owner this very restore is supposed to honor. Naming stays ahead
+	// of every mint — provisionRestoredSandbox and initSessionState both come
+	// later — and nameRootScratch leaves an already-named environment alone.
+	//
+	// A delegate's bare resume is refused before it reaches here
+	// (refuseBareDelegateResume in cmd/evener), so this branch is reached by the
+	// restore constructor's own contract, not by that command.
+	if restoreCfg.spawn.parentSessionID == "" {
+		nameRootScratch(env, meta.RestoredScratchTreeRoot(), meta.RestoredScratchDirSession(), meta.ScratchTempDir)
+	}
+	return meta, ownershipAcquired, nil
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
