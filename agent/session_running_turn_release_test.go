@@ -3,8 +3,9 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"primeradiant.com/evener/agent/internal/mutationstore"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 // TestReleaseRunningTurnIDRecoversFromARefusedWrite is kata fbmy's strand. A

@@ -1,8 +1,9 @@
 package agent
 
 import (
-	"primeradiant.com/evener/agent/internal/mutationstore"
 	"slices"
+
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 // reconcileClientSteering is the one place that settles the durable state of

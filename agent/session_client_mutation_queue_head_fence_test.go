@@ -1,9 +1,10 @@
 package agent
 
 import (
-	"primeradiant.com/evener/agent/internal/mutationstore"
 	"slices"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
 func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
