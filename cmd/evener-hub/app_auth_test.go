@@ -559,18 +559,7 @@ func TestAuthTestCredentialsBindsTheProbeRegistrysCopilotScope(t *testing.T) {
 
 func TestHubRPCAuthStatusUsesUserScopedOpenAIAuth(t *testing.T) {
 	stateRoot := oaitest.IsolateOpenAIAuth(t)
-	if err := authopenai.SaveAuth(stateRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-		Email:        "j@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(stateRoot, "openai-codex", makeOAuthRecord("openai-codex", "j@example.com")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -617,18 +606,7 @@ func stateRootAuthConfig(t *testing.T, stateRoot string, env map[string]string) 
 
 func TestHubRPCAuthStatusPrefersStoredOAuthOverEnv(t *testing.T) {
 	stateRoot := oaitest.IsolateOpenAIAuth(t)
-	if err := authopenai.SaveAuth(stateRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-		Email:        "stored@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(stateRoot, "openai-codex", makeOAuthRecord("openai-codex", "stored@example.com")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -852,17 +830,7 @@ func TestOpenAIStateDirFromEnvReportsNoStateHomeWhenNoHome(t *testing.T) {
 
 func TestHubRPCAuthLogoutRemovesUserScopedOpenAIAuth(t *testing.T) {
 	stateRoot := oaitest.IsolateOpenAIAuth(t)
-	if err := authopenai.SaveAuth(stateRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-	}); err != nil {
+	if err := authopenai.SaveAuth(stateRoot, "openai-codex", makeOAuthRecord("openai-codex", "")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1008,18 +976,7 @@ func TestHubRPCAuthStoresOAuthWhereTheRegistryReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	if err := authopenai.SaveAuth(registryRoot, "openai-codex", authopenai.AuthRecord{
-		Version:      1,
-		Provider:     "openai",
-		Source:       authopenai.AuthSourceOAuth,
-		ObtainedAt:   time.Now().Add(-time.Hour),
-		TokenType:    "Bearer",
-		Scope:        "openid profile email",
-		AccessToken:  "stored-access-token",
-		RefreshToken: "stored-refresh-token",
-		Expiry:       time.Now().Add(time.Hour),
-		Email:        "stored@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(registryRoot, "openai-codex", makeOAuthRecord("openai-codex", "stored@example.com")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1053,10 +1010,7 @@ func TestHubRPCAuthStoresOAuthWhereTheRegistryReads(t *testing.T) {
 
 func TestAuth_List_IncludesAllProviders(t *testing.T) {
 	stateDir := t.TempDir()
-	credsPath := filepath.Join(stateDir, "credentials.toml")
-	store, _ := credentials.LoadStore(credsPath)
-	c := newHubAuthControllerWithStore(stateDir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, stateDir, stateDir, "")
 	got, err := c.List(appwire.EmptyParams{})
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -1075,9 +1029,7 @@ func TestAuth_List_IncludesAllProviders(t *testing.T) {
 func TestAuth_ApiKeySet_WritesAndReports(t *testing.T) {
 	stateDir := t.TempDir()
 	credsPath := filepath.Join(stateDir, "credentials.toml")
-	store, _ := credentials.LoadStore(credsPath)
-	c := newHubAuthControllerWithStore(stateDir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, stateDir, stateDir, "")
 	got, err := c.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "anthropic", Value: "sk-ant-XXX"})
 	if err != nil {
 		t.Fatalf("ApiKeySet: %v", err)
@@ -1120,11 +1072,8 @@ func TestAuth_Status_AnthropicViaStore(t *testing.T) {
 func TestAuth_Codex_StoredKeyIsNotACredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c) // empty: no OAuth record
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "") // empty: no OAuth record
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	if err := c.reg.Reload(); err != nil {
@@ -1152,19 +1101,11 @@ func TestAuth_Codex_StoredKeyIsNotACredential(t *testing.T) {
 func TestAuth_OpenAI_Status_OAuthShadowsStoredFileKey(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
-	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", authopenai.AuthRecord{
-		Version: 1, Provider: "openai", Source: authopenai.AuthSourceOAuth,
-		ObtainedAt: time.Now().Add(-time.Hour), TokenType: "Bearer",
-		AccessToken: "acc", RefreshToken: "ref",
-		Expiry: time.Now().Add(time.Hour), Email: "o@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", makeOAuthRecord("openai-codex", "o@example.com")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
 	got, err := c.Status(appwire.AuthStatusParams{Provider: "openai-codex"})
@@ -1179,11 +1120,8 @@ func TestAuth_OpenAI_Status_OAuthShadowsStoredFileKey(t *testing.T) {
 func TestAuth_Codex_Status_CorruptOAuthIsNoCredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	authPath := authopenai.AuthFilePath(c.stateDir, "openai-codex")
@@ -1215,10 +1153,7 @@ func TestAuth_Codex_Status_CorruptOAuthIsNoCredential(t *testing.T) {
 func TestAuth_Codex_Status_UnreadableOAuthRecordIsAnErrorRow(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, t.TempDir(), "")
 	c.loadAuth = func(string, string) (authopenai.AuthRecord, error) {
 		return authopenai.AuthRecord{}, errors.New("the auth record could not be read")
 	}
@@ -1258,10 +1193,7 @@ func TestAuth_Codex_ApiKeySetIsRefused(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
 	credsPath := filepath.Join(dir, "credentials.toml")
-	store, _ := credentials.LoadStore(credsPath)
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c) // no OAuth record
+	c := newTestAuthController(t, dir, t.TempDir(), "") // no OAuth record
 
 	_, err := c.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "openai-codex", Value: "sk-openai-XXX"})
 	if err == nil {
@@ -1279,11 +1211,8 @@ func TestAuth_Codex_ApiKeySetIsRefused(t *testing.T) {
 func TestAuth_OpenAI_Logout_ClearsStoredFileKey(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c) // no OAuth record
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "") // no OAuth record
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	resp, err := c.Logout(appwire.AuthLogoutParams{Provider: "openai-codex"})
@@ -1293,7 +1222,7 @@ func TestAuth_OpenAI_Logout_ClearsStoredFileKey(t *testing.T) {
 	if !resp.Removed || resp.Status.ActiveSource != "none" {
 		t.Fatalf("resp=%+v, want removed + source none", resp)
 	}
-	if v, _ := store.Get("openai-codex"); v != "" {
+	if v, _ := c.creds.Get("openai-codex"); v != "" {
 		t.Errorf("file key still present: %q", v)
 	}
 }
@@ -1301,19 +1230,11 @@ func TestAuth_OpenAI_Logout_ClearsStoredFileKey(t *testing.T) {
 func TestAuth_Codex_Logout_OAuthRemovalLeavesNoCredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
-	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", authopenai.AuthRecord{
-		Version: 1, Provider: "openai", Source: authopenai.AuthSourceOAuth,
-		ObtainedAt: time.Now().Add(-time.Hour), TokenType: "Bearer",
-		AccessToken: "acc", RefreshToken: "ref",
-		Expiry: time.Now().Add(time.Hour), Email: "o@example.com",
-	}); err != nil {
+	if err := authopenai.SaveAuth(c.stateDir, "openai-codex", makeOAuthRecord("openai-codex", "o@example.com")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
 	resp, err := c.Logout(appwire.AuthLogoutParams{Provider: "openai-codex"})
@@ -1331,11 +1252,8 @@ func TestAuth_Codex_Logout_OAuthRemovalLeavesNoCredential(t *testing.T) {
 func TestAuth_Codex_Logout_CorruptOAuthDeletedLeavesNoCredential(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	authPath := authopenai.AuthFilePath(c.stateDir, "openai-codex")
@@ -1360,11 +1278,8 @@ func TestAuth_Codex_Logout_CorruptOAuthDeletedLeavesNoCredential(t *testing.T) {
 func TestAuth_Codex_Status_ExpiredOAuthStaysTheSource(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	if err := store.Set("openai-codex", "sk-test-123"); err != nil {
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	if err := c.creds.Set("openai-codex", "sk-test-123"); err != nil {
 		t.Fatalf("store.Set: %v", err)
 	}
 	// Expired OAuth record (expiry in the past) alongside a stored file key.
@@ -1414,12 +1329,8 @@ func TestAuth_NewControllerWithNilStore_PersistsWritesToDefaultPath(t *testing.T
 func TestAuth_DeviceStart_ReturnsCodeAndStoresFlow(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	c := newTestAuthController(t, dir, dir, "")
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	got, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
 		t.Fatalf("DeviceStart: %v", err)
@@ -1432,12 +1343,8 @@ func TestAuth_DeviceStart_ReturnsCodeAndStoresFlow(t *testing.T) {
 func TestAuth_DeviceStart_ReportsTheFlowTTL(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	c := newTestAuthController(t, dir, dir, "")
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	got, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
 		t.Fatalf("DeviceStart: %v", err)
@@ -1450,9 +1357,7 @@ func TestAuth_DeviceStart_ReportsTheFlowTTL(t *testing.T) {
 func TestAuth_DeviceStart_FallbackWhenNotEnabled(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, dir, "")
 	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
 		return authopenai.DeviceCode{}, authopenai.ErrDeviceCodeNotEnabled
 	}
@@ -1468,13 +1373,8 @@ func TestAuth_DeviceStart_FallbackWhenNotEnabled(t *testing.T) {
 func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	attachTestRegistry(t, c)
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	c := newTestAuthController(t, dir, t.TempDir(), "")
+	scriptCodexDevice(c, codexDeviceCode, nil, nil)
 	pending := true
 	c.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
 		if pending {
@@ -1482,9 +1382,6 @@ func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 			return authopenai.DeviceCodeSuccess{}, true, nil
 		}
 		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	c.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
 	}
 	start, err := c.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "openai-codex"})
 	if err != nil {
@@ -1506,9 +1403,7 @@ func TestAuth_DevicePoll_PendingThenAuthorized(t *testing.T) {
 func TestAuth_DevicePoll_UnknownFlowExpired(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, dir, "")
 	got, err := c.DevicePoll(context.Background(), appwire.AuthDevicePollParams{Provider: "openai-codex", FlowID: "nope"})
 	if err != nil || got.State != "expired" {
 		t.Fatalf("got=%+v err=%v, want expired", got, err)
@@ -1518,14 +1413,10 @@ func TestAuth_DevicePoll_UnknownFlowExpired(t *testing.T) {
 func TestAuth_DevicePoll_ExistingFlowExpiresAfter15Min(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
+	c := newTestAuthController(t, dir, dir, "")
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	scriptCodexDevice(c, codexDeviceCode, nil, nil)
 	pollCalls := 0
 	c.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
 		pollCalls++
@@ -1556,13 +1447,7 @@ func TestAuth_DevicePoll_ExistingFlowExpiresAfter15Min(t *testing.T) {
 // straight out of it rather than guessing from the instance name.
 func TestAuth_InstanceStatus_EnvVarReportedFromRegistrySource(t *testing.T) {
 	dir := t.TempDir()
-	store, err := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	if err != nil {
-		t.Fatalf("LoadStore: %v", err)
-	}
-	c := newHubAuthControllerWithStore(dir, store)
-	c.stateDir = t.TempDir()
-	c.reg = newTestRegistry(t, c.stateDir, "", store, map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"})
+	c := newTestAuthController(t, dir, t.TempDir(), "", map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"})
 
 	inst, ok := c.reg.Get().Instance("anthropic")
 	if !ok {
@@ -1638,18 +1523,11 @@ func TestAuth_LoginCompleteRechecksTheInstanceBeforeItSavesTheRecord(t *testing.
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+	scriptCodexLogin(ctrl, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, `[providers.work2]
 base = "openai-codex"
 `)
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			TokenType:    "Bearer",
-			Scope:        "openid profile email",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
+	})
 
 	start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
 	if err != nil {
@@ -1682,18 +1560,11 @@ func TestAuth_DevicePollRechecksTheInstanceBeforeItSavesTheRecord(t *testing.T) 
 	stateDir := t.TempDir()
 	tomlPath := writeProvidersToml(t, dir, codexInstanceToml)
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
-	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+	scriptCodexDevice(ctrl, codexDeviceCode, nil, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, `[providers.work2]
 base = "openai-codex"
 `)
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+	})
 
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {

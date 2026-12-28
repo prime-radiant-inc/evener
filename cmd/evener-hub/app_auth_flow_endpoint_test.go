@@ -72,16 +72,9 @@ func TestAuth_LoginCompleteRefusesARecordForAnEndpointThatMoved(t *testing.T) {
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+	scriptCodexLogin(ctrl, func() {
 		moveEndpointDuring(t, ctrl, tomlPath)
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			TokenType:    "Bearer",
-			Scope:        "openid profile email",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
+	})
 
 	start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
 	if err != nil {
@@ -116,15 +109,7 @@ func TestAuth_LoginCompleteSavesForTheEndpointTheFlowStartedOn(t *testing.T) {
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			TokenType:    "Bearer",
-			Scope:        "openid profile email",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
+	scriptCodexLogin(ctrl, nil)
 
 	start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
 	if err != nil {
@@ -159,16 +144,9 @@ func TestAuth_DeviceFlowBindsTheEndpointItStartedOn(t *testing.T) {
 	stateDir := t.TempDir()
 	tomlPath := writeProvidersToml(t, dir, codexEndpointToml)
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
+	scriptCodexDevice(ctrl, codexDeviceCode, func() {
 		moveEndpointDuring(t, ctrl, tomlPath)
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
-	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+	}, nil)
 
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {
@@ -228,16 +206,9 @@ func TestAuth_DevicePollRefusesARecordForAnEndpointThatMoved(t *testing.T) {
 	stateDir := t.TempDir()
 	tomlPath := writeProvidersToml(t, dir, codexEndpointToml)
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
-	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+	scriptCodexDevice(ctrl, codexDeviceCode, nil, func() {
 		moveEndpointDuring(t, ctrl, tomlPath)
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+	})
 
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {
@@ -357,10 +328,7 @@ func TestAuth_DeviceStartRefusesACodexDestinationItCannotKey(t *testing.T) {
 	unkeyableStateRoot(t, stateDir)
 	ctrl := newTestAuthController(t, dir, stateDir, writeProvidersToml(t, dir, codexEndpointToml))
 	requestCalls := 0
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		requestCalls++
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	scriptCodexDevice(ctrl, codexDeviceCode, func() { requestCalls++ }, nil)
 
 	_, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	assertFlowEndpointRefusal(t, err)
@@ -390,16 +358,9 @@ func TestAuth_LoginCompleteRestartsAnEmptyCaptureThatGainedADestination(t *testi
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+	scriptCodexLogin(ctrl, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, codexEndpointToml)
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			TokenType:    "Bearer",
-			Scope:        "openid profile email",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
+	})
 	complete := func(start appwire.AuthLoginStartResponse) (appwire.AuthLoginCompleteResponse, error) {
 		authorizeURL, err := url.Parse(start.URL)
 		if err != nil {
@@ -469,16 +430,9 @@ func TestAuth_DevicePollRestartsAnEmptyCaptureThatGainedADestination(t *testing.
 	stateDir := t.TempDir()
 	tomlPath := writeProvidersToml(t, dir, codexUnresolvedEndpointToml)
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
-	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+	scriptCodexDevice(ctrl, codexDeviceCode, nil, func() {
 		renameProvidersEntry(t, ctrl, tomlPath, codexEndpointToml)
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+	})
 
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {
@@ -519,15 +473,7 @@ func TestAuth_DevicePollRestartsAFlowWhoseKeyWasLost(t *testing.T) {
 	tomlPath := writeProvidersToml(t, dir, codexEndpointToml)
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	keyPath := filepath.Join(stateDir, endpointFingerprintKeyFile)
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
-	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
-	}
-	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+	scriptCodexDevice(ctrl, codexDeviceCode, nil, nil)
 
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {
@@ -654,15 +600,7 @@ func TestAuth_LoginCompleteAcceptsAnEmptyCaptureWithNoDestination(t *testing.T) 
 	ctrl := newTestAuthController(t, dir, stateDir, tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			TokenType:    "Bearer",
-			Scope:        "openid profile email",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
+	scriptCodexLogin(ctrl, nil)
 
 	start, err := ctrl.LoginStart(appwire.AuthLoginStartParams{Provider: "work"})
 	if err != nil {
@@ -699,9 +637,7 @@ func TestAuth_FlowStartToleratesAnEmptyCaptureWithoutAStateRoot(t *testing.T) {
 	ctrl := newTestAuthController(t, dir, "", tomlPath)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	ctrl.client = &http.Client{}
-	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "U", VerificationURL: "https://x", DeviceAuthID: "d", Interval: time.Second}, nil
-	}
+	scriptCodexDevice(ctrl, codexDeviceCode, nil, nil)
 
 	// The premise: a real destination, and no state root to key it under.
 	if ctrl.stateDir != "" {

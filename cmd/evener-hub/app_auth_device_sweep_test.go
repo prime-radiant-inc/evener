@@ -10,15 +10,11 @@ package hub
 
 import (
 	"context"
-	"net/http"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
-	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/auth/openai/oaitest"
-	"primeradiant.com/evener/internal/credentials"
 )
 
 // newDeviceSweepTestController is the fixture both tests share: the same
@@ -29,12 +25,8 @@ func newDeviceSweepTestController(t *testing.T) (*hubAuthController, *time.Time)
 	t.Helper()
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
-	store, _ := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	c := newHubAuthControllerWithStore(dir, store)
-	attachTestRegistry(t, c)
-	c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-		return authopenai.DeviceCode{UserCode: "USER-1", VerificationURL: "https://auth.openai.com/codex/device", DeviceAuthID: "dev-1", Interval: 5 * time.Second}, nil
-	}
+	c := newTestAuthController(t, dir, dir, "")
+	scriptCodexDevice(c, codexStartDeviceCode, nil, nil)
 	now := time.Now()
 	c.now = func() time.Time { return now }
 	return c, &now

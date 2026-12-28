@@ -304,3 +304,60 @@ func newVertexController(t *testing.T) (*hubAuthController, string) {
 	ctrl := newTestAuthController(t, dir, t.TempDir(), writeProvidersToml(t, dir, vertexInstanceToml), map[string]string{"HOME": t.TempDir()})
 	return ctrl, dir
 }
+
+// scriptCodexLogin installs the Codex login token-exchange stub shared by the
+// login tests. duringExchange runs inside the exchange, at the point a test
+// changes the instance mid-flow.
+func scriptCodexLogin(ctrl *hubAuthController, duringExchange func()) {
+	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
+		if duringExchange != nil {
+			duringExchange()
+		}
+		return authopenai.TokenSet{
+			AccessToken:  "access-token",
+			RefreshToken: "refresh-token",
+			TokenType:    "Bearer",
+			Scope:        "openid profile email",
+			Expiry:       time.Now().Add(time.Hour),
+		}, nil
+	}
+}
+
+// codexDeviceCode is the minimal device code the Codex device-flow tests script.
+var codexDeviceCode = authopenai.DeviceCode{
+	UserCode:        "U",
+	VerificationURL: "https://x",
+	DeviceAuthID:    "d",
+	Interval:        time.Second,
+}
+
+// codexStartDeviceCode is the GitHub-shaped device code the device-start tests
+// script.
+var codexStartDeviceCode = authopenai.DeviceCode{
+	UserCode:        "USER-1",
+	VerificationURL: "https://auth.openai.com/codex/device",
+	DeviceAuthID:    "dev-1",
+	Interval:        5 * time.Second,
+}
+
+// scriptCodexDevice installs the Codex device-flow stubs shared by the device
+// tests: a device-code request serving code, an authorized first poll, and a
+// token exchange. duringRequest and duringExchange run inside the request and
+// exchange, at the points a test changes the instance mid-flow.
+func scriptCodexDevice(ctrl *hubAuthController, code authopenai.DeviceCode, duringRequest, duringExchange func()) {
+	ctrl.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
+		if duringRequest != nil {
+			duringRequest()
+		}
+		return code, nil
+	}
+	ctrl.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
+		return authopenai.DeviceCodeSuccess{AuthorizationCode: "ac", CodeVerifier: "cv"}, false, nil
+	}
+	ctrl.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
+		if duringExchange != nil {
+			duringExchange()
+		}
+		return authopenai.TokenSet{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
+	}
+}
