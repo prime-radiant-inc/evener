@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -159,22 +157,6 @@ func newSessionAuthEchoServer(name, reply string) *mcpsdk.Server {
 	return server
 }
 
-func newSessionAuthTLSClient(t *testing.T, servers ...*httptest.Server) *http.Client {
-	t.Helper()
-	pool := x509.NewCertPool()
-	for _, srv := range servers {
-		cert := srv.Certificate()
-		if cert == nil {
-			t.Fatalf("test server %s has no TLS certificate", srv.URL)
-		}
-		pool.AddCert(cert)
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: pool}
-	t.Cleanup(transport.CloseIdleConnections)
-	return &http.Client{Transport: transport}
-}
-
 func sessionAuthCanonicalEndpoint(t *testing.T, raw string) string {
 	t.Helper()
 	endpoint, err := mcpauth.CanonicalEndpoint(raw)
@@ -250,7 +232,7 @@ func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
 		})
 	})
 
-	client := newSessionAuthTLSClient(t, oauth.srv, needsSrv, lateSrv)
+	client := agenttest.NewTLSClient(t, oauth.srv, needsSrv, lateSrv)
 	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
@@ -389,7 +371,7 @@ func TestSessionInitMCPRegistersProtectedServerFromSavedCredential(t *testing.T)
 		t.Fatalf("write MCP config: %v", err)
 	}
 
-	client := newSessionAuthTLSClient(t, oauth.srv, srv)
+	client := agenttest.NewTLSClient(t, oauth.srv, srv)
 	dir := t.TempDir()
 	initGitRepo(t, dir)
 	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
