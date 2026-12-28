@@ -459,6 +459,10 @@ func TestLockOrderChildJobWatch(t *testing.T) {
 	if busy, err := root.treeHasOutstandingWork(); err != nil || !busy {
 		t.Fatalf("root drain over live child: busy=%t, err=%v", busy, err)
 	}
+	row := requireDelegateActivityRow(t, delegateActivityRows(t, root), d.DelegateID)
+	if !row.DrainHeldByJobs || row.RunningJobCount != 1 {
+		t.Fatalf("root activity for child: drain held by jobs=%t, running jobs=%d, want true, 1", row.DrainHeldByJobs, row.RunningJobCount)
+	}
 	finish()
 	fixture.awaitRest(t, d)
 	requireWatchDelivered(t, root)
@@ -510,11 +514,14 @@ func startWatchedShell(t *testing.T, root, owner *Session) func() {
 
 func requireWatchDelivered(t *testing.T, root *Session) {
 	t.Helper()
+	pending := root.peekNotifications()
+	before := root.jobNotificationsDelivered()
 	if _, err := root.DrainJobTree(tripwireCtx(t)); err != nil {
 		t.Fatal(err)
 	}
-	if root.jobNotificationsDelivered() == 0 || root.peekNotifications() != 0 {
-		t.Fatal("root did not deliver its queued job notifications")
+	delivered := root.jobNotificationsDelivered() - before
+	if left := root.peekNotifications(); delivered == 0 || delivered != uint64(pending) || left != 0 {
+		t.Fatalf("root delivered %d of %d job notifications; %d still pending", delivered, pending, left)
 	}
 }
 
