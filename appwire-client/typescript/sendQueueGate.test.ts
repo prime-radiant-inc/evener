@@ -1,9 +1,8 @@
 // @vitest-environment node
 //
 // The shared send/queue gate's oracle, copied row by row from the browser and
-// native status tables it had to agree with (the deleted plan it came with is
-// docs/superpowers/plans/2026-10-24-client-state-send-queue-gate.md).
-// Every expected action and reason below is a literal from the plan; nothing
+// native status tables it had to agree with.
+// Every expected action and reason below is written out as a literal. Nothing
 // here derives an expectation by running sendQueueGate on some other input or
 // by reimplementing its branches.
 import { describe, expect, test } from "vitest";
@@ -46,9 +45,8 @@ function action(
   return gate(statusType, send, queue, hasPendingSend ? "sending" : "none", connected, recovery, policy).action;
 }
 
-// Status classes collapse the statuses no branch distinguishes (§5 "Method and
-// coverage"). "futureStatus" stands for any status outside the table's known
-// sets.
+// Status classes collapse the statuses no branch distinguishes. "futureStatus"
+// stands for any status outside the table's known sets.
 const IDLE_SNAPSHOT_STATUSES = ["idle", "awaiting", "warning", "systemError"] as const;
 const ACTIVE_STATUSES = ["active"] as const;
 const NOT_LOADED_STATUSES = ["notLoaded"] as const;
@@ -66,7 +64,7 @@ const ANY_NON_RESTART_STATUSES = [
 const LIVE_OR_ACTIVE_STATUSES = [...IDLE_SNAPSHOT_STATUSES, ...ACTIVE_STATUSES] as const;
 const NON_LIVE_SNAPSHOT_STATUSES = [...NOT_LOADED_STATUSES, ...TERMINAL_STATUSES, ...UNKNOWN_STATUSES] as const;
 
-describe("client policy constants (§3)", () => {
+describe("client policy constants", () => {
   test("the same shut-down session answers send under one policy and resume under the other", () => {
     const browser = gate("closed", true, false, "none", true, { kind: "none" }, BROWSER_SEND_QUEUE_POLICY);
     const native = gate("closed", true, false, "none", true, { kind: "none" }, NATIVE_SEND_QUEUE_POLICY);
@@ -131,12 +129,12 @@ const RECOVERY_BY_KIND: Record<SendQueueRecovery["kind"], SendQueueRecovery> = {
   "explicit-resume": { kind: "explicit-resume" },
 };
 
-describe("base matrix: no recovery, browser online, native online and offline (§5)", () => {
+describe("base matrix: no recovery, browser online, native online and offline", () => {
   // 48 literal rows: six status classes times the eight send/queue/pending
   // combinations. The browser is online only; native tests both connectivities.
-  // The 18 existing browser/native differences from §1, as literal parity rows.
+  // The 18 existing browser/native differences, as literal parity rows.
   // They are policy inputs, not gate defects, and a future "cleanup" must not
-  // silently unify them (plan §5 "Differences", §7 non-goals).
+  // silently unify them.
   const BASE_MATRIX: readonly BaseMatrixTuple[] = [
     // idle, awaiting, warning, systemError
     [IDLE_SNAPSHOT_STATUSES, true, true, true, "queue", "queue", "queue"],
@@ -212,7 +210,7 @@ describe("base matrix: no recovery, browser online, native online and offline (�
   );
 });
 
-describe("recovery matrix: browser faces, online and offline (§5)", () => {
+describe("recovery matrix: browser faces, online and offline", () => {
   // The three browser faces, invariant across every reachable non-restart
   // status and across connectivity.
   const BROWSER_RECOVERY_MATRIX: readonly BrowserRecoveryTuple[] = [
@@ -266,7 +264,7 @@ describe("recovery matrix: browser faces, online and offline (§5)", () => {
   );
 });
 
-describe("recovery matrix: native explicit-resume (§5)", () => {
+describe("recovery matrix: native explicit-resume", () => {
   // Invariant across status except when a pending send consults the table and
   // the queue bit is false: a live snapshot then answers none, while a non-live
   // status keeps the tier-6 queue because its false queue bit is a hub stub.
@@ -308,7 +306,7 @@ describe("recovery matrix: native explicit-resume (§5)", () => {
   );
 });
 
-describe("precedence transitions (§3)", () => {
+describe("precedence transitions", () => {
   // The first matching row wins. blocked/send-resumes/folded/explicit are one
   // union value, so their relative order is structural; each row here pins that
   // face's answer against the table, offline, or online answer it would otherwise
