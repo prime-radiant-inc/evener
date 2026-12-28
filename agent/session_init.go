@@ -1122,7 +1122,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, err
 	}
 	defer releaseConstructorApps(env, &restoreComplete)
-	sessCtx, sessCancel, delegationAllowance, tc, dc, jobClock := startRestoredSessionRuntime(cfg, meta)
+	sessCtx, sessCancel, delegationAllowance, tc, dc, jobClock := startRestoredSessionRuntime(&cfg, meta)
 	s := &Session{
 		id:                       meta.ID,
 		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
@@ -1639,7 +1639,7 @@ func bindRestoredSessionApps(env execenv.ExecutionEnvironment, cfg SessionConfig
 	return env, nil
 }
 
-func startRestoredSessionRuntime(cfg SessionConfig, meta schema.SessionMeta) (context.Context, context.CancelFunc, int, *treeCounter, *treeCounter, *jobActivityClock) {
+func startRestoredSessionRuntime(cfg *SessionConfig, meta schema.SessionMeta) (context.Context, context.CancelFunc, int, *treeCounter, *treeCounter, *jobActivityClock) {
 	owner := cfg.LifetimeContext
 	if owner == nil {
 		owner = context.Background()
