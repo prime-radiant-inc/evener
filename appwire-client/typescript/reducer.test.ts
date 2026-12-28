@@ -649,14 +649,14 @@ test("turn/completed does not cross-apply to a different thread's same-numbered 
 // The "full" branch maps its own settled items through the same per-item helper
 // chain item/completed uses (see its own comment), so it owes the same image
 // rule: "full" replaces the item SET, not every field — a payload that carries no
-// images list for an item must not erase the ones that item already had (#1656).
+// images list for an item must not erase the ones that item already had.
 
 // Both directions of the same selector on this path too: the images list the
 // payload does carry replaces the item's own, while the one it does not carry is
 // kept. A test that only ever omitted the field would stay green if the selector
 // were reversed, and a stale attachment would silently win.
 
-// Part B regression coverage: evener/steering/injected's payload is declared
+// Regression coverage: evener/steering/injected's payload is declared
 // `nil` in the AppWire catalog, but the live projector
 // (internal/appprojector/appwire_projection.go:573-593) actually sends
 // {threadId, ref, text, images, source?} — source present ("user") only for
@@ -665,7 +665,7 @@ test("turn/completed does not cross-apply to a different thread's same-numbered 
 // reload already renders persisted steering turns
 // (internal/apptranscript/apptranscript.go:211-229).
 
-// kata byq2: the reducer used to resolve each image down to one bare string
+// The reducer used to resolve each image down to one bare string
 // (whichever of url/path/name/source won the fallback), so a renderer could
 // never caption or (later) group an image — nothing survived to caption it
 // WITH. These two pin that name/path/source now ride alongside the resolved
@@ -674,7 +674,7 @@ test("turn/completed does not cross-apply to a different thread's same-numbered 
 // they're preserved in their own right, not just visible because they
 // happened to become src.
 
-test("item/completed resolves a data-carrying user image to a data: URI src (kata w53n)", () => {
+test("item/completed resolves a data-carrying user image to a data: URI src", () => {
   // A composer-attached image reaches the wire as inline bytes — Type
   // "image", MediaType, Data, Name, no Url/Path (appwire_projection.go's
   // projectUserInputImages). Falling through to name produced a relative
@@ -785,7 +785,7 @@ test("item/completed preserves an output image's name/path/source alongside a sr
 });
 
 // A still-streaming session's tool result is described by sha and routed by the
-// hub (kata 2fxm), so the live descriptor arrives with a url and no path. src
+// hub, so the live descriptor arrives with a url and no path. src
 // has to resolve to that url — a fallback to name would try to load the tool's
 // own name as an image.
 test("item/completed resolves a sha-routed tool-result image's src from its url", () => {
@@ -1275,7 +1275,7 @@ test("item/completed retains legacy display-ID matching when stable identity is 
 // the daemon's long-lived HasPendingAsk - "this session is waiting on a human
 // answer", agent/session_tools_ask.go). It is wire-authoritative: a wire
 // snapshot (hydrateThread) sets it, and thread/status/changed refreshes it under
-// the absent-means-no-update rule (#1613 - the pending set clears only at a turn
+// the absent-means-no-update rule (the pending set clears only at a turn
 // boundary, which is when that frame is announced). Nothing else may write it:
 // the AskDock derives its OWN, separate in-tool pending signal from ask_user
 // items (composer/askDock), so the reducer must NOT recompute this thread field
@@ -1429,7 +1429,7 @@ test("item/completed maps the wire item's error onto the model (live path)", () 
 });
 
 // A settled shell tool call now carries its process exit code as a typed wire
-// field (ThreadItem.exitCode, wire-honesty spec Part A) — the model must carry
+// field (ThreadItem.exitCode) — the model must carry
 // it so a descriptor reads a structured number rather than parsing the output
 // footer text.
 test("item/completed maps the wire item's exitCode onto the model (live path)", () => {
@@ -1923,8 +1923,7 @@ test.each([
 // A routed message-less frame (threadId/ref present, so
 // notificationTargetsThread accepts it) whose only other field is a
 // non-string `warning: 42` still renders its own JSON rather than a blank
-// item — the same case test.each pins above, kept as its own named test
-// since RoboRev's round-20 review of #1580 named this exact shape directly.
+// item — the same case test.each pins above, kept as its own named test.
 // A genuinely routing-less frame (no threadId/ref at all) is dropped by
 // notificationTargetsThread before it ever reaches this fold; that is a
 // different, untested-here case, not what this test verifies.
@@ -2023,7 +2022,7 @@ test("prunedForStringify's own field truncation never splits a surrogate pair ei
   expect(prunedArg?.extra).toBe(extraValue);
 });
 
-// #1731 piece 3 round 2 Low finding: rawWarningFrame must bound its input
+// rawWarningFrame must bound its input
 // BEFORE expanding to code points, not after — Array.from(JSON.stringify
 // (params)) on the whole frame is an O(frame-size) temporary allocation, and
 // the transport allows frames up to 128 MiB. Spies on Array.from to prove
@@ -2583,8 +2582,8 @@ test("hydrateThread preserves task aggregate through notification mutation and r
 });
 
 // The jobs panel's refetch trigger rides the job lifecycle notifications the
-// client already receives, rather than a second stream at the same instants
-// (kata j7y6). Both ends of the lifecycle bump it: a job that starts and a
+// client already receives, rather than a second stream at the same instants.
+// Both ends of the lifecycle bump it: a job that starts and a
 // job that finishes both change what evener/jobs/list would return.
 const jobParams = (ref: string, status: string) => ({
   threadId: ref === "ref_t" ? "thr_t" : "not_thr_t",
@@ -2882,7 +2881,7 @@ test('"evener/sandbox/escalation/requested" for a different thread is a same-ref
 });
 
 test('"evener/sandbox/escalation/resolved" clears the matching card by id and stamps lastFrameAt', () => {
-  // Wire-honesty spec Part B: the daemon now broadcasts escalation/resolved to
+  // The daemon now broadcasts escalation/resolved to
   // every OTHER subscribed client when a pending escalation leaves the set
   // (resolved, turn-interrupted, or cleared by session close). A client still
   // showing that card drops it — reusing the exact by-id clear the local
@@ -2971,7 +2970,7 @@ test("resolvePendingEscalation on an unknown escalationId is a same-reference no
 // The failure count is otherwise snapshot-only: hydrate sets it, and nothing
 // refreshes it until the next thread/read. A client that attached while the
 // session was clean would then keep showing nothing however many failures
-// followed — the watcher the count was built for (kata 12rq). Every status
+// followed — the watcher the count was built for. Every status
 // transition is a turn boundary, so the figure rides along there.
 test("thread/status/changed carries a fresher failure count onto the model", () => {
   let model = testHydrate({
@@ -3039,7 +3038,7 @@ test("thread/status/changed can push a measured zero", () => {
 
 // A live watcher on a long turn sees nothing move on thread/status/changed
 // until the turn ends, however many tool calls fail inside it — the same
-// shape of harm kata 12rq fixed at session scale (kata 895d). item/completed
+// shape of harm fixed at session scale. item/completed
 // is the finer-grained carrier: the server stamps it only on the item whose
 // completion actually moved the count (server/appwire_status_stamps.go's
 // stampFailureCountOnItemCompleted), so the client applies it exactly the
@@ -3130,7 +3129,7 @@ test("collectAuthoritativeMutationIds uses pending, queue, and transcript identi
   );
 });
 
-// kata 4zn8: a rate-limited model call must land as explainable liveness state
+// A rate-limited model call must land as explainable liveness state
 // WITHOUT restamping lastFrameAt. The model has genuinely produced nothing —
 // restamping would reset the quiet/stall clock and make a four-hour rate limit
 // render calmer than it does today, which is the opposite of the point.
@@ -3183,8 +3182,7 @@ test("evener/thread/modelRetry records retry state and leaves lastFrameAt alone"
   expect(model.lastFrameAt).toBe(frameAtBeforeRetry);
 });
 
-// Component 1 (docs/superpowers/specs/2026-08-07-provider-failure-feedback-
-// design.md): the retry state answers "what is happening now, in this retry
+// The retry state answers "what is happening now, in this retry
 // group" and must survive ordinary mid-grind progress (deltas, a
 // systemMessage announcement completing), clearing only on an actual turn
 // boundary or the completion of a real model-output item.
@@ -3785,8 +3783,8 @@ test("a changed runtime identity voids the previous runtime's wait stamps", () =
 });
 
 // A daemon restart resuming the same session keeps its instanceId but bumps
-// the boot generation and restarts wait numbering (issue #6933's companion:
-// that issue fixes the allocation; this pins the client's guard). The read's
+// the boot generation and restarts wait numbering (this pins the client's
+// guard). The read's
 // boot generation clears the previous boot's stamps before the new boot's
 // first wait reconciles.
 test("a changed boot generation voids the previous boot's wait stamps at the same instance", () => {
@@ -3865,7 +3863,7 @@ test("a changed boot generation voids the previous boot's wait stamps at the sam
 
 // A genuine turn failure ends as turn/completed{status: "failed", error} and
 // is followed by its own status frame: the agent's failure exit
-// (agent/session_lifecycle.go endInputAtTurnFailure, kata hen0) emits
+// (agent/session_lifecycle.go endInputAtTurnFailure) emits
 // EventSessionEnd with Reason "turn_failed", announced as
 // thread/status/changed(idle) with the capabilities inline. Like a completed
 // turn's, that frame is the status's authority; the failed stamp settles the
@@ -3885,7 +3883,7 @@ test("a completed active turn leaves the status to the frame that follows it (in
 // The status is authoritative and the transcript's id can be absent while the
 // session is active (a hydrate cut between turns, or the gap after
 // turn/completed at an inline boundary). A failed completion arriving then is
-// still the session's own failure, but its status frame follows (kata hen0)
+// still the session's own failure, but its status frame follows
 // and owns the settle.
 test("a failed turn/completed with no active turn id leaves the settle to its status frame", () => {
   const initial = testHydrateV6({ status: { type: "active" } });
@@ -3963,7 +3961,7 @@ test("a failed turn/completed for a superseded turn leaves the active session al
 // askPending stays wire-authoritative and the wire can now refresh it: the hub
 // stamps the flag on thread/status/changed, which is the frame that goes with
 // every clear of the pending set (a resolving user turn, an interrupt), so a
-// client stops saying "question waiting" without a reread (#1613). Absent still
+// client stops saying "question waiting" without a reread. Absent still
 // means "no update", so an older hub cannot blank a flag the hydrate gave us.
 test("thread/status/changed carries askPending, and absence leaves it alone", () => {
   const asking = testHydrate({
@@ -4335,8 +4333,7 @@ type WrappedB = ThreadModel & { extraB: string };
 
 // Widening through a declared union return defeats control-flow narrowing:
 // `const u: WrappedA | WrappedB = <a WrappedA literal>` is narrowed to
-// WrappedA at its use, so the argument would never be the union the review
-// asked about.
+// WrappedA at its use, so the argument would never be the union.
 function asUnion(model: WrappedA): WrappedA | WrappedB {
   return model;
 }
