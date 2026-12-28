@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -234,12 +235,11 @@ func TestLoadCachedJobRecords_SecondRequestReadsOnlyTheAppendedDelta(t *testing.
 	}
 	var calls []scanCall
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		events, toOffset, err := original(ctx, path, fromOffset, limits)
 		calls = append(calls, scanCall{fromOffset: fromOffset, eventsRead: len(events)})
 		return events, toOffset, err
-	}
-	defer func() { scanJobJournal = original }()
+	})
 
 	first, _, _, err := loadCachedJobRecords(context.Background(), jobsPath)
 	if err != nil {
@@ -368,11 +368,10 @@ func TestLoadSessionJobActivityTree_PathologicalLineErrorsLoudlyNotSilently(t *t
 	// is about the PROPAGATION property, not re-proving the cap fires (that
 	// is what the jobstore-level tests already do).
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		limits.MaxLineBytes = 100
 		return original(ctx, path, fromOffset, limits)
-	}
-	defer func() { scanJobJournal = original }()
+	})
 
 	_, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err == nil {
@@ -403,11 +402,10 @@ func TestLoadCachedJobRecords_ConcurrentRequestsShareOneFullScan(t *testing.T) {
 
 	var scanCalls atomic.Int32
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		scanCalls.Add(1)
 		return original(ctx, path, fromOffset, limits)
-	}
-	defer func() { scanJobJournal = original }()
+	})
 
 	const n = 20
 	var wg sync.WaitGroup
@@ -449,12 +447,11 @@ func spyLiveActivityScans(t *testing.T) *[]liveActivityScanCall {
 	t.Helper()
 	calls := new([]liveActivityScanCall)
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		events, toOffset, err := original(ctx, path, fromOffset, limits)
 		*calls = append(*calls, liveActivityScanCall{fromOffset: fromOffset, endOffset: limits.EndOffset, eventsRead: len(events)})
 		return events, toOffset, err
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 	return calls
 }
 
@@ -778,7 +775,7 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	stopped := make(chan struct{})
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		if scans.Add(1) == 1 {
 			entered <- struct{}{}
 			<-ctx.Done()
@@ -786,8 +783,7 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 			return nil, 0, ctx.Err()
 		}
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 
 	// One caller on a cold fold: it blocks inside the scan until that scan's
 	// own context is canceled, which only the last waiter leaving does.
@@ -842,14 +838,13 @@ func TestLiveActivityBase_AbandonedScanStaysRegisteredUntilItExits(t *testing.T)
 	entered := make(chan struct{}, 1)
 	finish := make(chan struct{})
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		if scans.Add(1) == 1 {
 			entered <- struct{}{}
 			<-finish
 		}
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	abandoned := make(chan error, 1)
@@ -933,7 +928,7 @@ func TestLiveActivityBase_ExtendsToTheCallersOwnBoundary(t *testing.T) {
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		scans.Add(1)
 		entered <- struct{}{}
 		select {
@@ -942,8 +937,7 @@ func TestLiveActivityBase_ExtendsToTheCallersOwnBoundary(t *testing.T) {
 			return nil, 0, ctx.Err()
 		}
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 
 	first := make(chan *activityLoadedBase, 1)
 	go func() {
@@ -1048,15 +1042,14 @@ func TestLiveActivityBase_CanceledRebuildLeavesTheFoldInvalid(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	finish := make(chan struct{})
 	original := scanJobJournal
-	scanJobJournal = func(scanCtx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(scanCtx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		select {
 		case entered <- struct{}{}:
 			<-finish
 		default:
 		}
 		return original(scanCtx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	abandoned := make(chan error, 1)
@@ -1176,7 +1169,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 	}
 	original := scanJobJournal
 	var rewrote sync.Once
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		rewrote.Do(func() {
 			raw := mustReadCurrentJournal(t, path)
 			wasFirst := []byte("job_live_000000")
@@ -1196,8 +1189,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 			}
 		})
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 	stalled, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
 		t.Fatalf("load after a rewrite and append: %v", err)
@@ -2243,7 +2235,7 @@ func TestLiveActivityBase_KeepsTheScanForARemainingWaiter(t *testing.T) {
 	entered := make(chan struct{}, 4)
 	release := make(chan struct{})
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		scans.Add(1)
 		entered <- struct{}{}
 		select {
@@ -2252,8 +2244,7 @@ func TestLiveActivityBase_KeepsTheScanForARemainingWaiter(t *testing.T) {
 			return nil, 0, ctx.Err()
 		}
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 
 	firstCtx, cancelFirst := context.WithCancel(context.Background())
 	first := make(chan error, 1)
@@ -2348,7 +2339,7 @@ func TestLiveActivityBase_SharedScanValidationOutlivesTheCanceledFirstCaller(t *
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(t, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		if scans.Add(1) == 1 {
 			entered <- struct{}{}
 			select {
@@ -2358,8 +2349,7 @@ func TestLiveActivityBase_SharedScanValidationOutlivesTheCanceledFirstCaller(t *
 			}
 		}
 		return original(ctx, path, fromOffset, limits)
-	}
-	t.Cleanup(func() { scanJobJournal = original })
+	})
 
 	firstCtx, cancelFirst := context.WithCancel(context.Background())
 	first := make(chan error, 1)
@@ -3008,19 +2998,17 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 	// scanner, and decodedRead already counts them at the store seam.
 	var scannedRows int64
 	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	testswap.Swap(b, &scanJobJournal, func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		events, toOffset, err := original(ctx, path, fromOffset, limits)
 		scannedRows += int64(len(events))
 		return events, toOffset, err
-	}
-	b.Cleanup(func() { scanJobJournal = original })
+	})
 	var storeDecodedRows int64
 	originalDecode := jobstore.DecodeJournalEvent
-	jobstore.DecodeJournalEvent = func(data []byte, v any) error {
+	testswap.Swap(b, &jobstore.DecodeJournalEvent, func(data []byte, v any) error {
 		storeDecodedRows++
 		return originalDecode(data, v)
-	}
-	b.Cleanup(func() { jobstore.DecodeJournalEvent = originalDecode })
+	})
 
 	// Prime BOTH lanes so every measured iteration is the refresh shape a
 	// subscription actually repeats, not a first cold read.
