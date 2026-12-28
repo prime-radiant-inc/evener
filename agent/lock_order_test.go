@@ -28,9 +28,8 @@ func (l *tracedRWMutex) TryLock() bool {
 	return true
 }
 
-// lockOrderRule names one pair of locks whose acquisition order is fixed: a
-// goroutine that holds the inner lock must never acquire the outer lock, and a
-// goroutine that holds the outer lock may acquire the inner one.
+// lockOrderRule allows acquiring the inner lock under the outer lock.
+// Distinct names fix the order; equal names need an identity-level cycle check.
 type lockOrderRule struct {
 	outer string
 	inner string
@@ -48,6 +47,92 @@ var lockOrderRules = []lockOrderRule{
 	// routeWatchNotifications holds watchNotifyMu while forwarding to the receiving
 	// session's holdJobNotificationWake and enqueueJobNotificationAndNotify callbacks.
 	{outer: "jobManager.watchNotifyMu", inner: "Session.pendingJobNotifsMu"},
+	// routeWatchNotifications releases the wake held by holdJobNotificationWake through notify.
+	{outer: "jobManager.watchNotifyMu", inner: "Session.mu"},
+	// driveSubagentNotificationTurn checks the session under the child's mutex.
+	{outer: "subagent.mu", inner: "Session.mu"},
+
+	// appendDelegateAttentionMessageDurably holds the descendant's attention mutex while
+	// ensureDelegateAttentionQueuedIfUnresolved calls retryDelegateAttentionLater and
+	// scheduleDelegateAttentionRetry takes the root's. Both orders match: the locks carry
+	// one name, so there is no rule inversion and the cycle check uses identities for direction.
+	{outer: "Session.attentionMu", inner: "Session.attentionMu"},
+	// pendingDelegateAttentionIDsLocked calls unheldDelegateAttentionIDs.
+	{outer: "Session.attentionMu", inner: "delegateTreeController.mu"},
+	// announceSessionEnd calls onSessionEvent.
+	{outer: "Session.attentionMu", inner: "jobManager.mu"},
+	// publishFoldTransaction publishes the transcript and calls wakeFrontierPending.
+	{outer: "Session.attentionMu", inner: "Session.executionFrontierMu"},
+	// appendDelegateAttentionMessageDurably takes mu for writing and currentProfile for reading.
+	{outer: "Session.attentionMu", inner: "Session.mu"},
+	// publishFoldTransaction reaches clearPriorReads through publishFoldedHistory.
+	{outer: "Session.attentionMu", inner: "Session.readFilesMu"},
+
+	// deliverDelegatePacket calls BeginDelivery.
+	{outer: "Session.delegateDeliveryMu", inner: "delegateTreeController.mu"},
+	// armDelegateAttentionsOnce calls pendingDelegateAttentionIDs.
+	{outer: "Session.delegateDeliveryMu", inner: "Session.attentionMu"},
+	// acceptDelegateDeliveryPlan checks turnInFlight; withEntryModel reads currentProfile.
+	{outer: "Session.delegateDeliveryMu", inner: "Session.mu"},
+	// Goal events pass through emitWithProvenance to onSessionEvent.
+	{outer: "Session.goalUpdateMu", inner: "jobManager.mu"},
+	// SetGoal writes under mu; emitCurrentGoalState reads activeCausalProvenance.
+	{outer: "Session.goalUpdateMu", inner: "Session.mu"},
+	// saveSessionMetaLocked calls metaWithNotes and extractOriginalPrompt.
+	{outer: "Session.metaSaveMu", inner: "Session.mu"},
+
+	// applyModelSwitch emits the model change through emitWithProvenance to onSessionEvent.
+	{outer: "Session.modelSwitchPublishMu", inner: "jobManager.mu"},
+	// applyModelSwitch calls resumeRootAttentionAfterModelSwitch.
+	{outer: "Session.modelSwitchPublishMu", inner: "Session.attentionMu"},
+	// appendTranscriptLocked publishes the switch and calls wakeFrontierPending.
+	{outer: "Session.modelSwitchPublishMu", inner: "Session.executionFrontierMu"},
+	// applyModelSwitch reaches autoSaveMeta through maybeAutoSave.
+	{outer: "Session.modelSwitchPublishMu", inner: "Session.metaSaveMu"},
+	// applyModelSwitch writes under mu; emit reads activeCausalProvenance.
+	{outer: "Session.modelSwitchPublishMu", inner: "Session.mu"},
+	// LatestExecutionFrontier samples the frontier under mu.
+	{outer: "Session.mu", inner: "Session.executionFrontierMu"},
+	// publishFoldedHistory calls clearPriorReads under publishFoldTransaction's mu.
+	{outer: "Session.mu", inner: "Session.readFilesMu"},
+	// closeTerminal calls drainForClose.
+	{outer: "Session.mu", inner: "subagentManager.mu"},
+
+	// Note events pass through emitWithProvenance to onSessionEvent.
+	{outer: "Session.notesUpdateMu", inner: "jobManager.mu"},
+	// recordTurn reaches recordTurnVia through recordTurnOn.
+	{outer: "Session.notesUpdateMu", inner: "Session.attentionMu"},
+	// appendTranscriptLocked publishes the note and calls wakeFrontierPending.
+	{outer: "Session.notesUpdateMu", inner: "Session.executionFrontierMu"},
+	// mutateAgentNoteSerialized takes metaSaveMu to persist the note.
+	{outer: "Session.notesUpdateMu", inner: "Session.metaSaveMu"},
+	// stageAgentNote writes under mu; withEntryModel reads currentProfile.
+	{outer: "Session.notesUpdateMu", inner: "Session.mu"},
+	// popSteering takes mu to remove the head.
+	{outer: "Session.queueEventsMu", inner: "Session.mu"},
+	// popSteering calls persistQueuesSnapshot.
+	{outer: "Session.queueEventsMu", inner: "Session.queuePersistMu"},
+	// persistQueuesSnapshot takes mu to snapshot the queues.
+	{outer: "Session.queuePersistMu", inner: "Session.mu"},
+
+	// flushPendingDelegateDeliveries calls isRootDelegateAttentionReceiver.
+	{outer: "Session.responseSideEffectsMu", inner: "delegateTreeController.mu"},
+	// Response events pass through emitWithProvenance to onSessionEvent.
+	{outer: "Session.responseSideEffectsMu", inner: "jobManager.mu"},
+	// appendToolResults calls recordToolResults and recordTurnVia.
+	{outer: "Session.responseSideEffectsMu", inner: "Session.attentionMu"},
+	// appendToolResults calls takeDelegateDeliveryCommits.
+	{outer: "Session.responseSideEffectsMu", inner: "Session.delegateDeliveryMu"},
+	// appendTranscriptLocked publishes the turn and calls wakeFrontierPending.
+	{outer: "Session.responseSideEffectsMu", inner: "Session.executionFrontierMu"},
+	// appendToolResults reaches autoSaveMeta through maybeAutoSave.
+	{outer: "Session.responseSideEffectsMu", inner: "Session.metaSaveMu"},
+	// closeTerminal writes under mu in beginClosing; emit reads activeCausalProvenance.
+	{outer: "Session.responseSideEffectsMu", inner: "Session.mu"},
+	// injectPostToolSteering calls maybeAppendNotesContext.
+	{outer: "Session.responseSideEffectsMu", inner: "Session.notesUpdateMu"},
+	// closeTerminal drains the subagent manager through drainForClose.
+	{outer: "Session.responseSideEffectsMu", inner: "subagentManager.mu"},
 }
 
 // lockOrderPair is one acquisition of inner while the same goroutine held outer.
@@ -72,9 +157,8 @@ type lockObservation struct {
 // for each goroutine, the locks that goroutine holds, and for each lock, the
 // writer or set of readers. On an acquire it walks the acquiring goroutine's
 // held set and records each nesting path, even when no rule names it. It
-// records a violation for each held lock that a rule names as the
-// inner partner of the acquired lock, and an ordered acquisition for each held
-// lock a rule names as the outer partner. Only locks of one tracer are compared.
+// records a declared order as an ordered acquisition and a pair that matches
+// only in reverse as a violation. Only locks of one tracer are compared.
 //
 // Go's mutex rules hold: a lock may be released by a goroutine other than its
 // acquirer, which is recorded as a handoff, and a release of a lock no
@@ -167,10 +251,10 @@ func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess) {
 		}
 		r.observed[lockObservation{outer: other, inner: hold, frames: lockCallers()}]++
 		switch {
-		case matchesLockOrderRule(lock.rule, other.rule):
-			r.violations = append(r.violations, lockOrderPair{outer: lock, inner: other.lockIdentity})
 		case matchesLockOrderRule(other.rule, lock.rule):
 			r.ordered = append(r.ordered, lockOrderPair{outer: other.lockIdentity, inner: lock})
+		case matchesLockOrderRule(lock.rule, other.rule):
+			r.violations = append(r.violations, lockOrderPair{outer: lock, inner: other.lockIdentity})
 		}
 	}
 	if held == nil {
@@ -474,44 +558,50 @@ func requireSessionLockNames(t *testing.T, s *Session) {
 	}
 }
 
-type lockOrderGraph map[string]map[string]bool
-
-func (g lockOrderGraph) add(outer, inner string) {
-	if g[outer] == nil {
-		g[outer] = map[string]bool{}
+// Each vertex is one lock, even when several sessions give their locks the same name.
+func lockOrderCycles(pairs []lockOrderPair) [][]*lockIdentity {
+	graph := map[*lockIdentity][]*lockIdentity{}
+	for _, pair := range pairs {
+		if !slices.Contains(graph[pair.outer], pair.inner) {
+			graph[pair.outer] = append(graph[pair.outer], pair.inner)
+		}
 	}
-	g[outer][inner] = true
-}
-
-// Start each simple cycle at its least name, so rotations count only once.
-func (g lockOrderGraph) cycles() [][]string {
-	var cycles [][]string
-	var visit func([]string)
-	visit = func(path []string) {
-		for _, next := range slices.Sorted(maps.Keys(g[path[len(path)-1]])) {
+	var cycles [][]*lockIdentity
+	var visit func([]*lockIdentity)
+	visit = func(path []*lockIdentity) {
+		for _, next := range graph[path[len(path)-1]] {
 			if next == path[0] {
 				cycles = append(cycles, append(slices.Clone(path), next))
-			} else if next > path[0] && !slices.Contains(path, next) {
+			} else if !slices.Contains(path, next) {
 				visit(append(path, next))
 			}
 		}
 	}
-	for _, start := range slices.Sorted(maps.Keys(g)) {
-		visit([]string{start})
+	for _, pair := range pairs {
+		visit([]*lockIdentity{pair.outer})
+		// Every cycle through this start is accounted for, including its rotations.
+		delete(graph, pair.outer)
 	}
 	return cycles
 }
 
 func TestLockOrderCycles(t *testing.T) {
 	t.Parallel()
-	g := lockOrderGraph{
-		"a": {"b": true},
-		"b": {"a": true, "c": true},
-		"c": {"a": true, "d": true},
-	}
-	want := [][]string{{"a", "b", "a"}, {"a", "b", "c", "a"}}
-	if got := g.cycles(); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+	var a, b, c, d lockIdentity
+	pairs := []lockOrderPair{{&a, &b}, {&b, &a}, {&b, &c}, {&c, &a}, {&c, &d}}
+	want := [][]*lockIdentity{{&a, &b, &a}, {&a, &b, &c, &a}}
+	if got := lockOrderCycles(pairs); !slices.EqualFunc(got, want, slices.Equal[[]*lockIdentity]) {
 		t.Errorf("cycles: got %v, want %v", got, want)
+	}
+	child := &lockIdentity{rule: "Session.attentionMu"}
+	root := &lockIdentity{rule: child.rule}
+	pairs = []lockOrderPair{{child, root}}
+	if got := lockOrderCycles(pairs); len(got) != 0 {
+		t.Errorf("descendant to root alone forms a cycle: %v", got)
+	}
+	pairs = append(pairs, lockOrderPair{root, child})
+	if got := lockOrderCycles(pairs); len(got) != 1 || !slices.Equal(got[0], []*lockIdentity{child, root, child}) {
+		t.Errorf("opposite orders must close one two-lock cycle: %v", got)
 	}
 }
 
@@ -534,38 +624,48 @@ func TestLockOrderScenarios(t *testing.T) {
 		{"Frontier", observeFrontier},
 		{"DelegateDrive", observeDelegateDrive},
 	}
-	// Classification of unnamed edges follows in the next step. The recorder
-	// still checks every declared rule and rejects inversions in requireClean.
-	type report struct {
-		name     string
-		observed map[lockObservation]int
-	}
-	reports := make(chan report, len(scenarios))
-	for _, scenario := range scenarios {
+	witnesses := make([]map[lockOrderRule]bool, len(scenarios))
+	for i, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
-			reports <- report{scenario.name, scenario.run(t).observed}
+			snap := scenario.run(t)
+			witnesses[i] = map[lockOrderRule]bool{}
+			var pairs []lockOrderPair
+			for edge := range snap.observed {
+				pair := lockOrderPair{edge.outer.lockIdentity, edge.inner.lockIdentity}
+				pairs = append(pairs, pair)
+				if !slices.Contains(snap.ordered, pair) {
+					t.Errorf("undeclared pair %s(%s) -> %s(%s): %v", edge.outer.rule, edge.outer.mode, edge.inner.rule, edge.inner.mode, edge.frames)
+				}
+				witnesses[i][lockOrderRule{edge.outer.rule, edge.inner.rule}] = true
+			}
+			cycles := lockOrderCycles(pairs)
+			t.Logf("%s cycles: %d", scenario.name, len(cycles))
+			for _, cycle := range cycles {
+				var path []string
+				for _, lock := range cycle {
+					path = append(path, fmt.Sprintf("%s %p", lock.rule, lock))
+				}
+				t.Errorf("lock cycle: %s", strings.Join(path, " -> "))
+			}
 		})
 	}
 	t.Cleanup(func() {
-		close(reports)
-		graph := lockOrderGraph{}
+		all := map[lockOrderRule]bool{}
+		for _, seen := range witnesses {
+			if seen == nil {
+				return // A filtered run cannot prove coverage of the whole table.
+			}
+			maps.Copy(all, seen)
+		}
+		for rule := range all {
+			t.Logf("EDGE %s -> %s", rule.outer, rule.inner)
+		}
 		for _, rule := range lockOrderRules {
-			graph.add(rule.outer, rule.inner)
-		}
-		for result := range reports {
-			paths := map[string]bool{}
-			for edge := range result.observed {
-				graph.add(edge.outer.rule, edge.inner.rule)
-				pair := fmt.Sprintf("%s(%s) -> %s(%s) %s", edge.outer.rule, edge.outer.mode, edge.inner.rule, edge.inner.mode, result.name)
-				paths["EDGE "+pair] = true
-				paths[fmt.Sprintf("PATH %s %v", pair, edge.frames)] = true
-			}
-			for _, path := range slices.Sorted(maps.Keys(paths)) {
-				t.Log(path)
+			if !all[rule] {
+				t.Errorf("no scenario witnesses %s -> %s", rule.outer, rule.inner)
 			}
 		}
-		t.Logf("cycles: %v", graph.cycles())
 	})
 }
 
@@ -858,36 +958,33 @@ func observeSpawnedChild(t *testing.T) lockRecorderSnapshot {
 	return rec.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
 }
 
-func TestLockOrderInvertedManagerController(t *testing.T) {
+func TestLockOrderInversions(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(0)
-	controller := &tracedMutex{rule: "delegateTreeController.mu", tracer: tracer}
-	requireInversionReported(t, &m.mu, controller)
-}
-
-func TestLockOrderInvertedWatchJobManager(t *testing.T) {
-	t.Parallel()
-	var jm jobManager
-	jm.nameLocks(&lockTracer{})
-	requireInversionReported(t, &jm.watchNotifyMu, &jm.mu)
-}
-
-func TestLockOrderInvertedControllerJobManager(t *testing.T) {
-	t.Parallel()
-	tracer := &lockTracer{}
-	var jm jobManager
-	jm.nameLocks(tracer)
-	controller := &tracedMutex{rule: "delegateTreeController.mu", tracer: tracer}
-	requireInversionReported(t, controller, &jm.mu)
-}
-
-func TestLockOrderInvertedWatchPendingNotifications(t *testing.T) {
-	t.Parallel()
-	tracer := &lockTracer{}
-	var jm jobManager
-	jm.nameLocks(tracer)
-	pending := &tracedMutex{rule: "Session.pendingJobNotifsMu", tracer: tracer}
-	requireInversionReported(t, &jm.watchNotifyMu, pending)
+	for _, rule := range lockOrderRules {
+		t.Run(rule.outer+"/"+rule.inner, func(t *testing.T) {
+			tracer := &lockTracer{}
+			outer := &tracedMutex{rule: rule.outer, tracer: tracer}
+			inner := &tracedMutex{rule: rule.inner, tracer: tracer}
+			if rule.outer != rule.inner {
+				requireInversionReported(t, outer, inner)
+				return
+			}
+			rec := newLockRecorder()
+			rec.observe(t, tracer)
+			nest := func(first, second *tracedMutex) {
+				first.Lock()
+				defer first.Unlock()
+				second.Lock()
+				defer second.Unlock()
+			}
+			nest(inner, outer)
+			nest(outer, inner)
+			snap := rec.snapshot()
+			snap.requireClean(t)
+			snap.requireOrdered(t, inner, outer)
+			snap.requireOrdered(t, outer, inner)
+		})
+	}
 }
 
 func requireInversionReported(t *testing.T, outer, inner *tracedMutex) {
@@ -1213,29 +1310,30 @@ func TestLockOrderConcurrentReaders(t *testing.T) {
 
 func TestLockOrderReadUnderWrite(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(0)
-	inner := tracedRWMutex{rule: "delegateTreeController.mu", tracer: tracer}
+	s := &Session{lockTracer: &lockTracer{}}
+	s.nameLocks()
 	rec := newLockRecorder()
-	rec.observe(t, tracer)
-	m.mu.Lock()
-	inner.RLock()
-	inner.RUnlock()
-	m.mu.Unlock()
+	rec.observe(t, s.lockTracer)
+	s.attentionMu.Lock()
+	s.mu.RLock()
 	snap := rec.snapshot()
-	snap.requireClean(t)
+	s.mu.RUnlock()
+	s.attentionMu.Unlock()
+	rec.snapshot().requireClean(t)
 	if len(snap.observed) != 1 || len(snap.ordered) != 1 {
 		t.Fatalf("recorded %d paths and %d ordered pairs, want one each", len(snap.observed), len(snap.ordered))
 	}
 	for edge, n := range snap.observed {
-		if n != 1 || edge.outer != (lockHold{&m.mu.lockIdentity, lockWrite}) || edge.inner != (lockHold{&inner.lockIdentity, lockRead}) {
+		if n != 1 || edge.outer != (lockHold{&s.attentionMu.lockIdentity, lockWrite}) || edge.inner != (lockHold{&s.mu.lockIdentity, lockRead}) {
 			t.Errorf("recorded %d occurrences of %v -> %v, want one write -> read", n, edge.outer, edge.inner)
 		}
 	}
-	inner.RLock()
-	m.mu.Lock()
-	m.mu.Unlock()
-	inner.RUnlock()
-	if got := rec.snapshot().violations; !slices.Equal(got, []lockOrderPair{{&m.mu.lockIdentity, &inner.lockIdentity}}) {
+	s.mu.RLock()
+	s.attentionMu.Lock()
+	got := rec.snapshot().violations
+	s.attentionMu.Unlock()
+	s.mu.RUnlock()
+	if !slices.Equal(got, []lockOrderPair{{&s.attentionMu.lockIdentity, &s.mu.lockIdentity}}) {
 		t.Errorf("inversion under a read hold: %v", got)
 	}
 }
@@ -1250,6 +1348,9 @@ func TestLockOrderRepeatedRead(t *testing.T) {
 	other.Lock()
 	lock.RLock()
 	lock.RLock()
+	if held := rec.snapshot().heldLocks(); len(held) != 3 {
+		t.Errorf("held %v, want the write and both reads", held)
+	}
 	lock.RUnlock()
 	other.Unlock()
 	if got := rec.snapshot().heldLocks(); !slices.Equal(got, []*lockIdentity{&lock.lockIdentity}) {
@@ -1282,17 +1383,27 @@ func TestLockOrderReadHandoff(t *testing.T) {
 func BenchmarkLockOrder(b *testing.B) {
 	b.Run("sync.RWMutex", func(b *testing.B) {
 		var lock sync.RWMutex
+		var count int
 		for b.Loop() {
 			lock.Lock()
+			count++
 			lock.Unlock()
+		}
+		if count != b.N {
+			b.Fatalf("guarded %d increments, want %d", count, b.N)
 		}
 	})
 	b.Run("tracedRWMutex", func(b *testing.B) {
 		var lock tracedRWMutex
 		lock.name("Session.mu", &lockTracer{})
+		var count int
 		for b.Loop() {
 			lock.Lock()
+			count++
 			lock.Unlock()
+		}
+		if count != b.N {
+			b.Fatalf("guarded %d increments, want %d", count, b.N)
 		}
 	})
 }
