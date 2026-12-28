@@ -51,6 +51,11 @@ const agentPackagePath = "primeradiant.com/evener/agent"
 // never-nested rules, read-mode rules, and one-instance guards come from the
 // field comments and their guard tests.
 //
+// A lock taken while another lock is held is not classed as ordered until
+// the lock-order monitor enforces the rule for that acquisition order; the
+// monitor classifies the locks each of its rules names. The inventory lists
+// every lock field and does not enumerate every nested acquisition.
+//
 // The count of unclassified locks never grows: a new lock must be classified,
 // and an entry leaves the unclassified class when its lock is classified or
 // removed.
