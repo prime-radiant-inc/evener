@@ -28,7 +28,18 @@ type lockOrderRule struct {
 
 // lockOrderRules are the lock-order rules the recorder checks.
 var lockOrderRules = []lockOrderRule{
+	// retirementDelegateBlockers holds the manager mutex while locking each child.
 	{outer: "subagentManager.mu", inner: "subagent.mu"},
+	// admitReconstructed holds the manager mutex while its bind closure calls AttachRuntime.
+	{outer: "subagentManager.mu", inner: "delegateTreeController.mu"},
+	// routeWatchNotifications, closeRuntimeState and releaseQuiescentRuntime take watchNotifyMu first.
+	{outer: "jobManager.watchNotifyMu", inner: "jobManager.mu"},
+	// publishDelegateHold and drainHoldForDelegateLocked call sampleDrainHoldLocked
+	// to read a descendant's job manager while holding the controller mutex.
+	{outer: "delegateTreeController.mu", inner: "jobManager.mu"},
+	// routeWatchNotifications holds watchNotifyMu while forwarding to the receiving
+	// session's holdJobNotificationWake and enqueueJobNotificationAndNotify callbacks.
+	{outer: "jobManager.watchNotifyMu", inner: "Session.pendingJobNotifsMu"},
 }
 
 // lockOrderPair is one acquisition of inner while the same goroutine held outer.
@@ -393,19 +404,17 @@ func (s lockRecorderSnapshot) requireScenario(t *testing.T, names ...string) {
 			t.Errorf("no acquisition of %s", name)
 		}
 	}
-	// The next step completes classification from these paths. Until then
-	// the report receives each unclassified edge through this test's channel.
-	unclassified := make(chan lockObservation, len(s.observed))
 	for edge := range s.observed {
 		if !matchesLockOrderRule(edge.outer, edge.inner) {
-			unclassified <- edge
-			continue
+			t.Errorf("no rule names %s -> %s: %v", edge.outer, edge.inner, edge.frames)
 		}
-		t.Logf("%s ordered %s -> %s: %v", t.Name(), edge.outer, edge.inner, edge.frames)
 	}
-	close(unclassified)
-	for edge := range unclassified {
-		t.Logf("%s no rule names %s -> %s: %v", t.Name(), edge.outer, edge.inner, edge.frames)
+}
+
+func (s lockRecorderSnapshot) requireOrdered(t *testing.T, outer, inner *tracedMutex) {
+	t.Helper()
+	if !slices.Contains(s.ordered, lockOrderPair{outer: outer, inner: inner}) {
+		t.Errorf("did not observe %s %p under %s %p", inner.rule, inner, outer.rule, outer)
 	}
 }
 
@@ -415,7 +424,9 @@ func TestLockOrderSessionClose(t *testing.T) {
 	rec := newLockRecorder()
 	rec.observe(t, root.lockTracer)
 	root.Close()
-	rec.snapshot().requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu")
+	snap := rec.snapshot()
+	snap.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu")
+	snap.requireOrdered(t, &root.jobManager.watchNotifyMu, &root.jobManager.mu)
 }
 
 func TestLockOrderRootJobWatch(t *testing.T) {
@@ -450,7 +461,10 @@ func TestLockOrderChildJobWatch(t *testing.T) {
 	finish()
 	fixture.awaitRest(t, d)
 	requireWatchDelivered(t, root)
-	rec.snapshot().requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu", "delegateTreeController.mu")
+	snap := rec.snapshot()
+	snap.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu", "delegateTreeController.mu")
+	snap.requireOrdered(t, &root.delegateController.mu, &child.jobManager.mu)
+	snap.requireOrdered(t, &child.jobManager.watchNotifyMu, &root.pendingJobNotifsMu)
 }
 
 // startWatchedShell keeps the job live until the root holds its watch. The
@@ -539,7 +553,10 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 
 	root.retirementDelegateBlockers()
 
-	requireChildLockedUnderManager(t, rec, &root.subagents.mu, &sub.mu, "restored")
+	snap := rec.snapshot()
+	snap.requireClean(t)
+	snap.requireOrdered(t, &root.subagents.mu, &sub.mu)
+	snap.requireOrdered(t, &root.subagents.mu, &root.delegateController.mu)
 	root.Close()
 	rec.snapshot().requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu", "jobManager.watchNotifyMu")
 }
@@ -566,48 +583,74 @@ func TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock(t *testin
 	}
 	fixture.root.retirementDelegateBlockers()
 
-	requireChildLockedUnderManager(t, rec, &fixture.root.subagents.mu, &sub.mu, "spawned")
-	rec.snapshot().requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
-}
-
-// requireChildLockedUnderManager fails the test unless the recorder observed
-// the child's mutex acquired while the manager mutex was held, with nothing
-// else reported and no lock still held.
-func requireChildLockedUnderManager(t *testing.T, rec *lockRecorder, manager, child *tracedMutex, kind string) {
-	t.Helper()
 	snap := rec.snapshot()
-	if !slices.Contains(snap.ordered, lockOrderPair{outer: manager, inner: child}) {
-		t.Errorf("recorder did not observe the %s child's mutex locked under the session's manager mutex", kind)
-	}
-	snap.requireClean(t)
+	snap.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
+	snap.requireOrdered(t, &fixture.root.subagents.mu, &sub.mu)
 }
 
 // TestLockOrderInvertedAcquisitionIsReported takes the manager mutex while
 // holding a child's lock and expects the recorder to report exactly that pair.
 func TestLockOrderInvertedAcquisitionIsReported(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(0)
+	m, _ := newLockOrderManager(0)
 	child := newNamedChild(m, "child")
+	requireInversionReported(t, &m.mu, &child.mu)
+}
+
+func TestLockOrderInvertedManagerController(t *testing.T) {
+	t.Parallel()
+	m, tracer := newLockOrderManager(0)
+	controller := &tracedMutex{rule: "delegateTreeController.mu", tracer: tracer}
+	requireInversionReported(t, &m.mu, controller)
+}
+
+func TestLockOrderInvertedWatchJobManager(t *testing.T) {
+	t.Parallel()
+	var jm jobManager
+	jm.nameLocks(&lockTracer{})
+	requireInversionReported(t, &jm.watchNotifyMu, &jm.mu)
+}
+
+func TestLockOrderInvertedControllerJobManager(t *testing.T) {
+	t.Parallel()
+	tracer := &lockTracer{}
+	var jm jobManager
+	jm.nameLocks(tracer)
+	controller := &tracedMutex{rule: "delegateTreeController.mu", tracer: tracer}
+	requireInversionReported(t, controller, &jm.mu)
+}
+
+func TestLockOrderInvertedWatchPendingNotifications(t *testing.T) {
+	t.Parallel()
+	tracer := &lockTracer{}
+	var jm jobManager
+	jm.nameLocks(tracer)
+	pending := &tracedMutex{rule: "Session.pendingJobNotifsMu", tracer: tracer}
+	requireInversionReported(t, &jm.watchNotifyMu, pending)
+}
+
+func requireInversionReported(t *testing.T, outer, inner *tracedMutex) {
+	t.Helper()
 	rec := newLockRecorder()
-	rec.observe(t, tracer)
+	rec.observe(t, outer.tracer)
 
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(func() {
-		child.mu.Lock() //nolint:gocritic // the child mutex is released by the barrier after the rendezvous, not in this scope
-		m.mu.Lock()
-		defer m.mu.Unlock()
-	}, child.mu.Unlock)
+		inner.Lock() //nolint:gocritic // the barrier releases the inner mutex after the rendezvous
+		outer.Lock()
+		defer outer.Unlock()
+	}, inner.Unlock)
 	barrier.waitArrived()
 	{
 		atBarrier := rec.snapshot()
 		if len(atBarrier.violations) != 1 {
-			t.Fatalf("recorded %d violations for one inverted acquisition, want 1", len(atBarrier.violations))
+			t.Fatalf("recorded %d violations for %s under %s, want 1", len(atBarrier.violations), outer.rule, inner.rule)
 		}
-		if got := atBarrier.violations[0]; got.outer != &m.mu || got.inner != &child.mu {
-			t.Errorf("violation names outer %p inner %p, want the manager mutex %p and the child mutex %p", got.outer, got.inner, &m.mu, &child.mu)
+		if got := atBarrier.violations[0]; got.outer != outer || got.inner != inner {
+			t.Errorf("violation names outer %p inner %p, want %s %p and %s %p", got.outer, got.inner, outer.rule, outer, inner.rule, inner)
 		}
-		if held := atBarrier.heldLocks(); !slices.Equal(held, []*tracedMutex{&child.mu}) {
-			t.Errorf("at the barrier the goroutine holds %v, want only the child mutex", held)
+		if held := atBarrier.heldLocks(); !slices.Equal(held, []*tracedMutex{inner}) {
+			t.Errorf("at the barrier the goroutine holds %v, want only %s", held, inner.rule)
 		}
 	}
 	barrier.releaseAndWait()
