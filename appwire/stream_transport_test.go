@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestStreamTransportRoundTrip(t *testing.T) {
@@ -213,19 +215,11 @@ func TestStreamTransportSendUnblocksOnCancel(t *testing.T) {
 	// net.Pipe writes block until the far end reads, which it never does; wait
 	// until the write is in the stream before cancelling, so this proves the
 	// in-flight write is unblocked rather than that Send returned early.
-	select {
-	case <-writer.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Send never reached the stream")
-	}
+	testwait.Receive(t, "the Send to reach the stream", writer.entered)
 	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Send err = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Send did not return after cancellation")
+	err := testwait.Receive(t, "the Send to return after cancellation", done)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Send err = %v, want context.Canceled", err)
 	}
 }
 
@@ -253,11 +247,7 @@ func (s *blockingWriteStream) Close() error { return nil }
 // by polling: a sleep-based wait is flaky under load.
 func (s *blockingWriteStream) awaitWrite(t *testing.T) {
 	t.Helper()
-	select {
-	case <-s.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("write never started")
-	}
+	testwait.Receive(t, "the write to start", s.entered)
 }
 
 // shortWriteStream accepts only part of every write, the way a stream that fails
@@ -476,11 +466,7 @@ func TestStreamTransportCloseWaitsForInProgressClose(t *testing.T) {
 		tr.poison(errors.New("teardown"))
 		close(poisoned)
 	}()
-	select {
-	case <-stream.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("poison never reached the underlying close")
-	}
+	testwait.Receive(t, "poison to reach the underlying close", stream.entered)
 
 	closed := make(chan struct{})
 	go func() {
@@ -494,11 +480,7 @@ func TestStreamTransportCloseWaitsForInProgressClose(t *testing.T) {
 	}
 
 	close(stream.released)
-	select {
-	case <-closed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not return after the underlying close finished")
-	}
+	testwait.Receive(t, "Close to return after the underlying close finishes", closed)
 	<-poisoned
 }
 
@@ -607,13 +589,9 @@ func TestStreamTransportCanceledSendLeavesStreamUsable(t *testing.T) {
 	if _, err := a.Write(append(frame, '\n')); err != nil {
 		t.Fatalf("write after the canceled Send: %v", err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Recv after a canceled Send: %v, want the stream to still work", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the stream was torn down by a Send that never wrote")
+	err = testwait.Receive(t, "the stream Recv after a canceled Send", done)
+	if err != nil {
+		t.Fatalf("Recv after a canceled Send: %v, want the stream to still work", err)
 	}
 }
 
@@ -631,12 +609,6 @@ func TestStreamTransportPartialWritePoisons(t *testing.T) {
 	}
 }
 
-// streamCloseTestBound is the wall-clock budget for a test that proves Close is
-// bounded. It is 60x the 50ms seam those tests set, so a loaded machine still has
-// ample margin, while a pre-fix hang reports as a failure rather than hanging the
-// suite (the form used for the RED evidence).
-const streamCloseTestBound = 3 * time.Second
-
 // newShortTimeoutTransport builds a transport whose shutdown waits use the small
 // test seam instead of the production default, so a bounded Close is provable in
 // milliseconds rather than seconds.
@@ -647,18 +619,14 @@ func newShortTimeoutTransport(t *testing.T, rw io.ReadWriteCloser) *StreamTransp
 	return tr
 }
 
-// requireErrWithin waits for one transport result within streamCloseTestBound and
-// asserts it reports want. It keeps the bounded-wait assertion in one place so
-// the three calls below cannot drift apart.
+// requireErrWithin waits for one transport result and asserts it reports want.
+// It keeps the bounded-wait assertion in one place so the three calls below
+// cannot drift apart.
 func requireErrWithin(t *testing.T, what string, result <-chan error, want error) {
 	t.Helper()
-	select {
-	case err := <-result:
-		if !errors.Is(err, want) {
-			t.Fatalf("%s = %v, want %v", what, err, want)
-		}
-	case <-time.After(streamCloseTestBound):
-		t.Fatalf("%s did not return within %s", what, streamCloseTestBound)
+	err := testwait.Receive(t, what, result)
+	if !errors.Is(err, want) {
+		t.Fatalf("%s = %v, want %v", what, err, want)
 	}
 }
 
@@ -894,11 +862,7 @@ func (s *sharedWriteStream) Close() error {
 
 func (s *sharedWriteStream) awaitWrite(t *testing.T) {
 	t.Helper()
-	select {
-	case <-s.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the write never started")
-	}
+	testwait.Receive(t, "the write to start", s.entered)
 }
 
 // A caller's cancellation must not end a stream every caller shares: one
@@ -952,13 +916,9 @@ func TestSharedStreamTransportCallerCancelDoesNotPoisonChannel(t *testing.T) {
 	}()
 	stream.awaitWrite(t)
 	stream.release <- struct{}{}
-	select {
-	case err := <-second:
-		if err != nil {
-			t.Fatalf("second Send after the first caller canceled: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the second Send did not complete")
+	err := testwait.Receive(t, "the second Send to complete", second)
+	if err != nil {
+		t.Fatalf("second Send after the first caller canceled: %v", err)
 	}
 }
 
@@ -989,17 +949,13 @@ func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T
 			go func() { done <- tr.Send(context.Background(), msg) }()
 			stream.awaitWrite(t)
 
-			select {
-			case err := <-done:
-				if !errors.Is(err, ErrStreamWriteTimeout) {
-					t.Fatalf("Send err = %v, want ErrStreamWriteTimeout", err)
-				}
-				requireNotContextErr(t, err)
-				if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamWriteTimeout) {
-					t.Fatalf("Send after the write timed out = %v, want the latched ErrStreamWriteTimeout", err)
-				}
-			case <-time.After(streamCloseTestBound):
-				t.Fatal("Send did not return after the internal write timeout")
+			err := testwait.Receive(t, "the Send to return after the internal write timeout", done)
+			if !errors.Is(err, ErrStreamWriteTimeout) {
+				t.Fatalf("Send err = %v, want ErrStreamWriteTimeout", err)
+			}
+			requireNotContextErr(t, err)
+			if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamWriteTimeout) {
+				t.Fatalf("Send after the write timed out = %v, want the latched ErrStreamWriteTimeout", err)
 			}
 		})
 	})
@@ -1017,15 +973,11 @@ func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T
 			stream.awaitWrite(t)
 
 			cancelChannel()
-			select {
-			case err := <-done:
-				if !errors.Is(err, ErrStreamClosed) {
-					t.Fatalf("Send err = %v, want ErrStreamClosed", err)
-				}
-				requireNotContextErr(t, err)
-			case <-time.After(streamCloseTestBound):
-				t.Fatal("Send did not return after the shared channel ended")
+			err := testwait.Receive(t, "the Send to return after the shared channel ended", done)
+			if !errors.Is(err, ErrStreamClosed) {
+				t.Fatalf("Send err = %v, want ErrStreamClosed", err)
 			}
+			requireNotContextErr(t, err)
 		})
 	})
 }
@@ -1075,24 +1027,16 @@ func TestSharedStreamTransportRecvChannelEndLatchesErrStreamClosed(t *testing.T)
 			_, err := tr.Recv(channelCtx)
 			done <- err
 		}()
-		select {
-		case <-stream.entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("Recv never started reading")
-		}
+		testwait.Receive(t, "Recv to start reading", stream.entered)
 
 		cancelChannel()
-		select {
-		case err := <-done:
-			if !errors.Is(err, ErrStreamClosed) {
-				t.Fatalf("Recv err = %v, want ErrStreamClosed", err)
-			}
-			requireNotContextErr(t, err)
-			if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamClosed) {
-				t.Fatalf("Recv after channel end = %v, want latched ErrStreamClosed", err)
-			}
-		case <-time.After(streamCloseTestBound):
-			t.Fatal("Recv did not return after the shared channel ended")
+		err := testwait.Receive(t, "the Recv to return after the shared channel ended", done)
+		if !errors.Is(err, ErrStreamClosed) {
+			t.Fatalf("Recv err = %v, want ErrStreamClosed", err)
+		}
+		requireNotContextErr(t, err)
+		if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamClosed) {
+			t.Fatalf("Recv after channel end = %v, want latched ErrStreamClosed", err)
 		}
 	})
 
@@ -1286,20 +1230,12 @@ func TestStreamTransportCanceledRecvReportsCancellation(t *testing.T) {
 				_, err := tr.Recv(ctx)
 				done <- err
 			}()
-			select {
-			case <-entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("Recv never reached the stream")
-			}
+			testwait.Receive(t, "the Recv to reach the stream", entered)
 			cancel()
 			release()
-			select {
-			case err := <-done:
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("Recv err = %v, want context.Canceled", err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("Recv did not return after cancellation")
+			err := testwait.Receive(t, "the Recv to return after cancellation", done)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Recv err = %v, want context.Canceled", err)
 			}
 			if _, err := tr.Recv(context.Background()); !errors.Is(err, context.Canceled) {
 				t.Fatalf(tc.finalFatal, err)
@@ -1365,13 +1301,9 @@ func TestStreamTransportQueuedSendHonorsCancelOrSeesPoison(t *testing.T) {
 					close(st.release)
 					<-holder
 				}
-				select {
-				case err := <-queued:
-					if !errors.Is(err, tc.wantErr) {
-						t.Fatalf(tc.errFatal, err)
-					}
-				case <-time.After(5 * time.Second):
-					t.Fatal(tc.timeoutFatal)
+				err := testwait.Receive(t, "the queued Send to return", queued)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf(tc.errFatal, err)
 				}
 				if !tc.waitHolderFirst {
 					close(st.release)
