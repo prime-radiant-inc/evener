@@ -16,7 +16,7 @@ export function SpeakerHeader({
   className,
   testId,
 }: {
-  name: string;
+  name: ReactNode;
   meta?: ReactNode;
   actions?: ReactNode;
   className?: string;

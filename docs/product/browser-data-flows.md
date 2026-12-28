@@ -450,6 +450,8 @@ for the background queue.
   matches the sender by mutation ID. If `thread/queueChanged` arrives first,
   the queue's `actors` list gives the sender at each position. The browser
   keeps that sender until the recorded item replaces the waiting message.
+  On both rows, the [sender link](../../cmd/evener-hub/frontend/src/shell/SessionRefLink.tsx)
+  opens the session named by the Manager's `actor.managerRef`, including the host.
   The store notes in memory which starts arrived with no parked message ahead
   of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending

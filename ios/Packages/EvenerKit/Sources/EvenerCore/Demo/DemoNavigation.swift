@@ -155,7 +155,7 @@ extension DemoWorld {
                 current: current?.description ?? "")
         }
         return NavigationSessionSummary(
-            ref: session.ref, hostId: DemoValue.localSource, sessionId: session.id, title: session.title,
+            ref: session.ref, hostId: session.source, sessionId: session.id, title: session.title,
             project: project(session.projectKey)?.name ?? "", state: session.status.rowState,
             kind: DemoValue.rowSession, manager: session.manager, branch: session.branch, rename: session.isLive, live: session.isLive,
             askPending: session.askPending, approvalPending: session.approvalPending,

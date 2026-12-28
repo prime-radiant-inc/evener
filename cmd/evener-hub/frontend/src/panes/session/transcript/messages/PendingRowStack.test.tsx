@@ -271,7 +271,9 @@ test("a queued Manager message keeps its sender while it leaves the queue for de
   });
   await flushPendingTurnsProjectionForTests();
   render(<PendingRowStack ref="ref_a" />);
-  expect(screen.getByTestId("user-message-item").textContent).toContain(managerRef);
+  expect(screen.getByRole("link", { name: new RegExp(managerRef) }).getAttribute("href")).toBe(
+    "/s/remote%3Amanager-origin",
+  );
 
   // The queue has moved on, but the follow-up read has no recorded item yet.
   const queue = { revision: 2, depth: 0, ids: [] };
@@ -293,7 +295,9 @@ test("a queued Manager message keeps its sender while it leaves the queue for de
     });
   });
   expect(threadsStore.getState().threads.get("ref_a")?.pendingMutations).toEqual([]);
-  expect(screen.getByTestId("user-message-item").textContent).toContain(managerRef);
+  expect(screen.getByRole("link", { name: new RegExp(managerRef) }).getAttribute("href")).toBe(
+    "/s/remote%3Amanager-origin",
+  );
 });
 
 test("excludes a durable family row's id from the pending entries - one rendering per message", async () => {

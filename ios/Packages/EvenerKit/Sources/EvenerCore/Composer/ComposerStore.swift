@@ -219,6 +219,9 @@ public final class ComposerStore {
     @ObservationIgnored private let source: any MutationThreadSource
     @ObservationIgnored private let persistence: any Persistence
     @ObservationIgnored private let draftKey: String
+    /// The queue can drop a promoted entry before the session names its steer.
+    /// Keep the sender for the preview only, keyed by the promotion's own id.
+    @ObservationIgnored private var promotedSenders: [String: String] = [:]
     /// Hears the id of a message the person took back that provably never left
     /// this phone.
     @ObservationIgnored var onTakenBack: (@MainActor (String) -> Void)?
@@ -505,7 +508,18 @@ public final class ComposerStore {
     }
 
     /// Messages on their way, uncertain, or accepted and not yet shown.
-    public var pendingInputs: [PendingInput] { runtime.pendingInputs(for: ref) }
+    public var pendingInputs: [PendingInput] {
+        var inputs = runtime.pendingInputs(for: ref)
+        guard !promotedSenders.isEmpty else { return inputs }
+        var visible: [String: String] = [:]
+        for index in inputs.indices where inputs[index].promotedEntryId != nil {
+            let id = inputs[index].id
+            inputs[index].promotedManagerRef = promotedSenders[id]
+            visible[id] = promotedSenders[id]
+        }
+        promotedSenders = visible
+        return inputs
+    }
     private var recovery: SendQueueRecovery { source.thread?.sendRecovery ?? .none }
     /// Messages a Stop held before they left the phone.
     public var heldByStop: [MutationRecord] { runtime.heldByStop(for: ref) }
@@ -822,7 +836,7 @@ public final class ComposerStore {
         let mentions = restorable?.mentions ?? []
         let display = (text.isEmpty ? [] : [InputItem(type: InputItemTypeValue.text, text: text, mentions: mentions)]) + attachments
             + CatalogSelection.inputs((restorable?.separate ?? []) + mentions.compactMap(CatalogSelection.init))
-        return try runtime.submit(
+        let record = try runtime.submit(
             .promote(index: entry.index, entryId: entry.id),
             to: MutationTarget(thread),
             input: [],
@@ -831,6 +845,8 @@ public final class ComposerStore {
             composerMentions: restorable?.mentions,
             barrier: barrier
         )
+        promotedSenders[record.clientMutationId] = row.managerRef
+        return record
     }
 
     /// Takes a queued message out of the queue, or drops this phone's own
