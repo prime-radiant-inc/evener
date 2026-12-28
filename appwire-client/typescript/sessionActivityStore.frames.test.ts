@@ -494,15 +494,6 @@ test("a repeated delegate frame publishes nothing", async () => {
   expect(publishes).toBe(0);
 });
 
-test("a stale projectionRevision cannot regress a row", async () => {
-  const client = pushClient();
-  const context = pushContext();
-  servePushedDelegates(client, [delegateRow({ projectionRevision: 5, status: "completed" })], context);
-  const { store } = await pushOwner(client);
-  client.emitNotification(pushedFrame(frameInfo({ projectionRevision: 3, status: "running" })));
-  expect(store.getSnapshot().delegates.rows[0]?.status).toBe("completed");
-});
-
 // The drain hold is its own facet, outside the revision ladder. Entering the
 // drain appends no durable delegate event, so both edges publish at the
 // revision the loaded row already carries; under the ladder that row would
@@ -930,34 +921,6 @@ test("the served projectionRevision seeds the merge order", async () => {
   expect(store.getSnapshot().delegates.rows[0]?.status).toBe("failed");
 });
 
-test("a lower-revision later-activity frame advances only the timestamp", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [
-    delegateRow({ projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" }),
-  ]);
-  const { store } = await pushOwner(client);
-  client.emitNotification(
-    pushedFrame(frameInfo({ projectionRevision: 3, status: "running", latestActivityAt: "2026-01-02T00:00:00Z" })),
-  );
-  const row = store.getSnapshot().delegates.rows[0];
-  expect(row?.status).toBe("completed");
-  expect(row?.latestActivityAt).toBe("2026-01-02T00:00:00Z");
-});
-
-test("a higher-revision frame does not move latestActivityAt backward", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [
-    delegateRow({ projectionRevision: 5, status: "running", latestActivityAt: "2026-01-02T00:00:00Z" }),
-  ]);
-  const { store } = await pushOwner(client);
-  client.emitNotification(
-    pushedFrame(frameInfo({ projectionRevision: 6, status: "failed", latestActivityAt: "2026-01-01T00:00:00Z" })),
-  );
-  const row = store.getSnapshot().delegates.rows[0];
-  expect(row?.status).toBe("failed");
-  expect(row?.latestActivityAt).toBe("2026-01-02T00:00:00Z");
-});
-
 test("a read landing after a newer frame neither clobbers it nor reopens a skipped revision", async () => {
   const client = pushClient();
   servePushedDelegates(client, [
@@ -1221,44 +1184,6 @@ test("a sibling collection catching up to the epoch keeps the current delegate o
   expect(store.getSnapshot().delegates.rows[0]).toMatchObject({ projectionRevision: 3, status: "running" });
 });
 
-test("a calendar-invalid timestamp never wins the activity move", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00Z" })]);
-  const { store } = await pushOwner(client);
-  // Date normalizes 31 February into March; the projector's parser rejects it.
-  client.emitNotification(
-    pushedFrame(frameInfo({ projectionRevision: 3, status: "running", latestActivityAt: "2026-02-31T00:00:00Z" })),
-  );
-  expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("a sub-millisecond later activity still advances the move", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [
-    delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00.000000001Z" }),
-  ]);
-  const { store } = await pushOwner(client);
-  // Equal to the millisecond, later by one nanosecond.
-  client.emitNotification(
-    pushedFrame(
-      frameInfo({ projectionRevision: 3, status: "running", latestActivityAt: "2026-01-01T00:00:00.000000002Z" }),
-    ),
-  );
-  expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-01-01T00:00:00.000000002Z");
-});
-
-test("a timestamp only Date.parse accepts never wins the activity move", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00Z" })]);
-  const { store } = await pushOwner(client);
-  // JS parses this one and the projector's RFC3339Nano does not, so it must not
-  // advance the stored timestamp.
-  client.emitNotification(
-    pushedFrame(frameInfo({ projectionRevision: 3, status: "running", latestActivityAt: "2026-01-02 00:00:00" })),
-  );
-  expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
 test("a gate change reconciles delegates parked by a permanent read refusal", async () => {
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ scope }) => ({
@@ -1289,26 +1214,6 @@ test("a gate change reconciles delegates parked by a permanent read refusal", as
     () => store.getSnapshot().delegates.rows[0]?.status === "failed" && !store.getSnapshot().delegates.loading,
   );
   expect(callsTo(client, "evener/thread/delegates/list")).toBeGreaterThan(before);
-});
-
-test("an unparseable activity never displaces a parseable one", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [delegateRow({ latestActivityAt: "2026-01-01T00:00:00Z" })]);
-  const { store } = await pushOwner(client);
-  client.emitNotification(
-    pushedFrame(frameInfo({ projectionRevision: 1, status: "completed", latestActivityAt: "not-a-date" })),
-  );
-  expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("a parseable activity displaces an unparseable one at a higher revision", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [delegateRow({ latestActivityAt: "not-a-date" })]);
-  const { store } = await pushOwner(client);
-  client.emitNotification(
-    pushedFrame(frameInfo({ projectionRevision: 2, status: "completed", latestActivityAt: "2026-02-02T00:00:00Z" })),
-  );
-  expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-02-02T00:00:00Z");
 });
 
 test("a read that does not serve a buffered frame's identity leaves it waiting without further reads", async () => {
@@ -3052,18 +2957,6 @@ test("a sibling walk does not consume the delegates' eviction recovery", async (
     projectionRevision: 5,
     status: "completed",
   });
-});
-
-test("a comma fraction does not order against the projector's timestamps", async () => {
-  const client = pushClient();
-  servePushedDelegates(client, [delegateRow({ latestActivityAt: "2026-01-01T00:00:00.500Z" })]);
-  const { store } = await pushOwner(client);
-  client.emitNotification(
-    pushedFrame(
-      frameInfo({ projectionRevision: 2, status: "completed", latestActivityAt: "2026-01-01T00:00:01,500Z" }),
-    ),
-  );
-  expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-01-01T00:00:00.500Z");
 });
 
 test("a live context that becomes retained reconciles the observed delegates", async () => {

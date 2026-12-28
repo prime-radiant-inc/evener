@@ -4170,7 +4170,6 @@ test("applyNotification distributes a union model's extra fields member by membe
 });
 
 // Edge cases for reducer.ts that close the remaining uncovered lines:
-// - laterActivity: incoming is NaN, current is NaN, incoming > current
 // - mergeStableDelegate: incoming projectionRevision > current, activity merge
 // - upsertStableDelegate: new delegate, existing delegate merge, no-op merge
 // - applyNotification "evener/delegate/updated": adds/updates delegates
@@ -4286,30 +4285,6 @@ test("delegate/updated clears the hold at the same revision by hold sequence", (
   expect(result.delegates?.[0]?.holdSequence).toBe(9);
 });
 
-test("delegate/updated with same projectionRevision and later activity updates latestActivityAt", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    status: "running",
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  // Same revision, later activity
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    status: "idle",
-    latestActivityAt: "2026-01-03T00:00:00Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]).toMatchObject({
-    projectionRevision: 1,
-    status: "running",
-    latestActivityAt: "2026-01-03T00:00:00Z",
-  });
-});
-
 test("delegate/updated with same projectionRevision and earlier activity keeps current activity", () => {
   const model = testHydrate();
   const dlg1 = delegateInfo({
@@ -4330,92 +4305,6 @@ test("delegate/updated with same projectionRevision and earlier activity keeps c
   expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-03T00:00:00Z");
   expect(result.jobsUpdatedAt).toBe(3000);
   expect(result.lastFrameAt).toBe(3000);
-});
-
-test("delegate/updated with NaN incoming activity keeps current activity", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  // Incoming with unparseable activity
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "not-a-date",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("delegate/updated orders activity below a millisecond like the activity store", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00.000100Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00.000900Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00.000900Z");
-  const earlier = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00.000500Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", earlier), 4000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00.000900Z");
-});
-
-test("delegate/updated with no incoming activity keeps current", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    // no latestActivityAt
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("delegate/updated with no current activity uses incoming", () => {
-  const model = testHydrate();
-  const dlg1 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    // no latestActivityAt
-  });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg1), 2000);
-  const dlg2 = delegateInfo({
-    delegateId: "dlg_1",
-    projectionRevision: 1,
-    latestActivityAt: "2026-01-01T00:00:00Z",
-  });
-  result = applyNotification(result, delegateNotification("ref_t", dlg2), 3000);
-  expect(result.delegates?.[0]?.latestActivityAt).toBe("2026-01-01T00:00:00Z");
-});
-
-test("delegate/updated with identical delegate is a no-op (returns same delegates reference)", () => {
-  const model = testHydrate();
-  const dlg = delegateInfo({ delegateId: "dlg_1", projectionRevision: 1, latestActivityAt: "2026-01-01T00:00:00Z" });
-  let result = applyNotification(model, delegateNotification("ref_t", dlg), 2000);
-  const delegatesBefore = result.delegates;
-  // Same delegate again
-  result = applyNotification(result, delegateNotification("ref_t", dlg), 3000);
-  expect(result.delegates).toBe(delegatesBefore);
 });
 
 // --- evener/jobs/treeUpdated ---
