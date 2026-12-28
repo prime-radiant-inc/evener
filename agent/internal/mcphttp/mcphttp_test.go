@@ -21,6 +21,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mcphttp"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -80,7 +81,7 @@ func TestBuildServerTransport_DiscoveryUsesBaseClientStaticHeaders(t *testing.T)
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	authHTTP := oauthservertest.NewTLSClient(t, srv)
+	authHTTP := agenttest.NewTLSClient(t, srv)
 	authCounter := &countingRoundTripper{base: authHTTP.Transport}
 	authHTTP.Transport = authCounter
 	auth := mcpauth.NewAuthenticator(store, authHTTP)
@@ -94,7 +95,7 @@ func TestBuildServerTransport_DiscoveryUsesBaseClientStaticHeaders(t *testing.T)
 		OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
 	}
 	transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
-		BaseClient: oauthservertest.NewTLSClient(t, srv),
+		BaseClient: agenttest.NewTLSClient(t, srv),
 		Auth:       auth,
 	})
 	if err != nil {
@@ -633,7 +634,7 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 	if err != nil {
 		t.Fatalf("Save expired token record: %v", err)
 	}
-	tlsClient := oauthservertest.NewTLSClient(t, srv)
+	tlsClient := agenttest.NewTLSClient(t, srv)
 	auth := mcpauth.NewAuthenticator(store, tlsClient)
 	cfg := mcpconfig.ServerConfig{
 		Name:    "refresh-static-content-type",
@@ -643,7 +644,7 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 		OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
 	}
 	transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
-		BaseClient: oauthservertest.NewTLSClient(t, srv),
+		BaseClient: agenttest.NewTLSClient(t, srv),
 		Auth:       auth,
 	})
 	if err != nil {
@@ -891,7 +892,7 @@ func TestBuildServerTransport(t *testing.T) {
 			t.Fatalf("CanonicalEndpoint: %v", err)
 		}
 		oauthServer.ServeMetadata(endpoint)
-		authClient := oauthservertest.NewTLSClient(t, oauthServer.HTTPServer, srv)
+		authClient := agenttest.NewTLSClient(t, oauthServer.HTTPServer, srv)
 		authClient.Timeout = 5 * time.Second
 		store, auth := newMCPHTTPAuth(t, authClient)
 		saveMCPHTTPToken(t, store, oauthServer.URL, endpoint, accessToken)
