@@ -418,11 +418,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		}
 		t.Cleanup(mgr.Close)
 
-		select {
-		case <-getOpened:
-		case <-time.After(5 * time.Second):
-			t.Fatal("loser standalone GET stream never opened")
-		}
+		testwait.Receive(t, "the loser standalone GET stream to open", getOpened)
 
 		loser := &mgr.conns[1]
 		loser.mu.Lock()
@@ -453,11 +449,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		if !canceled.Load() {
 			t.Fatal("loser session lifetime cancel was not invoked by failRegister")
 		}
-		select {
-		case <-getClosed:
-		case <-time.After(5 * time.Second):
-			t.Fatal("loser standalone GET stream stayed open after failRegister")
-		}
+		testwait.Receive(t, "the loser standalone GET stream to close", getClosed)
 		loser.mu.Lock()
 		if loser.session != nil || loser.lifeCancel != nil || loser.authObserver != nil ||
 			loser.authErr != nil || loser.latched || loser.needsReplacement || loser.status != "failed" {
@@ -612,11 +604,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		t.Cleanup(mgr.Close)
 		releaseFirstGet()
 
-		select {
-		case <-secondGetServed:
-		case <-time.After(5 * time.Second):
-			t.Fatal("background standalone GET refusal never reached server")
-		}
+		testwait.Receive(t, "the background standalone GET refusal to reach the server", secondGetServed)
 		loser := &mgr.conns[1]
 		testwait.Until(t, "background refusal to latch conn before RegisterTools", func() bool {
 			loser.mu.Lock()
