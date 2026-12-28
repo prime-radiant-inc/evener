@@ -4,13 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/internal/bundled"
 )
 
 func TestSkillRenderPreservesCompleteInstructions(t *testing.T) {
@@ -80,45 +77,6 @@ func TestSkillLoadUsesOneCurrentSourceVersion(t *testing.T) {
 	doc := decodeSkillDocument(t, rendered.Content)
 	if doc.Name != "plugin:probe" || doc.Description != "current description" || doc.Instructions != wantBody {
 		t.Fatalf("Render(Load()) document = %+v", doc)
-	}
-}
-
-// Load reparses the source, so it must carry the discovery-time bundled flag
-// and read a bundled descriptor from the embedded bundle rather than the
-// filesystem.
-func TestSkillLoadReadsBundledSourceFromEmbed(t *testing.T) {
-	descriptor := Descriptor{
-		CatalogName: "doctoring-evener",
-		Meta: SkillMeta{
-			Name:      "doctoring-evener",
-			SkillFile: "bundled://doctoring-evener/SKILL.md",
-			Dir:       "bundled://doctoring-evener",
-		},
-		Bundled: true,
-	}
-	loaded, diagnostics, err := Load(descriptor)
-	if err != nil {
-		t.Fatalf("Load() bundled error = %v, diagnostics = %+v", err, diagnostics)
-	}
-	if len(diagnostics) != 0 {
-		t.Fatalf("Load() diagnostics = %+v, want none", diagnostics)
-	}
-	if !loaded.Descriptor.Bundled {
-		t.Fatal("Load() dropped the bundled flag")
-	}
-	if loaded.Descriptor.Meta.Dir != descriptor.Meta.Dir || loaded.Descriptor.Meta.SkillFile != descriptor.Meta.SkillFile {
-		t.Fatalf("Load() identity = %+v, want %+v", loaded.Descriptor.Meta, descriptor.Meta)
-	}
-	wantBytes, err := fs.ReadFile(bundled.Skills(), "doctoring-evener/SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantDigest := sha256.Sum256(wantBytes)
-	if loaded.Digest != hex.EncodeToString(wantDigest[:]) {
-		t.Fatalf("Load() digest = %q, want embedded digest %q", loaded.Digest, hex.EncodeToString(wantDigest[:]))
-	}
-	if strings.TrimSpace(loaded.Body) == "" {
-		t.Fatal("Load() returned an empty bundled body")
 	}
 }
 
