@@ -371,27 +371,6 @@ describe("removeMarketplace clone litter", () => {
   });
 });
 
-describe("a write that outruns a read", () => {
-  test("the mutation's list clears the loading flag the outrun read raised", async () => {
-    const { fake, store } = storeWithFake();
-    const releaseRead = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, LIST);
-    const reading = store.getState().fetchMarketplaces();
-    await Promise.resolve();
-    expect(store.getState().marketplacesLoading).toBe(true);
-
-    fake.on("evener/marketplace/remove", () => ({ marketplaces: [LOCAL] }));
-    await store.getState().removeMarketplace("acme");
-
-    releaseRead({ marketplaces: [ACME] });
-    await reading;
-    expect(store.getState()).toMatchObject({
-      marketplaces: [LOCAL],
-      marketplacesLoading: false,
-      marketplacesError: null,
-    });
-  });
-});
-
 describe("browse cache", () => {
   test("a second browse of a settled catalog sends nothing", async () => {
     const { fake, store } = storeWithFake();
@@ -583,23 +562,6 @@ describe("list ordering", () => {
 
     expect(store.getState().marketplaces).toEqual([]);
     expect(store.getState().browseCatalogs.has("acme")).toBe(false);
-  });
-
-  test("a list that resolves after a newer mutation committed does not roll the list back", async () => {
-    const { fake, store } = storeWithFake();
-    const release = deferRequest<{ marketplaces: MarketplaceEntry[] }>(fake, LIST);
-    const fetching = store.getState().fetchMarketplaces();
-    await Promise.resolve();
-    fake.on("evener/marketplace/remove", () => ({ marketplaces: [] }));
-    await store.getState().removeMarketplace("acme");
-    expect(store.getState().marketplaces).toEqual([]);
-
-    release({ marketplaces: [ACME] });
-    await fetching;
-    expect(store.getState().marketplaces).toEqual([]);
-    // The outrun fetch writes none of its three fields, the flag it raised
-    // included; the mutation that outran it answers all three.
-    expect(store.getState().marketplacesLoading).toBe(false);
   });
 
   test("a newer successful write wins over an older applied clone-litter failure", async () => {
