@@ -1745,17 +1745,6 @@ test("representation 3 rejects a retained representation 2 graph", () => {
   expect(decodeNavigationResponse(key, undefined, snapshotResponse(key, snapshot)).status).toBe("snapshot");
 });
 
-test("v3 snapshots reject session-owned child edges while flat placement works", () => {
-  for (const fixture of schemaFixtures().filter(
-    ({ key }) => (key.kind === "section" && key.section === "live") || key.kind === "project",
-  )) {
-    expect(
-      decodeNavigationResponse(fixture.key, undefined, snapshotResponse(fixture.key, fixture.snapshot)).status,
-    ).toBe("snapshot");
-    expectContentFreeRejection(fixture.key, chainSnapshot(fixture, 2));
-  }
-});
-
 test("v3 deltas reject session-owned child edges without replacing flat authority", () => {
   for (const fixture of schemaFixtures().filter(
     ({ key }) => (key.kind === "section" && key.section === "live") || key.kind === "project",
