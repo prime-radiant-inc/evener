@@ -564,18 +564,6 @@ describe("parseActivityTree", () => {
     expect(child?.branch.error).toBe("incomplete");
   });
 
-  it("keeps wire-true shell siblings while a malformed sibling still degrades the branch", () => {
-    const tree = parseActivityTree(VALID_TREE_WIRE) as ActivityTree;
-    const child = getDelegateEntry(tree, 1)?.delegate.child;
-    expect(child?.entries.map((entry: (typeof child.entries)[number]) => entry.kind)).toEqual([
-      "shell",
-      "delegate",
-      "delegate",
-      "delegate",
-    ]);
-    expect(child?.branch.error).toBe("incomplete");
-  });
-
   it("returns null when required root identity is invalid", () => {
     const invalid = {
       revision: 7,
@@ -1054,30 +1042,7 @@ describe("lastOutputAt and usage wire fields", () => {
   });
 
   it("parses usage on delegates", () => {
-    const tree = parseActivityTree(
-      treeFixture([
-        {
-          kind: "delegate",
-          delegate: {
-            delegateId: "dlg_1",
-            ownerSessionId: "sess_root",
-            rootSessionId: "sess_root",
-            childSessionId: "sess_child",
-            childRef: "ref_child",
-            transcriptRef: "ref_child",
-            type: "delegate",
-            lifecycle: "retained",
-            phase: "idle",
-            status: "completed",
-            projectionRevision: 1,
-            terminal: true,
-            resumable: false,
-            branch: {},
-            usage: { inputTokens: 41200, outputTokens: 6100 },
-          },
-        },
-      ]),
-    );
+    const tree = parseActivityTree(delegateUsageTree({ inputTokens: 41200, outputTokens: 6100 }));
     expect(tree?.root.entries[0]).toMatchObject({
       kind: "delegate",
       delegate: { usage: { inputTokens: 41200, outputTokens: 6100 } },
@@ -1145,30 +1110,7 @@ describe("lastOutputAt and usage wire fields", () => {
   });
 
   it("rejects malformed usage (non-numeric inputTokens) as incomplete", () => {
-    const tree = parseActivityTree(
-      treeFixture([
-        {
-          kind: "delegate",
-          delegate: {
-            delegateId: "dlg_1",
-            ownerSessionId: "sess_root",
-            rootSessionId: "sess_root",
-            childSessionId: "sess_child",
-            childRef: "ref_child",
-            transcriptRef: "ref_child",
-            type: "delegate",
-            lifecycle: "retained",
-            phase: "idle",
-            status: "completed",
-            projectionRevision: 1,
-            terminal: true,
-            resumable: false,
-            branch: {},
-            usage: { inputTokens: "many", outputTokens: 1 },
-          },
-        },
-      ]),
-    );
+    const tree = parseActivityTree(delegateUsageTree({ inputTokens: "many", outputTokens: 1 }));
     // Malformed delegate drops from entries and flags the branch incomplete,
     // matching how other malformed fields behave.
     expect(tree?.root.entries).toHaveLength(0);
@@ -1291,47 +1233,6 @@ describe("copyOptionalInteger nullable", () => {
       delegate: { runningForMs: null, quietForMs: null, durationMs: null },
     });
   });
-
-  it("rejects a non-integer value for a nullable field", () => {
-    const tree = parseActivityTree(
-      treeFixture([
-        {
-          kind: "delegate",
-          delegate: delegateFixture({ runningForMs: "abc" }),
-        },
-      ]),
-    );
-    expect(tree?.root.entries).toHaveLength(0);
-    expect(tree?.root.branch.error).toBe("incomplete");
-  });
-});
-
-describe("parseJob missing required fields", () => {
-  it("rejects a job missing jobId", () => {
-    const tree = parseActivityTree(treeFixture([{ kind: "shell", job: jobFixture({ jobId: undefined }) }]));
-    expect(tree?.root.entries).toHaveLength(0);
-    expect(tree?.root.branch.error).toBe("incomplete");
-  });
-
-  it("rejects a job missing ownerSessionId", () => {
-    const tree = parseActivityTree(treeFixture([{ kind: "shell", job: jobFixture({ ownerSessionId: undefined }) }]));
-    expect(tree?.root.entries).toHaveLength(0);
-  });
-
-  it("rejects a job with negative outputBytes", () => {
-    const tree = parseActivityTree(treeFixture([{ kind: "shell", job: jobFixture({ outputBytes: -1 }) }]));
-    expect(tree?.root.entries).toHaveLength(0);
-  });
-
-  it("rejects a job with non-integer outputBytes", () => {
-    const tree = parseActivityTree(treeFixture([{ kind: "shell", job: jobFixture({ outputBytes: 1.5 }) }]));
-    expect(tree?.root.entries).toHaveLength(0);
-  });
-
-  it("rejects a job with non-boolean terminal", () => {
-    const tree = parseActivityTree(treeFixture([{ kind: "shell", job: jobFixture({ terminal: "yes" }) }]));
-    expect(tree?.root.entries).toHaveLength(0);
-  });
 });
 
 describe("jobCommandLabel", () => {
@@ -1375,50 +1276,7 @@ describe("parseActivityJob", () => {
   });
 });
 
-describe("parseEntry unknown kind", () => {
-  it("rejects an entry with an unknown kind", () => {
-    const tree = parseActivityTree(treeFixture([{ kind: "unknown", job: {} }]));
-    expect(tree?.root.entries).toHaveLength(0);
-    expect(tree?.root.branch.error).toBe("incomplete");
-  });
-
-  it("rejects an entry that is not a plain object", () => {
-    const tree = parseActivityTree(treeFixture(["not-an-object"]));
-    expect(tree?.root.entries).toHaveLength(0);
-    expect(tree?.root.branch.error).toBe("incomplete");
-  });
-});
-
-describe("parseDelegate missing required fields", () => {
-  it("rejects a delegate missing delegateId", () => {
-    const tree = parseActivityTree(
-      treeFixture([{ kind: "delegate", delegate: delegateFixture({ delegateId: undefined }) }]),
-    );
-    expect(tree?.root.entries).toHaveLength(0);
-  });
-
-  it("rejects a delegate missing childSessionId", () => {
-    const tree = parseActivityTree(
-      treeFixture([{ kind: "delegate", delegate: delegateFixture({ childSessionId: undefined }) }]),
-    );
-    expect(tree?.root.entries).toHaveLength(0);
-  });
-
-  it("rejects a delegate with invalid branch state", () => {
-    const tree = parseActivityTree(
-      treeFixture([{ kind: "delegate", delegate: delegateFixture({ branch: "invalid" }) }]),
-    );
-    expect(tree?.root.entries).toHaveLength(0);
-  });
-});
-
 describe("parseDelegate mandate validation", () => {
-  it("rejects a delegate with a non-string mandate", () => {
-    const tree = parseActivityTree(treeFixture([{ kind: "delegate", delegate: delegateFixture({ mandate: 123 }) }]));
-    expect(tree?.root.entries).toHaveLength(0);
-    expect(tree?.root.branch.error).toBe("incomplete");
-  });
-
   it("accepts a delegate with a string mandate", () => {
     const tree = parseActivityTree(
       treeFixture([{ kind: "delegate", delegate: delegateFixture({ mandate: "do the thing" }) }]),
@@ -1427,6 +1285,39 @@ describe("parseDelegate mandate validation", () => {
       kind: "delegate",
       delegate: { mandate: "do the thing" },
     });
+  });
+});
+
+describe("parseActivityTree malformed entries", () => {
+  it.each([
+    ["rejects a job missing jobId", { kind: "shell", job: jobFixture({ jobId: undefined }) }],
+    ["rejects a job missing ownerSessionId", { kind: "shell", job: jobFixture({ ownerSessionId: undefined }) }],
+    ["rejects a job with negative outputBytes", { kind: "shell", job: jobFixture({ outputBytes: -1 }) }],
+    ["rejects a job with non-integer outputBytes", { kind: "shell", job: jobFixture({ outputBytes: 1.5 }) }],
+    ["rejects a job with non-boolean terminal", { kind: "shell", job: jobFixture({ terminal: "yes" }) }],
+    ["rejects an entry with an unknown kind", { kind: "unknown", job: {} }],
+    ["rejects an entry that is not a plain object", "not-an-object"],
+    [
+      "rejects a delegate missing delegateId",
+      { kind: "delegate", delegate: delegateFixture({ delegateId: undefined }) },
+    ],
+    [
+      "rejects a delegate missing childSessionId",
+      { kind: "delegate", delegate: delegateFixture({ childSessionId: undefined }) },
+    ],
+    [
+      "rejects a delegate with invalid branch state",
+      { kind: "delegate", delegate: delegateFixture({ branch: "invalid" }) },
+    ],
+    ["rejects a delegate with a non-string mandate", { kind: "delegate", delegate: delegateFixture({ mandate: 123 }) }],
+    [
+      "rejects a non-integer value for a nullable field",
+      { kind: "delegate", delegate: delegateFixture({ runningForMs: "abc" }) },
+    ],
+  ])("%s", (_name, entry) => {
+    const tree = parseActivityTree(treeFixture([entry]));
+    expect(tree?.root.entries).toHaveLength(0);
+    expect(tree?.root.branch.error).toBe("incomplete");
   });
 });
 
