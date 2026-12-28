@@ -62,9 +62,9 @@ func (l *tracedMutex) observer() lockObserver {
 
 // lockTracer holds the observer that every tracedMutex built against this
 // tracer reports to. A tracer with no observer installed observes nothing.
-// The observer is installed before any goroutine touches a lock built against
-// the tracer and is never replaced while such a lock is held; the atomic
-// pointer lets a lock read it without a lock of its own.
+// The observer is installed before any monitored activity starts, with no lock
+// held, and is never replaced while a lock built against the tracer is held;
+// the atomic pointer lets a lock read it without a lock of its own.
 type lockTracer struct {
 	observer atomic.Pointer[lockObserver]
 }
