@@ -1,17 +1,25 @@
 # Evener
 
-Evener is a coding agent that works in your project: it reads files, runs commands, edits code, and checks the result. Use the browser workspace to follow and steer work across local and remote hosts, the CLI to run tasks from scripts, or the native iPhone client to reach your hub away from your desk. The hub connects these clients to native Evener sessions, external ACP harnesses, and recurring scheduled jobs.
+Evener is a coding agent that works in your project: it reads files, runs commands, edits code, and checks the result. Follow and steer sessions in your browser, run tasks from the command line, or check in from the [iPhone app](docs/native-app.md).
 
-**[Get started](docs/getting-started.md)** to install Evener, connect a model provider, and repair a small program with a check you can run yourself.
+**[Try the browser demo](https://evener.org/try.html)** with a sample project, or [get started](docs/getting-started.md) on your own computer.
+
+[![Evener’s browser workspace: one session asks how to convert ferry times while another works on a cache](https://evener.org/stills/workspace-light.png)](https://evener.org/try.html)
+
+## Open the browser workspace
+
+On an Apple silicon Mac or x64 Linux, run these commands in a terminal. The first installs the `evener` command. The second starts the hub, which serves the workspace in your browser.
 
 ```sh
 curl -fsSL https://evener.org/install.sh | sh
 evener hub
 ```
 
-These guides track **main**, and the installer picks the latest tagged release, which can lag them. [Get started](docs/getting-started.md) also covers installing the newest snapshot. To look around first, [try the demo](https://evener.org/try.html).
+Leave the terminal open. Find **Private sign-in link** in the output and open that link in your browser. Keep it private: it signs in one browser and expires after ten minutes. If you miss it, run `evener hub login-url` in a second terminal on the same computer.
 
-Start the service with `evener hub`. Its listener (`--addr`, `EVENER_HUB_LISTEN_ADDR`, or TOML `addr`), a client's destination (`--hub-url` or `EVENER_HUB_URL` where supported), and the advertised `public_url` are separate settings. See [hub endpoints](docs/internals/evener-hub-endpoints.md) for discovery and migration.
+Next, [connect a model provider](docs/connecting-a-provider.md) or [use an external harness](docs/external-harnesses.md) such as Claude Code. The [first task](docs/getting-started.md) walks you through repairing a small program and checking the result.
+
+These guides track **main**. The installer picks the latest tagged release, which can lag the guides. [Get started](docs/getting-started.md) also covers installing the newest snapshot.
 
 ## Find your next step
 
@@ -29,6 +37,7 @@ Start the service with `evener hub`. Its listener (`--addr`, `EVENER_HUB_LISTEN_
 | Run recurring sessions on a cron schedule | [Scheduled jobs](docs/schedules.md) |
 | Run Evener from a script or orchestrate with Managers | [CLI reference](docs/cli.md) and [Automation](docs/automation.md) |
 | Work across remote hosts and provision configuration | [Remote operations](docs/evener-hub-remote-operations.md) |
+| Configure where the hub listens and how clients find it | [Hub endpoints](docs/internals/evener-hub-endpoints.md) |
 | Connect a custom client | [Integrations](docs/integrations.md) |
 | Connect an iPhone | [Native app](docs/native-app.md) |
 | Diagnose a problem | [Troubleshooting](docs/troubleshooting.md) |
