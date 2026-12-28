@@ -10,9 +10,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/internal/testwait"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -474,6 +476,47 @@ func requireSessionLockNames(t *testing.T, s *Session) {
 	}
 }
 
+type lockOrderGraph map[string]map[string]bool
+
+func (g lockOrderGraph) add(outer, inner string) {
+	if g[outer] == nil {
+		g[outer] = map[string]bool{}
+	}
+	g[outer][inner] = true
+}
+
+// Start each simple cycle at its least name, so rotations count only once.
+func (g lockOrderGraph) cycles() [][]string {
+	var cycles [][]string
+	var visit func([]string)
+	visit = func(path []string) {
+		for _, next := range slices.Sorted(maps.Keys(g[path[len(path)-1]])) {
+			if next == path[0] {
+				cycles = append(cycles, append(slices.Clone(path), next))
+			} else if next > path[0] && !slices.Contains(path, next) {
+				visit(append(path, next))
+			}
+		}
+	}
+	for _, start := range slices.Sorted(maps.Keys(g)) {
+		visit([]string{start})
+	}
+	return cycles
+}
+
+func TestLockOrderCycles(t *testing.T) {
+	t.Parallel()
+	g := lockOrderGraph{
+		"a": {"b": true},
+		"b": {"a": true, "c": true},
+		"c": {"a": true, "d": true},
+	}
+	want := [][]string{{"a", "b", "a"}, {"a", "b", "c", "a"}}
+	if got := g.cycles(); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("cycles: got %v, want %v", got, want)
+	}
+}
+
 func TestLockOrderScenarios(t *testing.T) {
 	t.Parallel()
 	scenarios := []struct {
@@ -485,6 +528,13 @@ func TestLockOrderScenarios(t *testing.T) {
 		{"ChildJobWatch", observeChildJobWatch},
 		{"RestoredChild", observeRestoredChild},
 		{"SpawnedChild", observeSpawnedChild},
+		{"Attention", observeAttention},
+		{"NotesGoal", observeNotesGoal},
+		{"ModelSwitch", observeModelSwitch},
+		{"QueuePop", observeQueuePop},
+		{"Fold", observeFold},
+		{"Frontier", observeFrontier},
+		{"DelegateDrive", observeDelegateDrive},
 	}
 	// Classification of unnamed edges follows in the next step. The recorder
 	// still checks every declared rule and rejects inversions in requireClean.
@@ -501,17 +551,125 @@ func TestLockOrderScenarios(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		close(reports)
+		graph := lockOrderGraph{}
+		for _, rule := range lockOrderRules {
+			graph.add(rule.outer, rule.inner)
+		}
 		for result := range reports {
 			paths := map[string]bool{}
 			for edge := range result.observed {
-				path := fmt.Sprintf("%s %s(%s) -> %s(%s) %v", result.name, edge.outer.rule, edge.outer.mode, edge.inner.rule, edge.inner.mode, edge.frames)
-				paths[path] = true
+				graph.add(edge.outer.rule, edge.inner.rule)
+				pair := fmt.Sprintf("%s(%s) -> %s(%s) %s", edge.outer.rule, edge.outer.mode, edge.inner.rule, edge.inner.mode, result.name)
+				paths["EDGE "+pair] = true
+				paths[fmt.Sprintf("PATH %s %v", pair, edge.frames)] = true
 			}
-			for path := range paths {
+			for _, path := range slices.Sorted(maps.Keys(paths)) {
 				t.Log(path)
 			}
 		}
+		t.Logf("cycles: %v", graph.cycles())
 	})
+}
+
+func observeAttention(t *testing.T) lockRecorderSnapshot {
+	s, _ := newPickSession(t)
+	rec := newLockRecorder()
+	rec.observe(t, s.lockTracer)
+	if appended, err := s.appendDelegateNotificationDurably("delegate:report", "done"); err != nil || !appended {
+		t.Fatalf("delegate notification: appended=%t, err=%v", appended, err)
+	}
+	return rec.requireScenario(t, "Session.attentionMu", "Session.mu")
+}
+
+func observeNotesGoal(t *testing.T) lockRecorderSnapshot {
+	var s *Session
+	s, _ = newPickSession(t, func(llm.Request) llm.Response {
+		if _, err := s.SetGoal(t.Context(), "record progress"); err != nil {
+			t.Error(err)
+		}
+		if _, changed, _, _, err := s.mutateAgentNoteSerialized("complete"); err != nil || !changed {
+			t.Errorf("agent note: changed=%t, err=%v", changed, err)
+		}
+		if err := s.ClearGoal(); err != nil {
+			t.Error(err)
+		}
+		return agenttest.CommunicateResponse(true, "done")
+	})
+	rec := newLockRecorder()
+	rec.observe(t, s.lockTracer)
+	if _, err := s.ProcessInput(t.Context(), "go", nil); err != nil {
+		t.Fatal(err)
+	}
+	return rec.requireScenario(t, "Session.notesUpdateMu", "Session.goalUpdateMu", "Session.metaSaveMu", "Session.mu")
+}
+
+func observeModelSwitch(t *testing.T) lockRecorderSnapshot {
+	s, _ := newPickSession(t)
+	rec := newLockRecorder()
+	rec.observe(t, s.lockTracer)
+	pickModel(t, s, "anthropic", "claude-opus-4-6")
+	return rec.requireScenario(t, "Session.modelSwitchPublishMu", "Session.mu")
+}
+
+func observeQueuePop(t *testing.T) lockRecorderSnapshot {
+	s := newQueuePersistTestSession(t, t.TempDir())
+	if err := s.Steer("nudge"); err != nil {
+		t.Fatal(err)
+	}
+	rec := newLockRecorder()
+	rec.observe(t, s.lockTracer)
+	if msg, ok := s.popSteeringHead(); !ok || msg.ClientMutationID != "" {
+		t.Fatalf("queue pop: ok=%t, mutation ID=%q", ok, msg.ClientMutationID)
+	}
+	return rec.requireScenario(t, "Session.queueEventsMu", "Session.queuePersistMu", "Session.mu")
+}
+
+func observeFold(t *testing.T) lockRecorderSnapshot {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	pinReadFile(t, path, "one\ntwo\nthree\n", time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC))
+	s := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
+	read := func(id string) bool {
+		return repeatReadFile(t, s, id, path, map[string]any{"offset": 1}).UnchangedSinceTurn != nil
+	}
+	if read("c1") || !read("c2") {
+		t.Fatal("expected a fresh read followed by a repeat")
+	}
+	rec := newLockRecorder()
+	rec.observe(t, s.lockTracer)
+	if err := s.Compact(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	snap := rec.requireScenario(t, "Session.attentionMu", "Session.mu", "Session.readFilesMu")
+	if read("c3") {
+		t.Fatal("a repeat survived the fold")
+	}
+	return snap
+}
+
+func observeFrontier(t *testing.T) lockRecorderSnapshot {
+	s := newSession(t)
+	rec := newLockRecorder()
+	rec.observe(t, s.lockTracer)
+	s.LatestExecutionFrontier()
+	return rec.requireScenario(t, "Session.mu", "Session.executionFrontierMu")
+}
+
+func observeDelegateDrive(t *testing.T) lockRecorderSnapshot {
+	f := newOwnTimerFixture(t)
+	f.root.SetNotifyFunc(nil)
+	d := f.rest(t, "")
+	sub := f.root.subagents.get(d.ChildSessionID)
+	settled := f.adapter.requestCount()
+	rec := newLockRecorder()
+	rec.observe(t, f.root.lockTracer)
+	enqueueCompletedJobNotification(t, sub.sess, "job_drive")
+	if !f.root.driveSubagentNotificationTurn(sub) {
+		t.Fatal("the notification turn did not start")
+	}
+	testwait.Until(t, "the notification turn to call the model", func() bool { return f.adapter.requestCount() > settled })
+	f.awaitRest(t, d)
+	return rec.requireScenario(t, "subagent.mu", "Session.mu")
 }
 
 func observeSessionClose(t *testing.T) lockRecorderSnapshot {
@@ -520,7 +678,7 @@ func observeSessionClose(t *testing.T) lockRecorderSnapshot {
 	rec := newLockRecorder()
 	rec.observe(t, root.lockTracer)
 	root.Close()
-	snap := rec.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu", "Session.responseSideEffectsMu", "Session.mu")
+	snap := rec.requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu", "Session.responseSideEffectsMu", "Session.delegateDeliveryMu", "Session.mu")
 	snap.requireOrdered(t, &root.jobManager.watchNotifyMu, &root.jobManager.mu)
 	return snap
 }
