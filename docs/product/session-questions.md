@@ -252,7 +252,9 @@ question even if the reply never mentioned it.
 
 ### Which questions appear
 
-The [session](../../agent/session_tools_ask.go) owns `askPending`.
+The session's [pending questions](../../agent/pending_questions.go) track
+the validated calls, their revision and the free-form answer pause under
+the session lock. The [session](../../agent/session_tools_ask.go) publishes `askPending`.
 The browser uses that flag to decide whether to look for questions.
 [`liveAskQuestions`](../../appwire-client/typescript/deriveAskQuestions.ts)
 then scans the loaded transcript after the last user message, interrupt,

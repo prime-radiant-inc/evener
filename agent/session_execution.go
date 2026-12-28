@@ -56,8 +56,8 @@ type executionState struct {
 func (s *Session) captureExecutionAwaitingAnswerOrigin() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.execution.running && s.awaitingAnswer && len(s.askPending) == 0 && s.awaitingAnswerTurnID != "" && s.awaitingAnswerTurnID != s.execution.turnID {
-		s.execution.awaitingAnswerOriginTurnID = s.awaitingAnswerTurnID
+	if origin := s.questions.awaitingOriginFor(s.execution.running, s.execution.turnID); origin != "" {
+		s.execution.awaitingAnswerOriginTurnID = origin
 	}
 }
 

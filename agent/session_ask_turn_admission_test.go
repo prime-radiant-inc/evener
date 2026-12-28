@@ -178,7 +178,8 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWhileItClearsTheOldAsk(t *testin
 	}
 	sess.beginExecution(answer.Turn.ID)
 	sess.mu.Lock()
-	sess.setAskPendingLocked([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+	sess.questions.replace([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	_, err = sess.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -292,7 +293,8 @@ func TestAskAnswerStartKeepsItsSlotFromAFollowUpWithCalllessRestoredAsk(t *testi
 	}
 	sess.beginExecution(answer.Turn.ID)
 	sess.mu.Lock()
-	sess.setAskPendingLocked([]askQuestion{{CallID: "legacy-ask", Question: "Old question?"}})
+	sess.questions.replace([]askQuestion{{CallID: "legacy-ask", Question: "Old question?"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	_, err = sess.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -326,7 +328,8 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	}
 	sess.beginExecution(queued.StableTurnID)
 	sess.mu.Lock()
-	sess.setAskPendingLocked([]askQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
+	sess.questions.replace([]askQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 
 	answer, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -403,7 +406,8 @@ func TestAskAnswerStartRestoresQueuedTurnBeforeAcceptedAnswer(t *testing.T) {
 	}
 	sess.beginExecution(queued.StableTurnID)
 	sess.mu.Lock()
-	sess.setAskPendingLocked([]askQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
+	sess.questions.replace([]askQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	answer, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "queued-answer",

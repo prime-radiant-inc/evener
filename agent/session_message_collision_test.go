@@ -194,7 +194,8 @@ func TestAStartThatCannotWaitIsRefused(t *testing.T) {
 		t.Parallel()
 		sess := newOrderTestSession(t, t.TempDir(), nil)
 		sess.mu.Lock()
-		sess.setAskPendingLocked([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+		sess.questions.replace([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+		sess.syncIdleBlockedLocked()
 		sess.mu.Unlock()
 		_, state := sess.PendingAskSnapshot()
 		startMutation(t, sess, "answer")
@@ -217,7 +218,8 @@ func TestAReplyWaitsForATurnThatDoesNotAnswerIt(t *testing.T) {
 		t.Fatalf("name the daemon's own turn: %v", refusal)
 	}
 	sess.mu.Lock()
-	sess.setAskPendingLocked([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+	sess.questions.replace([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+	sess.syncIdleBlockedLocked()
 	sess.mu.Unlock()
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "cm-reply",

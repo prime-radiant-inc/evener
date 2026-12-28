@@ -1241,12 +1241,13 @@ func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenc
 	}
 	s.mu.Lock()
 	s.state = restoredState
-	// setAskPendingLocked also clears askPendingCallArgs: a freshly
+	// replace also clears live call arguments: a freshly
 	// constructed session already has none, but this keeps every
-	// replacement of askPending routed through the one helper that
+	// replacement of pending questions routed through the one owner that
 	// maintains the invariant, restore included.
-	s.setAskPendingLocked(restoredAskPending)
-	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+	s.questions.replace(restoredAskPending)
+	s.questions.setAwaitingAnswer(awaitingAnswer, awaitingAnswerTurnID)
+	s.syncIdleBlockedLocked()
 	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
 	// The wake for news that the stopped prompt holds back was turned away. It goes
 	// out again behind the next input, also when the turn of that input fails.

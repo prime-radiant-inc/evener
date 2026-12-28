@@ -457,22 +457,7 @@ func (s *Session) RebindExternalPendingAskCallID(oldCallID, newCallID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := false
-	for i := range s.askPending {
-		if s.askPending[i].CallID == oldCallID {
-			s.askPending[i].CallID = newCallID
-			changed = true
-		}
-	}
-	for i := range s.askPendingCallIDs {
-		if s.askPendingCallIDs[i].CallID == oldCallID {
-			s.askPendingCallIDs[i].CallID = newCallID
-			changed = true
-		}
-	}
-	if changed {
-		s.askPendingRevision++
-	}
+	s.questions.rebindCallID(oldCallID, newCallID)
 }
 
 // RestoreExternalPendingAskFromTranscript scans a resumed full-mode ACP
@@ -511,7 +496,8 @@ func (s *Session) RestoreExternalPendingAskFromTranscript(path string) {
 		return
 	}
 	s.mu.Lock()
-	s.setAskPendingLocked(pending)
+	s.questions.replace(pending)
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 }
 

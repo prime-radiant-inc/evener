@@ -972,45 +972,13 @@ type Session struct {
 	steerArrivals        uint64
 	steerArrivalsDrained uint64
 
-	// askPending is the per-turn pending set of questions posted by ask_user
-	// calls this turn (spec §5.1): its length lets a round-boundary check tell
-	// whether the round just posted question(s). The transcript remains the
-	// durable, renderable record of the questions themselves; this slice exists
-	// only for that bookkeeping. Guarded by mu, like comm above. A restored
-	// session rebuilds this set from the transcript tail at restore time
-	// (deriveRestoredAskPending, session_restore.go) so the holds keyed on it —
-	// the entry gate, the goal engine's arm-don't-kick paths, Compact's guard
-	// — survive a restart (ask-attention-tiering spec §2); it is not itself
-	// part of persisted SessionMeta.
-	askPending         []askQuestion
-	askPendingRevision uint64
-	bootGeneration     string
-
-	// awaitingAnswer records that the turn accepted a
-	// communicate(next="send_and_await_answer") reply: the session rests in
-	// SessionAwaiting because its human partner owes a free-form answer or
-	// action, with no ask_user question pending. awaitingAnswerTurnID is the
-	// turn whose reply the answer answers (schema.Turn.AnswerToTurnIDs), kept
-	// while the pause lasts. Both are guarded by mu and rebuilt by the restore
-	// backward walk (deriveRestoredState).
-	awaitingAnswer       bool
-	awaitingAnswerTurnID string
-
-	// askPendingCallArgs holds each pending ask_user call's own arguments
-	// (already normalized, spec §5.1's shape), one entry per call, in call
-	// order — appended alongside askPending by registerAskTool's Exec and
-	// cleared alongside it (clearAskPending). It exists for an external
-	// ask-responder (evener run --ask-responder, PendingAskArguments) that
-	// needs the full question detail (option details included) a live call
-	// carried: Session.Events() is best-effort (session_events.go: "a full
-	// buffer drops"), so a caller for whom missing a call would leave state
-	// permanently wrong — a real pending question it never answers — must
-	// read durable session state instead of the event stream. Guarded by
-	// mu, like askPending above. Not persisted or restored: a resumed
-	// session's pending questions are read back from askPending/the
-	// transcript, and this feature does not (yet) support --resume.
-	askPendingCallArgs [][]byte
-	askPendingCallIDs  []appwire.PendingAskCall
+	// questions owns the live pending ask_user set, the awaiting-answer pause,
+	// and the snapshot, identity, revision and hold decisions derived from
+	// them. Guarded by mu.
+	questions pendingQuestions
+	// bootGeneration is the durable serving generation installed before input
+	// is served. Guarded by mu.
+	bootGeneration string
 
 	// steeringCarrierClaimClientMutationID is the client mutation id of the
 	// steer a claimed steering-carrier turn (acceptSteeringCarrierInput) is
@@ -2539,36 +2507,13 @@ func (s *Session) AwaitingAnswer() bool {
 func (s *Session) AwaitingAnswerState() (bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.awaitingAnswer {
-		return false, ""
-	}
-	return true, s.awaitingAnswerTurnID
+	return s.questions.awaitingAnswerState()
 }
 
 // syncIdleBlockedLocked updates the lock-free mirror of mu-guarded idle
 // blockers; callers hold mu.
 func (s *Session) syncIdleBlockedLocked() {
-	s.idleBlocked.Store(len(s.askPending) > 0 || s.awaitingAnswer || strings.TrimSpace(s.awaitingAnswerTurnID) != "" || len(s.pendingEscalations) > 0)
-}
-
-// applyAwaitingAnswerLocked sets or clears the awaiting-answer pause; the
-// caller holds mu.
-func (s *Session) applyAwaitingAnswerLocked(awaiting bool, turnID string) {
-	if awaiting {
-		s.awaitingAnswer = true
-		s.awaitingAnswerTurnID = turnID
-		s.syncIdleBlockedLocked()
-		return
-	}
-	s.clearAwaitingAnswerLocked()
-}
-
-// clearAwaitingAnswerLocked drops the awaiting-answer pause; the caller holds
-// mu.
-func (s *Session) clearAwaitingAnswerLocked() {
-	s.awaitingAnswer = false
-	s.awaitingAnswerTurnID = ""
-	s.syncIdleBlockedLocked()
+	s.idleBlocked.Store(s.questions.blocksIdle() || len(s.pendingEscalations) > 0)
 }
 
 func (s *Session) beginCommunicateRound() {

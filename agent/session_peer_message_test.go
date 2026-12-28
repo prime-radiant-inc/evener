@@ -288,12 +288,14 @@ func TestHeldPeerMessageStaysOutOfOtherTurns(t *testing.T) {
 			name: "question pending",
 			arm: func(_ *testing.T, s *Session) {
 				s.mu.Lock()
-				s.setAskPendingLocked([]askQuestion{{}})
+				s.questions.replace([]askQuestion{{}})
+				s.syncIdleBlockedLocked()
 				s.mu.Unlock()
 			},
 			release: func(_ *testing.T, s *Session) {
 				s.mu.Lock()
-				s.setAskPendingLocked(nil)
+				s.questions.replace(nil)
+				s.syncIdleBlockedLocked()
 				s.mu.Unlock()
 			},
 		},

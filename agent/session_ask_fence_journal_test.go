@@ -37,7 +37,7 @@ func TestAskFenceEmptyAndMalformedCaptureRefused(t *testing.T) {
 	armLiveAskExecution(s)
 	appendAsk(s, "legacy-test")
 	s.mu.Lock()
-	s.askPending = append(s.askPending, askQuestion{Question: "legacy"}, askQuestion{Question: "partial-id", TurnID: "only-one-id"})
+	s.questions.pending = append(s.questions.pending, askQuestion{Question: "legacy"}, askQuestion{Question: "partial-id", TurnID: "only-one-id"})
 	s.mu.Unlock()
 	question, state := s.PendingAskSnapshot()
 	capture, err := captureAskFence(question, state, &state.Revision, state.BootGeneration)

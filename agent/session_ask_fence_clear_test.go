@@ -21,7 +21,8 @@ func armLiveAskExecution(s *Session) {
 func appendAsk(s *Session, question string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.appendAskPendingLocked([]askQuestion{{Question: question, Options: []string{"yes", "no"}}}, []byte(`{"questions":[{}]}`), "call-"+question)
+	s.questions.appendCall([]askQuestion{{Question: question, Options: []string{"yes", "no"}}}, []byte(`{"questions":[{}]}`), s.execution.turnID, "call-"+question)
+	s.syncIdleBlockedLocked()
 }
 
 // appendFenceAsk records a same-execution ask with the real transcript append

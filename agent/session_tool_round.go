@@ -762,7 +762,8 @@ func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionSta
 		// it, so a boundary observer never sees SessionAwaiting without the
 		// marker (or the reverse).
 		s.mu.Lock()
-		s.applyAwaitingAnswerLocked(awaitAnswer, s.execution.turnID)
+		s.questions.setAwaitingAnswer(awaitAnswer, s.execution.turnID)
+		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
 	}
 	if settlePending {
