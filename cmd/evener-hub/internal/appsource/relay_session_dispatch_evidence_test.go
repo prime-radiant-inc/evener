@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -450,11 +451,7 @@ func TestRelaySessionRoutePublicationRejectedWhenCaptureIsInvalidated(t *testing
 	if published {
 		t.Fatal("routes were published for a superseded capture")
 	}
-	select {
-	case <-daemon.unsubscribes:
-	case <-time.After(5 * time.Second):
-		t.Fatal("refused publication did not queue the subscription withdrawal")
-	}
+	testwait.Receive(t, "the subscription withdrawal", daemon.unsubscribes)
 	waitForRelayCommandsIdle(t, session)
 	lease.Close()
 }
