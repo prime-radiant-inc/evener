@@ -301,30 +301,48 @@ describe("readDocFile", () => {
     expect("modifiedAt" in doc).toBe(false);
   });
 
-  test("a 403 (path escapes the session cwd) rejects with a forbidden DocFileError", async () => {
-    const port = respondWith(new Response("forbidden", { status: 403 }));
-    await expect(readDocFile("s1", "../etc/passwd", port)).rejects.toMatchObject({
-      kind: "forbidden",
-      status: 403,
+  describe("non-ok status rejections", () => {
+    test.each([
+      {
+        title: "a 403 (path escapes the session cwd) rejects with a forbidden DocFileError",
+        status: 403,
+        kind: "forbidden",
+        expectedStatus: 403,
+        session: "s1",
+        path: "../etc/passwd",
+        body: "forbidden",
+      },
+      {
+        title: "a 404 (missing file / unknown or non-local session) rejects with a not-found DocFileError",
+        status: 404,
+        kind: "not-found",
+        expectedStatus: 404,
+        session: "s1",
+        path: "gone.txt",
+        body: "not found",
+      },
+      {
+        title: "a 501 (the session's host predates S7 document reads) rejects with a host-unsupported DocFileError",
+        status: 501,
+        kind: "host-unsupported",
+        expectedStatus: 501,
+        session: "h1:s1",
+        path: "plan.md",
+        body: "remote document unavailable",
+      },
+      {
+        title: "any other non-ok status rejects with a generic error DocFileError carrying the status",
+        status: 500,
+        kind: "error",
+        expectedStatus: 500,
+        session: "s1",
+        path: "x.txt",
+        body: "boom",
+      },
+    ])("$title", async ({ status, kind, expectedStatus, session, path, body }) => {
+      const port = respondWith(new Response(body, { status }));
+      await expect(readDocFile(session, path, port)).rejects.toMatchObject({ kind, status: expectedStatus });
     });
-  });
-
-  test("a 404 (missing file / unknown or non-local session) rejects with a not-found DocFileError", async () => {
-    const port = respondWith(new Response("not found", { status: 404 }));
-    await expect(readDocFile("s1", "gone.txt", port)).rejects.toMatchObject({ kind: "not-found", status: 404 });
-  });
-
-  test("a 501 (the session's host predates S7 document reads) rejects with a host-unsupported DocFileError", async () => {
-    const port = respondWith(new Response("remote document unavailable", { status: 501 }));
-    await expect(readDocFile("h1:s1", "plan.md", port)).rejects.toMatchObject({
-      kind: "host-unsupported",
-      status: 501,
-    });
-  });
-
-  test("any other non-ok status rejects with a generic error DocFileError carrying the status", async () => {
-    const port = respondWith(new Response("boom", { status: 500 }));
-    await expect(readDocFile("s1", "x.txt", port)).rejects.toMatchObject({ kind: "error", status: 500 });
   });
 
   test("the rejection is a DocFileError instance so the pane can switch on kind", async () => {
