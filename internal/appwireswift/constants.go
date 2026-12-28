@@ -68,12 +68,9 @@ var sharedConstants = []sharedConstant{
 	},
 }
 
-// sharedConstantModel is one emitted standalone Swift constant.
-type sharedConstantModel struct {
-	name  string
-	value string
-	doc   string
-}
+// sharedConstantModel is one emitted standalone Swift constant, in the same
+// representation as a constant group's member.
+type sharedConstantModel = constantMember
 
 type constantMember struct {
 	member string
@@ -152,9 +149,9 @@ func buildSharedConstant(constant sharedConstant) *sharedConstantModel {
 			panic(fmt.Sprintf("appwireswift: shared constant %s is a string, not an integer", constant.goName))
 		}
 		return &sharedConstantModel{
-			name:  identifierFromWire(constant.goName, "constant"),
-			value: candidate.Value,
-			doc:   constant.doc,
+			member: identifierFromWire(constant.goName, "constant"),
+			value:  candidate.Value,
+			doc:    constant.doc,
 		}
 	}
 	panic(fmt.Sprintf("appwireswift: shared constant %s not found in %s", constant.goName, constant.pkgPath))
@@ -164,6 +161,6 @@ func buildSharedConstant(constant sharedConstant) *sharedConstantModel {
 func emitSharedConstant(model *sharedConstantModel) string {
 	var b strings.Builder
 	writeDoc(&b, "", model.doc)
-	fmt.Fprintf(&b, "public let %s: Int = %s\n", escaped(model.name), model.value)
+	fmt.Fprintf(&b, "public let %s: Int = %s\n", escaped(model.member), model.value)
 	return b.String()
 }

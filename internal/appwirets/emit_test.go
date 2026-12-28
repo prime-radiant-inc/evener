@@ -781,12 +781,8 @@ func TestEmitCatalogEmitsMaxIntentRunesWithGoValue(t *testing.T) {
 	if !ok {
 		t.Fatal("missing MAX_INTENT_RUNES")
 	}
-	literal, _, ok := strings.Cut(rest, ";\n")
-	if !ok {
-		t.Fatal("MAX_INTENT_RUNES has no `;` terminator")
-	}
-	if want := strconv.Itoa(appwire.MaxIntentRunes); literal != want {
-		t.Fatalf("MAX_INTENT_RUNES = %s, want Go's MaxIntentRunes %s", literal, want)
+	if want := strconv.Itoa(appwire.MaxIntentRunes) + ";\n"; !strings.HasPrefix(rest, want) {
+		t.Fatalf("MAX_INTENT_RUNES = %.20q, want prefix %q", rest, want)
 	}
 }
 
