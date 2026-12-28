@@ -43,24 +43,9 @@ func collectStrings(v any) []string {
 	return out
 }
 
-// TestProbeAndRosterRowCarryAskIdentityForTheExactTurnFetch is the round-7
-// R2/S9 red: the composite identity is missing end to end. The thread row
-// already carries the pending ask's exact per-call identity —
-// EvenerThread.PendingAsk is the full PendingAskState, whose calls carry
-// TurnID and CallID as SEPARATE fields (appwire/types_pending_ask.go) — but the
-// probe that feeds the roster row (ProbeResultFromThread) fills only the
-// ask flag and the bounded question text, so neither id ever reaches
-// LiveEntryThreadFacts' row, the attention entry, or the needs_you frame
-// (whose payload is flags-only, agent/job_watch_hub.go). Spec 4's declared
-// payload names only the displayed first question's CALL id while its fetch
-// clause needs the ask TURN id, and no call-id-to-turn-id resolver exists — an
-// implementer building from the payload lists ships a frame that cannot
-// address its own exact-turn fetch.
-//
-// RED today: neither id crosses. The promised contract: the composite
-// (turnId, callId) travels ProbeResult → LiveEntry → the roster projection →
-// the frame, so the exact-turn fetch {turn: askTurnId} is addressable from a
-// frame alone.
+// The roster row behind a needs_you notice must preserve both IDs: the turn
+// to fetch and the call that asked the question within that turn.
+// See docs/internals/managers.md#question-fences.
 func TestProbeAndRosterRowCarryAskIdentityForTheExactTurnFetch(t *testing.T) {
 	t.Parallel()
 	const askTurnID = "ask-turn-3f9c17d2"
@@ -93,8 +78,6 @@ func TestProbeAndRosterRowCarryAskIdentityForTheExactTurnFetch(t *testing.T) {
 		t.Fatalf("roster row lost the probe's existing ask facts: %+v", entry)
 	}
 
-	// RED: the composite identity must reach the roster row the needs_you
-	// frame derives from. Neither id crosses today.
 	values := collectStrings(entry)
 	if !slices.Contains(values, askTurnID) || !slices.Contains(values, askCallID) {
 		t.Fatalf("the roster row the needs_you frame derives from carries no ask identity: ask turn id %q and call id %q are both absent from the row the probe built (excerpt count %d), so the frame cannot address the exact-turn fetch",
