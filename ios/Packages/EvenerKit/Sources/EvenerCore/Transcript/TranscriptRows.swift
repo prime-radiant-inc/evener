@@ -60,6 +60,10 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
     }
 }
 
+extension SessionActor {
+    public var managerSessionRef: String? { kind == "manager" ? managerRef.nonEmpty : nil }
+}
+
 /// A message the person wrote: a user message, or a steer they sent while the
 /// agent worked.
 public struct UserMessage: Hashable, Sendable {

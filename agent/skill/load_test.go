@@ -4,13 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/internal/bundled"
 )
 
 func TestSkillRenderPreservesCompleteInstructions(t *testing.T) {
@@ -20,19 +17,7 @@ func TestSkillRenderPreservesCompleteInstructions(t *testing.T) {
 	}}, Body: body, Digest: "fixture-digest"}
 
 	rendered := Render(loaded)
-	const open, closeTag = "<skill-context>\n", "\n</skill-context>"
-	encoded, ok := strings.CutPrefix(rendered.Content, open)
-	if !ok {
-		t.Fatal("missing typed context envelope")
-	}
-	encoded, ok = strings.CutSuffix(encoded, closeTag)
-	if !ok {
-		t.Fatal("missing typed context envelope terminator")
-	}
-	var doc SkillDocument
-	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
-		t.Fatal(err)
-	}
+	doc := decodeSkillDocument(t, rendered.Content)
 	wantDoc := SkillDocument{
 		Name:          "pkg:probe",
 		Description:   "fixture",
@@ -57,7 +42,7 @@ func TestSkillLoadUsesOneCurrentSourceVersion(t *testing.T) {
 	descriptor.CatalogName = "plugin:probe"
 
 	current := []byte("---\nname: probe\ndescription: current description\ndisable-model-invocation: true\nuser-invocable: false\n---\nCURRENT_BODY_a712\n</skill-context>\n")
-	writeLoadFixture(t, path, current)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(current))
 
 	loaded, diagnostics, err := Load(descriptor)
 	if err != nil {
@@ -95,45 +80,6 @@ func TestSkillLoadUsesOneCurrentSourceVersion(t *testing.T) {
 	}
 }
 
-// Load reparses the source, so it must carry the discovery-time bundled flag
-// and read a bundled descriptor from the embedded bundle rather than the
-// filesystem.
-func TestSkillLoadReadsBundledSourceFromEmbed(t *testing.T) {
-	descriptor := Descriptor{
-		CatalogName: "doctoring-evener",
-		Meta: SkillMeta{
-			Name:      "doctoring-evener",
-			SkillFile: "bundled://doctoring-evener/SKILL.md",
-			Dir:       "bundled://doctoring-evener",
-		},
-		Bundled: true,
-	}
-	loaded, diagnostics, err := Load(descriptor)
-	if err != nil {
-		t.Fatalf("Load() bundled error = %v, diagnostics = %+v", err, diagnostics)
-	}
-	if len(diagnostics) != 0 {
-		t.Fatalf("Load() diagnostics = %+v, want none", diagnostics)
-	}
-	if !loaded.Descriptor.Bundled {
-		t.Fatal("Load() dropped the bundled flag")
-	}
-	if loaded.Descriptor.Meta.Dir != descriptor.Meta.Dir || loaded.Descriptor.Meta.SkillFile != descriptor.Meta.SkillFile {
-		t.Fatalf("Load() identity = %+v, want %+v", loaded.Descriptor.Meta, descriptor.Meta)
-	}
-	wantBytes, err := fs.ReadFile(bundled.Skills(), "doctoring-evener/SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantDigest := sha256.Sum256(wantBytes)
-	if loaded.Digest != hex.EncodeToString(wantDigest[:]) {
-		t.Fatalf("Load() digest = %q, want embedded digest %q", loaded.Digest, hex.EncodeToString(wantDigest[:]))
-	}
-	if strings.TrimSpace(loaded.Body) == "" {
-		t.Fatal("Load() returned an empty bundled body")
-	}
-}
-
 // A continuation rebuilds Dir from the recorded source with filesystem path
 // helpers before calling Load. The embedded source fixes the virtual directory,
 // so both paths render the same identity.
@@ -164,26 +110,6 @@ func TestSkillLoadNormalizesEmbeddedVirtualDirectory(t *testing.T) {
 	}
 	if Render(got).Digest != Render(want).Digest {
 		t.Fatal("Load(continuation) rendered a different identity than the catalog descriptor")
-	}
-}
-
-// A non-bundled project override of a bundled name stays non-bundled and keeps
-// reading the filesystem source.
-func TestSkillLoadKeepsFilesystemOverrideNonBundled(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "SKILL.md")
-	descriptor := parseLoadFixture(t, path, []byte("---\nname: probe\ndescription: fixture\n---\nBODY_6a2d\n"))
-	descriptor.CatalogName = "probe"
-
-	loaded, _, err := Load(descriptor)
-	if err != nil {
-		t.Fatalf("Load() override error = %v", err)
-	}
-	if loaded.Descriptor.Bundled {
-		t.Fatal("Load() invented a bundled flag for a filesystem override")
-	}
-	if loaded.Body != "BODY_6a2d\n" {
-		t.Fatalf("Load() body = %q, want the filesystem body", loaded.Body)
 	}
 }
 
@@ -271,7 +197,7 @@ func TestSkillLoadRejectsChangedDeclaredName(t *testing.T) {
 	descriptor := parseLoadFixture(t, path, original)
 	descriptor.CatalogName = "plugin:original"
 	changed := []byte("---\nname: replacement\ndescription: replacement description\n---\nreplacement body\n")
-	writeLoadFixture(t, path, changed)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(changed))
 
 	loaded, diagnostics, err := Load(descriptor)
 	if err == nil {
@@ -282,80 +208,64 @@ func TestSkillLoadRejectsChangedDeclaredName(t *testing.T) {
 	}
 }
 
-// Recovery must reach the delivered body too: the frontmatter block must not
-// leak into the instructions, and the digest stays over the exact on-disk
-// bytes so identity still tracks the file as written.
-func TestSkillLoadRecoversBodyFromMissingOpeningDelimiter(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "SKILL.md")
-	data := []byte("name: probe\ndescription: recovered fixture\n---\nRECOVERED_BODY_5c31\n")
-	descriptor, diagnostics, err := Parse(data, path)
-	if err != nil || descriptor.Unavailable {
-		t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
+func TestSkillLoadRecoversTheBody(t *testing.T) {
+	tests := []struct {
+		name        string
+		data        string
+		description string
+		body        string
+	}{
+		// Recovery must reach the delivered body too: the frontmatter block must not
+		// leak into the instructions, and the digest stays over the exact on-disk
+		// bytes so identity still tracks the file as written.
+		{
+			name:        "missing opening delimiter recovers body",
+			data:        "name: probe\ndescription: recovered fixture\n---\nRECOVERED_BODY_5c31\n",
+			description: "recovered fixture",
+			body:        "RECOVERED_BODY_5c31\n",
+		},
+		// A SKILL.md saved with CRLF line endings, framed or missing its opening
+		// delimiter, keeps its frontmatter, and the delivered body is the text after
+		// it with newline endings.
+		{
+			name:        "framed CRLF normalizes body newlines",
+			data:        "---\r\nname: probe\r\ndescription: crlf fixture\r\n---\r\nCRLF_BODY_4184\r\n",
+			description: "crlf fixture",
+			body:        "CRLF_BODY_4184\n",
+		},
+		{
+			name:        "missing opening delimiter CRLF normalizes body newlines",
+			data:        "name: probe\r\ndescription: crlf fixture\r\n---\r\nCRLF_BODY_4184\r\n",
+			description: "crlf fixture",
+			body:        "CRLF_BODY_4184\n",
+		},
+		// A frontmatter value ending in dashes must not be treated as the closing
+		// delimiter, so the delivered body starts after the real one.
+		{
+			name:        "value ending in dashes keeps the closing delimiter",
+			data:        "name: probe\ndescription: fine\nnote: see---\n---\nBODY_9f31\n",
+			description: "fine",
+			body:        "BODY_9f31\n",
+		},
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	loaded, loadDiagnostics, err := Load(descriptor)
-	if err != nil {
-		t.Fatalf("Load() error = %v, diagnostics = %+v", err, loadDiagnostics)
-	}
-	const wantBody = "RECOVERED_BODY_5c31\n"
-	if loaded.Body != wantBody {
-		t.Fatalf("Load() body = %q, want %q (frontmatter must not leak into instructions)", loaded.Body, wantBody)
-	}
-	wantDigest := sha256.Sum256(data)
-	if loaded.Digest != hex.EncodeToString(wantDigest[:]) {
-		t.Fatalf("Load() digest = %q, want SHA-256 over exact on-disk bytes %q", loaded.Digest, hex.EncodeToString(wantDigest[:]))
-	}
-}
-
-// A SKILL.md saved with CRLF line endings, framed or missing its opening
-// delimiter, keeps its frontmatter, and the delivered body is the text after
-// it with newline endings.
-func TestSkillLoadReadsCRLFSource(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"framed":            []byte("---\r\nname: probe\r\ndescription: crlf fixture\r\n---\r\nCRLF_BODY_4184\r\n"),
-		"missing delimiter": []byte("name: probe\r\ndescription: crlf fixture\r\n---\r\nCRLF_BODY_4184\r\n"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "SKILL.md")
-			descriptor, diagnostics, err := Parse(data, path)
-			if err != nil || descriptor.Unavailable || descriptor.Meta.Description != "crlf fixture" {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "SKILL.md")
+			descriptor, diagnostics, err := Parse([]byte(tt.data), path)
+			if err != nil || descriptor.Unavailable || descriptor.Meta.Description != tt.description {
 				t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
 			}
-			if err := os.WriteFile(path, data, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			writeSkillFile(t, dir, "SKILL.md", tt.data)
 			loaded, loadDiagnostics, err := Load(descriptor)
-			if err != nil || loaded.Body != "CRLF_BODY_4184\n" {
+			if err != nil || loaded.Body != tt.body {
 				t.Fatalf("Load() body = %q, error = %v, diagnostics = %+v", loaded.Body, err, loadDiagnostics)
 			}
+			wantDigest := sha256.Sum256([]byte(tt.data))
+			if loaded.Digest != hex.EncodeToString(wantDigest[:]) {
+				t.Fatalf("Load() digest = %q, want SHA-256 over exact on-disk bytes %q", loaded.Digest, hex.EncodeToString(wantDigest[:]))
+			}
 		})
-	}
-}
-
-// A frontmatter value ending in dashes must not be treated as the closing
-// delimiter, so the delivered body starts after the real one.
-func TestSkillLoadRecoversBodyWithValueEndingInDashes(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "SKILL.md")
-	data := []byte("name: probe\ndescription: fine\nnote: see---\n---\nBODY_9f31\n")
-	descriptor, diagnostics, err := Parse(data, path)
-	if err != nil || descriptor.Unavailable {
-		t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	loaded, _, err := Load(descriptor)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	const wantBody = "BODY_9f31\n"
-	if loaded.Body != wantBody {
-		t.Fatalf("Load() body = %q, want %q (a value ending in dashes must not leak the delimiter)", loaded.Body, wantBody)
 	}
 }
 
@@ -365,7 +275,7 @@ func TestSkillLoadReportsInvalidCurrentControls(t *testing.T) {
 	original := []byte("---\nname: controls\ndescription: valid controls\n---\nvalid body\n")
 	descriptor := parseLoadFixture(t, path, original)
 	invalid := []byte("---\nname: controls\ndescription: invalid controls\ndisable-model-invocation: \"true\"\n---\ninvalid body\n")
-	writeLoadFixture(t, path, invalid)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(invalid))
 
 	loaded, diagnostics, err := Load(descriptor)
 	if err == nil {
@@ -412,38 +322,10 @@ func loadSkillBody(meta SkillMeta) (string, error) {
 
 func parseLoadFixture(t *testing.T, path string, data []byte) Descriptor {
 	t.Helper()
-	writeLoadFixture(t, path, data)
+	writeSkillFile(t, filepath.Dir(path), filepath.Base(path), string(data))
 	descriptor, diagnostics, err := Parse(data, path)
 	if err != nil || len(diagnostics) != 0 {
 		t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
 	}
 	return descriptor
-}
-
-func writeLoadFixture(t *testing.T, path string, data []byte) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func decodeSkillDocument(t *testing.T, content string) SkillDocument {
-	t.Helper()
-	const open, closeTag = "<skill-context>\n", "\n</skill-context>"
-	encoded, ok := strings.CutPrefix(content, open)
-	if !ok {
-		t.Fatal("missing typed context envelope")
-	}
-	encoded, ok = strings.CutSuffix(encoded, closeTag)
-	if !ok {
-		t.Fatal("missing typed context envelope terminator")
-	}
-	var doc SkillDocument
-	if err := json.Unmarshal([]byte(encoded), &doc); err != nil {
-		t.Fatal(err)
-	}
-	return doc
 }

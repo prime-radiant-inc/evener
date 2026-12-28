@@ -123,7 +123,7 @@ native:agent:./doctor:FuzzDoctorLoadTranscript
 native:agent:./doctor:FuzzDoctorFilesystemProgram
 native:agent:./mcpconfig:FuzzMCPConfigLoad
 native:agent:./mcpauth:FuzzOAuthParsing
-native:agent:./skill:FuzzApSkillFileParse
+native:agent:./skill:FuzzSkillFileParse
 native:agent:./internal/atif:FuzzATIFConvert
 native:agent:./internal/atif:FuzzATIFConversionProgram
 native:agent:./internal/sessionlog:FuzzSessionLogLoad
@@ -356,8 +356,8 @@ native:agent:.:FuzzArParseMakefileTargets
 native:agent:.:FuzzArParsePackageJsonScripts
 native:agent:.:FuzzArJobResultBody
 native:agent:./doctor:FuzzArRenderTranscript
-native:agent:./execenv:FuzzFc2BuildRipgrepArgs
-native:agent:./execenv:FuzzFc2ResolveGrepDir
+native:agent:./execenv:FuzzBuildRipgrepArgs
+native:agent:./execenv:FuzzResolveGrepDir
 native:agent:./execenv:FuzzRgCapture
 native:agent:./execenv:FuzzIgnoreSetMatches
 native:agent:./internal/jobstore:FuzzFc2Reconcile

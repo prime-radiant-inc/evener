@@ -45,13 +45,8 @@ func TestHubRPCKeybindingsPatchBroadcastsCanonicalValue(t *testing.T) {
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{KeybindingsStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
@@ -89,13 +84,8 @@ func TestHubRPCKeybindingsPatchPostRenameErrorStillBroadcasts(t *testing.T) {
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{KeybindingsStore: store})
 	defer hub.Close()
 
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
@@ -161,13 +151,8 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 	}
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{KeybindingsStore: store})
 	defer hub.Close()
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 
 	defaults := appwire.KeybindingsShippedDefaults()
 	var noOp appwire.KeybindingsPatchResponse
@@ -260,8 +245,7 @@ func TestHubRPCKeybindingsPatchFailuresDoNotNotify(t *testing.T) {
 func TestHubRPCKeybindingsPatchPersistsAcrossRestart(t *testing.T) {
 	root := t.TempDir()
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
-	client := dialHubRPC(t, hub)
-	mustInitializeHubClient(t, client)
+	client := dialHubRPCInitialized(t, hub)
 	config := appwire.KeybindingsConfig{Version: 1, Rules: []appwire.KeybindingsRule{
 		{Action: "thread.new", Chord: new("ctrl+n")},
 		{Action: "thread.close", Chord: nil},
@@ -277,9 +261,7 @@ func TestHubRPCKeybindingsPatchPersistsAcrossRestart(t *testing.T) {
 
 	hub = newHubRPCTestServer(t, hubcore.WebConfig{HubStateRoot: root})
 	defer hub.Close()
-	client = dialHubRPC(t, hub)
-	defer client.Close()
-	mustInitializeHubClient(t, client)
+	client = dialHubRPCInitialized(t, hub)
 	var got appwire.KeybindingsOverrides
 	if err := client.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET after restart: %v", err)
@@ -305,13 +287,8 @@ func TestHubRPCKeybindingsMalformedStateUsesFallbackAndRemainsReadOnly(t *testin
 	if web.cfg.KeybindingsStore == nil || web.keybindingsStoreErr == nil {
 		t.Fatalf("malformed startup store=%p loadErr=%v, want non-nil fallback and diagnostic", web.cfg.KeybindingsStore, web.keybindingsStoreErr)
 	}
-	clientA := dialHubRPC(t, hub)
-	defer clientA.Close()
-	clientB := dialHubRPC(t, hub)
-	defer clientB.Close()
-	for _, client := range []*appwire.Client{clientA, clientB} {
-		mustInitializeHubClient(t, client)
-	}
+	clientA := dialHubRPCInitialized(t, hub)
+	clientB := dialHubRPCInitialized(t, hub)
 	var got appwire.KeybindingsOverrides
 	if err := clientA.Request(context.Background(), appwire.MethodEvenerSettingsKeybindingsGet, appwire.EmptyParams{}, &got); err != nil {
 		t.Fatalf("GET malformed state: %v", err)

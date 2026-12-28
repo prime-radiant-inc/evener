@@ -114,8 +114,10 @@ Every undelivered user message renders in one identity-keyed stack at the
 transcript's trailing row, below every server-sourced turn. The queue, pending
 execution, outbox, optimistic and recovery projections are inputs to that one
 row. The shared pending-message projection determines which messages appear,
-in what order and who sent each one. The browser stack supplies the current
-owner's controls. Queue-entry lineage joins
+in what order and who sent each one. The browser and iPhone use the sender's
+host-qualified Manager reference to [open the sending session](session-input.md#queue-steering-and-stop-holds)
+from both waiting and recorded messages. The browser stack supplies the
+current owner's controls. Queue-entry lineage joins
 a source to its consuming command while preserving the source's rendering key.
 A message the session has taken stands ahead of its queue. An accepted one that
 the queue does not list yet stands behind it, unless a message accepted later

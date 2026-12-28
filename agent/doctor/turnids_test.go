@@ -14,9 +14,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// sidC is a third session id, for sweeps that span two buckets.
-const sidC = "02wMz5TxvEMoJEDTDGOTin"
-
 func plainTurn(kind schema.TurnKind, text string) schema.Turn {
 	return schema.NewTurn(kind, llm.User(text))
 }

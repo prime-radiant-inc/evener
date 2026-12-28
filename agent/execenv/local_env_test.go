@@ -618,3 +618,53 @@ func TestUnsandboxedScratchDirGitProbeDoesNotSelfDeadlock(t *testing.T) {
 		}
 	}
 }
+
+func TestWithSandboxInvocationGrant_NoGrantNeeded(t *testing.T) {
+	tests := []struct {
+		name   string
+		env    *LocalExecutionEnvironment
+		path   string
+		target string
+	}{
+		{
+			name:   "no sandbox",
+			env:    NewLocalExecutionEnvironment(t.TempDir()),
+			path:   "/some/path",
+			target: "/some/path",
+		},
+		{
+			name: "sandbox off",
+			env: &LocalExecutionEnvironment{
+				RootDir: t.TempDir(),
+				Sandbox: &sandbox.ResolvedPolicy{Mode: sandbox.ModeOff},
+			},
+			path:   "/some/path",
+			target: "/some/path",
+		},
+		{
+			name: "empty path",
+			env: &LocalExecutionEnvironment{
+				RootDir: t.TempDir(),
+				Sandbox: &sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite},
+			},
+			path:   "  ",
+			target: "/some/path",
+		},
+		{
+			name: "empty target",
+			env: &LocalExecutionEnvironment{
+				RootDir: t.TempDir(),
+				Sandbox: &sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite},
+			},
+			path:   "/some/path",
+			target: "  ",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.env.WithSandboxInvocationGrant(tc.path, tc.target); got != tc.env {
+				t.Fatalf("WithSandboxInvocationGrant(%q, %q) returned %T %p, want original env %p", tc.path, tc.target, got, got, tc.env)
+			}
+		})
+	}
+}

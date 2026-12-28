@@ -88,6 +88,22 @@ test('source "user" steering does NOT open an exchange - it interrupts one', () 
   expect(screen.getByTestId("user-message-item").getAttribute("data-opens-exchange")).toBeNull();
 });
 
+test("a Manager steer opens the sending session on its own host without starting an exchange", async () => {
+  const managerRef = "remote:manager-origin";
+  render(
+    <SteeringItem
+      item={item({ text: "same input", source: "user", actor: { kind: "manager", managerRef } })}
+      sessionRef="local:worker"
+      turn={turn}
+      live={false}
+    />,
+  );
+  expect(screen.getByTestId("user-message-item").getAttribute("data-opens-exchange")).toBeNull();
+  const sender = screen.getByRole("link", { name: new RegExp(managerRef) });
+  await userEvent.setup().click(sender);
+  expect(workspaceStore.getState().panes.map((pane) => pane.params)).toContainEqual({ ref: managerRef });
+});
+
 test("a user-sourced human-note steer renders the labeled divider, not a user bubble", () => {
   render(
     <SteeringItem

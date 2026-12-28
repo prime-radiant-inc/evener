@@ -1,3 +1,8 @@
+// Package appwiretest exposes test helpers for driving appwire.Client
+// and filling AppWire wire types from external packages. It provides
+// typed calls over appwire.Client.Request for tests that drive a real hub
+// or daemon through the client, and FillNonZero for populating fixture
+// structs.
 package appwiretest
 
 import (

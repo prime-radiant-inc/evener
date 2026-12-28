@@ -6,12 +6,12 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1348,11 +1348,7 @@ func TestStaleQueueSampleCannotRestoreRetiredPendingMutation(t *testing.T) {
 		defer close(processDone)
 		_, _, _ = sess.ProcessClientMutationStart(ctx, nil)
 	}()
-	select {
-	case <-adapter.started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("turn did not reach its provider after incorporation")
-	}
+	testwait.Receive(t, "the turn to reach its provider", adapter.started)
 	newQueue, newPending := sess.ClientMutationProjection()
 	if len(newPending) != 0 {
 		t.Fatalf("pending after incorporation = %+v, want none", newPending)

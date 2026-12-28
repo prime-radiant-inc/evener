@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // Every file operation chooses one of three arms by hand: the sandboxed layer,
@@ -89,16 +90,6 @@ type armScenario struct {
 	want  map[string]armOutcome
 }
 
-func writeArmFixture(t *testing.T, path string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func allArmOps(o armOutcome) map[string]armOutcome {
 	m := map[string]armOutcome{}
 	for _, op := range armOps {
@@ -116,7 +107,7 @@ func armWith(base map[string]armOutcome, override map[string]armOutcome) map[str
 func sandboxedArm(mode sandbox.Mode) func(t *testing.T) (*LocalExecutionEnvironment, string) {
 	return func(t *testing.T) (*LocalExecutionEnvironment, string) {
 		env, _, worktree := sandboxedEnv(t, mode)
-		writeArmFixture(t, filepath.Join(worktree, "target.txt"))
+		testfs.WriteFile(t, filepath.Join(worktree, "target.txt"), "old")
 		return env, "target.txt"
 	}
 }
@@ -133,7 +124,7 @@ func scratchArm(t *testing.T) (*LocalExecutionEnvironment, string) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(env.SessionScratchDir(), "target.txt")
-	writeArmFixture(t, target)
+	testfs.WriteFile(t, target, "old")
 	return env, target
 }
 
@@ -144,7 +135,7 @@ func TestFileOpArmParity(t *testing.T) {
 			name: "off",
 			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
 				root := realTempDir(t)
-				writeArmFixture(t, filepath.Join(root, "target.txt"))
+				testfs.WriteFile(t, filepath.Join(root, "target.txt"), "old")
 				return NewLocalExecutionEnvironment(root), "target.txt"
 			},
 			want: allArmOps(outcomeAllowed),
@@ -168,7 +159,7 @@ func TestFileOpArmParity(t *testing.T) {
 			build: func(t *testing.T) (*LocalExecutionEnvironment, string) {
 				env, _, _ := sandboxedEnv(t, sandbox.ModeWorkspaceWrite)
 				outside := filepath.Join(realTempDir(t), "target.txt")
-				writeArmFixture(t, outside)
+				testfs.WriteFile(t, outside, "old")
 				return env, outside
 			},
 			want: armWith(allArmOps(outcomeDenied), map[string]armOutcome{
@@ -280,7 +271,7 @@ func TestFileOpArmParity_DeletedRootRefuses(t *testing.T) {
 func TestFileOpArmParity_ScratchRefusesSymlinkHopPlainArmFollows(t *testing.T) {
 	t.Parallel()
 	outside := filepath.Join(realTempDir(t), "outside.txt")
-	writeArmFixture(t, outside)
+	testfs.WriteFile(t, outside, "old")
 
 	plainRoot := realTempDir(t)
 	if err := os.Symlink(outside, filepath.Join(plainRoot, "link.txt")); err != nil {
@@ -300,11 +291,11 @@ func TestFileOpArmParity_ScratchRefusesSymlinkHopPlainArmFollows(t *testing.T) {
 			continue
 		}
 		t.Run(op.name, func(t *testing.T) {
-			writeArmFixture(t, outside)
+			testfs.WriteFile(t, outside, "old")
 			if got := classifyArm(op.run(plain, "link.txt")); got != outcomeAllowed {
 				t.Fatalf("plain arm through a symlink: outcome %d, want allowed", got)
 			}
-			writeArmFixture(t, outside)
+			testfs.WriteFile(t, outside, "old")
 			if got := classifyArm(op.run(scratchEnv, link)); got != outcomeDenied {
 				t.Fatalf("scratch arm through a symlink out of the scratch root: outcome %d, want denied", got)
 			}
@@ -318,7 +309,7 @@ func TestFileOpArmParity_RenameRefusesToCrossScratchBoundary(t *testing.T) {
 	env, scratchTarget := scratchArm(t)
 	outsideDir := realTempDir(t)
 	outside := filepath.Join(outsideDir, "file.txt")
-	writeArmFixture(t, outside)
+	testfs.WriteFile(t, outside, "old")
 
 	if err := env.RenamePath(scratchTarget, filepath.Join(outsideDir, "moved.txt")); err == nil {
 		t.Fatal("rename out of the scratch root was accepted")

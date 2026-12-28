@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 const containmentSentinel = "nonsecret-outside-the-repository-sentinel"
@@ -20,7 +21,7 @@ func writeOutsideSentinel(t *testing.T) (file, dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	file = filepath.Join(dir, "secret.txt")
-	writeTestFile(t, file, containmentSentinel)
+	testfs.WriteFile(t, file, containmentSentinel)
 	return file, dir
 }
 
@@ -114,7 +115,7 @@ func TestInstallKeepsLinksInsideTheRepository(t *testing.T) {
 	writePlugin(t, pluginDir, "widget", map[string]string{
 		"skills/gmail/SKILL.md": "---\nname: gmail\ndescription: Reads mail.\n---\nRead the inbox.\n",
 	})
-	writeTestFile(t, filepath.Join(marketRepo, "shared", "common.md"), "shared guidance")
+	testfs.WriteFile(t, filepath.Join(marketRepo, "shared", "common.md"), "shared guidance")
 	mustSymlink(t, "../../skills/gmail", filepath.Join(pluginDir, ".agents", "skills", "gmail"))
 	mustSymlink(t, "../../../shared/common.md", filepath.Join(pluginDir, "docs", "common.md"))
 	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
@@ -152,9 +153,9 @@ func TestSubdirectoryMarketplaceKeepsLinksIntoItsRepository(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "mono")
 	pluginDir := filepath.Join(repo, "catalog", "plugins", "widget")
 	writePlugin(t, pluginDir, "widget", nil)
-	writeTestFile(t, filepath.Join(repo, "LICENSE"), "license text")
+	testfs.WriteFile(t, filepath.Join(repo, "LICENSE"), "license text")
 	mustSymlink(t, "../../../LICENSE", filepath.Join(pluginDir, "LICENSE"))
-	writeTestFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
+	testfs.WriteFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
 		`{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":"./plugins/widget"}]}`)
 	makeGitRepo(t, repo, "README.md", "mono")
 	m, ctx := newManagerCtx(t)
@@ -180,8 +181,8 @@ func TestSubdirectoryMarketplaceEntriesMayNameFoldersAboveIt(t *testing.T) {
 	skipWithoutGit(t)
 	repo := filepath.Join(t.TempDir(), "mono")
 	writePlugin(t, repo, "widget", nil)
-	writeTestFile(t, filepath.Join(repo, "notes.md"), "first")
-	writeTestFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
+	testfs.WriteFile(t, filepath.Join(repo, "notes.md"), "first")
+	testfs.WriteFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
 		`{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":"../"},{"name":"outside","source":"../../"}]}`)
 	makeGitRepo(t, repo, "README.md", "mono")
 	m, ctx := newManagerCtx(t)
@@ -198,7 +199,7 @@ func TestSubdirectoryMarketplaceEntriesMayNameFoldersAboveIt(t *testing.T) {
 		t.Fatal("a source outside the repository was installed")
 	}
 
-	writeTestFile(t, filepath.Join(repo, "notes.md"), "second")
+	testfs.WriteFile(t, filepath.Join(repo, "notes.md"), "second")
 	gittest.Run(t, repo, "commit", "-qam", "second")
 	if err := m.RefreshMarketplace(ctx, "acme"); err != nil {
 		t.Fatal(err)
@@ -221,9 +222,9 @@ func TestSubdirectoryFetchDropsLinksToFilesItDidNotFetch(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "mono")
 	pluginDir := filepath.Join(repo, "catalog", "plugins", "widget")
 	writePlugin(t, pluginDir, "widget", map[string]string{"docs/own.md": "own"})
-	writeTestFile(t, filepath.Join(repo, "shared", "common.md"), "shared guidance")
+	testfs.WriteFile(t, filepath.Join(repo, "shared", "common.md"), "shared guidance")
 	mustSymlink(t, "../../../../shared/common.md", filepath.Join(pluginDir, "docs", "common.md"))
-	writeTestFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
+	testfs.WriteFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
 		`{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":"./plugins/widget"}]}`)
 	makeGitRepo(t, repo, "README.md", "mono")
 	direct := filepath.Join(t.TempDir(), "market")
@@ -351,7 +352,7 @@ func TestLinkRuleAppliesFromTheNextUpgrade(t *testing.T) {
 		t.Fatalf("installed link = %q, %v; want it left alone", target, err)
 	}
 
-	writeTestFile(t, filepath.Join(pluginDir, "docs", "new.md"), "new")
+	testfs.WriteFile(t, filepath.Join(pluginDir, "docs", "new.md"), "new")
 	gittest.Run(t, marketRepo, "add", ".")
 	gittest.Run(t, marketRepo, "commit", "-q", "-m", "update")
 	if err := m.RefreshMarketplace(ctx, "acme"); err != nil {
@@ -409,9 +410,9 @@ func TestInstallRefusesCatalogSourcesOutsideTheirRepository(t *testing.T) {
 			body := `{"name":"acme","owner":{"name":"o"},"plugins":[` +
 				`{"name":"widget","source":` + tc.source(marketRepo) + `},` +
 				`{"name":"good","source":"./plugins/good"}]}`
-			writeTestFile(t, filepath.Join(marketRepo, ".claude-plugin", "marketplace.json"), body)
+			testfs.WriteFile(t, filepath.Join(marketRepo, ".claude-plugin", "marketplace.json"), body)
 			makeGitRepo(t, marketRepo, "README.md", "market")
-			writeTestFile(t, filepath.Join(outsideDir, "skills", "x", "SKILL.md"), containmentSentinel)
+			testfs.WriteFile(t, filepath.Join(outsideDir, "skills", "x", "SKILL.md"), containmentSentinel)
 			m, ctx := newManagerCtx(t)
 			mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
 
@@ -443,7 +444,7 @@ func TestDirectoryMarketplaceServesLocalEntriesInPlace(t *testing.T) {
 	body := `{"name":"local","owner":{"name":"o"},"plugins":[` +
 		`{"name":"widget","source":"./` + filepath.ToSlash(rel) + `"},` +
 		`{"name":"elsewhere","source":{"source":"directory","path":"` + outsideDir + `"}}]}`
-	writeTestFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"), body)
+	testfs.WriteFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"), body)
 	m, ctx := newManagerCtx(t)
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceDirectory, Path: dir})
 
@@ -481,7 +482,7 @@ func TestCopyTreeRefusesASourceItMayNotCopyFrom(t *testing.T) {
 	}{
 		{"a file", func(t *testing.T, root string) string {
 			path := filepath.Join(root, "plugin.txt")
-			writeTestFile(t, path, "x")
+			testfs.WriteFile(t, path, "x")
 			return path
 		}},
 		{"a directory outside the repository", func(t *testing.T, root string) string {
@@ -514,10 +515,10 @@ func TestCopyTreeRefusesASourceItMayNotCopyFrom(t *testing.T) {
 func TestCopyTreeFailsOnADestinationItCannotUse(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, "file"), "from the source")
+	testfs.WriteFile(t, filepath.Join(root, "file"), "from the source")
 
 	asFile := filepath.Join(t.TempDir(), "dst")
-	writeTestFile(t, asFile, "was here")
+	testfs.WriteFile(t, asFile, "was here")
 	if err := copyTree(root, root, asFile); err == nil {
 		t.Fatal("a destination that is a file was accepted as a directory")
 	}

@@ -65,11 +65,7 @@ func parkPublish(t *testing.T, n int, fail func(call int) error) *parkedPublishe
 
 func awaitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(historyTestWait):
-		t.Fatalf("timed out waiting for %s", what)
-	}
+	testwait.Receive(t, what, ch)
 }
 
 // readKeys is every item key a latest-window read of the whole history
@@ -149,11 +145,7 @@ func TestRecordedHookTakesOnlyTheQueueMutex(t *testing.T) {
 		})
 	}()
 	// A tripwire, not a wait: taking the locks must not hang either.
-	select {
-	case <-held:
-	case <-time.After(2 * historyTestWait):
-		t.Fatal("taking every other lock in production order hung")
-	}
+	testwait.Receive(t, "the other locks to be taken", held)
 	<-recorded
 	st.settle(t)
 }

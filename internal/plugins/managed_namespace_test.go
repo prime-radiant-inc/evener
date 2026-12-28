@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // A failed marker write must leave a clean store's content unchanged, rather
@@ -21,7 +23,7 @@ func TestGitNamespacePublicationNeedsWritableCleanMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	staging := filepath.Join(t.TempDir(), "staging")
-	writeTestFile(t, filepath.Join(staging, "companion.bin"), "preserved")
+	testfs.WriteFile(t, filepath.Join(staging, "companion.bin"), "preserved")
 	if err := os.Chmod(m.Root, 0o555); err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // TestFakeTimerDriftHitsNamesEachTrackedUseUnderTheTrees seeds a repository
@@ -15,11 +16,11 @@ func TestFakeTimerDriftHitsNamesEachTrackedUseUnderTheTrees(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) { gittest.Run(t, root, args...) }
 	git("init", "-q")
-	writeScriptFixture(t, filepath.Join(root, "web", "src", "clean.test.ts"), "vi.useFakeTimers();\n")
-	writeScriptFixture(t, filepath.Join(root, "web", "src", "drift.test.ts"), "// fake clock\nvi.useFakeTimers({ shouldAdvanceTime: true });\n")
-	writeScriptFixture(t, filepath.Join(root, "docs", "notes.md"), "shouldAdvanceTime is banned\n")
+	testfs.WriteFile(t, filepath.Join(root, "web", "src", "clean.test.ts"), "vi.useFakeTimers();\n")
+	testfs.WriteFile(t, filepath.Join(root, "web", "src", "drift.test.ts"), "// fake clock\nvi.useFakeTimers({ shouldAdvanceTime: true });\n")
+	testfs.WriteFile(t, filepath.Join(root, "docs", "notes.md"), "shouldAdvanceTime is banned\n")
 	git("add", ".")
-	writeScriptFixture(t, filepath.Join(root, "web", "src", "untracked.test.ts"), "vi.useFakeTimers({ shouldAdvanceTime: true });\n")
+	testfs.WriteFile(t, filepath.Join(root, "web", "src", "untracked.test.ts"), "vi.useFakeTimers({ shouldAdvanceTime: true });\n")
 
 	hits, err := fakeTimerDriftHits(root, []string{"web/src"})
 	if err != nil {

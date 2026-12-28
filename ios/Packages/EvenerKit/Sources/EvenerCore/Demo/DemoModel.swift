@@ -98,6 +98,7 @@ struct DemoQueueEntry {
     let clientMutationId: String
     let text: String
     let input: [InputItem]
+    var actor = SessionActor(kind: "human")
 }
 
 /// A mutation the session accepted, kept so a resend of the same id is
@@ -155,6 +156,7 @@ final class DemoSession {
     var clearCount = 0
     var instanceID: String { clearCount == 0 ? id : id + "-clear-" + String(clearCount) }
     var manager = false
+    var source = DemoValue.localSource
     var enabledPlugins: [String]?
 
     var status: DemoSessionStatus
@@ -174,6 +176,7 @@ final class DemoSession {
     var workMillis = 0
 
     var queue: [DemoQueueEntry] = []
+    var pendingSteers: [PendingMutation] = []
     var queueRevision: UInt = 0
     var nextQueueNumber = 1
 
@@ -228,7 +231,7 @@ final class DemoSession {
         self.updatedAt = createdAt
     }
 
-    var ref: String { "\(DemoValue.localSource):\(id)" }
+    var ref: String { "\(source):\(id)" }
     var isTopLevel: Bool { parentID == nil }
     var isLive: Bool { status != .ended }
     var askPending: Bool { pendingQuestion != nil }

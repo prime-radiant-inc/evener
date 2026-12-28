@@ -20,6 +20,7 @@ import (
 // the captured buffer until a drain/close stops and joins it. It records whether
 // the drain ran so a regression can assert the buffers are never read before it.
 type drainingCommandRuntime struct {
+	inertCommandRuntime
 	config commandRuntimeConfig
 
 	pid            int
@@ -49,8 +50,6 @@ func newDrainingCommandRuntime() *drainingCommandRuntime {
 	}
 }
 
-func (c *drainingCommandRuntime) Args() []string { return nil }
-
 func (c *drainingCommandRuntime) Configure(config commandRuntimeConfig) { c.config = config }
 
 func (c *drainingCommandRuntime) Start() error {
@@ -79,8 +78,6 @@ func (c *drainingCommandRuntime) Wait() error {
 }
 
 func (c *drainingCommandRuntime) PID() int { return c.pid }
-
-func (c *drainingCommandRuntime) ExitCode(error) (int, bool) { return 0, false }
 
 func (c *drainingCommandRuntime) Terminate() { c.terminateCalls++ }
 

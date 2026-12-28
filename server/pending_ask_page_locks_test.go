@@ -6,10 +6,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestPendingAskPageSamplesOutsideProjectionLocks(t *testing.T) {
@@ -58,11 +58,7 @@ func TestPendingAskPageSamplesOutsideProjectionLocks(t *testing.T) {
 				close(committed)
 			}()
 			// A deadlock tripwire, not a throughput assertion. Completion is channel-owned.
-			select {
-			case <-committed:
-			case <-time.After(10 * time.Second):
-				t.Fatal("live sampler blocked projection commit")
-			}
+			testwait.Receive(t, "the projection commit", committed)
 			unblock()
 			err := <-result
 			if !replace {

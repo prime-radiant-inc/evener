@@ -781,7 +781,7 @@ struct SessionActivityStoreTests {
 
     @Test func anOverlongIntentIsDroppedFromAServedRow() async {
         var row = activityDelegate(terminal: false)
-        row.latestIntent = String(repeating: "x", count: 201)
+        row.latestIntent = String(repeating: "x", count: AppWireTypes.maxIntentRunes + 1)
         hub.on(.evenerThreadDelegatesList) { _ in delegatesPage([row]) }
         let store = store()
         demand.keep(store.observe(.delegates))

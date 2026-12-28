@@ -57,6 +57,7 @@ extension DemoWorld {
             depth: session.queue.count, revision: session.queueRevision,
             preview: session.queue.map { String($0.text.prefix(80)) }, ids: session.queue.map(\.id),
             clientMutationIds: session.queue.map(\.clientMutationId), texts: session.queue.map(\.text),
+            actors: session.queue.map(\.actor),
             skillNames: session.queue.map { $0.input.filter { $0.type == "skill" }.map(\.name) },
             commandNames: session.queue.map { $0.input.filter { $0.type == "command" }.map(\.name) },
             mentions: session.queue.map { $0.input.flatMap(\.mentions) },
@@ -65,8 +66,8 @@ extension DemoWorld {
     }
 
     func pendingMutations(_ session: DemoSession) -> [PendingMutation] {
-        session.queue.map {
-            PendingMutation(clientMutationId: $0.clientMutationId, method: WireMethod.turnQueue.name,
+        session.pendingSteers + session.queue.map {
+            PendingMutation(actor: $0.actor, clientMutationId: $0.clientMutationId, method: WireMethod.turnQueue.name,
                             input: $0.input, queueEntryIds: [$0.id])
         }
     }
@@ -89,7 +90,7 @@ extension DemoWorld {
         return WireThread(
             id: session.id, sessionId: session.id, preview: String((preview ?? session.id).prefix(200)),
             modelProvider: session.model.model, status: ThreadStatus(type: session.status.threadStatus),
-            path: (session.cwd as NSString).lastPathComponent, cwd: session.cwd, source: DemoValue.localSource,
+            path: (session.cwd as NSString).lastPathComponent, cwd: session.cwd, source: session.source,
             name: session.title, turns: turns,
             evener: EvenerThread(
                 pendingAsk: session.askPending

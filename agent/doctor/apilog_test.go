@@ -20,67 +20,6 @@ import (
 	"primeradiant.com/evener/llm/apilog"
 )
 
-//go:fix inline
-func intp(n int) *int { return new(n) }
-
-func hasIntValue(value *int, want int) bool {
-	return value != nil && *value == want
-}
-
-func doctorAttempt(group string, index int, outcome apilog.AttemptOutcomeClass, latency int64, input, output, cache, text, tools int) apilog.APIAttemptRecord {
-	attempt := apilog.APIAttemptRecord{
-		Kind:             "api_attempt",
-		SchemaVersion:    1,
-		AttemptID:        identifier.MustNewAPIAttemptID(),
-		AttemptGroupID:   group,
-		AttemptIndex:     index,
-		Timestamp:        time.Date(2026, 7, 15, 12, index, 0, 0, time.UTC),
-		LatencyMS:        latency,
-		ProviderInstance: "openai-primary",
-		RequestModel:     "gpt-5.2-codex",
-		Request: apilog.APIAttemptRequest{
-			Method:         "POST",
-			Endpoint:       "https://provider.test/v1/responses",
-			Body:           apilog.EncodeBody([]byte("{}")),
-			Model:          "gpt-5.2-codex",
-			EndpointFamily: "openai_public",
-		},
-		Outcome: outcome,
-	}
-	if outcome == apilog.AttemptSuccess {
-		attempt.Response = &apilog.APIAttemptResponse{
-			StatusCode:    new(200),
-			Body:          apilog.EncodeBody([]byte("{}")),
-			Model:         "gpt-5.2-codex",
-			FinishReason:  "stop",
-			TextLength:    new(text),
-			ToolCallCount: new(tools),
-			Usage: apilog.Usage{
-				InputTokens:     new(input),
-				OutputTokens:    new(output),
-				TotalTokens:     new(input + output),
-				CacheReadTokens: new(cache),
-			},
-		}
-	} else {
-		attempt.ErrorClass = "context_deadline"
-		attempt.ErrorMessage = "context deadline exceeded"
-	}
-	return attempt
-}
-
-func doctorSettlement(attempt apilog.APIAttemptRecord, count int) apilog.APIAttemptGroupSettlement {
-	return apilog.APIAttemptGroupSettlement{
-		Kind:              "attempt_group_settlement",
-		SchemaVersion:     1,
-		AttemptGroupID:    attempt.AttemptGroupID,
-		FinalAttemptID:    attempt.AttemptID,
-		FinalAttemptCount: count,
-		Outcome:           attempt.Outcome,
-		SettledAt:         attempt.Timestamp.Add(time.Second),
-	}
-}
-
 func apilogFixture(t *testing.T) (base, sid string, attempts []apilog.APIAttemptRecord) {
 	t.Helper()
 	base = t.TempDir()
@@ -392,16 +331,7 @@ func TestAPILogPartialTailMakesUnsettledGroupUnknown(t *testing.T) {
 	attempt := doctorAttempt("ag_partial", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0)
 	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt}, schema.SessionMeta{})
 	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString("{\"kind\":\"attempt_group_settlement\""); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, path, "{\"kind\":\"attempt_group_settlement\"")
 
 	res, err := APILog(context.Background(), base, sidA, APILogOpts{})
 	if err != nil {
@@ -419,16 +349,7 @@ func TestAPILogInteriorCorruptionIsError(t *testing.T) {
 	attempt := doctorAttempt("ag_corrupt", 1, apilog.AttemptSuccess, 1, 1, 1, 0, 1, 0)
 	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt}, schema.SessionMeta{})
 	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString("{bad json}\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendRawLine(t, path, "{bad json}\n")
 	if _, err := APILog(context.Background(), base, sidA, APILogOpts{}); err == nil {
 		t.Fatal("APILog accepted interior corruption")
 	}

@@ -45,9 +45,9 @@ func TestSkillLoadRefusesAnOversizedSource(t *testing.T) {
 // cap reads as no skill at all, the way any unreadable source does.
 func TestParseSkillFileSkipsAnOversizedSource(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "SKILL.md")
-	if err := os.WriteFile(path, []byte("---\nname: probe\ndescription: fixture\n---\nbody\n"), 0o600); err != nil {
-		t.Fatalf("write SKILL.md: %v", err)
+	path := writeSkillFile(t, t.TempDir(), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nbody\n")
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatalf("chmod SKILL.md: %v", err)
 	}
 	stretchOversize(t, path)
 	if _, ok := parseSkillFile(path); ok {
@@ -62,7 +62,7 @@ func TestParseSkillFileSkipsAnOversizedSource(t *testing.T) {
 func TestDiscoverSkipsAnOversizedSource(t *testing.T) {
 	t.Parallel()
 	extra := t.TempDir()
-	source := portableWriteSkill(t, extra, "probe", "---\nname: probe\ndescription: fixture\n---\nbody\n")
+	source := writeSkillFile(t, filepath.Join(extra, "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\n---\nbody\n")
 	stretchOversize(t, source)
 
 	catalog := Discover(execenv.NewLocalExecutionEnvironment(t.TempDir()), DiscoverOptions{ExtraDirs: []string{extra}})

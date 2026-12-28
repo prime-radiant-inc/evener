@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // A wake that arrives while the input channel's one slot is occupied is
@@ -80,12 +81,8 @@ func TestGuaranteedWakeDeliveredAndCoalesced(t *testing.T) {
 			if occupant := <-srv.InputCh(); occupant.Kind != agent.EntryGoalContinuation {
 				t.Fatalf("first message Kind = %v, want EntryGoalContinuation (the occupant)", occupant.Kind)
 			}
-			select {
-			case msg := <-srv.InputCh():
-				tc.verify(t, msg)
-			case <-time.After(10 * time.Second):
-				t.Fatal(tc.redeliveryFailure)
-			}
+			msg := testwait.Receive(t, "the redelivered wake", srv.InputCh())
+			tc.verify(t, msg)
 			if !tc.coalesces {
 				return
 			}

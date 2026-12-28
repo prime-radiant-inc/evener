@@ -8,7 +8,7 @@ import (
 
 func TestSkillControlsParseSkillFileRejectsQuotedBoolean(t *testing.T) {
 	root := t.TempDir()
-	path := writeSkill(t, root, "probe", "---\nname: probe\ndescription: fixture\nuser-invocable: \"false\"\n---\nBODY_941\n")
+	path := writeSkillFile(t, filepath.Join(root, "probe"), "SKILL.md", "---\nname: probe\ndescription: fixture\nuser-invocable: \"false\"\n---\nBODY_941\n")
 
 	if descriptor, ok := parseSkillFile(path); ok {
 		t.Fatalf("parseSkillFile(%q) = %+v, true; want invalid control rejection", filepath.Base(path), descriptor)

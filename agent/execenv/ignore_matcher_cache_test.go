@@ -13,80 +13,103 @@ import (
 	gitignore "github.com/sabhiram/go-gitignore"
 )
 
-// TestIgnoreSet_Matches_NilSet covers the nil-set path (line 99-100).
-func TestIgnoreSet_Matches_NilSet(t *testing.T) {
+func TestIgnoreSet_Matches(t *testing.T) {
 	t.Parallel()
-	var s *ignoreSet
-	if s.matches("foo.txt", false) {
-		t.Fatal("expected false for nil set")
-	}
-	if s.matches("foo/", true) {
-		t.Fatal("expected false for nil set (dir)")
-	}
-}
-
-// TestIgnoreSet_Matches_DotDir covers matching with rel == "." (line 106-107).
-func TestIgnoreSet_Matches_DotDir(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, ".", "*.tmp")
-	if !set.matches("file.tmp", false) {
-		t.Fatal("expected file.tmp to be ignored")
-	}
-	if set.matches("file.go", false) {
-		t.Fatal("expected file.go NOT to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_PathEqualsDir covers relPath == id.rel (line 108-109).
-func TestIgnoreSet_Matches_PathEqualsDir(t *testing.T) {
-	t.Parallel()
-	content := "*.log\n"
-	fsys := fstest.MapFS{
+	pathEqualsDirFS := fstest.MapFS{
 		"sub":            {Mode: os.ModeDir | 0o755},
-		"sub/.gitignore": {Data: []byte(content)},
+		"sub/.gitignore": {Data: []byte("*.log\n")},
 	}
-	set, err := loadIgnoreSet(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope())
+	pathEqualsDirSet, err := loadIgnoreSet(t.Context(), pathEqualsDirFS, nil, newGlobBudget("glob"), wholeBaseIgnoreScope())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// "sub" == id.rel, so rel becomes "." — "*.log" won't match "."
-	if set.matches("sub", false) {
-		t.Fatal("expected sub (file) NOT to be ignored")
+	tests := []struct {
+		name  string
+		set   *ignoreSet
+		path  string
+		isDir bool
+		want  bool
+	}{
+		// TestIgnoreSet_Matches_NilSet covers the nil-set path (line 99-100).
+		{
+			name: "nil set ignores file",
+			set:  nil,
+			path: "foo.txt",
+			want: false,
+		},
+		{
+			name:  "nil set ignores directory",
+			set:   nil,
+			path:  "foo/",
+			isDir: true,
+			want:  false,
+		},
+		// TestIgnoreSet_Matches_DotDir covers matching with rel == "." (line 106-107).
+		{
+			name: "root pattern ignores matching file",
+			set:  loadIgnoreSetFromLines(t, ".", "*.tmp"),
+			path: "file.tmp",
+			want: true,
+		},
+		{
+			name: "root pattern keeps non-matching file",
+			set:  loadIgnoreSetFromLines(t, ".", "*.tmp"),
+			path: "file.go",
+			want: false,
+		},
+		// TestIgnoreSet_Matches_PathEqualsDir covers relPath == id.rel (line 108-109).
+		// "sub" == id.rel, so rel becomes "." — "*.log" won't match "."
+		{
+			name: "directory's own path is not ignored",
+			set:  pathEqualsDirSet,
+			path: "sub",
+			want: false,
+		},
+		// sub/file.log should be ignored because rel becomes "file.log"
+		{
+			name: "file under directory matches its rules",
+			set:  pathEqualsDirSet,
+			path: "sub/file.log",
+			want: true,
+		},
+		// TestIgnoreSet_Matches_PrefixMatch covers the prefix match path (line 110-111).
+		{
+			name:  "path under directory matches directory-only rule",
+			set:   loadIgnoreSetFromLines(t, "sub", "build/"),
+			path:  "sub/build/",
+			isDir: true,
+			want:  true,
+		},
+		{
+			name: "path under directory matches its rule",
+			set:  loadIgnoreSetFromLines(t, "sub", "build/"),
+			path: "sub/build/out.txt",
+			want: true,
+		},
+		// TestIgnoreSet_Matches_DefaultContinue covers the default-continue path
+		// (line 112-113) where relPath doesn't match any dir prefix.
+		{
+			name: "unrelated path is kept",
+			set:  loadIgnoreSetFromLines(t, "sub", "*.log"),
+			path: "other/file.txt",
+			want: false,
+		},
+		// TestIgnoreSet_Matches_IsDir covers the isDir trailing-slash append (line 115-116).
+		{
+			name:  "directory matches trailing-slash pattern",
+			set:   loadIgnoreSetFromLines(t, ".", "node_modules/"),
+			path:  "node_modules",
+			isDir: true,
+			want:  true,
+		},
 	}
-	// sub/file.log should be ignored because rel becomes "file.log"
-	if !set.matches("sub/file.log", false) {
-		t.Fatal("expected sub/file.log to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_PrefixMatch covers the prefix match path (line 110-111).
-func TestIgnoreSet_Matches_PrefixMatch(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, "sub", "build/")
-	if !set.matches("sub/build/", true) {
-		t.Fatal("expected sub/build/ to be ignored (dir)")
-	}
-	if !set.matches("sub/build/out.txt", false) {
-		t.Fatal("expected sub/build/out.txt to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_DefaultContinue covers the default-continue path
-// (line 112-113) where relPath doesn't match any dir prefix.
-func TestIgnoreSet_Matches_DefaultContinue(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, "sub", "*.log")
-	if set.matches("other/file.txt", false) {
-		t.Fatal("expected other/file.txt NOT to be ignored")
-	}
-}
-
-// TestIgnoreSet_Matches_IsDir covers the isDir trailing-slash append (line 115-116).
-func TestIgnoreSet_Matches_IsDir(t *testing.T) {
-	t.Parallel()
-	set := loadIgnoreSetFromLines(t, ".", "node_modules/")
-	if !set.matches("node_modules", true) {
-		t.Fatal("expected node_modules dir to be ignored")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.set.matches(tc.path, tc.isDir); got != tc.want {
+				t.Fatalf("matches(%q, isDir=%t) = %v, want %v", tc.path, tc.isDir, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -166,20 +189,6 @@ func loadIgnoreSetFromLines(t *testing.T, dir string, lines ...string) *ignoreSe
 	return set
 }
 
-// countCompiles swaps the matcher compile seam for the duration of a test and
-// returns a pointer to the number of compiles it has seen.
-func countCompiles(t *testing.T) *int {
-	t.Helper()
-	compiles := new(int)
-	orig := compileIgnoreLines
-	compileIgnoreLines = func(lines ...string) *gitignore.GitIgnore {
-		*compiles++
-		return orig(lines...)
-	}
-	t.Cleanup(func() { compileIgnoreLines = orig })
-	return compiles
-}
-
 // TestIgnoreMatcherCacheReusesACompiledMatcher covers the lifetime change the
 // cache exists for: an operation over a tree another operation already read
 // compiles no rules file again, and the reused matchers answer exactly as the
@@ -193,23 +202,23 @@ func TestIgnoreMatcherCacheReusesACompiledMatcher(t *testing.T) {
 		"keep.log":       {Data: []byte("x")},
 		"a.go":           {Data: []byte("x")},
 	}
-	compiles := countCompiles(t)
+	count, _ := countEntryPointCompiles(t)
 	cache := newIgnoreMatcherCache()
 
 	first, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *compiles != 2 {
-		t.Fatalf("compiles = %d after the first call, want 2: one per rules file", *compiles)
+	if count() != 2 {
+		t.Fatalf("compiles = %d after the first call, want 2: one per rules file", count())
 	}
 
 	second, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *compiles != 2 {
-		t.Fatalf("compiles = %d after the second call, want 2 unchanged: the cache recompiled a rules file whose size and mtime had not changed", *compiles)
+	if count() != 2 {
+		t.Fatalf("compiles = %d after the second call, want 2 unchanged: the cache recompiled a rules file whose size and mtime had not changed", count())
 	}
 
 	probes := []struct {
@@ -256,7 +265,7 @@ func TestIgnoreMatcherCacheRecompilesOnAChangedRulesFile(t *testing.T) {
 				"a.tmp":      {Data: []byte("x")},
 				"a.bak":      {Data: []byte("x")},
 			}
-			compiles := countCompiles(t)
+			count, _ := countEntryPointCompiles(t)
 			cache := newIgnoreMatcherCache()
 			set, err := loadIgnoreSetCached(t.Context(), old, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 			if err != nil {
@@ -276,8 +285,8 @@ func TestIgnoreMatcherCacheRecompilesOnAChangedRulesFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if *compiles != 2 {
-				t.Fatalf("compiles = %d after the rules file changed, want 2: the cache served a matcher built from the old bytes", *compiles)
+			if count() != 2 {
+				t.Fatalf("compiles = %d after the rules file changed, want 2: the cache served a matcher built from the old bytes", count())
 			}
 			if tc.name == "appended rule" {
 				if !set.matches("a.tmp", false) {
@@ -391,7 +400,7 @@ func TestIgnoreMatcherCacheStillRefusesAHitWhenTheBudgetIsSpent(t *testing.T) {
 	if _, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache); err != nil {
 		t.Fatal(err)
 	}
-	compiles := countCompiles(t)
+	count, _ := countEntryPointCompiles(t)
 	stubMaxGlobIgnoreTotalBytes(t, 1)
 	set, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache)
 	if err == nil {
@@ -404,8 +413,8 @@ func TestIgnoreMatcherCacheStillRefusesAHitWhenTheBudgetIsSpent(t *testing.T) {
 	if budgetErr.kind != budgetRulesTotal {
 		t.Fatalf("globBudgetError.kind = %v, want budgetRulesTotal", budgetErr.kind)
 	}
-	if *compiles != 0 {
-		t.Fatalf("compiles = %d while refusing a hit, want 0: the refusal should come from the charge, not from a recompile", *compiles)
+	if count() != 0 {
+		t.Fatalf("compiles = %d while refusing a hit, want 0: the refusal should come from the charge, not from a recompile", count())
 	}
 }
 
@@ -681,12 +690,12 @@ func TestIgnoreMatcherCacheDropsEverythingAtTheRetentionBound(t *testing.T) {
 	if len(cache.entries) != 1 {
 		t.Fatalf("cache holds %d entries after one search, want 1: this test proves nothing unless the entry under the bound is retained", len(cache.entries))
 	}
-	reset := countCompiles(t)
+	count, reset := countEntryPointCompiles(t)
 	if _, err := loadIgnoreSetCached(t.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope(), "", cache); err != nil {
 		t.Fatal(err)
 	}
-	if *reset != 0 {
-		t.Fatalf("a repeated search of the same tree under the bound compiled %d rules file(s), want 0: the ceiling must not defeat reuse below it", *reset)
+	if count() != 0 {
+		t.Fatalf("a repeated search of the same tree under the bound compiled %d rules file(s), want 0: the ceiling must not defeat reuse below it", count())
 	}
 	// Distinct roots give the same rules file three distinct keys, which is how
 	// one environment accumulating many trees is modeled here. The second fills
@@ -711,9 +720,9 @@ func TestIgnoreMatcherCacheDropsEverythingAtTheRetentionBound(t *testing.T) {
 	}
 	// The clear is a ceiling, not a switch: the tree that is now cached still
 	// hits, so the next search recompiles nothing.
-	*reset = 0
+	reset()
 	read("/three")
-	if *reset != 0 {
-		t.Fatalf("a search of the tree cached by the evicting store compiled %d rules file(s), want 0: the clear must not stop the cache from working", *reset)
+	if count() != 0 {
+		t.Fatalf("a search of the tree cached by the evicting store compiled %d rules file(s), want 0: the clear must not stop the cache from working", count())
 	}
 }
