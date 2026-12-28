@@ -1239,7 +1239,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// before the retry that would commit or roll it back (#4465).
 	defer s.rollbackSpeculativeToolResultDocuments()
 	defer func() {
-		for _, callID := range run.previewResetIDs() {
+		for callID := range run.communicatePreviewCalls {
 			s.emit(events.CommunicatePreviewResetData{CallID: callID})
 		}
 	}()
@@ -1303,7 +1303,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		panic(fault)
 	}
 
-	run.setQueuedIdentity(queuedClientMutationFromContext(ctx))
+	run.queuedIdentity = queuedClientMutationFromContext(ctx)
 	s.resolveInputSkillRoute(ctx, run)
 
 	// Derive a context that cancels when either the caller's ctx or the session
@@ -1347,7 +1347,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// (spec §2b/C13); a config of <0 is "unbounded", so a bare min would be wrong.
 	run.configureRounds(s.cfg.MaxToolRoundsPerInput, s.executionSpentRounds())
 
-	run.markAdmittedToRounds()
+	run.admittedToRounds = true
 	s.beginAttentionCoverageRounds()
 	defer s.endAttentionCoverageRounds()
 	for run.moreRounds() {
@@ -1414,7 +1414,7 @@ func (s *Session) beginInputProcessing(ctx context.Context, run *turnRun) error 
 	// no turn of its own) only resolves the pending ask when the steer it is
 	// about to carry actually answers it: computed before the lock below
 	// since it reads the client-mutation journal, not session state.
-	run.setCarrierAnswersAsk(s.steeringCarrierClaimAnswersAsk(run.queuedIdentity))
+	run.carrierAnswersAsk = s.steeringCarrierClaimAnswersAsk(run.queuedIdentity)
 	carrierAskResolution := s.clientMutationAskResolution(run.queuedIdentity.ClientMutationID)
 
 	s.delegateDeliveryMu.Lock()
@@ -1515,7 +1515,7 @@ func (s *Session) nameInputTurn(run *turnRun) bool {
 		// that is ACCEPTED re-arms them. A stand-down decided after it would
 		// strand the very attention it was woken for.
 		name, refusal := s.mintRunningTurnID()
-		run.setRunningTurnID(name)
+		run.runningTurnID = name
 		if s.servedByDaemon() && run.runningTurnID == "" {
 			// Settle the SessionProcessing transition this call already made
 			// (above), the way every other refusal on this path does. Without
@@ -1589,7 +1589,7 @@ func (s *Session) nameInputTurn(run *turnRun) bool {
 	// down is still free.
 	if run.kind.isContinuation() {
 		id, _ := s.mintRunningTurnID()
-		run.setRunningTurnID(id)
+		run.runningTurnID = id
 	}
 	return true
 }
@@ -1625,7 +1625,7 @@ func (s *Session) admitInputTurn(ctx context.Context, run *turnRun) (bool, error
 			// leak it.
 			return false, nil
 		}
-		run.markRootAttentionAccepted()
+		run.rootAttentionAccepted = true
 	} else if run.kind == EntryDelegateAttention {
 		s.acceptDelegateAttentionInput()
 	} else if run.kind == EntryRuntime {

@@ -60,13 +60,7 @@ type turnRun struct {
 	providerContextRecovered bool
 	imageCapRetries          int
 
-	profile, usedProfile *provider.Profile
-	sys                  string
-	req                  llm.Request
-	modelResp            sessionModelResponse
-	attempt              ModelAttemptMetadata
-	kept                 *refusedReply
-	resp                 llm.Response
+	accepted attemptResult
 
 	lastText            string
 	toolSigs            []string
@@ -78,6 +72,19 @@ type turnRun struct {
 	progressed          bool
 }
 
+// attemptResult is the accepted model attempt a round owns: the profile and
+// request that answered, the response and its metadata, the reply copy the
+// round acts on, and any disk-refused reply it resumes from.
+type attemptResult struct {
+	profile, usedProfile *provider.Profile
+	system               string
+	request              llm.Request
+	modelResponse        sessionModelResponse
+	metadata             ModelAttemptMetadata
+	reply                llm.Response
+	kept                 *refusedReply
+}
+
 func newTurnRun(input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) *turnRun {
 	return &turnRun{
 		kind:                    kind,
@@ -86,14 +93,6 @@ func newTurnRun(input string, images []ImageAttachment, kind EntryKind, inputPro
 		inputProvenance:         inputProvenance,
 		communicatePreviewCalls: map[string]struct{}{},
 	}
-}
-
-func (r *turnRun) setQueuedIdentity(identity queuedClientMutationIdentity) {
-	r.queuedIdentity = identity
-}
-
-func (r *turnRun) setCarrierAnswersAsk(answers bool) {
-	r.carrierAnswersAsk = answers
 }
 
 // wantsDurableSkillRoute reports whether the input's durable skill selection
@@ -122,43 +121,4 @@ func (r *turnRun) applySlashCommand(result slashInputResult) {
 	r.skillSelection = result.Selection
 	r.skillBatch = result.Activations
 	r.skillRouteErr = result.Err
-}
-
-func (r *turnRun) noteCommunicatePreviews(ids []string) {
-	for _, callID := range ids {
-		r.communicatePreviewCalls[callID] = struct{}{}
-	}
-}
-
-// previewResetIDs drains the previews this input still owns, so the session can
-// announce their reset when the input ends.
-func (r *turnRun) previewResetIDs() []string {
-	ids := make([]string, 0, len(r.communicatePreviewCalls))
-	for callID := range r.communicatePreviewCalls {
-		ids = append(ids, callID)
-	}
-	clear(r.communicatePreviewCalls)
-	return ids
-}
-
-func (r *turnRun) markAdmittedToRounds() {
-	r.admittedToRounds = true
-}
-
-func (r *turnRun) setRunningTurnID(id string) {
-	r.runningTurnID = id
-}
-
-func (r *turnRun) markRootAttentionAccepted() {
-	r.rootAttentionAccepted = true
-}
-
-func (r *turnRun) enterRoundContext(ctx context.Context) context.Context {
-	roundCtx := context.WithValue(ctx, communicateEntryKindKey{}, r.kind)
-	r.roundCtx = roundCtx
-	return roundCtx
-}
-
-func (r *turnRun) setRoundContext(ctx context.Context) {
-	r.roundCtx = ctx
 }

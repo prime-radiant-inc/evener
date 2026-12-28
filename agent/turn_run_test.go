@@ -14,14 +14,14 @@ func TestTurnRunRoundProgression(t *testing.T) {
 	t.Run("user rounds subtract spent execution rounds", func(t *testing.T) {
 		run := newTurnRun("hello", nil, EntryUserInput, nil)
 		run.configureRounds(3, 1)
-		if got := run.roundIndex(); got != 0 {
+		if got := run.round; got != 0 {
 			t.Fatalf("starting round = %d, want 0", got)
 		}
 		for want := 0; want < 2; want++ {
 			if !run.moreRounds() {
 				t.Fatalf("round %d: rounds ended early", want)
 			}
-			if got := run.roundIndex(); got != want {
+			if got := run.round; got != want {
 				t.Fatalf("round index = %d, want %d", got, want)
 			}
 			run.afterRound()
@@ -48,7 +48,7 @@ func TestTurnRunRoundProgression(t *testing.T) {
 			}
 			run.afterRound()
 		}
-		if got := run.roundIndex(); got != 100 {
+		if got := run.round; got != 100 {
 			t.Fatalf("round index = %d, want 100", got)
 		}
 	})
@@ -70,7 +70,7 @@ func TestTurnRunRoundLimitOutcome(t *testing.T) {
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
 	run.configureRounds(4, 0)
 	run.lastText = "partial"
-	run.noteToolProgress(true)
+	run.progressed = true
 	outcome := run.finishRounds(false)
 	if !outcome.NoticeTurnLimit || outcome.GoalBoundary {
 		t.Fatalf("outcome = %+v, want a round-limit notice", outcome)
@@ -198,9 +198,9 @@ func TestTurnRunBareReplyDecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			run := newTurnRun("hello", nil, tc.kind, nil)
 			if tc.carrier {
-				run.setQueuedIdentity(queuedClientMutationIdentity{SteeringCarrier: true})
+				run.queuedIdentity = queuedClientMutationIdentity{SteeringCarrier: true}
 			}
-			run.setCarrierAnswersAsk(tc.carrierAnswers)
+			run.carrierAnswersAsk = tc.carrierAnswers
 			if got := run.decideBareReply(true, tc.inputs); got != tc.want {
 				t.Fatalf("decision = %+v, want %+v", got, tc.want)
 			}
@@ -215,7 +215,7 @@ func TestTurnRunBareTextStop(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
 	run.lastText = "hello"
-	run.resp.Finish.Reason = llm.FinishReasonStop
+	run.accepted.reply.Finish.Reason = llm.FinishReasonStop
 	cls := responseClassification{}
 	if !run.isBareTextStop(cls, false) {
 		t.Fatal("a stopped non-empty response without calls was not a bare-text stop")
@@ -238,7 +238,7 @@ func TestTurnRunBareTextStop(t *testing.T) {
 		t.Fatal("a whitespace-only response was treated as bare text")
 	}
 	run.lastText = "hello"
-	run.resp.Finish.Reason = llm.FinishReasonLength
+	run.accepted.reply.Finish.Reason = llm.FinishReasonLength
 	if run.isBareTextStop(cls, false) {
 		t.Fatal("a length-limited response was treated as bare text")
 	}
@@ -280,11 +280,14 @@ func TestTurnRunAttemptRecoveryDecisions(t *testing.T) {
 			return !run.needsPreviewContextRetry(tooLarge, llm.Request{})
 		}},
 		{"document payload retry claims once and names the document", func(run *turnRun) bool {
-			ids, retry := run.claimDocumentPayloadRetry(tooLarge, docRequest)
+			if _, retry := run.claimDocumentRetry(false, docRequest); retry {
+				return false
+			}
+			ids, retry := run.claimDocumentRetry(isDocumentPayloadSizeRejection(tooLarge), docRequest)
 			if !retry || len(ids) != 1 || ids[0] != "doc-1" {
 				return false
 			}
-			_, retry = run.claimDocumentPayloadRetry(tooLarge, docRequest)
+			_, retry = run.claimDocumentRetry(isDocumentPayloadSizeRejection(tooLarge), docRequest)
 			return !retry
 		}},
 		{"provider context recovery claims once and needs a context manager", func(run *turnRun) bool {
@@ -297,11 +300,11 @@ func TestTurnRunAttemptRecoveryDecisions(t *testing.T) {
 			return !run.claimProviderContextRecovery(tooLarge, true)
 		}},
 		{"context-length document retry claims once", func(run *turnRun) bool {
-			ids, retry := run.claimDocumentContextLengthRetry(tooLarge, docRequest)
+			ids, retry := run.claimDocumentRetry(isProviderContextLengthError(tooLarge), docRequest)
 			if !retry || len(ids) != 1 || ids[0] != "doc-1" {
 				return false
 			}
-			_, retry = run.claimDocumentContextLengthRetry(tooLarge, docRequest)
+			_, retry = run.claimDocumentRetry(isProviderContextLengthError(tooLarge), docRequest)
 			return !retry
 		}},
 	} {
@@ -319,7 +322,7 @@ func TestTurnRunAttemptRecoveryDecisions(t *testing.T) {
 			if !run.canRetryImageCap() {
 				t.Fatalf("image cap retry %d was refused early", i)
 			}
-			run.noteImageCapRetry()
+			run.imageCapRetries++
 		}
 		if run.canRetryImageCap() {
 			t.Fatal("image cap retries exceeded the bound")
@@ -332,27 +335,11 @@ func TestTurnRunAttemptResultKeepsAttemptModel(t *testing.T) {
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
 	primary := &provider.Profile{}
 	used := &provider.Profile{}
-	req := llm.Request{Model: "picked-model"}
-	resp := llm.Response{Message: llm.Assistant("answer")}
-	run.acceptAttempt(attemptOutcome{
-		Profile:       primary,
-		UsedProfile:   used,
-		System:        "system",
-		Request:       req,
-		ModelResponse: sessionModelResponse{Response: resp},
-		Metadata:      ModelAttemptMetadata{RequestModel: "picked-model"},
-		Resp:          resp,
-	})
-	if run.profile != primary || run.usedProfile != used {
-		t.Fatal("attempt profiles were not recorded")
-	}
+	run.accepted = attemptResult{profile: primary, usedProfile: used}
 	if run.dispatchProfile() != used {
 		t.Fatal("tool dispatch did not use the model that answered")
 	}
-	if run.req.Model != "picked-model" || run.resp.Text() != "answer" {
-		t.Fatalf("attempt result = %q/%q, want the recorded request and response", run.req.Model, run.resp.Text())
-	}
-	run.acceptAttempt(attemptOutcome{Profile: primary, System: "system", Resp: resp})
+	run.accepted = attemptResult{profile: primary}
 	if run.dispatchProfile() != primary {
 		t.Fatal("tool dispatch did not fall back to the round profile without a used profile")
 	}
@@ -368,18 +355,6 @@ func TestTurnRunToolRoundDecisions(t *testing.T) {
 	if !run.askedThisRound(3) {
 		t.Fatal("a higher ask count was not treated as a new question")
 	}
-	if !run.batchStopYieldsToQuietBoundary(true, false) {
-		t.Fatal("a batch stop without a new question did not clear the quiet boundary")
-	}
-	if run.batchStopYieldsToQuietBoundary(true, true) {
-		t.Fatal("a batch stop with a new question cleared the quiet boundary")
-	}
-	if run.batchStopYieldsToQuietBoundary(false, false) {
-		t.Fatal("a round with no batch stop cleared the quiet boundary")
-	}
-	if !run.observerYields(true, false) || !run.observerYields(false, true) || run.observerYields(false, false) {
-		t.Fatal("observer yield decision did not match the cut signals")
-	}
 	notification := newTurnRun("", nil, EntryNotification, nil)
 	if notification.notificationsInterpose(3) {
 		t.Fatal("a notification turn interposed another notification")
@@ -387,31 +362,16 @@ func TestTurnRunToolRoundDecisions(t *testing.T) {
 	if !run.notificationsInterpose(1) {
 		t.Fatal("a user input round did not interpose pending notifications")
 	}
-
-	run.tracker = retryTracker{consecutiveEmpty: 2, consecutiveBareText: 3}
-	run.noteToolCallRound()
-	if run.tracker.consecutiveEmpty != 0 || run.tracker.consecutiveBareText != 0 {
-		t.Fatalf("tool call did not reset consecutive retry counters: %+v", run.tracker)
-	}
-	run.noteToolProgress(false)
-	if run.progressed {
-		t.Fatal("non-progressing tools were recorded as progress")
-	}
-	run.noteToolProgress(true)
-	run.noteToolProgress(false)
-	if !run.progressed {
-		t.Fatal("tool progress did not accumulate for the input")
-	}
 }
 
 func TestTurnRunRoundTimings(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
 	run.startRound(2, time.Unix(0, 0), 0)
-	run.noteLLMCall(3 * time.Millisecond)
-	run.noteToolExec(2 * time.Millisecond)
-	run.notePersistence(1 * time.Millisecond)
-	run.noteAfterAction(4 * time.Millisecond)
+	run.timings.LLMCall = 3 * time.Millisecond
+	run.timings.ToolExec = 2 * time.Millisecond
+	run.timings.Persistence = 1 * time.Millisecond
+	run.timings.AfterAction = 4 * time.Millisecond
 	run.timings.SystemPrompt = 1 * time.Millisecond
 	got := run.finishRoundTimings(20*time.Millisecond, true)
 	if got.Round != 2 || got.TotalRound != 20*time.Millisecond || got.LoopOverhead != 9*time.Millisecond {

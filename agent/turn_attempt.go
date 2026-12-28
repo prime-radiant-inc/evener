@@ -15,10 +15,6 @@ func (r *turnRun) canRetryImageCap() bool {
 	return r.imageCapRetries < maxImageCapRecoveryRetries
 }
 
-func (r *turnRun) noteImageCapRetry() {
-	r.imageCapRetries++
-}
-
 // needsPreviewContextRetry reports whether a request carrying an overlaid
 // one-turn tool preview hit a context-length or payload-size rejection and
 // should retry with the compact digest already in history.
@@ -34,8 +30,11 @@ func (r *turnRun) claimLocalAdmissionCompaction(err error, haveContextMgr bool) 
 	return false
 }
 
-func (r *turnRun) claimDocumentPayloadRetry(err error, req llm.Request) ([]string, bool) {
-	if !isDocumentPayloadSizeRejection(err) || r.documentRejectRetried {
+// claimDocumentRetry claims the input's one document-stripped retry when the
+// caller's error predicate matches and the request carries tool-result
+// documents.
+func (r *turnRun) claimDocumentRetry(matches bool, req llm.Request) ([]string, bool) {
+	if !matches || r.documentRejectRetried {
 		return nil, false
 	}
 	ids := toolResultDocumentCallIDs(req)
@@ -54,40 +53,8 @@ func (r *turnRun) claimProviderContextRecovery(err error, haveContextMgr bool) b
 	return true
 }
 
-func (r *turnRun) claimDocumentContextLengthRetry(err error, req llm.Request) ([]string, bool) {
-	if !isProviderContextLengthError(err) || r.documentRejectRetried {
-		return nil, false
-	}
-	ids := toolResultDocumentCallIDs(req)
-	if len(ids) == 0 {
-		return nil, false
-	}
-	r.documentRejectRetried = true
-	return ids, true
-}
-
-func (r *turnRun) noteLLMCall(elapsed time.Duration) {
-	r.timings.LLMCall = elapsed
-}
-
-type attemptOutcome struct {
-	Profile       *provider.Profile
-	UsedProfile   *provider.Profile
-	System        string
-	Request       llm.Request
-	ModelResponse sessionModelResponse
-	Metadata      ModelAttemptMetadata
-	Kept          *refusedReply
-	Resp          llm.Response
-}
-
-func (r *turnRun) acceptAttempt(out attemptOutcome) {
-	r.profile, r.usedProfile, r.sys, r.req = out.Profile, out.UsedProfile, out.System, out.Request
-	r.modelResp, r.attempt, r.kept, r.resp = out.ModelResponse, out.Metadata, out.Kept, out.Resp
-}
-
 func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
-	round := run.roundIndex()
+	round := run.round
 	run.clearRoundAttemptState()
 	// The same admission rule the drain loop applies before a turn, applied
 	// before every round after the first: an input does not stop being
@@ -164,7 +131,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		if run.kind == EntryNotification {
 			s.injectLaterJobNotifications(ctx)
 		}
-		profile, sys, _, req, fullHistory, reqEffort, prepareErr = s.prepareModelRequestWithError(ctx, run.roundIndex(), &run.timings)
+		profile, sys, _, req, fullHistory, reqEffort, prepareErr = s.prepareModelRequestWithError(ctx, run.round, &run.timings)
 		if prepareErr != nil {
 			break
 		}
@@ -181,11 +148,13 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// owed.
 		var requestSent atomic.Bool
 		sentCtx := llm.WithRequestSentObserver(ctx, func() { requestSent.Store(true) })
-		modelResp, req, attempt, usedProfile, err = s.callModelWithFallback(sentCtx, profile, req, fullHistory, reqEffort, run.roundIndex())
+		modelResp, req, attempt, usedProfile, err = s.callModelWithFallback(sentCtx, profile, req, fullHistory, reqEffort, run.round)
 		if requestSent.Load() {
 			s.settleJobNotificationsCarriedByRequest(ctx)
 		}
-		run.noteCommunicatePreviews(modelResp.CommunicatePreviewCallIDs)
+		for _, callID := range modelResp.CommunicatePreviewCallIDs {
+			run.communicatePreviewCalls[callID] = struct{}{}
+		}
 		// Recover from an unsupported-image 4xx within the same tool round
 		// so stripping the image and retrying does not spend MaxToolRoundsPerInput.
 		if err != nil {
@@ -201,7 +170,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			// provider's per-request image cap neither ends the session nor
 			// spends MaxToolRoundsPerInput (#8569).
 			if run.canRetryImageCap() && s.recoverToolResultImageCap(err, req) {
-				run.noteImageCapRetry()
+				run.imageCapRetries++
 				s.resetCommunicatePreviews(run.communicatePreviewCalls)
 				continue
 			}
@@ -252,8 +221,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		}
 		return false, prepareErr
 	}
-	resp := modelResp.Response
-	run.noteLLMCall(s.since(tPhaseStart))
+	run.timings.LLMCall = s.since(tPhaseStart)
 
 	if err == nil {
 		// A speculative document strip whose retry succeeded was the fix:
@@ -282,7 +250,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// documents is bounded document recovery, not context pressure:
 		// compaction preserves the newest tool results, so the oversized
 		// payload would survive it and fail again (#4465).
-		if ids, retry := run.claimDocumentPayloadRetry(err, req); retry {
+		if ids, retry := run.claimDocumentRetry(isDocumentPayloadSizeRejection(err), req); retry {
 			s.mu.Lock()
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
@@ -315,7 +283,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// rejection caused by a document batch survives it. After the one
 		// bounded compaction, retry once with the documents stripped and
 		// annotated (#4465).
-		if ids, retry := run.claimDocumentContextLengthRetry(err, req); retry {
+		if ids, retry := run.claimDocumentRetry(isProviderContextLengthError(err), req); retry {
 			s.mu.Lock()
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
@@ -332,15 +300,15 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		}
 		return false, ferr
 	}
-	run.acceptAttempt(attemptOutcome{
-		Profile:       profile,
-		UsedProfile:   usedProfile,
-		System:        sys,
-		Request:       req,
-		ModelResponse: modelResp,
-		Metadata:      attempt,
-		Kept:          kept,
-		Resp:          resp,
-	})
+	run.accepted = attemptResult{
+		profile:       profile,
+		usedProfile:   usedProfile,
+		system:        sys,
+		request:       req,
+		modelResponse: modelResp,
+		metadata:      attempt,
+		reply:         modelResp.Response,
+		kept:          kept,
+	}
 	return false, nil
 }

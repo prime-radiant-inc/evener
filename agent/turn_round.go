@@ -75,10 +75,6 @@ func (r *turnRun) configureRounds(maxToolRounds, spent int) {
 	r.round = 0
 }
 
-func (r *turnRun) roundIndex() int {
-	return r.round
-}
-
 func (r *turnRun) moreRounds() bool {
 	return r.roundCap < 0 || r.round < r.roundCap
 }
@@ -90,13 +86,7 @@ func (r *turnRun) afterRound() {
 }
 
 func (r *turnRun) clearRoundAttemptState() {
-	r.profile, r.usedProfile = nil, nil
-	r.sys = ""
-	r.req = llm.Request{}
-	r.modelResp = sessionModelResponse{}
-	r.attempt = ModelAttemptMetadata{}
-	r.kept = nil
-	r.resp = llm.Response{}
+	r.accepted = attemptResult{}
 	r.calls = nil
 	r.roundCtx = nil
 	r.imageCapRetries = 0
@@ -153,27 +143,27 @@ type responseClassification struct {
 }
 
 func (r *turnRun) classifyResponse() responseClassification {
-	txt := r.resp.Text()
+	txt := r.accepted.reply.Text()
 	r.lastText = txt
-	calls := r.resp.ToolCalls()
-	googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(r.usedProfile.Protocol(), r.resp.Finish)
-	googleNonAuthorizing := isGoogleNonAuthorizingStatus(r.usedProfile.Protocol(), r.resp.Finish)
+	calls := r.accepted.reply.ToolCalls()
+	googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(r.accepted.usedProfile.Protocol(), r.accepted.reply.Finish)
+	googleNonAuthorizing := isGoogleNonAuthorizingStatus(r.accepted.usedProfile.Protocol(), r.accepted.reply.Finish)
 	resetPreviews := false
 	if googleNonAuthorizing {
-		r.resp.Message = stripToolCallsFromMessage(r.resp.Message)
+		r.accepted.reply.Message = stripToolCallsFromMessage(r.accepted.reply.Message)
 		calls = nil
 		resetPreviews = true
 	}
-	rc := classifyRoundContent(txt, len(calls), r.resp.Message.Content)
+	rc := classifyRoundContent(txt, len(calls), r.accepted.reply.Message.Content)
 	skipHistory := rc.SkipHistory
 	// A pause_turn response is the provider's partial state. Even when it
 	// carries only server-side tool blocks (a web search still running) and
 	// no text or client tool calls, the continuation must see it again, so
 	// keep it in history instead of dropping it as a no-content round.
-	if r.resp.Finish.Reason == llm.FinishReasonPauseTurn && len(r.resp.Message.Content) > 0 {
+	if r.accepted.reply.Finish.Reason == llm.FinishReasonPauseTurn && len(r.accepted.reply.Message.Content) > 0 {
 		skipHistory = false
 	}
-	if googleTerminalSettlement && len(r.resp.Message.Content) > 0 {
+	if googleTerminalSettlement && len(r.accepted.reply.Message.Content) > 0 {
 		skipHistory = false
 	}
 	return responseClassification{
@@ -182,7 +172,7 @@ func (r *turnRun) classifyResponse() responseClassification {
 		NoContent:                rc.NoContent,
 		SkipHistory:              skipHistory,
 		GoogleTerminalSettlement: googleTerminalSettlement,
-		PauseTurn:                r.resp.Finish.Reason == llm.FinishReasonPauseTurn,
+		PauseTurn:                r.accepted.reply.Finish.Reason == llm.FinishReasonPauseTurn,
 		ResetCommunicatePreviews: resetPreviews,
 	}
 }
@@ -190,13 +180,13 @@ func (r *turnRun) classifyResponse() responseClassification {
 // stripLiveRollover cuts the response at a forged boundary and clears its
 // continuation anchor, returning what the session announces.
 func (r *turnRun) stripLiveRollover() (strip liveRolloverStrip, anchor string, stripped bool) {
-	strip, stripped = stripLiveRollover(&r.resp)
+	strip, stripped = stripLiveRollover(&r.accepted.reply)
 	if !stripped {
 		return liveRolloverStrip{}, "", false
 	}
-	if r.resp.ID != "" {
-		anchor = r.resp.ID
-		r.resp.ID = ""
+	if r.accepted.reply.ID != "" {
+		anchor = r.accepted.reply.ID
+		r.accepted.reply.ID = ""
 	}
 	return strip, anchor, true
 }
@@ -217,7 +207,7 @@ type bareReplyDecision struct {
 }
 
 func (r *turnRun) isBareTextStop(cls responseClassification, communicated bool) bool {
-	return len(cls.Calls) == 0 && r.resp.Finish.Reason == llm.FinishReasonStop &&
+	return len(cls.Calls) == 0 && r.accepted.reply.Finish.Reason == llm.FinishReasonStop &&
 		!cls.NoContent && strings.TrimSpace(r.lastText) != "" && !communicated
 }
 
@@ -268,10 +258,6 @@ func (r *turnRun) notePauseTurn(elapsed time.Duration) pauseTurnOutcome {
 	return pauseTurnOutcome{Timings: timings}
 }
 
-func (r *turnRun) noteNonPauseResponse() {
-	r.serverContinuations = 0
-}
-
 func (r *turnRun) finishRoundTimings(elapsed time.Duration, includeToolPhases bool) events.RoundTimings {
 	r.timings.TotalRound = elapsed
 	overhead := r.timings.TotalRound - r.timings.SystemPrompt - r.timings.ContextMgmt - r.timings.HistoryExpand - r.timings.ToolDefs - r.timings.RequestBuild - r.timings.LLMCall
@@ -282,18 +268,10 @@ func (r *turnRun) finishRoundTimings(elapsed time.Duration, includeToolPhases bo
 	return r.timings
 }
 
-func (r *turnRun) routeNoCalls(terminalCommunicate bool) noCallsRoute {
-	return routeNoToolCalls(r.kind, terminalCommunicate)
-}
-
 func (r *turnRun) decideNoToolCalls(noContent bool, resultToolName string) noToolCallsDecision {
 	dec := decideNoToolCalls(noContent, r.tracker, resultToolName)
 	r.tracker = dec.Tracker
 	return dec
-}
-
-func (r *turnRun) acceptToolCalls(calls []llm.ToolCallData) {
-	r.calls = calls
 }
 
 func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out string, returnNow, continueRound, retrySameRound bool, retErr error) {
@@ -301,22 +279,22 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 	// that failed — or was retried after compaction folded the steering
 	// turn away — never reaches here, so coverage always means
 	// "presented in a settled call of this turn".
-	s.promoteStagedAttentionCoverage(run.req)
+	s.promoteStagedAttentionCoverage(run.accepted.request)
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 		return "", true, false, false, abortErr
 	}
 
-	if run.kept == nil {
+	if run.accepted.kept == nil {
 		// Accumulate usage and record exact input token count for pressure calculation.
-		s.recordResponseUsage(run.resp, run.req, run.usedProfile)
+		s.recordResponseUsage(run.accepted.reply, run.accepted.request, run.accepted.usedProfile)
 
 		// Best-effort nudge: when pressure crosses WarnThreshold, steer the agent to
 		// self-compact at its next clean seam. recordResponseUsage above just refreshed
 		// lastInputTokens, so pressure reflects the round that completed. The latch keeps
 		// this one-shot until the next compaction; the nudge is queued as steering and
 		// reaches the model before the next round's model call.
-		s.maybeNudgeSelfCompact(len(run.sys))
+		s.maybeNudgeSelfCompact(len(run.accepted.system))
 	}
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
@@ -351,7 +329,8 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 	noContent := cls.NoContent
 	skipHistory := cls.SkipHistory
 
-	roundCtx := run.enterRoundContext(ctx)
+	roundCtx := context.WithValue(ctx, communicateEntryKindKey{}, run.kind)
+	run.roundCtx = roundCtx
 	var bareReply, bareQuiet bool
 	bareTextStop := run.isBareTextStop(cls, s.communicated())
 	if bareTextStop {
@@ -378,17 +357,17 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 	}
 	quietCompanion := run.hasQuietCompanion(bareQuiet, hasQuietCall)
 	if quietCompanion {
-		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(run.resp.Message.Content)})
+		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(run.accepted.reply.Message.Content)})
 	}
-	run.setRoundContext(roundCtx)
-	if bareReply && run.kept != nil {
-		bareStop = run.kept.hook
+	run.roundCtx = roundCtx
+	if bareReply && run.accepted.kept != nil {
+		bareStop = run.accepted.kept.hook
 	} else if bareReply {
 		bareStop = s.runReplyStopHook(ctx, run.lastText)
 		if bareStop.Stopped {
 			// The provider's stored response holds only the vetoed draft; clear
 			// its continuation anchor so the next request replays full history.
-			run.resp.ID = ""
+			run.accepted.reply.ID = ""
 		}
 	}
 	acceptedBareReply := bareReply && !bareStop.Blocked && !bareStop.Stopped
@@ -400,27 +379,27 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
 		bareStop.ModelContext = nil
 	}
-	if abortErr := errors.Join(s.emitAssistantResponse(ctx, run.resp, run.modelResp, txt, skipHistory, run.attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
+	if abortErr := errors.Join(s.emitAssistantResponse(ctx, run.accepted.reply, run.accepted.modelResponse, txt, skipHistory, run.accepted.metadata, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
 		if refused, ok := errors.AsType[refusedEntryError](abortErr); ok && refused.entry.Kind == schema.TurnAssistant {
 			// Its text left every screen with the turn, so it is sent again.
-			run.modelResp.StreamedAssistant, run.modelResp.CommunicatePreviewCallIDs = false, nil
+			run.accepted.modelResponse.StreamedAssistant, run.accepted.modelResponse.CommunicatePreviewCallIDs = false, nil
 			abortErr = refusedEntryError{error: abortErr, reply: &refusedReply{
-				entry: refused.entry, response: run.modelResp, request: run.req, attempt: run.attempt,
-				profile: run.profile, usedProfile: run.usedProfile, systemPrompt: run.sys, hook: bareStop,
+				entry: refused.entry, response: run.accepted.modelResponse, request: run.accepted.request, attempt: run.accepted.metadata,
+				profile: run.accepted.profile, usedProfile: run.accepted.usedProfile, systemPrompt: run.accepted.system, hook: bareStop,
 			}}
 		}
 		return "", true, false, false, abortErr
 	}
 	if cls.GoogleTerminalSettlement {
 		settlementErr := &googleInteractionSettlementError{
-			InteractionID: run.resp.ID,
-			Status:        run.resp.Finish.Raw,
+			InteractionID: run.accepted.reply.ID,
+			Status:        run.accepted.reply.Finish.Raw,
 		}
 		errData := errorDataFromError(settlementErr)
 		errData.Cause = &events.ErrorCause{
 			Kind:     "provider",
-			Provider: run.usedProfile.ID(),
-			Model:    run.usedProfile.Model(),
+			Provider: run.accepted.usedProfile.ID(),
+			Model:    run.accepted.usedProfile.Model(),
 		}
 		s.emitTurnFailure(errData)
 		s.finishProcessingAtFailureBoundary(ctx)
@@ -436,7 +415,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		}
 		return "", false, true, true, nil
 	}
-	run.noteNonPauseResponse()
+	run.serverContinuations = 0
 
 	// Reverse-map provider-specific tool names to canonical names for registry lookup.
 	for i := range calls {
@@ -444,7 +423,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 	}
 
 	if len(calls) == 0 && !skipHistory {
-		s.maybeSteerCompact(len(run.sys), compactSteerOptions{allowEarly: true})
+		s.maybeSteerCompact(len(run.accepted.system), compactSteerOptions{allowEarly: true})
 	}
 
 	if bareReply {
@@ -461,7 +440,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 			return "", true, false, false, steerErr
 		}
 		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
-		if run.observerYields(yieldToObserverCallback, sessionLifecycleFault(ctx, "yield_observer") != nil) {
+		if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 			// A scheduling cut: the worker was still doing tools.
 			s.noteGoalBoundary(moreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
@@ -487,7 +466,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		}
 	}
 	if len(calls) == 0 {
-		route := run.routeNoCalls(s.hasAcceptedTerminalCommunicate())
+		route := routeNoToolCalls(run.kind, s.hasAcceptedTerminalCommunicate())
 		if route == finishIdle {
 			s.noteGoalBoundary(wouldStop)
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
@@ -501,7 +480,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
 		return "", false, true, true, nil
 	}
-	run.acceptToolCalls(calls)
+	run.calls = calls
 	return "", false, false, false, nil
 }
 

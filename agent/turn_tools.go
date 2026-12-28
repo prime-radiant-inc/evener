@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/plugin"
@@ -18,40 +17,14 @@ func (r *turnRun) noteToolCallRound() {
 }
 
 func (r *turnRun) dispatchProfile() *provider.Profile {
-	if r.usedProfile != nil {
-		return r.usedProfile
+	if r.accepted.usedProfile != nil {
+		return r.accepted.usedProfile
 	}
-	return r.profile
-}
-
-func (r *turnRun) noteToolProgress(madeProgress bool) {
-	if madeProgress {
-		r.progressed = true
-	}
-}
-
-func (r *turnRun) noteToolExec(elapsed time.Duration) {
-	r.timings.ToolExec = elapsed
-}
-
-func (r *turnRun) notePersistence(elapsed time.Duration) {
-	r.timings.Persistence = elapsed
-}
-
-func (r *turnRun) noteAfterAction(elapsed time.Duration) {
-	r.timings.AfterAction = elapsed
+	return r.accepted.profile
 }
 
 func (r *turnRun) askedThisRound(askCount int) bool {
 	return askCount > r.askBefore
-}
-
-func (r *turnRun) batchStopYieldsToQuietBoundary(batchBlocked, askedThisRound bool) bool {
-	return batchBlocked && !askedThisRound
-}
-
-func (r *turnRun) observerYields(yielded, faulted bool) bool {
-	return yielded || faulted
 }
 
 func (r *turnRun) notificationsInterpose(pending int) bool {
@@ -82,9 +55,9 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	}
 	var admitted *admittedDirectTools
 	if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
-		admitted = snapshotAdmittedDirectTools(run.req.Tools, dispatchNameMap)
+		admitted = snapshotAdmittedDirectTools(run.accepted.request.Tools, dispatchNameMap)
 	}
-	results, execErr := s.execToolBatchWithAdmitted(run.roundCtx, run.calls, dispatchProfile, run.resp.Finish.Reason, admitted)
+	results, execErr := s.execToolBatchWithAdmitted(run.roundCtx, run.calls, dispatchProfile, run.accepted.reply.Finish.Reason, admitted)
 	execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 	if execErr != nil {
 		return "", true, execErr
@@ -97,13 +70,12 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	// result. Credited from the executed results, not the proposed calls,
 	// so an unknown name or a rejected write never resets the no-progress
 	// streak. Accumulated as a turn-level OR across the turn's rounds.
-	madeProgress := s.toolResultsMadeProgress(results)
-	run.noteToolProgress(madeProgress)
-	if madeProgress {
+	if s.toolResultsMadeProgress(results) {
+		run.progressed = true
 		s.hasMutated.Store(true)
 	}
 
-	run.noteToolExec(s.since(tPhaseStart))
+	run.timings.ToolExec = s.since(tPhaseStart)
 
 	// --- Phase: Persistence ---
 	tPhaseStart = s.sclock().Now()
@@ -112,7 +84,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 		return "", true, persistErr
 	}
 
-	run.notePersistence(s.since(tPhaseStart))
+	run.timings.Persistence = s.since(tPhaseStart)
 
 	// PostToolBatch hooks, fired before injectPostToolSteering so their
 	// additionalContext is queued when that function's injectDrainedSteering
@@ -166,14 +138,14 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 		return "", true, afterErr
 	}
 
-	run.noteAfterAction(s.since(tPhaseStart))
+	run.timings.AfterAction = s.since(tPhaseStart)
 
 	// Evaluate post-tool context usage (including persisted tool outputs and
 	// any completed task_list seam in this batch) before injectPostToolSteering
 	// drains steering into the next request. WarnThreshold stays governed by
 	// maybeNudgeSelfCompact and automatic compaction so near-limit tool results
 	// never inject extra steering right before checkpointing.
-	s.maybeSteerCompact(len(run.sys), compactSteerOptions{
+	s.maybeSteerCompact(len(run.accepted.system), compactSteerOptions{
 		allowEarly: true,
 		taskSeam:   taskResultsCompletedWithRemaining(results),
 	})
@@ -202,7 +174,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 		s.mu.Lock()
 		s.batchHookStoppedTurn = true
 		s.mu.Unlock()
-		if run.batchStopYieldsToQuietBoundary(batchBlocked, askedThisRound) {
+		if !askedThisRound {
 			// A tool post-hook stop yields to a visible reply or a pending ask,
 			// never to a silent quiet yield: let batchBlocked publish and record
 			// its reason instead of settling silently.
@@ -256,7 +228,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 			return "", true, abortErr
 		}
 	}
-	if run.observerYields(yieldToObserverCallback, sessionLifecycleFault(ctx, "yield_observer") != nil) {
+	if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 		// A scheduling cut: the worker was still doing tools.
 		s.noteGoalBoundary(moreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
