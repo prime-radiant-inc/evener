@@ -16,7 +16,7 @@ import { friendlyErrorMessage, WireError } from "../../errors";
 import { createFrameworkFreeStore, type FrameworkFreeStore } from "../../frameworkFreeStore";
 import { answerRequests, callsTo, FakeClient, failRequests, gateSettlements } from "../../testing/fakeClient";
 import { permissiveHubWriteGate } from "../../testing/hubWriteGate";
-import type { MethodName } from "../../types.gen";
+import type { MarketplaceEntry, MethodName, PluginEntry } from "../../types.gen";
 import { REFETCH_DEBOUNCE_MS } from "../refetchDebounce";
 import { createHubWriteGate, type HubWriteGate } from "./hubWriteGate";
 import { createLaunchLayerStore, type LaunchLayerState } from "./launchLayer";
@@ -53,6 +53,15 @@ interface LifecycleCase<S> {
   loading(state: S): boolean;
   /** The field that holds a failed list's error. */
   error(state: S): unknown;
+  /** A read outrun by a write: the stale list the deferred read releases,
+   * the replacement answer the write lands in its place, and the state
+   * expected once the deferred read lands. The launch layer omits it, so
+   * neither list-write ordering case runs for it. */
+  listReplacement?: {
+    staleReadResponse: unknown;
+    replacementResponse: unknown;
+    expected: Partial<S>;
+  };
   /** The list fields reset() must restore. */
   initial: Partial<S>;
   /** A piece of state that changes exactly when the lifecycle's onNotified
@@ -61,6 +70,22 @@ interface LifecycleCase<S> {
    * is nothing here to observe. */
   invalidationMarker?(state: S): unknown;
 }
+
+const ACME: MarketplaceEntry = { name: "acme", source: { kind: "github", repo: "acme/plugins" }, lastUpdated: 1 };
+const LOCAL: MarketplaceEntry = { name: "local", source: { kind: "directory", path: "/opt/plugins" }, lastUpdated: 2 };
+
+const LINTER: PluginEntry = {
+  plugin: "linter",
+  marketplace: "acme",
+  version: "1.0.0",
+  enabled: true,
+  autoUpgrade: false,
+  broken: false,
+  installPath: "/state/plugins/linter",
+  installedAt: 1000,
+  lastUpdated: 1000,
+};
+const FORMATTER: PluginEntry = { ...LINTER, plugin: "formatter", installPath: "/state/plugins/formatter" };
 
 const MARKETPLACES: LifecycleCase<MarketplacesState> = {
   create: (gate = createHubWriteGate()) => {
@@ -79,6 +104,11 @@ const MARKETPLACES: LifecycleCase<MarketplacesState> = {
   mutate: (state) => state.removeMarketplace("acme"),
   loading: (state) => state.marketplacesLoading,
   error: (state) => state.marketplacesError,
+  listReplacement: {
+    staleReadResponse: { marketplaces: [ACME] },
+    replacementResponse: { marketplaces: [LOCAL] },
+    expected: { marketplaces: [LOCAL], marketplacesLoading: false, marketplacesError: null },
+  },
   list: (state) => state.marketplaces,
   initial: { marketplaces: null, marketplacesLoading: false, marketplacesError: null },
   invalidationMarker: (state) => state.browseCatalogs,
@@ -101,6 +131,11 @@ const PLUGINS: LifecycleCase<PluginsState> = {
   mutate: (state) => state.removePlugin("linter", "acme"),
   loading: (state) => state.pluginsLoading,
   error: (state) => state.pluginsError,
+  listReplacement: {
+    staleReadResponse: { plugins: [LINTER] },
+    replacementResponse: { plugins: [FORMATTER] },
+    expected: { plugins: [FORMATTER], pluginsLoading: false, pluginsError: null },
+  },
   list: (state) => state.plugins,
   initial: { plugins: null, pluginsLoading: false, pluginsError: null, pluginRevision: 0 },
   invalidationMarker: (state) => state.pluginRevision,
@@ -677,6 +712,42 @@ function runLifecycleSuite<S>(name: string, lifecycle: LifecycleCase<S>): void {
       await lifecycle.fetch(store.getState());
       expect(lifecycle.error(store.getState())).toBe(friendlyErrorMessage(err));
     });
+
+    const listReplacement = lifecycle.listReplacement;
+    if (listReplacement) {
+      test("a list that resolves after a newer mutation committed does not roll the list back", async () => {
+        const { store, gatedRead, gatedWrite } = createLifecycleKit(lifecycle);
+        const reading = await gatedRead();
+        const write = await gatedWrite();
+        write.land();
+        await write.promise;
+        expect(lifecycle.list(store.getState())).toEqual([]);
+
+        reading.land(listReplacement.staleReadResponse);
+        await reading.promise;
+        expect(lifecycle.list(store.getState())).toEqual([]);
+        // The outrun fetch writes none of its three fields, the flag it raised
+        // included; the mutation that outran it answers all three.
+        expect(lifecycle.loading(store.getState())).toBe(false);
+      });
+
+      // The read is fenced by the write, so it writes none of its three fields
+      // when it lands - including the flag it raised on its way out. The write
+      // answers the same question with a newer list, so it owns all three.
+      test("the mutation's list clears the loading flag the outrun read raised", async () => {
+        const { store, gatedRead, gatedWrite } = createLifecycleKit(lifecycle);
+        const reading = await gatedRead();
+        expect(lifecycle.loading(store.getState())).toBe(true);
+
+        const write = await gatedWrite();
+        write.land(listReplacement.replacementResponse);
+        await write.promise;
+
+        reading.land(listReplacement.staleReadResponse);
+        await reading.promise;
+        expect(store.getState()).toMatchObject(listReplacement.expected);
+      });
+    }
   });
 }
 
