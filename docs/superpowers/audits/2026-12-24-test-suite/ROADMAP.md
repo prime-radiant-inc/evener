@@ -4527,12 +4527,12 @@ Lane 13. Net 0 over 3 PRs. Risk: medium-high. Gate: Decision: Homes for the root
 
 #### MV-10. Clear needless top-level files
 
-Lane 13. Net -158 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
+Lane 13. Original estimate: net -158 over 1 PR. Risk: low. Gate: none. Depends on: nothing.
 
-- **Steps:** Recipe M. Finding `package-boundaries-root-7`. Move `quota-wait-clean-spec.md`, `display-html.md` and `specs/` under `docs/superpowers/specs/`. `.superpowers/sdd/` is part of the small-deletions question.
-- **Proof:** Links resolve.
+- **Disposition:** Retire the superseded root specs in `package-boundaries-root-7` after folding shipped behavior into the owning guides. Git keeps the originals. Untrack the two scratch reports and leave local scratch alone.
+- **Proof:** Live references point to the guides. Historical links resolve at a pinned commit.
 
-| PR | Findings | Net | Files |
+| PR | Findings | Original estimate | Original file list |
 |---|---|--:|---|
 | MV-10 | `package-boundaries-root` 7 | -158 | `./`: quota-wait-clean-spec.md, display-html.md |
 
@@ -4686,7 +4686,7 @@ Most important first. Everything not listed here can start without you.
 9. **Can the root tooling package leave the race lane?** Its subjects are child processes the race detector cannot see. *Recommend: yes. It still runs without `-race`.* Unblocks: CI-07.
 10. **Can web components carry about ten state attributes?** Tests could then stop reading CSS classes. Two of them change the Meter and Button widgets. *Recommend: yes for real states, no for visual variants.* Unblocks: the attribute part of WB-17.
 11. **May tests keep exact text for pure formatters?** Watch summaries and two liveness tests do today, against the copy rule. *Recommend: yes, as a narrow written exception.* Unblocks: the rest of WB-17 and one paragraph in DOC-01.
-12. **Can these small things go?** The finished import rewriter (-931, in WB-03), the chunk view except `pendingTextJoined` (-470, CL-26), the controller call-site inventory (-550, AP-F4), `.superpowers/sdd/`, and the deadline audit once `testwait.Receive` is everywhere (after KT-02). *Recommend: yes to all.*
+12. **Can these small things go?** The finished import rewriter (-931, in WB-03), the chunk view except `pendingTextJoined` (-470, CL-26), the controller call-site inventory (-550, AP-F4), and the deadline audit once `testwait.Receive` is everywhere (after KT-02). *Recommend: yes to all.* The two scratch reports are covered by MV-10.
 13. **Which tests of test harnesses stay?** *Recommend: delete the hub cleanup-helper tests (about -1,000) after the reap table lands; keep the two hub harness tests that protect this machine from stray kills and orphans, and delete the third; delete the Swift helper tests except the two backstops at lines 27 and 89. For the tutorial scaffolding tests (-442), apply the `testing.md` rule and delete them, unless you want the oracles as an exception.* Unblocks: the gated parts of HB-13 and HB-46, and CL-45.
 14. **Does "no pixel assertions" cover the native app?** *Recommend: yes, but keep touch targets, Dynamic Type, wrap rules and contrast.* Unblocks: CL-46.
 15. **Which opt-in suites get a schedule, and what happens to the hub deploy harness?** *Recommend: schedule the HTML viewer check, the first-provider tutorial and one container run of the SSH pipeline. Leave provider-key suites manual. Port the deploy harness to Go, then delete the shell version.* Unblocks: CI-12, HB-45, PE-02.

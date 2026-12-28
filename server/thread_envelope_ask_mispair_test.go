@@ -6,15 +6,8 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-// askMispairEnvelopeSource is stubThreadEnvelopeSource plus the PendingAskCalls
-// half of the ask facet, modeling a session whose pending set grows BETWEEN the
-// envelope's two ask samples. The production source (agent.Session) takes the
-// session lock independently in PendingQuestion and in PendingAskCalls
-// (agent/session_tools_ask.go), and refreshFacets samples them as two separate
-// calls (server/thread_envelope.go), so an append between the two acquisitions
-// is an ordering production cannot prevent. This stub places that append
-// deterministically: the first PendingQuestion sample sees the pre-append set,
-// every later ask sample sees the post-append set.
+// askMispairEnvelopeSource appends a second ask between separate reads of the
+// excerpt and calls. A single PendingAskSnapshot sees both after the append.
 type askMispairEnvelopeSource struct {
 	stubThreadEnvelopeSource
 	appended bool
@@ -92,28 +85,15 @@ func TestThreadEnvelopeSourceReplacementClearsBothAskHalves(t *testing.T) {
 	}
 }
 
-// TestThreadEnvelopeAskFacetSamplesOneSet asserts the atomic-snapshot contract
-// (spec 4 scope 2, round-7 publication-sampling finding): the published row's
-// excerpt and pending-ask state must describe ONE pending set. The sampler
-// samples the excerpt and the state in two separately-locked calls, so an ask
-// appended between them mispairs the row — the count-one excerpt of Q1 with
-// Q2's revision — and publication installs the excerpt unconditionally while
-// guarding only the state's revision advance (threadEnvelope.assign). The
-// fixture asks one question per call, so a coherent snapshot has
-// excerpt-count == len(state.calls).
-//
-// RED on today's two-call sampling: the row publishes the mixed pair.
+// The published excerpt and the revision used to fence an answer must describe
+// the same pending set. This fixture asks one question per call.
+// See docs/internals/managers.md#question-fences.
 func TestThreadEnvelopeAskFacetSamplesOneSet(t *testing.T) {
 	t.Parallel()
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "root")
 	src := &askMispairEnvelopeSource{}
-	// Install the source the way publishEnvelope installs a plain stub
-	// (SetThreadEnvelopeSource + RefreshThreadEnvelope). That pass is the
-	// mispairing one — its PendingQuestion sample runs before the append and
-	// its PendingAskCalls sample after — and a cold read landing in the window
-	// before the next event-driven refresh sees the mixed pair (the next
-	// refresh self-corrects, which is why the read must happen now).
+	// Read the first publication. A second refresh would hide a mixed pair.
 	srv.SetThreadEnvelopeSource(src)
 	srv.RefreshThreadEnvelope()
 

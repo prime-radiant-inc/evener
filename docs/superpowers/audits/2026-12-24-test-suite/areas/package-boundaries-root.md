@@ -131,7 +131,10 @@ What to expect: the move alone lets `go test` run these packages side by side, s
 ### package-boundaries-root-6. Stop one benchmark file from running the agent lanes on every PR (confirmed)
 `agent/execenv/gitignore_perf_test.go` names `../..` and calls `fs.WalkDir`, so the classifier treats `agent/execenv` as a whole-tree reader. PR #9334 changed two `appwire-client/typescript` files and still ran `race-modules / agent-1`, `agent-2` and `tests / nonroot`. `testing.md` says a TypeScript-only change skips them. No other agent test matches the whole-tree rule or names that tree. The walk is in benchmark code that no lane runs, so ignore walks inside `Benchmark` functions. With that file ignored, the Python port reaches no agent package for #9334's change. Add a `plan_test.go` case and update the rule in `testing.md`. This is the cheapest CI saving here and depends on nothing else.
 
-### package-boundaries-root-7. Clear the needless top-level files (partial)
+### package-boundaries-root-7. Clear the needless top-level files
+
+The [MV-10 decision](../ROADMAP.md#mv-10-clear-needless-top-level-files) supersedes the proposed moves below. The owning guides cover shipped behavior and Git retains the drafts.
+
 | Entry | Finding | Action |
 |---|---|---|
 | `quota-wait-clean-spec.md` (401) | finished spec (stages landed in #6903, #6929, #6949), no references | move to `docs/superpowers/specs/` |
