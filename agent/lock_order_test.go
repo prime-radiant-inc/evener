@@ -308,16 +308,14 @@ func newJoinBarrier(t *testing.T, workers int) *joinBarrier {
 }
 
 func (b *joinBarrier) spawn(body, afterRelease func()) {
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
+	b.wg.Go(func() {
 		body()
 		b.arrived <- struct{}{}
 		<-b.release
 		if afterRelease != nil {
 			afterRelease()
 		}
-	}()
+	})
 }
 
 // waitArrived blocks until every worker has reached the barrier.
@@ -375,9 +373,9 @@ func TestLockOrderInvertedAcquisitionIsReported(t *testing.T) {
 
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(func() {
-		child.mu.Lock()
+		child.mu.Lock() //nolint:gocritic // the child mutex is released by the barrier after the rendezvous, not in this scope
 		m.mu.Lock()
-		m.mu.Unlock()
+		defer m.mu.Unlock()
 	}, child.mu.Unlock)
 	barrier.waitArrived()
 	{
@@ -412,8 +410,10 @@ func TestLockOrderRecorderKeepsGoroutinesSeparate(t *testing.T) {
 	rec.observe(t, tracer)
 
 	barrier := newJoinBarrier(t, 2)
-	barrier.spawn(func() { child.mu.Lock() }, child.mu.Unlock)
-	barrier.spawn(func() { m.mu.Lock(); m.mu.Unlock() }, nil)
+	barrier.spawn(func() {
+		child.mu.Lock() //nolint:gocritic // the child mutex is released by the barrier after the rendezvous, not in this scope
+	}, child.mu.Unlock)
+	barrier.spawn(func() { m.mu.Lock(); defer m.mu.Unlock() }, nil)
 	barrier.waitArrived()
 	{
 		atBarrier := rec.snapshot()
@@ -487,9 +487,9 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 
 	barrier = newJoinBarrier(t, 1)
 	barrier.spawn(func() {
-		children[0].mu.Lock()
+		children[0].mu.Lock() //nolint:gocritic // the child mutex is released by the barrier after the rendezvous, not in this scope
 		sessions[1].subagents.mu.Lock()
-		sessions[1].subagents.mu.Unlock()
+		defer sessions[1].subagents.mu.Unlock()
 	}, children[0].mu.Unlock)
 	barrier.waitArrived()
 	barrier.releaseAndWait()
