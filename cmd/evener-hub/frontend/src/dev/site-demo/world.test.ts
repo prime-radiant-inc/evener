@@ -360,6 +360,26 @@ test("the demo's session summaries and threads share creation and activity times
       expect(thread.createdAt).toBe(created / 1000);
       expect(thread.updatedAt).toBe(updated / 1000);
     }
+
+    const waiting = await read(client);
+    const answeredAt = Date.now();
+    await answer(client, 0);
+    expect((await read(client)).updatedAt).toBe(answeredAt / 1000);
+    await vi.runAllTimersAsync();
+    const done = await read(client);
+    const completedAt = done.turns?.at(-1)?.completedAt ?? 0;
+    expect(completedAt).toBeGreaterThan(answeredAt);
+    expect(done.createdAt).toBe(waiting.createdAt);
+    expect(done.updatedAt).toBe(completedAt / 1000);
+    const refreshed = railResources(navigationStore.getState());
+    for (const rows of [refreshed.live, refreshed.projects[0]?.sessions ?? []]) {
+      for (const original of sessions) {
+        expect(rows.find((row) => row.ref === original.ref)).toMatchObject({
+          created_at: original.created_at,
+          updated_at: original.ref === WAITING ? new Date(completedAt).toISOString() : original.updated_at,
+        });
+      }
+    }
   } finally {
     release();
   }

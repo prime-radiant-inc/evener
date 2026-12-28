@@ -99,6 +99,10 @@ stale. The rail rereads a stale list it holds, one request at a time with the
 revision it has: the loaded rows stay until the answer arrives, at the depth the
 reader had paged to. A list marked while it is being read is read once more.
 
+The [browser demo](../../cmd/evener-hub/frontend/src/dev/fixtureHub.ts) records
+the same activity time on a thread and its summary whenever a turn changes.
+It preserves creation time and refreshes Live and Projects together.
+
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first
 entry for a project. A project can reuse its rows while its inputs stay the same.

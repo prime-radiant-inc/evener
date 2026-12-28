@@ -381,13 +381,17 @@ function startPlayback(
   onCompleted?: (ref: string) => void,
 ): Playback {
   const push = (status: Turn["status"]) =>
-    hub.updateTurn(ref, {
-      ...turn,
-      itemsView: "full",
-      status,
-      ...(status === "inProgress" ? {} : { completedAt: Date.now() }),
-      items: playback.items,
-    });
+    hub.updateTurn(
+      ref,
+      {
+        ...turn,
+        itemsView: "full",
+        status,
+        ...(status === "inProgress" ? {} : { completedAt: Date.now() }),
+        items: playback.items,
+      },
+      status === "inProgress" ? undefined : { state: "idle" },
+    );
   const playback: Playback = {
     turn,
     timers: [],
@@ -403,7 +407,6 @@ function startPlayback(
       playing.delete(ref);
       playback.items = playback.items.map((item) => (item.status === "inProgress" ? { ...item, status } : item));
       push(status);
-      hub.updateSession(ref, { state: "idle" });
       if (status === "completed") onCompleted?.(ref);
     },
   };
