@@ -72,8 +72,11 @@ func TestSessionOwnershipLockRules(t *testing.T) {
 		default:
 			t.Errorf("lock rule %q has unknown kind %q", rule.id, rule.kind)
 		}
-		if strings.TrimSpace(rule.invariant) == "" {
+		switch {
+		case strings.TrimSpace(rule.invariant) == "":
 			t.Errorf("lock rule %q has no invariant restatement", rule.id)
+		case strings.ContainsAny(rule.invariant, "\r\n"):
+			t.Errorf("lock rule %q invariant must be one line", rule.id)
 		}
 		if len(rule.locks) == 0 {
 			t.Errorf("lock rule %q names no locks", rule.id)
@@ -196,13 +199,39 @@ func declaredTestFuncs(t *testing.T) map[string]bool {
 		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+			if !ok || !isTestFuncDecl(fn) {
 				continue
 			}
 			names[fn.Name.Name] = true
 		}
 	}
 	return names
+}
+
+func isTestFuncDecl(fn *ast.FuncDecl) bool {
+	if fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+		return false
+	}
+	if fn.Type.Params == nil || len(fn.Type.Params.List) != 1 {
+		return false
+	}
+	param := fn.Type.Params.List[0]
+	if len(param.Names) > 1 {
+		return false
+	}
+	if fn.Type.Results != nil && len(fn.Type.Results.List) != 0 {
+		return false
+	}
+	star, ok := param.Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == "testing" && sel.Sel.Name == "T"
 }
 
 func splitLockRef(ref string) (owner, field string, ok bool) {
