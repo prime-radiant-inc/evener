@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -3563,11 +3564,7 @@ func TestHubRPCSubscribedAtomicFailuresDoNotFallBackToPastAndCanRetry(t *testing
 	// The hub commits the handoff after the response enters the connection's
 	// send queue, so the client can observe the response before Commit runs.
 	// Wait for the commit signal instead of assuming that ordering.
-	select {
-	case <-handoff.committed:
-	case <-time.After(time.Second):
-		t.Fatal("successful retry did not commit its live handoff")
-	}
+	testwait.Receive(t, "the live handoff commit", handoff.committed)
 	if got := lease.readCallCount(); got != 3 {
 		t.Fatalf("canonical actor read calls = %d, want read failure, missing handoff, and successful retry", got)
 	}
