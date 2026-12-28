@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -47,20 +48,11 @@ func TestReadExistingDelegateAttentionFoldMemoizesAndInvalidatesOnAppend(t *test
 	stateDir := t.TempDir()
 	path := transcriptPath(stateDir, sessionID)
 	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	steering := schema.NewTurn(schema.TurnSteering, llm.User("memoized attention"))
 	steering.AttentionID = attentionID
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+	}, steering)
 
 	compute := readExistingDelegateAttentionFoldCompute
 	calls := 0
@@ -146,20 +138,11 @@ func TestReadExistingDelegateAttentionFoldRacingAppendStaysVisible(t *testing.T)
 	stateDir := t.TempDir()
 	path := transcriptPath(stateDir, sessionID)
 	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	steering := schema.NewTurn(schema.TurnSteering, llm.User("raced attention"))
 	steering.AttentionID = attentionID
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+	}, steering)
 
 	// The compute seam folds the file as it stands, then an entry lands after
 	// the fold's EOF but before the reader's size check.
@@ -220,20 +203,11 @@ func TestReadExistingDelegateAttentionFoldRemovalRacingTheFoldErrors(t *testing.
 	stateDir := t.TempDir()
 	path := transcriptPath(stateDir, sessionID)
 	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	steering := schema.NewTurn(schema.TurnSteering, llm.User("attention on a transcript that will vanish"))
 	steering.AttentionID = "delegate:delivery-fold-removal"
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+	}, steering)
 
 	// The compute seam removes the transcript inside the fold's own window —
 	// after the reader's size stat, before the fold's open — and then runs
@@ -267,20 +241,11 @@ func TestReadExistingDelegateAttentionFoldRepairRacingTheFoldSucceeds(t *testing
 	stateDir := t.TempDir()
 	path := transcriptPath(stateDir, sessionID)
 	now := time.Unix(1700000000, 0).UTC()
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	steering := schema.NewTurn(schema.TurnSteering, llm.User("attention under a racing repair"))
 	steering.AttentionID = attentionID
-	if _, err := writer.Record(steering, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5",
+	}, steering)
 	repaired, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1036,10 +1001,6 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		callID      = "public-tool-call"
 	)
 	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("create transcript: %v", err)
-	}
 	attentionContent, err := delegateNotificationContent(delegateDeliveryPlan{
 		delegateID: "dlg_public_source",
 		deliveryID: deliveryID,
@@ -1058,15 +1019,7 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", "visible result", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: callID, DeliveryID: deliveryID}}
 	turns = append(turns, results)
-	for _, turn := range turns {
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			_ = writer.Close()
-			t.Fatalf("append transcript turn: %v", err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID}, turns...)
 
 	rawValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "")
 	if err != nil {
@@ -1179,26 +1132,14 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 
 	findSessionID := sessionID + "-find"
 	findPath := transcriptPath(stateDir, findSessionID)
-	findWriter, err := transcript.NewWriter(findPath, transcript.Header{SessionID: findSessionID})
-	if err != nil {
-		t.Fatalf("create searchable transcript: %v", err)
-	}
 	findAttention := schema.NewTurn(schema.TurnSteering, llm.User("search preface"))
 	findAttention.AttentionID = "private-find-attention"
-	for _, turn := range []schema.Turn{
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: findSessionID},
 		findAttention,
 		delegateAttentionResolutionTurn(findAttention.AttentionID, delegateAttentionConsumed),
 		delegateAttentionResolutionTurn(findAttention.AttentionID, delegateAttentionConsumed),
 		schema.NewTurn(schema.TurnUserInput, llm.User("later public match")),
-	} {
-		if _, err := findWriter.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			_ = findWriter.Close()
-			t.Fatalf("append searchable transcript: %v", err)
-		}
-	}
-	if err := findWriter.Close(); err != nil {
-		t.Fatalf("close searchable transcript: %v", err)
-	}
+	)
 	findSnippets, opened := contentSnippets(context.Background(), stateDir, findSessionID, "later public match", "later public match")
 	if !opened || len(findSnippets) != 1 || findSnippets[0].Seq != 1 {
 		t.Fatalf("public find sequence = opened %v snippets %#v, want public seq 1", opened, findSnippets)
@@ -1222,22 +1163,10 @@ func TestDelegateAttention_PublicJSONLPreservesExactToolResultNumbers(t *testing
 		largeID   = uint64(9007199254740993)
 	)
 	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("create transcript: %v", err)
-	}
-	for _, turn := range []schema.Turn{
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
 		schema.NewTurn(schema.TurnAssistant, delegateAttentionToolCall(callID)),
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", map[string]any{"id": largeID}, false)),
-	} {
-		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			_ = writer.Close()
-			t.Fatalf("append transcript turn: %v", err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
+	)
 
 	rawValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "")
 	if err != nil {
@@ -1302,26 +1231,15 @@ func TestDelegateAttention_RestartFoldIsProviderFreeAndReadOnly(t *testing.T) {
 	stateDir := t.TempDir()
 	const sessionID = "cold-attention"
 	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
 	attention := schema.NewTurn(schema.TurnSteering, llm.User("cold attention"))
 	attention.AttentionID = "attention-cold"
-	if _, err := writer.Record(attention, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append attention: %v", err)
-	}
-	if _, err := writer.Record(delegateAttentionResolutionTurn(attention.AttentionID, delegateAttentionConsumed), transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append resolution: %v", err)
-	}
 	toolResults := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-cold", "delegate_send", "done", false))
 	toolResults.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: "call-cold", DeliveryID: "dlg/delivery/1"}}
-	if _, err := writer.Record(toolResults, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		t.Fatalf("append delivery commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID},
+		attention,
+		delegateAttentionResolutionTurn(attention.AttentionID, delegateAttentionConsumed),
+		toolResults,
+	)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile before: %v", err)
@@ -1571,7 +1489,7 @@ func TestDelegateAttention_BootstrapDrainsRestoredStopAttention(t *testing.T) {
 		t.Fatalf("open controller: %v", err)
 	}
 	seedDelegateControllerRunning(t, c, delegateID, "")
-	writeDelegateAttentionTranscript(t, transcriptPath(stateDir, childSessionID), childSessionID, attentionID)
+	writeDelegateAttentionTranscript(t, stateDir, childSessionID, attentionID)
 	if _, _, _, err := c.StopSubtree(rootDelegateActor(rootSessionID), delegateID); err != nil {
 		_ = store.Close()
 		t.Fatalf("persist stop request: %v", err)
@@ -1645,23 +1563,12 @@ func TestDelegateAttention_RestoreReconcilesColdCommitBeforeProviderMetadata(t *
 	}
 
 	const callID = "cold-replay-before-provider"
-	path := transcriptPath(stateDir, rootSessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: rootSessionID})
-	if err != nil {
-		t.Fatalf("create caller transcript: %v", err)
-	}
 	result := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "delegate_send", "done", false))
 	result.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: callID,
 		DeliveryID: delegateDeliveryID("dlg_target", 1),
 	}}
-	if _, err := writer.Record(result, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append caller delivery commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: rootSessionID}, result)
 
 	var probeErr error
 	adapter := &delegateAttentionLiveModelsAdapter{
@@ -1714,23 +1621,12 @@ func TestDelegateAttention_RestartReplayRequiresDeliveryIDFromExactPair(t *testi
 		t.Fatalf("ReplayDeliveries = %#v", plans)
 	}
 
-	path := transcriptPath(c.stateDir, "root-session")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "root-session"})
-	if err != nil {
-		t.Fatalf("create caller transcript: %v", err)
-	}
 	turn := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("delegate-call", "delegate_send", "done", false))
 	turn.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: "delegate-call",
 		DeliveryID: "dlg_other/delivery/1",
 	}}
-	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append caller delivery commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"}, turn)
 
 	pending, err := prepareColdDelegateDeliveryReplay(c, plans)
 	if err != nil {
@@ -1756,10 +1652,6 @@ func TestDelegateAttention_ColdReplayRefoldsNextSameOwnerCommit(t *testing.T) {
 	seedDelegateControllerDelivery(t, c, "dlg_child_b")
 
 	path := transcriptPath(c.stateDir, "child-dlg_parent")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create nested caller transcript: %v", err)
-	}
 	message := llm.ToolResultNamed("call-a", "delegate_send", "first", false)
 	second := llm.ToolResultNamed("call-b", "delegate_send", "second", false)
 	message.Content = append(message.Content, second.Content...)
@@ -1768,13 +1660,7 @@ func TestDelegateAttention_ColdReplayRefoldsNextSameOwnerCommit(t *testing.T) {
 		{ToolCallID: "call-a", DeliveryID: delegateDeliveryID("dlg_child_a", 1)},
 		{ToolCallID: "call-b", DeliveryID: delegateDeliveryID("dlg_child_b", 1)},
 	}
-	if _, err := writer.Record(results, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append nested caller commits: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close nested caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"}, results)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read nested caller transcript: %v", err)
@@ -1816,22 +1702,12 @@ func TestDelegateAttention_ColdReplayRefoldsMixedSameOwnerCommits(t *testing.T) 
 	seedDelegateControllerDelivery(t, c, "dlg_child_b")
 
 	path := transcriptPath(c.stateDir, "child-dlg_parent")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create nested caller transcript: %v", err)
-	}
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-b", "delegate_send", "second", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: "call-b",
 		DeliveryID: delegateDeliveryID("dlg_child_b", 1),
 	}}
-	if _, err := writer.Record(results, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append second caller commit: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close nested caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"}, results)
 
 	plans := c.ReplayDeliveries()
 	if len(plans) != 1 || plans[0].delegateID != "dlg_child_a" {
@@ -2006,7 +1882,7 @@ func TestDelegateAttention_ColdPostAckReadFailureRetriesExactID(t *testing.T) {
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	const attentionID = "watch:cold-post-ack:1"
 	path := transcriptPath(c.stateDir, "child-dlg_target")
-	writeDelegateAttentionTranscript(t, path, "child-dlg_target", attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", attentionID)
 
 	clock := agenttest.NewFakeClock()
 	root := &Session{
@@ -2167,23 +2043,13 @@ func TestDelegateAttention_RestoreSessionStartCountsColdReplayAppend(t *testing.
 	}
 
 	path := transcriptPath(stateDir, sessionID)
-	writer, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: sessionID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("create caller transcript: %v", err)
-	}
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("delegate-call", "delegate_send", "done", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{ToolCallID: "delegate-call", DeliveryID: firstDeliveryID}}
-	if _, err := writer.Record(results, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append committed caller result: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close caller transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID:        sessionID,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+	}, results)
 
 	meta := schema.SessionMeta{
 		ID:        sessionID,
@@ -2221,8 +2087,7 @@ func TestDelegateAttention_StopDrainDoesNotResolveAttentionTwice(t *testing.T) {
 		sessionID   = "child-dlg_target"
 		attentionID = "attention-before-stop"
 	)
-	path := transcriptPath(c.stateDir, sessionID)
-	writeDelegateAttentionTranscript(t, path, sessionID, attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, sessionID, attentionID)
 
 	result, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
 	if err != nil {
@@ -2266,13 +2131,7 @@ func TestDelegateAttention_BootstrapFlushRoutesNestedDeliveryToOwner(t *testing.
 		ownerSessionID = "child-dlg_parent"
 	)
 	ownerPath := transcriptPath(c.stateDir, ownerSessionID)
-	ownerWriter, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: ownerSessionID})
-	if err != nil {
-		t.Fatalf("create owner transcript: %v", err)
-	}
-	if err := ownerWriter.Close(); err != nil {
-		t.Fatalf("close owner transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: ownerSessionID})
 	rootPath := transcriptPath(c.stateDir, rootSessionID)
 	rootWriter, err := transcript.NewWriter(rootPath, transcript.Header{SessionID: rootSessionID})
 	if err != nil {
@@ -2386,13 +2245,7 @@ func TestDelegateAttention_ColdOwnerSerializesTranscriptDeliveries(t *testing.T)
 	seedDelegateControllerDelivery(t, c, "dlg_child_b")
 
 	ownerPath := transcriptPath(c.stateDir, "child-dlg_parent")
-	ownerWriter, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create owner transcript: %v", err)
-	}
-	if err := ownerWriter.Close(); err != nil {
-		t.Fatalf("close owner transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
 
 	plans := c.ReplayDeliveries()
 	if len(plans) != 1 {
@@ -2471,14 +2324,7 @@ func TestDelegateAttention_FailedMutationQueueRetainsOtherOwners(t *testing.T) {
 	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c}
 	root.attachTranscript(rootWriter, nil)
 	c.rootRuntime = root
-	ownerPath := transcriptPath(c.stateDir, "child-dlg_parent")
-	ownerWriter, err := transcript.NewWriter(ownerPath, transcript.Header{SessionID: "child-dlg_parent"})
-	if err != nil {
-		t.Fatalf("create nested owner transcript: %v", err)
-	}
-	if err := ownerWriter.Close(); err != nil {
-		t.Fatalf("close nested owner transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
 	plans := c.ReplayDeliveries()
 	if len(plans) != 2 || plans[0].delegateID != "dlg_a_root" || plans[1].delegateID != "dlg_z_child" {
 		t.Fatalf("multi-owner replay plans = %#v", plans)
@@ -3690,20 +3536,10 @@ func TestRootDelegateAttention_RestoreRearmsPendingIDsWithoutProviderCall(t *tes
 		t.Fatalf("mkdir sessions: %v", err)
 	}
 	const attentionID = "delegate:dlg_restore/delivery/1"
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, rootID), transcript.Header{SessionID: rootID, ProfileID: "openai", Model: "gpt-5.2"})
-	if err != nil {
-		t.Fatalf("create root transcript: %v", err)
-	}
 	attention := schema.NewTurn(schema.TurnSteering, llm.User(`<delegate-notification delegate_id="dlg_restore">restore me</delegate-notification>`))
 	attention.AttentionID = attentionID
 	attention.StableTurnID = newQueueEntryID()
-	if _, err := writer.Record(attention, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("append pending root attention: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close root transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}, attention)
 	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("save root metadata: %v", err)
@@ -5447,8 +5283,8 @@ func TestDelegateAttention_ReachableColdOwnerRetainsAttentionAfterRestoreFailure
 	seedStableAttentionRepairDelegate(t, c, "dlg_owner", "", true)
 	const attentionID = "delegate:reachable-owner"
 	ownerPath := transcriptPath(c.stateDir, "child-dlg_owner")
-	writeDelegateAttentionTranscript(t, ownerPath, "child-dlg_owner", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_owner", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	metaPath := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_owner.meta.json")
@@ -5485,9 +5321,9 @@ func TestDelegateAttention_UnreachableOwnerTransfersToNearestReachableAncestor(t
 	const attentionID = "delegate:unreachable-child"
 	parentPath := transcriptPath(c.stateDir, "child-dlg_parent")
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeEmptyAttentionTranscript(t, parentPath, "child-dlg_parent")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	fresh := newAttentionRepairRoot(c.stateDir, nil)
@@ -5531,9 +5367,9 @@ func TestDelegateAttention_TransferFsyncsAncestorWithoutWritingSource(t *testing
 	const attentionID = "delegate:ordered-transfer"
 	parentPath := transcriptPath(c.stateDir, "child-dlg_parent")
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeEmptyAttentionTranscript(t, parentPath, "child-dlg_parent")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	fs := newAttentionPathOrderFS()
@@ -5565,10 +5401,10 @@ func TestDelegateAttention_ConsumedEntryIsNeverEscalated(t *testing.T) {
 	const attentionID = "delegate:already-consumed"
 	parentPath := transcriptPath(c.stateDir, "child-dlg_parent")
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
-	writeEmptyAttentionTranscript(t, parentPath, "child-dlg_parent")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"})
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
 	appendColdAttentionResolutionMarker(t, childPath, "child-dlg_child", attentionID, delegateAttentionConsumed, 0)
-	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	fresh := newAttentionRepairRoot(c.stateDir, nil)
@@ -5598,8 +5434,8 @@ func TestDelegateAttention_StartupRepairUsesNoProvider(t *testing.T) {
 	const attentionID = "delegate:provider-free-transfer"
 	childPath := transcriptPath(c.stateDir, "child-dlg_child")
 	rootPath := transcriptPath(c.stateDir, "root-session")
-	writeDelegateAttentionTranscript(t, childPath, "child-dlg_child", attentionID)
-	writeEmptyAttentionTranscript(t, rootPath, "root-session")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", attentionID)
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	client := llm.NewClient()
@@ -5660,17 +5496,6 @@ func seedStableAttentionRepairDelegate(t *testing.T, c *delegateTreeController, 
 		IsSubagent:      true,
 	}); err != nil {
 		t.Fatalf("save reachable delegate metadata %s: %v", id, err)
-	}
-}
-
-func writeEmptyAttentionTranscript(t *testing.T, path, sessionID string) {
-	t.Helper()
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("create empty attention transcript %s: %v", sessionID, err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close empty attention transcript %s: %v", sessionID, err)
 	}
 }
 
