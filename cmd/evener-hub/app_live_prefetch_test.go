@@ -236,17 +236,20 @@ func TestFetchInstanceLiveFallsBackAfterFailedOrUnusableListing(t *testing.T) {
 		name         string
 		breakListing func(*listingGateway)
 		wantErr      bool
+		fetchFailure string
 		modelFailure string
 	}{
 		{
 			name:         "provider-failure",
 			breakListing: func(gw *listingGateway) { gw.status.Store(http.StatusServiceUnavailable) },
 			wantErr:      true,
+			fetchFailure: "provider failure reported success",
 			modelFailure: "entry models after provider failure = %+v, want static fallback without stale live ids",
 		},
 		{
 			name:         "unusable-listing",
 			breakListing: func(gw *listingGateway) { gw.noTools.Store(true) },
+			fetchFailure: "unusable live fetch: %v",
 			modelFailure: "entry models after unusable listing = %+v, want static fallback without filtered live ids",
 		},
 	}
@@ -259,8 +262,12 @@ func TestFetchInstanceLiveFallsBackAfterFailedOrUnusableListing(t *testing.T) {
 			}
 			tc.breakListing(gw)
 			err := fetchInstanceLive(context.Background(), ctl.reg, ctl.auth, "gw")
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("fetchInstanceLive after %s returned err = %v; want error = %v", tc.name, err, tc.wantErr)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal(tc.fetchFailure)
+				}
+			} else if err != nil {
+				t.Fatalf(tc.fetchFailure, err)
 			}
 			got := entry(t, ctl.List(), "gw")
 			if slices.ContainsFunc(got.Models, func(m appwire.InstanceModelEntry) bool { return m.ID == "gpt-live" }) ||
