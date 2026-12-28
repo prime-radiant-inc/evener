@@ -1232,41 +1232,15 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if err := s.restoreSessionSkills(meta, env); err != nil {
 		return nil, err
 	}
-	// Preserve the saved launch origin across resume; new sessions leave it empty.
-	s.origin = meta.Origin
-
-	s.restoreDurableClientMutationQueues()
-	// Seed the published committed cut from the restored store: readers must
-	// see the restored notes (and the mutation store's canonical human note)
-	// without waiting for the next mutation to publish.
-	s.seedCommittedNotes()
-
-	// ask_user root-only gating (spec §7.1): a bare `serve --resume
-	// <delegate-id>` restores with an empty spawn carrier (spawn is json:"-",
-	// never persisted), so cfg.spawn.parentSessionID alone would miss it.
-	// Derive subagent-ness from the persisted meta flag before
-	// initSessionState builds the tool registry.
-	s.restoredMetaIsSubagent = meta.IsSubagent
-	// The spawn parent travels with the flag: Meta() rewrites both on every
-	// autosave, and the hub reads them as a pair.
-	s.restoredMetaParentSessionID = meta.ParentSessionID
-	// A delegate resumed on its own keeps its scratch in its root's tree, and
-	// Meta() keeps recording that root for the next resume.
-	if restoreCfg.spawn.parentSessionID == "" {
-		if root := meta.RestoredScratchTreeRoot(); root != meta.ID {
-			s.restoredScratchTreeRoot = root
-		}
-	}
+	s.restoreSessionMetadata(meta, restoreCfg)
 
 	// Re-enter the persisted active worktree BEFORE initSessionState runs, so
 	// the session is rooted in it before the environment snapshot, system
 	// prompt, and tool registry are built (native worktree tools spec §7
 	// "Persistence and resume": this ordering is load-bearing).
-	if err := s.resumeWorktreeReentry(meta); err != nil {
+	reenteredEnv, err := s.resumeRestoredWorktree(meta)
+	if err != nil {
 		return nil, err
-	}
-	if st := s.envTracker.State(); st.HasSent && s.currentEnv().WorkingDirectory() != st.Last.Cwd {
-		s.armEnvContext()
 	}
 	// Re-entry REPLACES the environment with a clone rooted in the persisted
 	// worktree; the clone adopts whatever scratch the caller's environment
@@ -1277,7 +1251,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// here on disposes what it re-rooted onto itself — otherwise the directory
 	// and its live lease outlive every owner. Never the caller's own env: when
 	// nothing was re-rooted, that one is the caller's to dispose or to keep.
-	reenteredEnv := s.env
 	defer func() {
 		if restoreComplete || sameEnvironment(reenteredEnv, env) {
 			return
@@ -2126,6 +2099,44 @@ func (s *Session) restoreSessionSkills(meta schema.SessionMeta, env execenv.Exec
 		return fmt.Errorf("resume skill compaction: %w", err)
 	}
 	return nil
+}
+
+func (s *Session) restoreSessionMetadata(meta schema.SessionMeta, restoreCfg RestoreSessionConfig) {
+	// Preserve the saved launch origin across resume; new sessions leave it empty.
+	s.origin = meta.Origin
+
+	s.restoreDurableClientMutationQueues()
+	// Seed the published committed cut from the restored store: readers must
+	// see the restored notes (and the mutation store's canonical human note)
+	// without waiting for the next mutation to publish.
+	s.seedCommittedNotes()
+
+	// ask_user root-only gating (spec §7.1): a bare `serve --resume
+	// <delegate-id>` restores with an empty spawn carrier (spawn is json:"-",
+	// never persisted), so cfg.spawn.parentSessionID alone would miss it.
+	// Derive subagent-ness from the persisted meta flag before
+	// initSessionState builds the tool registry.
+	s.restoredMetaIsSubagent = meta.IsSubagent
+	// The spawn parent travels with the flag: Meta() rewrites both on every
+	// autosave, and the hub reads them as a pair.
+	s.restoredMetaParentSessionID = meta.ParentSessionID
+	// A delegate resumed on its own keeps its scratch in its root's tree, and
+	// Meta() keeps recording that root for the next resume.
+	if restoreCfg.spawn.parentSessionID == "" {
+		if root := meta.RestoredScratchTreeRoot(); root != meta.ID {
+			s.restoredScratchTreeRoot = root
+		}
+	}
+}
+
+func (s *Session) resumeRestoredWorktree(meta schema.SessionMeta) (execenv.ExecutionEnvironment, error) {
+	if err := s.resumeWorktreeReentry(meta); err != nil {
+		return nil, err
+	}
+	if st := s.envTracker.State(); st.HasSent && s.currentEnv().WorkingDirectory() != st.Last.Cwd {
+		s.armEnvContext()
+	}
+	return s.env, nil
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
