@@ -295,11 +295,7 @@ func TestManager_StandaloneGET403SingleAttempt(t *testing.T) {
 		t.Fatalf("RegisterTools = %+v", regOutcomes)
 	}
 
-	select {
-	case <-firstGETOpen:
-	case <-time.After(5 * time.Second):
-		t.Fatal("standalone GET never opened")
-	}
+	testwait.Receive(t, "the standalone GET stream to open", firstGETOpen)
 	oldSess := mgr.conns[0].lockedSession()
 	oldSessDone := make(chan error, 1)
 	go func() { oldSessDone <- oldSess.Wait() }()
@@ -694,11 +690,7 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		mgr, reg := newManagerWithRegisteredTools(ctx, t, cfg, auth)
 		defer mgr.Close()
 		releaseFirstGet()
-		select {
-		case <-secondGetServed:
-		case <-time.After(5 * time.Second):
-			t.Fatal("background standalone GET reconnect never reached server")
-		}
+		testwait.Receive(t, "the background standalone GET reconnect to reach the server", secondGetServed)
 		testwait.Until(t, "background standalone GET config error recorded", func() bool {
 			mgr.conns[0].mu.Lock()
 			defer mgr.conns[0].mu.Unlock()
