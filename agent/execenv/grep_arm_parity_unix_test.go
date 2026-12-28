@@ -167,7 +167,9 @@ func TestGrepNativeArmsAgreeOnOneTree(t *testing.T) {
 // a searched directory is left out of the walk, and a missing target is an
 // error rather than an empty result.
 func TestGrepNativeArmsDifferOnSymlinksAndMissingTargets(t *testing.T) {
-	t.Parallel()
+	// Not parallel: stubGrepMaxFileBytes swaps the package's read cap, which
+	// both arms read.
+	stubGrepMaxFileBytes(t, 64<<10)
 	sandboxed, _, root := sandboxedEnv(t, sandbox.ModeReadOnly)
 	writeGrepParityTree(t, root)
 	if err := os.Symlink("a.txt", filepath.Join(root, "link.txt")); err != nil {
