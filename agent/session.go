@@ -1138,9 +1138,11 @@ type Session struct {
 	// notifyFunc, when set by the server, kicks the drain; it stays nil here and a
 	// nil kick is a no-op.
 	//
-	// Guarded by its own mutex; never taken while holding sub.mu. Where it is
-	// held together with the job manager mutex, jm.mu is taken FIRST and this
-	// one second.
+	// Guarded by its own mutex; never taken while holding sub.mu. The job
+	// manager releases jm.mu before its enqueue and wake hooks take this lock;
+	// routeWatchNotifications holds jobManager.watchNotifyMu across those
+	// hooks, so that mutex is the outer lock and this one is never held when
+	// jm.mu is taken.
 	pendingJobNotifsMu tracedMutex
 	pendingJobNotifs   []jobNotification
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
