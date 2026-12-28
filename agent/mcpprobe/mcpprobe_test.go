@@ -2,8 +2,6 @@ package mcpprobe_test
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +31,7 @@ import (
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/mcpprobe"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/oauthservertest"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -75,24 +74,6 @@ func startMCPTestServer(t *testing.T, wrap func(http.Handler) http.Handler, useT
 	}
 	t.Cleanup(srv.Close)
 	return srv
-}
-
-// newProbeTLSClient returns a client trusting the supplied TLS test servers'
-// certificates.
-func newProbeTLSClient(t *testing.T, servers ...*httptest.Server) *http.Client {
-	t.Helper()
-	pool := x509.NewCertPool()
-	for _, srv := range servers {
-		cert := srv.Certificate()
-		if cert == nil {
-			t.Fatalf("test server %s has no TLS certificate", srv.URL)
-		}
-		pool.AddCert(cert)
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: pool}
-	t.Cleanup(transport.CloseIdleConnections)
-	return &http.Client{Transport: transport}
 }
 
 // A real MCP server that completes the initialize handshake reads "available".
@@ -1371,7 +1352,7 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 						w.WriteHeader(http.StatusUnauthorized)
 					})
 				})
-				authClient := newProbeTLSClient(t, oauth.srv, srv)
+				authClient := oauthservertest.NewTLSClient(t, oauth.srv, srv)
 				authClient.Timeout = 5 * time.Second
 				h := newOAuthProbeHarness(t, "tls-auth-client", "http", oauth, srv, authClient, true)
 				saveProbeOAuthToken(t, h.store, oauth.url(), h.endpoint, accessToken, "probe-refresh-token")
@@ -1824,7 +1805,7 @@ func TestProbe_ReportsTypedAuthErrorKind(t *testing.T) {
 				t.Cleanup(srv.Close)
 				endpoint := mustCanonicalEndpoint(t, srv.URL)
 				oauth.serveMetadata(t, endpoint)
-				httpClient := newProbeTLSClient(t, oauth.srv, srv)
+				httpClient := oauthservertest.NewTLSClient(t, oauth.srv, srv)
 				store, auth := newProbeOAuthAuth(t, httpClient)
 				saveProbeOAuthTokenWithState(t, store, oauth.url(), endpoint, "reauth-access", "reauth-refresh", mcpauth.TokenStateReauthRequired)
 				cfg := mcpconfig.ServerConfig{
