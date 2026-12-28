@@ -694,6 +694,7 @@ func TestManager_InitialNeedsAuthDoesNotAttachFailedObserver(t *testing.T) {
 							// issues a reconnect GET while tools/list is active.
 							w.Header().Set("Content-Type", "text/event-stream")
 							w.WriteHeader(http.StatusOK)
+							_, _ = io.WriteString(w, "retry: 1\n\n")
 							if f, ok := w.(http.Flusher); ok {
 								f.Flush()
 							}
