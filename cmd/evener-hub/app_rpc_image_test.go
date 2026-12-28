@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHubRPCStartTurnPreservesImageAttachment(t *testing.T) {
@@ -53,19 +53,15 @@ func TestHubRPCStartTurnPreservesImageAttachment(t *testing.T) {
 		t.Fatalf("TurnStart response = %+v, want daemon response", resp)
 	}
 
-	select {
-	case input := <-gotInput:
-		if len(input) != 2 {
-			t.Fatalf("daemon input = %+v, want text and image items", input)
-		}
-		got := input[1]
-		if got.Type != "image" || got.MediaType != "image/png" || got.Name != "attachment.png" {
-			t.Fatalf("daemon image item = %+v, want original metadata", got)
-		}
-		if !bytes.Equal(got.Data, imageBytes) {
-			t.Fatalf("daemon image bytes = %x, want %x", got.Data, imageBytes)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("daemon did not receive turn/start")
+	input := testwait.Receive(t, "the daemon turn/start input", gotInput)
+	if len(input) != 2 {
+		t.Fatalf("daemon input = %+v, want text and image items", input)
+	}
+	got := input[1]
+	if got.Type != "image" || got.MediaType != "image/png" || got.Name != "attachment.png" {
+		t.Fatalf("daemon image item = %+v, want original metadata", got)
+	}
+	if !bytes.Equal(got.Data, imageBytes) {
+		t.Fatalf("daemon image bytes = %x, want %x", got.Data, imageBytes)
 	}
 }
