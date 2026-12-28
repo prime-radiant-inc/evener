@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // pingingTransport implements Transport + Pinger. Ping fails once armed, and
@@ -86,11 +88,7 @@ func TestRunClientKeepaliveReturnsWhenContextIsCanceled(t *testing.T) {
 		runClientKeepalive(ctx, newPingingTransport(), func() error { return nil }, time.Hour, time.Hour, nil)
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("keepalive loop kept running after its context was canceled")
-	}
+	testwait.Receive(t, "the keepalive loop to return", done)
 }
 
 // TestClientKeepaliveTearsDownOnPingFailureOrPongTimeout pins the two keepalive

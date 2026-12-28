@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestStreamTransportRoundTrip(t *testing.T) {
@@ -213,19 +215,11 @@ func TestStreamTransportSendUnblocksOnCancel(t *testing.T) {
 	// net.Pipe writes block until the far end reads, which it never does; wait
 	// until the write is in the stream before cancelling, so this proves the
 	// in-flight write is unblocked rather than that Send returned early.
-	select {
-	case <-writer.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Send never reached the stream")
-	}
+	testwait.Receive(t, "the Send to reach the stream", writer.entered)
 	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Send err = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Send did not return after cancellation")
+	err := testwait.Receive(t, "the Send to return after cancellation", done)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Send err = %v, want context.Canceled", err)
 	}
 }
 
@@ -607,13 +601,9 @@ func TestStreamTransportCanceledSendLeavesStreamUsable(t *testing.T) {
 	if _, err := a.Write(append(frame, '\n')); err != nil {
 		t.Fatalf("write after the canceled Send: %v", err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Recv after a canceled Send: %v, want the stream to still work", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the stream was torn down by a Send that never wrote")
+	err = testwait.Receive(t, "the stream Recv after a canceled Send", done)
+	if err != nil {
+		t.Fatalf("Recv after a canceled Send: %v, want the stream to still work", err)
 	}
 }
 
@@ -1286,20 +1276,12 @@ func TestStreamTransportCanceledRecvReportsCancellation(t *testing.T) {
 				_, err := tr.Recv(ctx)
 				done <- err
 			}()
-			select {
-			case <-entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("Recv never reached the stream")
-			}
+			testwait.Receive(t, "the Recv to reach the stream", entered)
 			cancel()
 			release()
-			select {
-			case err := <-done:
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("Recv err = %v, want context.Canceled", err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("Recv did not return after cancellation")
+			err := testwait.Receive(t, "the Recv to return after cancellation", done)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Recv err = %v, want context.Canceled", err)
 			}
 			if _, err := tr.Recv(context.Background()); !errors.Is(err, context.Canceled) {
 				t.Fatalf(tc.finalFatal, err)
@@ -1365,13 +1347,9 @@ func TestStreamTransportQueuedSendHonorsCancelOrSeesPoison(t *testing.T) {
 					close(st.release)
 					<-holder
 				}
-				select {
-				case err := <-queued:
-					if !errors.Is(err, tc.wantErr) {
-						t.Fatalf(tc.errFatal, err)
-					}
-				case <-time.After(5 * time.Second):
-					t.Fatal(tc.timeoutFatal)
+				err := testwait.Receive(t, "the queued Send to return", queued)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf(tc.errFatal, err)
 				}
 				if !tc.waitHolderFirst {
 					close(st.release)
