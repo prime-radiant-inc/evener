@@ -3,12 +3,12 @@ package hub
 import (
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // relayIdentityProbeSource records the relay identity every attach it is asked
@@ -53,12 +53,8 @@ func TestHubRelayLabelsAttachesWithItsRelayKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	select {
-	case got := <-source.identities:
-		if got != "host:current" {
-			t.Fatalf("attach carried relay identity %q, want the relay key host:current", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the relay never issued a source attach")
+	got := testwait.Receive(t, "the relay source attach", source.identities)
+	if got != "host:current" {
+		t.Fatalf("attach carried relay identity %q, want the relay key host:current", got)
 	}
 }
