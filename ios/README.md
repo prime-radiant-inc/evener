@@ -515,7 +515,9 @@ actions, tap **More** to see them all. If the dock has no room,
 look in the transcript.
 A message on its way appears there too. The phone shows at most
 three queued messages across both places and counts the rest.
-The queue can include messages from other devices.
+The queue can include messages from other devices and Manager sessions.
+Tap **Manager** above a message to open the session that sent it.
+The same link works after delivery.
 
 - To bring one queued message forward, choose **Steer now** while
   the agent works or **Send now** when it rests. Where offered,
@@ -648,6 +650,7 @@ store behind the screen is the real one.
 ```sh
 ios/scripts/build-app.sh --launch -- -demo
 ios/scripts/build-app.sh --launch -- -demo -session question
+ios/scripts/build-app.sh --launch -- -demo manager-messages -session local:worker
 ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo -session working -sheet overview
 ```
 
@@ -724,6 +727,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
 | `board.hubMenu.add`, `board.hubMenu.leaveDemo` | The hub menu |
 | `transcript` | The transcript, as a container |
+| `message.manager.<ref>` | Opens the Manager session that sent a waiting or recorded message |
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.menu.details` | The menu item on the row of a call that started or messaged an agent; opens the call's evidence page |

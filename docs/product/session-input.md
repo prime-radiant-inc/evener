@@ -203,11 +203,11 @@ tell. One that has none yet shows none: nothing can name them to it before a
 daemon runs.
 
 Every client holds the same set of waiting inputs, whether it was open when they
-changed or opens later. The browser and the iPhone show all of them.
-The browser names the sending Manager session from the first preview through
-delivery. For a Manager local to a remote hub, the controller shows that host's
-name in place of `local`. When a turn takes a queued message, it keeps the
-original sender.
+changed or opens later. In the browser or on iPhone, click or tap a Manager's
+sender label to open the session that sent the message, even while it waits.
+For a Manager local to a remote hub, the controller uses that host's name in
+place of `local`. When a turn takes a queued message, it keeps the original
+sender and link.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
 among them, in the thread's `pendingMutations`. A read returns that set, and
 `thread/pending-mutations/changed` gives subscribers the whole new set after it
