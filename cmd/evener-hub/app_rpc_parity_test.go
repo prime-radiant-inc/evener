@@ -276,27 +276,12 @@ func TestHubRPCThreadNameSetEditsPastThreadWithoutResume(t *testing.T) {
 // an already-exited session succeeds as a no-op WITHOUT resuming it — we must
 // never resurrect a daemon just to kill it (kata qp94 carve-out).
 func TestHubRPCThreadShutdownExitedSessionIsNoOpSuccess(t *testing.T) {
-	root := t.TempDir()
-	workingDir := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-past-0000000000")
-	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	runDir := t.TempDir()
-	resumeCalled := false
-	spawner := &fakeRPCSpawner{
-		resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
-			resumeCalled = true
-			return rendezvous.Entry{}, nil
-		},
-	}
-	roster := hubcore.NewRoster(runDir, nil)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner, Past: past})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	client, resumeCalled := newExitedSessionHub(t)
 	if err := client.ThreadShutdown(context.Background(), appwire.ThreadShutdownParams{Ref: "local:" + sessionID}); err != nil {
 		t.Fatalf("ThreadShutdown on exited session: %v, want no-op success", err)
 	}
-	if resumeCalled {
+	if *resumeCalled {
 		t.Fatal("shutdown resurrected an exited session; must be a no-op")
 	}
 }
@@ -306,23 +291,8 @@ func TestHubRPCThreadShutdownExitedSessionIsNoOpSuccess(t *testing.T) {
 // parent's transcript from the state dir directly, so an exited session forks
 // identically to a live one (kata qp94 fork parity).
 func TestHubRPCThreadForkExitedSessionSucceeds(t *testing.T) {
-	root := t.TempDir()
-	workingDir := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-past-0000000000")
-	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-	runDir := t.TempDir()
-	resumeCalled := false
-	spawner := &fakeRPCSpawner{
-		resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
-			resumeCalled = true
-			return rendezvous.Entry{}, nil
-		},
-	}
-	roster := hubcore.NewRoster(runDir, nil)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{RunDir: runDir, Roster: roster, Spawner: spawner, Past: past})
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	client, resumeCalled := newExitedSessionHub(t)
 	resp, err := appwiretest.ThreadFork(context.Background(), client, appwire.ThreadForkParams{
 		Ref:           "local:" + sessionID,
 		SourceItemKey: "apptranscript-item-v2:t_1:0:0",
@@ -334,7 +304,7 @@ func TestHubRPCThreadForkExitedSessionSucceeds(t *testing.T) {
 	if resp.Thread.ID == "" || resp.Thread.ID == sessionID {
 		t.Fatalf("fork child id=%q, want a fresh child id", resp.Thread.ID)
 	}
-	if resumeCalled {
+	if *resumeCalled {
 		t.Fatal("local fork resurrected the parent daemon; it should read the state dir directly")
 	}
 }
