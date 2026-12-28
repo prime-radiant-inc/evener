@@ -647,11 +647,7 @@ func TestHubMCPOAuth_OverviewRunsConcurrentlyWithOtherRequests(t *testing.T) {
 	go func() {
 		overviewDone <- client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview)
 	}()
-	select {
-	case <-probeStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("overview probe never reached the MCP server")
-	}
+	testwait.Receive(t, "the overview probe reaching the MCP server", probeStarted)
 
 	requestCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
