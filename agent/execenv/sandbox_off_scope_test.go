@@ -10,10 +10,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestSandboxOffFileScope(t *testing.T) {
@@ -254,11 +254,7 @@ func TestSandboxOffDetachedWorkingDirectory(t *testing.T) {
 			if err != nil {
 				t.Fatalf("detach cwd %q: %v", cwd, err)
 			}
-			select {
-			case <-receipt.Done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("detached process did not exit")
-			}
+			testwait.Receive(t, "the detached process to exit", receipt.Done)
 			got, err := os.ReadFile(filepath.Join(want, marker))
 			want, resolveErr := filepath.EvalSymlinks(want)
 			if err != nil || resolveErr != nil || strings.TrimSpace(string(got)) != want {
