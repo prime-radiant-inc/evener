@@ -25,7 +25,7 @@ test("a buffered pre-hold frame cannot outlive the edge that clears it", async (
       delegates: served > 1 ? [delegateRow({ projectionRevision: 4 })] : [],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
 
@@ -68,7 +68,7 @@ test("a buffered hold older than the release does not reinstate the wait", async
       delegates: served > 1 ? [delegateRow({ projectionRevision: 4 })] : [],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
 
@@ -101,18 +101,21 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DAEMONLESS_BOOT_GENERATION, UNKNOWN_OWNER_BOOT_GENERATION } from "./bootGeneration";
 import { WireError } from "./errors";
 import { MAX_INTENT_CODE_POINTS } from "./sessionActivity";
-import { type SessionActivitySnapshot, SessionActivityStore } from "./sessionActivityStore";
+import { SessionActivityStore } from "./sessionActivityStore";
 import {
   activityChanged,
   activityClient,
   activityContext,
   activityRef,
   activityState,
+  createOwnedStore,
   delegateFixture,
+  disposeOwnedStores,
   jobFixture,
   jobsFixture,
   summaryFixture,
   threadFixture,
+  trackOwnedStore,
 } from "./sessionActivityTestUtils";
 import { deferred } from "./testing/deferred";
 import { callsTo } from "./testing/fakeClient";
@@ -134,29 +137,10 @@ import type {
   ThreadReadResponse,
 } from "./types.gen";
 
-const owners: SessionActivityStore[] = [];
-
-const owner = (
-  client = activityClient(),
-  scope: "session" | "subtree" = "session",
-  retained?: SessionActivitySnapshot,
-) => {
-  const store = new SessionActivityStore(client, activityRef, {
-    scope,
-    retained,
-    clock: {
-      setTimeout: (callback, ms) => setTimeout(callback, ms),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-    },
-  });
-  owners.push(store);
-  return store;
-};
-
 beforeEach(() => vi.useFakeTimers());
 
 afterEach(() => {
-  for (const store of owners.splice(0)) store.dispose();
+  disposeOwnedStores();
   vi.useRealTimers();
 });
 
@@ -172,7 +156,7 @@ test("a page in flight when the last observer leaves does not land", async () =>
     entered.resolve();
     return late.promise;
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const leave = store.observe("jobs");
@@ -199,7 +183,7 @@ test("demand queued behind a page when the last observer leaves does not land ei
     }
     return jobsFixture([jobFixture("late-queued")]);
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const leave = store.observe("jobs");
@@ -226,7 +210,7 @@ test.each([1, 2])("a release during a loaded page's publish %i queues no next pa
     if (cursor === "page-2") return jobsFixture([], "page-3");
     return jobsFixture([jobFixture("late")]);
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const leave = store.observe("jobs");
@@ -246,7 +230,7 @@ test.each([1, 2])("a release during a loaded page's publish %i queues no next pa
 // change notification starts a read for the closed collection.
 test("an explicit load waiting for the connection is dropped when the last observer leaves", async () => {
   const client = activityClient("connecting"),
-    store = owner(client);
+    store = createOwnedStore(client);
   store.start();
   const leave = store.observe("jobs");
   void store.load("jobs");
@@ -273,7 +257,7 @@ test("a collection whose late page was dropped recovers for its next observer", 
     }
     return jobsFixture([jobFixture("fresh")]);
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const leave = store.observe("jobs");
@@ -309,7 +293,7 @@ test("a release during a session replacement leaves the collection reset", async
   client.on("evener/thread/activity/read", ({ scope }) =>
     replaced ? { ...summaryFixture(scope), context: replacement } : summaryFixture(scope),
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   const leave = store.observe("jobs");
@@ -336,7 +320,7 @@ test("the last observer leaving resets the collection's backoff", async () => {
   client.on("evener/thread/jobs/list", () => {
     throw new Error("unreachable");
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   const failedReads = (count: number) =>
     activityState(
       store,
@@ -368,7 +352,7 @@ test("a read dropped because its view left still refreshes an unknown count", as
     entered.resolve();
     return page.promise;
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().summary?.delegates.known).toBe(false);
@@ -392,7 +376,7 @@ test("a read dropped because its view left still refreshes an unknown count", as
 // ends, and the count it may have warmed is still refreshed.
 test.each([1, 2])("a read dropped during its page's publish %i still refreshes an unknown count", async (publish) => {
   const client = activityClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().summary?.delegates.known).toBe(false);
@@ -477,7 +461,7 @@ function pushClient(): ReturnType<typeof activityClient> {
 async function pushOwner(
   client = pushClient(),
 ): Promise<{ client: ReturnType<typeof activityClient>; store: SessionActivityStore }> {
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   return { client, store };
@@ -708,7 +692,7 @@ test("a read that predates the hold cannot clear it", async () => {
       delegates: [delegateRow({ projectionRevision: 4, latestIntent: served > 1 ? "Refreshed." : undefined })],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
 
@@ -767,7 +751,7 @@ test("recorded resumed-run frames match fresh reads without rereading a loaded r
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     },
   });
-  owners.push(store);
+  trackOwnedStore(store);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   const row = () => store.getSnapshot().delegates.rows.find(({ delegateId }) => delegateId === "dlg_reported");
@@ -1166,7 +1150,7 @@ test("an ineligible context never retires the delegate ordering for another epoc
     page: { complete: true, issues: [] },
     delegates: [delegateRow()],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -1190,7 +1174,7 @@ test("an ineligible context never retires the delegate ordering for another epoc
 
 test("an epoch change observed only by the summary retires the delegate merge ordering", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -1239,7 +1223,7 @@ test("an epoch replacement after loading multiple pages never seeds the new orde
       ? [rowAtCurrentEpoch({ delegateId: "delegate-2", childRef: "remote:second" })]
       : [rowAtCurrentEpoch({})],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   await store.loadMore("delegates");
@@ -1269,7 +1253,7 @@ test("a sibling collection catching up to the epoch keeps the current delegate o
     page: { complete: true, issues: [] },
     jobs: [jobFixture()],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().delegates.complete && store.getSnapshot().jobs.complete);
@@ -1358,7 +1342,7 @@ test("a gate change reconciles delegates parked by a permanent read refusal", as
     page: { complete: true, issues: [] },
     delegates: [delegateRow({ status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -1593,7 +1577,7 @@ test("a frame matching a loaded identity patches immediately while the collectio
             delegates: [delegateRow({ delegateId: "delegate-2", childRef: "local:other", status: "running" })],
           },
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   first = false;
@@ -1728,7 +1712,7 @@ test("a paged collection's advancing heartbeats share one paced read", async () 
     page: { complete: false, issues: [], nextCursor: "next" },
     delegates: [delegateRow({ status: "running", projectionRevision: 1, latestActivityAt: served })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   expect(store.getSnapshot().delegates.complete).toBe(false);
@@ -1818,7 +1802,7 @@ test("a legacy heartbeat from an unloaded twin does not advance the visible chil
       ? [delegateRow({ childRef: "local:second", latestActivityAt: "2026-09-30T12:00:00Z" })]
       : [delegateRow({ childRef: "local:first", latestActivityAt: "2026-09-30T12:00:00Z" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   const visible = () =>
@@ -1843,7 +1827,7 @@ test("a legacy heartbeat from an unloaded twin does not advance the visible chil
 
 test("a frame without a child ref arriving during a walk asks for its read once the walk settles", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -1896,7 +1880,7 @@ test("a frame without a child ref arriving during a walk asks for its read once 
 
 test("a frame for a delegate created after a walk's membership froze is read once the walk finishes", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   // A user refresh walks the collection: its root page is served at once and
@@ -1973,7 +1957,7 @@ test("a frame for a delegate created after a walk's membership froze is read onc
 // neither issues that read nor publishes its page.
 test("a release during the walk's settling publish takes the follow-up read with it", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   const leave = store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   const continuation = deferred<SessionDelegatesResponse>();
@@ -2054,7 +2038,7 @@ test("repeated frames for an identity no walk can admit defer one follow-up read
       delegates: cursor ? [] : [delegateRow({ status: "running" })],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   const initial = callsTo(client, "evener/thread/delegates/list");
@@ -2114,7 +2098,7 @@ test("a frame buffered during the replacement window survives the replacement re
     page: { complete: true, issues: [] },
     delegates: [delegateRow({ status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -2158,7 +2142,7 @@ test("a gate that turns on recovers a permanently refused delegates read", async
     page: { complete: true, issues: [] },
     delegates: [delegateRow({ status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -2201,7 +2185,7 @@ test("a page that first observes a session replacement restarts instead of adopt
           delegates: [delegateRow({ status: "running" })],
         },
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   await store.loadMore("delegates");
@@ -2220,7 +2204,7 @@ test("a re-served delegate id on a later page keeps both served rows", async () 
       ? [delegateRow({ delegateId: "delegate-1", childRef: "local:second", status: "failed" })]
       : [delegateRow({ delegateId: "delegate-1", childRef: "local:first", status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   await store.loadMore("delegates");
@@ -2310,7 +2294,7 @@ test("a frame buffered before a bounded root refresh is applied once the walk re
       ? [delegateRow({ delegateId: "delegate-2", status: "running" }), delegateRow({ status: "running" })]
       : [delegateRow({ status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   served = true;
@@ -2342,7 +2326,7 @@ test("a buffered frame places on the identity its walk served, never on the twin
         ? [delegateRow({ delegateId: "delegate-2", childRef: "local:first", status: "running" })]
         : [delegateRow({ status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   served = true;
@@ -2395,7 +2379,7 @@ test("a frame that arrives while a replacement is announced is not overwritten b
       }),
     ],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -2444,7 +2428,7 @@ test("a terminal frame racing the first response of a retained owner waits for t
   const client = pushClient();
   // A previous owner's rows are retained across a client replacement; the
   // replacement's own first delegates response has not established its epoch.
-  const first = owner(client);
+  const first = createOwnedStore(client);
   first.start();
   const leaveFirst = first.observe("delegates");
   await activityState(first, () => first.getSnapshot().delegates.complete);
@@ -2452,7 +2436,7 @@ test("a terminal frame racing the first response of a retained owner waits for t
   leaveFirst();
   const reconciled = deferred<SessionDelegatesResponse>();
   client.on("evener/thread/delegates/list", () => reconciled.promise);
-  const store = owner(client, "session", retained);
+  const store = createOwnedStore(client, "session", retained);
   store.start();
   store.observe("delegates");
   // The replacement's own summary response enables the push merge before its
@@ -2489,7 +2473,7 @@ test("a terminal frame racing the first response of a retained owner waits for t
 
 test("a retired epoch's late page cannot erase a frame the announcement window applied", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -2554,7 +2538,7 @@ test("a frame admitted by a page the collection continues past places on its ide
         ? [delegateRow({ delegateId: "delegate-2", childRef: "local:second", status: "running" })]
         : [delegateRow({ delegateId: "delegate-2", childRef: "local:first", status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(
     store,
@@ -2608,7 +2592,7 @@ test("a page that completes the collection places a buffered frame", async () =>
             delegates: [],
           },
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(
     store,
@@ -2651,7 +2635,7 @@ test("a frame matching a loaded row patches it at once even while the collection
         ? [delegateRow({ delegateId: "delegate-3", childRef: "remote:inserted", status: "running" })]
         : [delegateRow({ delegateId: "delegate-2", childRef: "remote:first", status: "running" })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   const twins = () =>
@@ -2720,7 +2704,7 @@ test("a resync re-establishes the push gate, so a delegate settling across it st
       ],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -2779,7 +2763,7 @@ test("a settlement that races the read revealing the replacement epoch is recove
       ],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   expect(store.getSnapshot().delegates.rows[0]?.status).toBe("running");
@@ -2804,7 +2788,7 @@ test("a settlement that races the read revealing the replacement epoch is recove
 
 test("a delegates-only observer keeps reading when its ancestor's runtime is released", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   // The supported API: a view that observes delegates without starting the
   // summary, so its own collection response is what carries the context.
   store.observe("delegates");
@@ -2836,7 +2820,7 @@ test("a delegates-and-jobs store without a summary still reads on its invalidati
     page: { complete: true, issues: [] },
     jobs: [jobFixture()],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().delegates.complete && store.getSnapshot().jobs.complete);
@@ -2866,7 +2850,7 @@ test("a late sibling response from a retired epoch cannot reactivate the orderin
     page: { complete: true, issues: [] },
     jobs: [jobFixture()],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   store.observe("jobs");
@@ -2921,7 +2905,7 @@ test("a late sibling response from a retired epoch cannot reactivate the orderin
 
 test("a permanent summary failure reconciles the delegates its read stood in for", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -2947,7 +2931,7 @@ test("a permanent summary failure reconciles the delegates its read stood in for
 
 test("an explicit summary read is no substitute for the delegates read", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   const before = callsTo(client, "evener/thread/delegates/list");
@@ -3005,7 +2989,7 @@ test("a superseded announcement cannot be reclaimed by a delayed response", asyn
           delegates: [delegateRow()],
         },
   );
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   store.observe("jobs");
@@ -3077,7 +3061,7 @@ test("frames arriving during a multi-page refresh do not restart it", async () =
       ? [delegateRow({ delegateId: "delegate-2", childRef: "remote:second", projectionRevision: 1 })]
       : [delegateRow({ projectionRevision: 1 })],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 1);
   await store.loadMore("delegates");
@@ -3121,7 +3105,7 @@ test("an evicted frame during a walk is recovered by one read", async () => {
     page: cursor ? { complete: true, issues: [] } : { complete: false, issues: [], nextCursor: "second" },
     delegates: cursor ? rows(2, 200) : rows(129, 1),
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows.length === 129);
   await store.loadMore("delegates");
@@ -3184,7 +3168,7 @@ test("a sibling walk does not consume the delegates' eviction recovery", async (
     page: cursor ? { complete: true, issues: [] } : { complete: false, issues: [], nextCursor: "j2" },
     jobs: [jobFixture(cursor ? "older" : "newer")],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   store.observe("jobs");
   await activityState(
@@ -3240,7 +3224,7 @@ test("a comma fraction does not order against the projector's timestamps", async
 
 test("a live context that becomes retained reconciles the observed delegates", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -3265,7 +3249,7 @@ test("a live context that becomes retained reconciles the observed delegates", a
 
 test("a context without the capability keeps reading delegates on the invalidation", async () => {
   const client = activityClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   expect(store.getSnapshot().context?.reportPreview).not.toBe(true);
@@ -3306,7 +3290,7 @@ test("an unknown delegate triggers one read, and a delegates-only store reads on
 
 test("a count-moving delegate change still refreshes the summary", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -3350,7 +3334,7 @@ test("a replaced source's held row is retired, so the replacement's first unheld
       }),
     ],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   // The read that served the row was the replaced daemon's, and the store
@@ -3370,7 +3354,7 @@ test("a replaced source's held row is retired, so the replacement's first unheld
 
 test("a frame stamped by the replaced generation cannot re-hold the row after adoption", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
 
@@ -3427,7 +3411,7 @@ test("a buffered frame from the replaced generation is dropped on adoption, and 
           : [],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
 
@@ -3486,7 +3470,7 @@ test("a buffered frame from the replaced generation is dropped on adoption, and 
 // nothing it carries is dropped.
 test("a frame from a peer that omits bootGeneration degrades gracefully", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
 
@@ -3542,7 +3526,7 @@ test("an unstamped peer's hold outranks an older page of the adopted source's ep
       ],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   // The transcript names the source that serves the thread -- a previous-build
@@ -3607,7 +3591,7 @@ test("an unstamped peer's release outranks an older page that still reports the 
       ],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows[0]?.drainHeldByJobs === true);
   store.adoptBootGeneration(BOOT_ONE);
@@ -3635,7 +3619,7 @@ test("an unstamped peer's release outranks an older page that still reports the 
 // own holds and judge its later frames retired; the adoption must be a no-op.
 test("a provably older same-owner generation is not adopted back over a newer one", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
 
@@ -3685,7 +3669,7 @@ test("a replacement boot leaves an unstamped peer's hold unresolved and the repl
     page: { complete: true, issues: [] },
     delegates,
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   store.adoptBootGeneration(BOOT_ONE);
@@ -3737,7 +3721,7 @@ test("an unstamped sample in a new epoch is not judged by the retired epoch's se
     page: { complete: true, issues: [] },
     delegates,
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows[0]?.holdSequence === 98);
   store.adoptBootGeneration(BOOT_ONE);
@@ -3759,7 +3743,7 @@ test("an unstamped sample in a new epoch is not judged by the retired epoch's se
 // replacements, not a return to a departed boot.
 test("a different owner and attested daemonless absence are still adopted", async () => {
   const client = pushClient();
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   client.emitNotification(
@@ -3809,7 +3793,7 @@ test("unknown-owner does not retire a live source's hold", async () => {
       }),
     ],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   store.adoptBootGeneration(BOOT_ONE);
@@ -3860,7 +3844,7 @@ test("a replacement's lean resync read lets its newer hold frame outrank its old
       delegates: [delegateRow({ projectionRevision: 2 })],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -3946,7 +3930,7 @@ test("a replacement's hold frame adopts its boot, so its older page cannot wipe 
       delegates: [delegateRow({ projectionRevision: 2 })],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -4024,7 +4008,7 @@ test("a daemonless resync read does not displace the live source or its hold", a
       }),
     ],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summary !== null && store.getSnapshot().delegates.complete);
@@ -4066,7 +4050,7 @@ test("a replacement page's hold survives the transcript adopting its boot", asyn
     page: { complete: true, issues: [] },
     delegates,
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   store.adoptBootGeneration(BOOT_ONE);
@@ -4130,7 +4114,7 @@ test("a page the replaced daemon served is reconciled, not wiped, when the boot 
     page: { complete: true, issues: [] },
     delegates,
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.rows[0]?.holdSequence === 98);
   store.adoptBootGeneration(BOOT_ONE);
@@ -4266,7 +4250,7 @@ test("a page repeating a stamped frame's sequence keeps the frame's provenance, 
       delegates: [repeated],
     };
   });
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   store.adoptBootGeneration(BOOT_ONE);
@@ -4328,7 +4312,7 @@ test("an identical stamped frame upgrades a page-loaded hold's provenance even t
     page: { complete: true, issues: [] },
     delegates: [loaded],
   }));
-  const store = owner(client);
+  const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
   store.adoptBootGeneration(BOOT_ONE);

@@ -1,4 +1,4 @@
-import type { SessionActivityStore } from "./sessionActivityStore";
+import { type SessionActivitySnapshot, SessionActivityStore } from "./sessionActivityStore";
 import { FakeClient } from "./testing/fakeClient";
 import { activityChangedNotification } from "./testing/notifications";
 import type {
@@ -139,4 +139,31 @@ export async function activityState(store: SessionActivityStore, ready: () => bo
       }
     });
   });
+}
+
+const ownedStores: SessionActivityStore[] = [];
+
+export function createOwnedStore(
+  client = activityClient(),
+  scope: "session" | "subtree" = "session",
+  retained?: SessionActivitySnapshot,
+): SessionActivityStore {
+  const store = new SessionActivityStore(client, activityRef, {
+    scope,
+    retained,
+    clock: {
+      setTimeout: (callback, ms) => setTimeout(callback, ms),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    },
+  });
+  ownedStores.push(store);
+  return store;
+}
+
+export function trackOwnedStore(store: SessionActivityStore): void {
+  ownedStores.push(store);
+}
+
+export function disposeOwnedStores(): void {
+  for (const store of ownedStores.splice(0)) store.dispose();
 }
