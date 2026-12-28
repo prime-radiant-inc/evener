@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -176,13 +177,9 @@ func TestNotificationTurnOwnsDurableReminderAndPendingClientSteering(t *testing.
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
-	select {
-	case <-steerAccepted:
-		// TRIPWIRE: scripted provider execution should accept steering promptly;
-		// this bound prevents a broken notification turn from hanging the suite.
-	case <-time.After(5 * time.Second):
-		t.Fatal("notification provider call did not accept client steering")
-	}
+	// TRIPWIRE: scripted provider execution should accept steering promptly;
+	// this bound prevents a broken notification turn from hanging the suite.
+	testwait.Receive(t, "the notification provider call to accept client steering", steerAccepted)
 	_, starts := recorder.snapshot()
 	if len(starts) != 1 || starts[0].TurnID == "" {
 		t.Fatalf("notification EventTurnStarted = %#v, want one nonempty owner", starts)
