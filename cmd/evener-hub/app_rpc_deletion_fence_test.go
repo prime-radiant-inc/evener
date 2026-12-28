@@ -17,6 +17,23 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// deletedTargetStore creates a deletion store and records projectID's target
+// ref/threadID as deleted.
+func deletedTargetStore(t *testing.T, projectID, ref, threadID string) *hubcore.DeletionStore {
+	t.Helper()
+	store, err := hubcore.NewDeletionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Begin(projectID, []hubcore.DeletionTarget{{
+		Ref:      ref,
+		ThreadID: threadID,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 func TestDeletionFenceRejectsSourceResolution(t *testing.T) {
 	store, err := hubcore.NewDeletionStore(t.TempDir())
 	if err != nil {

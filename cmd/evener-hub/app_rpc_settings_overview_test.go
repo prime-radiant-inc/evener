@@ -61,6 +61,31 @@ func writeMCPConfigLayer(t *testing.T, path, body string) {
 	}
 }
 
+// overviewWithLaunchConfig writes toml as launch.toml under a fresh launch
+// config root, approves the project's MCP config files when repo has any, and
+// returns the hub's settings overview with MCP discovery populated.
+func overviewWithLaunchConfig(t *testing.T, toml, repo string) appwire.SettingsOverviewResponse {
+	t.Helper()
+	launchRoot := t.TempDir()
+	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), toml)
+	statuses, err := launchconfig.MCPStatuses(launchRoot, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) > 0 {
+		approveProjectMCP(t, launchRoot, repo)
+	}
+	resp := requestSettingsOverview(t, hubcore.WebConfig{
+		Past:             hubcore.NewPastIndex(""),
+		LaunchConfigRoot: launchRoot,
+		MCPDiscoveryDir:  repo,
+	})
+	if resp.McpDiscovered == nil {
+		t.Fatal("McpDiscovered = nil, want populated")
+	}
+	return resp
+}
+
 // TestHubRPCSettingsOverview_HubAndStorage covers the General/Hub/Storage
 // sections' field bag against real hub state: a real listen address (the
 // httptest server's own), a real run dir, a real bearer-token file (age

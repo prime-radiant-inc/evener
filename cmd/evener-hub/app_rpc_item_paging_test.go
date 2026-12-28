@@ -1412,6 +1412,31 @@ func serveDaemonTranscript(t *testing.T, daemon *daemonserver.Server, sessionID,
 	t.Cleanup(daemon.Close)
 }
 
+// newPagingHub serves a real daemon transcript holding texts from a hub and
+// returns the daemon, a client initialized against the hub, and the
+// transcript reference.
+func newPagingHub(t *testing.T, texts []string) (*daemonserver.Server, *appwire.Client, string) {
+	t.Helper()
+	const sessionID = "paging-hub-session"
+	ref := "local:" + sessionID
+	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "paging-token"})
+	serveDaemonTranscript(t, daemon, sessionID, filepath.Join(t.TempDir(), sessionID+".transcript.jsonl"), texts)
+	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
+	t.Cleanup(daemonHTTP.Close)
+
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
+		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
+	})
+	roster := hubcore.NewRoster(runDir, nil)
+	roster.Refresh()
+	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{RunDir: runDir, Roster: roster}))
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	return daemon, client, ref
+}
+
 // TestHubRPCRealLocalReadCarriesTheDaemonHistoryIdentity pins what the hub
 // passes through from a v6 daemon's history reads: the boot generation,
 // epoch and snapshot identity the client merges or replaces by, on the

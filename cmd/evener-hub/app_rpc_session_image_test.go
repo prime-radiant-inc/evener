@@ -117,6 +117,18 @@ func sessionImageErrorInfo(t *testing.T, err error) string {
 	return evenerErrorInfoFromData(wire.Data)
 }
 
+// sessionImageRefusalRequester serves cwd's seeded transcript behind a test
+// hub and returns a function that issues one session/image request to it.
+func sessionImageRefusalRequester(t *testing.T, cwd string, image []byte) func(appwire.SessionImageParams) (appwire.SessionImageResponse, error) {
+	t.Helper()
+	past := seedSessionImageSession(t, cwd, image, "image/png")
+	srv, _ := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{Past: past})
+	t.Cleanup(srv.Close)
+	return func(params appwire.SessionImageParams) (appwire.SessionImageResponse, error) {
+		return requestSessionImage(t, srv, params)
+	}
+}
+
 // The host-side evener/session/image method is the AppWire counterpart of the
 // local /s/<id>/images/<sha> route: it re-scans the session transcript and
 // answers the matched bytes, their re-derived media type, the byte length, and
