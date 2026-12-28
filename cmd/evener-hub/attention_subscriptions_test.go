@@ -394,11 +394,7 @@ func TestRosterPendingSetPairChangesDeliverOnce(t *testing.T) {
 		}
 		entry.PublishedAt++
 		b.Publish(map[string]appwire.AttentionEntry{"worker": entry}, ident)
-		select {
-		case extra := <-sub.Updates:
-			t.Fatalf("stable set repeated: %+v", extra)
-		default:
-		}
+		requireNoRosterUpdate(t, sub, "stable set repeated: %+v")
 	}
 }
 
@@ -431,11 +427,7 @@ func TestRosterWaitingKeepsFixedEventVocabulary(t *testing.T) {
 	}
 	for _, level := range []string{"idle", "waiting"} {
 		publish(level)
-		select {
-		case update := <-sub.Updates:
-			t.Fatalf("publishing %q raised a roster delta: %+v", level, update)
-		default:
-		}
+		requireNoRosterUpdate(t, sub, "publishing %q raised a roster delta: %+v", level)
 	}
 }
 
@@ -484,11 +476,7 @@ func TestRosterRemoteClearSameRef(t *testing.T) {
 		t.Fatal("remote Clear replacement was not published")
 	}
 	publish("after-clear")
-	select {
-	case update := <-sub.Updates:
-		t.Fatalf("unchanged replacement repeated an event: %+v", update)
-	default:
-	}
+	requireNoRosterUpdate(t, sub, "unchanged replacement repeated an event: %+v")
 }
 
 // requireNoRosterUpdate fails when the next non-blocking read of sub finds a
