@@ -260,10 +260,11 @@ func hasFailureCode(failures []StateFailure, code string) bool {
 func writeRichSession(t *testing.T, bucket, sid string, turns []schema.Turn, apiRecords []apilog.APILogRecord, meta schema.SessionMeta) {
 	t.Helper()
 	path := filepath.Join(bucket, "sessions", sid+".transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sid})
+	w, err := transcript.NewWriterNoSync(path, transcript.Header{SessionID: sid})
 	if err != nil {
 		t.Fatal(err)
 	}
+	w.SyncInterval = time.Hour
 	for _, turn := range turns {
 		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
 			t.Fatal(err)

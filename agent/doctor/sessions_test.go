@@ -36,6 +36,7 @@ func writeSessionsFixtureSession(t testing.TB, bucketDir, sid string, header tra
 	if err != nil {
 		t.Fatal(err)
 	}
+	w.SyncInterval = time.Hour
 	for _, turn := range turns {
 		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
 			t.Fatal(err)
