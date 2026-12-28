@@ -37,11 +37,11 @@ const (
 const (
 	// classifiedLockCountPin is the exact number of lock fields whose rule
 	// class is recorded.
-	classifiedLockCountPin = 31
+	classifiedLockCountPin = 32
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
-	unclassifiedLockCountPin = 71
+	unclassifiedLockCountPin = 70
 )
 
 const agentPackagePath = "primeradiant.com/evener/agent"
@@ -70,6 +70,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > mu
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
 	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // acquired before s.mu, never the other way
+	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // jm.mu first, pendingJobNotifsMu second; never under sub.mu
 	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.mu first, pendingJobNotifsMu second; never under sub.mu
 	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // s.mu > readFilesMu
 	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // sampling takes mu before this leaf
@@ -111,7 +112,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
 	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                   lockUnclassified,
 	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:         lockUnclassified,
-	{"primeradiant.com/evener/agent", "jobManager", "mu"}:                  lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchNotifyMu"}:       lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:      lockUnclassified,
@@ -291,16 +291,22 @@ func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
 	return found
 }
 
-// listAgentPackages runs go list for one target GOOS/GOARCH pair with an
-// offline environment that ignores the caller's Go settings.
+// listAgentPackages runs go list for one target GOOS/GOARCH pair with the
+// compiling toolchain and an offline environment that ignores the caller's Go
+// settings.
 func listAgentPackages(t *testing.T, goos, goarch string) []listedPackage {
 	t.Helper()
+	if memoryEvalToolchainError != nil {
+		t.Fatalf("resolve compiling Go toolchain: %v", memoryEvalToolchainError)
+	}
 
-	cmd := exec.Command("go", "list", "-json", "-e", "./...")
+	cmd := exec.Command(filepath.Join(memoryEvalToolchainRoot, "bin", "go"), "list", "-json", "-e", "./...")
 	cmd.Dir = "."
 	cmd.Env = append(os.Environ(),
 		"GOOS="+goos,
 		"GOARCH="+goarch,
+		"GOROOT="+memoryEvalToolchainRoot,
+		"GOTOOLCHAIN=local",
 		"GOPROXY=off",
 		"GOSUMDB=off",
 		"GOFLAGS=",
