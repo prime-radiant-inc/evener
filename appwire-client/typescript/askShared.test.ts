@@ -30,6 +30,20 @@ const ONE_QUESTION = [
   },
 ];
 
+function askCall(
+  id: string,
+  { argumentsJSON = askUserArgs(ONE_QUESTION), error }: { argumentsJSON?: string; error?: string } = {},
+): ItemModel {
+  return item({
+    argumentsJSON,
+    turnId: "turn_1",
+    id,
+    toolName: "ask_user",
+    status: "completed",
+    ...(error === undefined ? {} : { error }),
+  });
+}
+
 test("parses a well-formed single question with two options", () => {
   const result = parseAskUserQuestions(item({ argumentsJSON: askUserArgs(ONE_QUESTION) }));
   expect(result).toEqual([
@@ -231,6 +245,10 @@ function userMessage(overrides: Partial<ItemModel> = {}): ItemModel {
   return { id: "reply_1", turnId: "turn_2", type: "userMessage", text: "", ...overrides };
 }
 
+function answered(answer: string, overrides: Partial<ItemModel> = {}): ItemModel {
+  return userMessage({ text: `[answers]\n${answer}`, ...overrides });
+}
+
 function threadModel(items: ItemModel[]): ThreadModel {
   const turns: TurnModel[] = [{ id: "turn_1", status: "completed", items }];
   return { turns } as unknown as ThreadModel;
@@ -245,20 +263,20 @@ function turnsModel(...groups: ItemModel[][]): ThreadModel {
 
 test("answeredAskUserSuffix reads the answer back from a later [answers] reply", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) }); // header "Deploy?"
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"' });
+  const reply = answered('1. [Deploy?] → "Yes"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: "Yes"');
 });
 
 test("answeredAskUserSuffix decodes a JSON-encoded unsafe header", () => {
   const unsafeHeader = "A]B\n<C&\u2028";
   const ask = item({ argumentsJSON: askUserArgs([{ ...ONE_QUESTION[0], header: unsafeHeader }]) });
-  const reply = userMessage({ text: '[answers]\n1. ["A]B\\n<C&\\u2028"] → "Yes"' });
+  const reply = answered('1. ["A]B\\n<C&\\u2028"] → "Yes"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: "Yes"');
 });
 
 test("answeredAskUserSuffix strips a trailing note from the recap", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes" — note: "ship it now"' });
+  const reply = answered('1. [Deploy?] → "Yes" — note: "ship it now"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: "Yes"');
 });
 
@@ -270,7 +288,7 @@ test("answeredAskUserSuffix labels each answer by header when a call carries mul
     { header: "Rollback?", question: "If it breaks?", options: deployQuestion.options },
   ];
   const ask = item({ argumentsJSON: askUserArgs(twoQuestions) });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"\n2. [Rollback?] → "No"' });
+  const reply = answered('1. [Deploy?] → "Yes"\n2. [Rollback?] → "No"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: Deploy?: "Yes", Rollback?: "No"');
 });
 
@@ -281,7 +299,7 @@ test("answeredAskUserSuffix returns undefined when no [answers] reply exists yet
 
 test("answeredAskUserSuffix returns undefined for an errored call", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), error: "denied" });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"' });
+  const reply = answered('1. [Deploy?] → "Yes"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBeUndefined();
 });
 
@@ -292,7 +310,7 @@ test("answeredAskUserSuffix returns undefined for an errored call", () => {
 
 test("answeredAskUserReply names the reply whose answer the recap carries in full", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
-  const composed = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"' });
+  const composed = answered('1. [Deploy?] → "Yes"');
   expect(answeredAskUserReply(threadModel([ask, composed]), ask)).toBe(composed);
   // Free prose is a reply only where the server stamped the link
   // (answerToTurnIds names the QUESTION's turn).
@@ -313,7 +331,7 @@ test("answeredAskUserReply declines a composed reply carrying a note the recap s
   // The suffix restates the answers alone; a note is extra text only the raw
   // row holds, so dropping that row would lose the condition.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes" — note: "wait for the migration"' });
+  const reply = answered('1. [Deploy?] → "Yes" — note: "wait for the migration"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: "Yes"');
   expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBeUndefined();
 });
@@ -322,7 +340,7 @@ test("answeredAskUserReply declines a composed reply with a line that is not an 
   // An edited draft can carry commentary beside the answer lines; the recap
   // shows the answers, not the commentary.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
-  const reply = userMessage({ text: '[answers]\nWait for the migration.\n1. [Deploy?] → "Yes"' });
+  const reply = answered('Wait for the migration.\n1. [Deploy?] → "Yes"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: "Yes"');
   expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBeUndefined();
 });
@@ -341,7 +359,7 @@ test("answeredAskUserReply declines answers to two questions that share a header
   // keeps only the last, so it cannot stand in for both answer lines.
   const twin = { ...ONE_QUESTION[0], question: "Should I deploy the docs too?" };
   const ask = item({ argumentsJSON: askUserArgs([ONE_QUESTION[0], twin]) });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"\n2. [Deploy?] → "No"' });
+  const reply = answered('1. [Deploy?] → "Yes"\n2. [Deploy?] → "No"');
   expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBeUndefined();
 });
 
@@ -349,8 +367,7 @@ test("answeredAskUserReply declines an answer another actor wrote", () => {
   // The recap says "You answered"; a Manager's answer is not the human's, and
   // hiding its row would attribute an automated decision to the person.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
-  const reply = userMessage({
-    text: '[answers]\n1. [Deploy?] → "Yes"',
+  const reply = answered('1. [Deploy?] → "Yes"', {
     actor: { kind: "manager", managerRef: "local:manager" },
   });
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBe(' — answered: "Yes"');
@@ -361,13 +378,13 @@ test("answeredAskUserReply names a composed reply the human wrote", () => {
   // The structural rule's positive case: the composer's own output, one line
   // per question, numbered from one, no note.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"', actor: { kind: "user" } });
+  const reply = answered('1. [Deploy?] → "Yes"', { actor: { kind: "user" } });
   expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBe(reply);
 });
 
 test("answeredAskUserSuffix returns undefined when the call carries no parseable questions", () => {
   const ask = item({ argumentsJSON: "{}" });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"' });
+  const reply = answered('1. [Deploy?] → "Yes"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBeUndefined();
 });
 
@@ -393,13 +410,13 @@ test("answeredAskUserSuffix ignores a plain user message with no answer link and
 
 test("answeredAskUserSuffix ignores an unrelated [answers] reply that doesn't mention this call's header", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION) }); // header "Deploy?"
-  const reply = userMessage({ text: '[answers]\n1. [Other] → "Yes"' });
+  const reply = answered('1. [Other] → "Yes"');
   expect(answeredAskUserSuffix(threadModel([ask, reply]), ask)).toBeUndefined();
 });
 
 test("answeredAskUserSuffix finds the reply across multiple turns", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"', turnId: "turn_2" });
+  const reply = answered('1. [Deploy?] → "Yes"', { turnId: "turn_2" });
   const model: ThreadModel = {
     turns: [
       { id: "turn_1", status: "completed", items: [ask] },
@@ -423,8 +440,7 @@ test("answeredAskUserSuffix resolves a linked reply by its answer link, not its 
 
 test("a linked reply keeps the composed [answers] recap, parsing resolutions by header", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
-  const reply = userMessage({
-    text: '[answers]\n1. [Deploy?] → "Yes"',
+  const reply = answered('1. [Deploy?] → "Yes"', {
     turnId: "turn_2",
     answerToTurnIds: ["turn_1"],
   });
@@ -433,7 +449,7 @@ test("a linked reply keeps the composed [answers] recap, parsing resolutions by 
 
 test("a reply linked to another round never answers this call", () => {
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"', turnId: "turn_2", answerToTurnIds: ["turn_8"] });
+  const reply = answered('1. [Deploy?] → "Yes"', { turnId: "turn_2", answerToTurnIds: ["turn_8"] });
   expect(answeredAskUserSuffix(turnsModel([ask], [reply]), ask)).toBeUndefined();
 });
 
@@ -488,10 +504,9 @@ test("a composed reply from before a later round's linked reply still answers it
   // only the composed shape identifies it; a LATER round carries links. The
   // foreign link must not erase the earlier reply this call already found.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"', turnId: "turn_2" });
+  const reply = answered('1. [Deploy?] → "Yes"', { turnId: "turn_2" });
   const laterAsk = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_3" });
-  const laterReply = userMessage({
-    text: '[answers]\n1. [Deploy?] → "No"',
+  const laterReply = answered('1. [Deploy?] → "No"', {
     turnId: "turn_4",
     answerToTurnIds: ["turn_3"],
   });
@@ -502,7 +517,7 @@ test("a linked reply whose composed text parses to nothing recaps nothing, not t
   // An edited reply can lose its numbering. Keep the raw framing
   // out of the recap when the parser finds no answers.
   const ask = item({ argumentsJSON: askUserArgs(ONE_QUESTION), turnId: "turn_1" });
-  const reply = userMessage({ text: "[answers]\nDeploy? Yes", turnId: "turn_2", answerToTurnIds: ["turn_1"] });
+  const reply = answered("Deploy? Yes", { turnId: "turn_2", answerToTurnIds: ["turn_1"] });
   expect(answeredAskUserSuffix(turnsModel([ask], [reply]), ask)).toBeUndefined();
 });
 
@@ -514,20 +529,8 @@ test("a linked reply never guesses between same-execution ask calls", () => {
   // answerable calls in one execution, a free-prose reply's turn link
   // cannot say which call it resolved - the recap shows nothing rather
   // than claim a specific one answered.
-  const first = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_1",
-    toolName: "ask_user",
-    status: "completed",
-  });
-  const second = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_2",
-    toolName: "ask_user",
-    status: "completed",
-  });
+  const first = askCall("ask_1");
+  const second = askCall("ask_2");
   const reply = userMessage({ text: "do the first thing", turnId: "turn_2", answerToTurnIds: ["turn_1"] });
   const model = turnsModel([first, second], [reply]);
   expect(answeredAskUserSuffix(model, first)).toBeUndefined();
@@ -538,23 +541,13 @@ test("a linked composed reply still recaps a sibling call it answers by a distin
   // The dock composes ONE [answers] reply for the whole pending set, naming
   // each answer by header: when sibling calls ask distinct headers, the
   // reply identifies its calls exactly and must not be suppressed.
-  const alpha = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_alpha",
-    toolName: "ask_user",
-    status: "completed",
-  });
-  const beta = item({
+  const alpha = askCall("ask_alpha");
+  const beta = askCall("ask_beta", {
     argumentsJSON: askUserArgs([
       { header: "Beta", question: "Which database?", options: [{ label: "Postgres", description: "ok" }] },
     ]),
-    turnId: "turn_1",
-    id: "ask_beta",
-    toolName: "ask_user",
-    status: "completed",
   });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"', turnId: "turn_2", answerToTurnIds: ["turn_1"] });
+  const reply = answered('1. [Deploy?] → "Yes"', { turnId: "turn_2", answerToTurnIds: ["turn_1"] });
   const model = turnsModel([alpha, beta], [reply]);
   expect(answeredAskUserSuffix(model, alpha)).toBe(' — answered: "Yes"');
   expect(answeredAskUserSuffix(model, beta)).toBeUndefined();
@@ -563,21 +556,9 @@ test("a linked composed reply still recaps a sibling call it answers by a distin
 test("a linked composed reply answering a header a sibling also asks recaps neither call", () => {
   // Both calls ask "Deploy?": the shared header cannot say which call the
   // reply answered, so neither claims it.
-  const alpha = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_alpha",
-    toolName: "ask_user",
-    status: "completed",
-  });
-  const beta = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_beta",
-    toolName: "ask_user",
-    status: "completed",
-  });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"', turnId: "turn_2", answerToTurnIds: ["turn_1"] });
+  const alpha = askCall("ask_alpha");
+  const beta = askCall("ask_beta");
+  const reply = answered('1. [Deploy?] → "Yes"', { turnId: "turn_2", answerToTurnIds: ["turn_1"] });
   const model = turnsModel([alpha, beta], [reply]);
   expect(answeredAskUserSuffix(model, alpha)).toBeUndefined();
   expect(answeredAskUserSuffix(model, beta)).toBeUndefined();
@@ -588,24 +569,13 @@ test("a linked composed reply answering both distinct-header sibling calls recap
   // distinct headers, each answer names its own call and both recaps stand.
   // An answered header belonging to the OTHER sibling must not read as a
   // collision for this call.
-  const alpha = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_alpha",
-    toolName: "ask_user",
-    status: "completed",
-  });
-  const beta = item({
+  const alpha = askCall("ask_alpha");
+  const beta = askCall("ask_beta", {
     argumentsJSON: askUserArgs([
       { header: "Beta", question: "Which database?", options: [{ label: "Postgres", description: "ok" }] },
     ]),
-    turnId: "turn_1",
-    id: "ask_beta",
-    toolName: "ask_user",
-    status: "completed",
   });
-  const reply = userMessage({
-    text: '[answers]\n1. [Deploy?] → "Yes"\n2. [Beta] → "Postgres"',
+  const reply = answered('1. [Deploy?] → "Yes"\n2. [Beta] → "Postgres"', {
     turnId: "turn_2",
     answerToTurnIds: ["turn_1"],
   });
@@ -619,22 +589,9 @@ test("a rejected ask then a successful retry still recaps the retry's answer", (
   // still parse - so it must not read as a sibling suppressing the retry's
   // recap. The projector stamps a rejected call "completed" with error set,
   // so the sibling set must gate on error, not status alone.
-  const rejected = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_rejected",
-    toolName: "ask_user",
-    status: "completed",
-    error: "duplicate option labels",
-  });
-  const retry = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_retry",
-    toolName: "ask_user",
-    status: "completed",
-  });
-  const reply = userMessage({ text: '[answers]\n1. [Deploy?] → "Yes"', turnId: "turn_2", answerToTurnIds: ["turn_1"] });
+  const rejected = askCall("ask_rejected", { error: "duplicate option labels" });
+  const retry = askCall("ask_retry");
+  const reply = answered('1. [Deploy?] → "Yes"', { turnId: "turn_2", answerToTurnIds: ["turn_1"] });
   const model = turnsModel([rejected, retry], [reply]);
   expect(answeredAskUserSuffix(model, rejected)).toBeUndefined();
   expect(answeredAskUserSuffix(model, retry)).toBe(' — answered: "Yes"');
@@ -646,26 +603,15 @@ test("a sibling's own composed answer supplies its recap after an earlier prose 
   // answer arrives later. The earlier ambiguous prose reply must not mask
   // B's unambiguous one (the fence's admission/append scenario, agent
   // TestAskFenceScopedAnswerPreservesPostAdmissionAppend).
-  const alpha = item({
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-    turnId: "turn_1",
-    id: "ask_alpha",
-    toolName: "ask_user",
-    status: "completed",
-  });
-  const beta = item({
+  const alpha = askCall("ask_alpha");
+  const beta = askCall("ask_beta", {
     argumentsJSON: askUserArgs([
       { header: "Beta", question: "Which database?", options: [{ label: "Postgres", description: "ok" }] },
     ]),
-    turnId: "turn_1",
-    id: "ask_beta",
-    toolName: "ask_user",
-    status: "completed",
   });
   const proseAnswer = userMessage({ text: "do the first thing", turnId: "turn_2", answerToTurnIds: ["turn_1"] });
-  const betaAnswer = userMessage({
+  const betaAnswer = answered('1. [Beta] → "Postgres"', {
     id: "reply_2",
-    text: '[answers]\n1. [Beta] → "Postgres"',
     turnId: "turn_3",
     answerToTurnIds: ["turn_1"],
   });
@@ -688,30 +634,15 @@ test("a free-prose recap carries only the reply's first line, with an ellipsis f
 });
 
 test("answeredAskUserReply declines a body-omitted reply the recap would truncate", () => {
-  const ask = item({
-    id: "ask",
-    toolName: "ask_user",
-    status: "completed",
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-  });
+  const ask = askCall("ask");
   const reply = userMessage({ id: "reply", text: "yes, ship it", answerToTurnIds: ["turn_1"], bodyOmitted: true });
 
   expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBeUndefined();
 });
 
 test("answeredAskUserReply declines a body-omitted composed reply", () => {
-  const ask = item({
-    id: "ask",
-    toolName: "ask_user",
-    status: "completed",
-    argumentsJSON: askUserArgs(ONE_QUESTION),
-  });
-  const reply = item({
-    id: "reply",
-    type: "userMessage",
-    text: '[answers]\n1. [Deploy?] → "Yes"',
-    bodyOmitted: true,
-  });
+  const ask = askCall("ask");
+  const reply = answered('1. [Deploy?] → "Yes"', { id: "reply", turnId: "turn_1", bodyOmitted: true });
 
   expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBeUndefined();
 });
