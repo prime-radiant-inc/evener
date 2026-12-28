@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/modfile"
 )
 
 // evenerModulePrefix is the import-path prefix shared by every package in the
@@ -20,10 +22,10 @@ const evenerModulePrefix = "primeradiant.com/evener/"
 
 // layerPrefixes orders repo-relative import-path prefixes from lowest to
 // highest. A leaf package, meaning none of its Imports, TestImports or
-// XTestImports starts with evenerModulePrefix, belongs to layer 0 even when a
-// prefix in a higher layer matches it. Every other package belongs to the
-// highest layer whose prefix matches on a path boundary, and to the top layer
-// when no prefix matches.
+// XTestImports names another Evener package (its own path is ignored), belongs
+// to layer 0 even when a prefix in a higher layer matches it. Every other
+// package belongs to the highest layer whose prefix matches on a path
+// boundary, and to the top layer when no prefix matches.
 var layerPrefixes = [][]string{
 	{"execsupport", "envvars", "identifier", "invariant", "buildinfo", "gittest", "auth", "fuzz", "llm/apilog", "llm/effort", "llm/registry", "internal/shorthash", "internal/bundled", "internal/testwait", "internal/testfs", "agent/internal/lineend", "agent/internal/frontmatter", "agent/internal/toolname", "agent/internal/cappedoutput", "agent/internal/tool/wirenames", "agent/internal/tool/repair"},
 	{"llm"},
@@ -36,9 +38,13 @@ var layerPrefixes = [][]string{
 	{"agent"},
 }
 
-// packageLayer returns the layer index of an Evener package import path; a
-// package absent from nonLeaf is a leaf and belongs to layer 0.
-func packageLayer(importPath string, nonLeaf map[string]bool) int {
+// packageLayer returns the layer index of an Evener package import path. A
+// listed leaf package belongs to layer 0. A package no scan lists takes the
+// top layer, as does a non-leaf package whose path matches no prefix.
+func packageLayer(importPath string, listed, nonLeaf map[string]bool) int {
+	if !listed[importPath] {
+		return len(layerPrefixes)
+	}
 	if !nonLeaf[importPath] {
 		return 0
 	}
@@ -79,55 +85,72 @@ func workspaceModuleDirs(t *testing.T, root string) []string {
 	if err != nil {
 		t.Fatalf("read go.work: %v", err)
 	}
-	var dirs []string
-	inUse := false
-	for _, raw := range strings.Split(string(data), "\n") {
-		line := raw
-		if i := strings.Index(line, "//"); i >= 0 {
-			line = line[:i]
-		}
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "":
-		case inUse:
-			if line == ")" {
-				inUse = false
-				continue
-			}
-			dirs = append(dirs, line)
-		case strings.HasPrefix(line, "use ("):
-			inUse = true
-		case strings.HasPrefix(line, "use "):
-			dirs = append(dirs, strings.TrimSpace(strings.TrimPrefix(line, "use ")))
-		}
+	work, err := modfile.ParseWork("go.work", data, nil)
+	if err != nil {
+		t.Fatalf("parse go.work: %v", err)
 	}
-	if len(dirs) == 0 {
+	if len(work.Use) == 0 {
 		t.Fatal("go.work names no module directories")
 	}
-	for i, dir := range dirs {
-		dirs[i] = filepath.Join(root, filepath.FromSlash(dir))
+	dirs := make([]string, 0, len(work.Use))
+	for _, use := range work.Use {
+		dirs = append(dirs, filepath.Join(root, filepath.FromSlash(use.Path)))
 	}
 	return dirs
 }
 
-// listModulePackages runs go list in dir for goos and returns every package
-// it reports, including packages with errors.
-func listModulePackages(t *testing.T, root, dir, goos string) []listedPackage {
+// layerImportListing is one go list pass over a module: a shipped platform
+// with optional build tags. The first listing is strict so a load error fails
+// the audit; the others only add edges.
+type layerImportListing struct {
+	goos   string
+	goarch string
+	tags   string
+	strict bool
+}
+
+// layerImportListings covers both shipped platforms with and without the
+// repository's tagged trees. The architecture pairs are the ones
+// .goreleaser.yml builds.
+var layerImportListings = []layerImportListing{
+	{goos: "linux", goarch: "amd64", strict: true},
+	{goos: "darwin", goarch: "arm64"},
+	{goos: "linux", goarch: "amd64", tags: "evenerfuzz,eval"},
+	{goos: "darwin", goarch: "arm64", tags: "evenerfuzz,eval"},
+}
+
+// listModulePackages runs go list in dir for listing and returns every package
+// it reports.
+func listModulePackages(t *testing.T, root, dir string, listing layerImportListing) []listedPackage {
 	t.Helper()
-	cmd := exec.Command("go", "list", "-json", "-e", "./...")
+	args := []string{"list", "-json"}
+	if !listing.strict {
+		args = append(args, "-e")
+	}
+	if listing.tags != "" {
+		args = append(args, "-tags="+listing.tags)
+	}
+	args = append(args, "./...")
+	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GOWORK="+filepath.Join(root, "go.work"),
-		"GOFLAGS=",
+		"GOENV=off",
 		"GOPROXY=off",
-		"GOOS="+goos,
+		"GOSUMDB=off",
+		"GOFLAGS=",
+		"GOPRIVATE=",
+		"GONOPROXY=",
+		"GONOSUMDB=",
+		"GOOS="+listing.goos,
+		"GOARCH="+listing.goarch,
 		"CGO_ENABLED=0",
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("go list in %s: %v\n%s", dir, err, stderr.String())
+		t.Fatalf("go list in %s (GOOS=%s GOARCH=%s tags=%q): %v\n%s", dir, listing.goos, listing.goarch, listing.tags, err, stderr.String())
 	}
 	var pkgs []listedPackage
 	decoder := json.NewDecoder(bytes.NewReader(output))
@@ -146,18 +169,24 @@ func listModulePackages(t *testing.T, root, dir, goos string) []listedPackage {
 // scanUpwardLayerImports returns every upward Evener-to-Evener import in the
 // workspace, split into production edges and test edges. Production edges
 // come from Imports; test edges come from TestImports and XTestImports. The
-// scan covers both platforms the repository ships on, so the result does not
-// depend on the host.
+// scan covers both shipped platforms and both build tags, so the result does
+// not depend on the host or on the caller's Go environment.
 func scanUpwardLayerImports(t *testing.T, root string) (production, testEdges []layerImportEdge) {
 	t.Helper()
+	dirs := workspaceModuleDirs(t, root)
 	var listings []listedPackage
-	for _, goos := range []string{"linux", "darwin"} {
-		for _, dir := range workspaceModuleDirs(t, root) {
-			listings = append(listings, listModulePackages(t, root, dir, goos)...)
+	for _, listing := range layerImportListings {
+		for _, dir := range dirs {
+			listings = append(listings, listModulePackages(t, root, dir, listing)...)
 		}
 	}
+	listed := map[string]bool{}
 	nonLeaf := map[string]bool{}
 	for _, pkg := range listings {
+		if !strings.HasPrefix(pkg.ImportPath, evenerModulePrefix) {
+			continue
+		}
+		listed[pkg.ImportPath] = true
 		if hasEvenerImport(pkg) {
 			nonLeaf[pkg.ImportPath] = true
 		}
@@ -168,26 +197,26 @@ func scanUpwardLayerImports(t *testing.T, root string) (production, testEdges []
 		if !strings.HasPrefix(pkg.ImportPath, evenerModulePrefix) {
 			continue
 		}
-		fromLayer := packageLayer(pkg.ImportPath, nonLeaf)
+		fromLayer := packageLayer(pkg.ImportPath, listed, nonLeaf)
 		for _, imported := range pkg.Imports {
-			recordIfUpward(productionSet, nonLeaf, pkg.ImportPath, imported, fromLayer)
+			recordIfUpward(productionSet, listed, nonLeaf, pkg.ImportPath, imported, fromLayer)
 		}
 		for _, imported := range pkg.TestImports {
-			recordIfUpward(testSet, nonLeaf, pkg.ImportPath, imported, fromLayer)
+			recordIfUpward(testSet, listed, nonLeaf, pkg.ImportPath, imported, fromLayer)
 		}
 		for _, imported := range pkg.XTestImports {
-			recordIfUpward(testSet, nonLeaf, pkg.ImportPath, imported, fromLayer)
+			recordIfUpward(testSet, listed, nonLeaf, pkg.ImportPath, imported, fromLayer)
 		}
 	}
 	return sortedLayerImportEdges(productionSet), sortedLayerImportEdges(testSet)
 }
 
 // hasEvenerImport reports whether any direct import of pkg, production or
-// test, is an Evener package.
+// test, names another Evener package; an import of pkg's own path is ignored.
 func hasEvenerImport(pkg listedPackage) bool {
 	for _, imports := range [][]string{pkg.Imports, pkg.TestImports, pkg.XTestImports} {
 		for _, imported := range imports {
-			if strings.HasPrefix(imported, evenerModulePrefix) {
+			if isCrossEvenerImport(pkg.ImportPath, imported) {
 				return true
 			}
 		}
@@ -195,11 +224,17 @@ func hasEvenerImport(pkg listedPackage) bool {
 	return false
 }
 
-func recordIfUpward(set map[layerImportEdge]bool, nonLeaf map[string]bool, from, to string, fromLayer int) {
-	if !strings.HasPrefix(to, evenerModulePrefix) {
+// isCrossEvenerImport reports whether imported names another Evener package,
+// excluding an import of the importing package's own path.
+func isCrossEvenerImport(from, imported string) bool {
+	return imported != from && strings.HasPrefix(imported, evenerModulePrefix)
+}
+
+func recordIfUpward(set map[layerImportEdge]bool, listed, nonLeaf map[string]bool, from, to string, fromLayer int) {
+	if !isCrossEvenerImport(from, to) {
 		return
 	}
-	if packageLayer(to, nonLeaf) > fromLayer {
+	if packageLayer(to, listed, nonLeaf) > fromLayer {
 		set[layerImportEdge{from: from, to: to}] = true
 	}
 }
@@ -222,25 +257,28 @@ func sortedLayerImportEdges(set map[layerImportEdge]bool) []layerImportEdge {
 	return edges
 }
 
-// TestLayerImportsMatchBaseline enforces that every import between Evener
-// packages goes to the same or a lower layer, except for the edges recorded
-// in layerImportBaseline. The baseline may only shrink.
+// TestLayerImportsMatchBaseline enforces that production imports between
+// Evener packages always go to the same or a lower layer; production upward
+// imports are forbidden and have no baseline. Test imports may be upward only
+// for the edges recorded in layerImportBaseline, which may only shrink.
 func TestLayerImportsMatchBaseline(t *testing.T) {
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)
 	}
 	production, testEdges := scanUpwardLayerImports(t, root)
-	checkLayerImportsAgainstBaseline(t, "production", production, layerImportBaseline.production)
-	checkLayerImportsAgainstBaseline(t, "test", testEdges, layerImportBaseline.test)
+	if len(production) > 0 {
+		t.Errorf("production upward imports are forbidden:\n%s", formatEdgeTable(production))
+	}
+	checkLayerImportsAgainstBaseline(t, testEdges, layerImportBaseline)
 }
 
-func checkLayerImportsAgainstBaseline(t *testing.T, kind string, actual, baseline []layerImportEdge) {
+func checkLayerImportsAgainstBaseline(t *testing.T, actual, baseline []layerImportEdge) {
 	t.Helper()
 	baselineSet := make(map[layerImportEdge]bool, len(baseline))
 	for _, edge := range baseline {
 		if baselineSet[edge] {
-			t.Errorf("%s baseline repeats edge %s -> %s", kind, edge.from, edge.to)
+			t.Errorf("test baseline repeats edge %s -> %s", edge.from, edge.to)
 		}
 		baselineSet[edge] = true
 	}
@@ -262,10 +300,10 @@ func checkLayerImportsAgainstBaseline(t *testing.T, kind string, actual, baselin
 	sortLayerImportEdges(added)
 	sortLayerImportEdges(removed)
 	if len(added) > 0 {
-		t.Errorf("%s upward imports not in baseline:\n%s", kind, formatEdgeTable(added))
+		t.Errorf("test upward imports not in baseline:\n%s", formatEdgeTable(added))
 	}
 	if len(removed) > 0 {
-		t.Errorf("%s baseline edges no longer present; remove them from the baseline:\n%s", kind, formatEdgeTable(removed))
+		t.Errorf("test baseline edges no longer present; remove them from the baseline:\n%s", formatEdgeTable(removed))
 	}
 }
 
