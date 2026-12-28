@@ -113,8 +113,8 @@ func TestBoundedHookCompletionRecordingFailureDoesNotRedispatchTheHook(t *testin
 // which is the premise this test needs before it can conclude anything about the
 // route that warning took.
 func warningOnStream(s *Session) bool {
-	for len(s.events) > 0 {
-		if ev := <-s.events; ev.Kind == events.EventWarning {
+	for len(s.Events()) > 0 {
+		if ev := <-s.Events(); ev.Kind == events.EventWarning {
 			return true
 		}
 	}

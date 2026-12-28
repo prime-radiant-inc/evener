@@ -49,7 +49,7 @@ func TestFallbackCompactionWriteFailureStillResetsEnvironmentTracker(t *testing.
 	s.mu.Lock()
 	old := s.transcript
 	s.transcript = writer
-	s.transcriptReady = true
+	s.recorder.ready = true
 	s.mu.Unlock()
 	s.attentionMu.Unlock()
 	if err := old.Close(); err != nil {

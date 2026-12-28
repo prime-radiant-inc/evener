@@ -269,10 +269,7 @@ func (s *Session) discardRestoredCandidate() {
 		s.toolEventsWG.Wait()
 		s.sendersWG.Wait()
 		s.releaseAPILogRoute()
-		s.eventsMu.Lock()
-		s.eventsClosed = true
-		close(s.events)
-		s.eventsMu.Unlock()
+		s.stream.close()
 	})
 }
 

@@ -30,9 +30,7 @@ import (
 // watches needs neither, and paying for them would put a durable write on
 // every delegate wake.
 func (s *Session) servedByDaemon() bool {
-	s.eventsMu.RLock()
-	defer s.eventsMu.RUnlock()
-	return s.authoritativeConsumer
+	return s.stream.hasConsumer()
 }
 
 // turnNameRefusal says WHY mintRunningTurnID declined to name a turn. An empty

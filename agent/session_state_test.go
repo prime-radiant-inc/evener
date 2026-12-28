@@ -338,11 +338,11 @@ func TestMaybeAutoSave_FailureEmitsWarning(t *testing.T) {
 		profile:    profile,
 		contextMgr: contextmgr.NewManager(profile, nil, newAuxCaller(nil)),
 		clock:      agenttest.NewFakeClock(),
-		events:     make(chan events.SessionEvent, 1),
+		stream:     newEventStream(1),
 	}
 	s.maybeAutoSave()
 	select {
-	case ev := <-s.events:
+	case ev := <-s.Events():
 		if ev.Kind != events.EventWarning {
 			t.Fatalf("event kind = %v, want warning", ev.Kind)
 		}

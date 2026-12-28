@@ -33,8 +33,8 @@ import (
 // around the snapshot-then-write, and subagent.mu around a delegate handoff. If
 // a sample taken here blocks on one of them, the consumer stops draining, the
 // buffer fills, and the emitter blocks holding that same lock. Neither side can
-// move, and because the blocked send holds eventsMu.RLock the session can no
-// longer even be CLOSED (Close needs eventsMu.Lock).
+// move, and because the blocked send holds eventStream.mu.RLock the session can no
+// longer even be CLOSED (Close needs eventStream.mu.Lock).
 //
 // Session.mu's WRITE lock is safe by construction rather than
 // by convention: the emit path re-acquires it (emit -> activeCausalProvenance),

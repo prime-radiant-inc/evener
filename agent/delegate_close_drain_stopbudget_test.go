@@ -89,8 +89,8 @@ func TestFailedDelegateStopKeepsTheCascadeBudgetForTheWarningRetry(t *testing.T)
 	// warnings out before sending, so "not retained" alone would also be true of a
 	// retry that dropped it.
 	found := false
-	for len(s.events) > 0 {
-		ev := <-s.events
+	for len(s.Events()) > 0 {
+		ev := <-s.Events()
 		warning, ok := warningData(ev.Data)
 		if ok && warning.Code == events.WarningCodeDelegateDeliveryResultLost && warning.DelegateID == "dlg_target" {
 			found = true

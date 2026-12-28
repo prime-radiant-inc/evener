@@ -615,7 +615,7 @@ func TestEscalation_EmitsResolvedEventOnTurnInterrupt(t *testing.T) {
 // the convergence defer against its own teardown: cancelAllEscalations
 // unblocks the waiter and Close then proceeds to
 // close the event stream, so the defer's emit lands only if it reaches
-// sendEvent before eventsClosed flips — sendEvent drops post-close sends by
+// sendEvent before stream.closed flips — sendEvent drops post-close sends by
 // design (best-effort, accepted at review). This test's escalation goroutine
 // is caller-owned and unjoined by Close (the production tool-execution path
 // is ordered by toolEventsWG; a bare test goroutine is not), so
@@ -638,7 +638,7 @@ func TestEscalation_CloseEmitsAtMostOneResolvedEvent(t *testing.T) {
 	s.Close()
 	// done receives only after escalateOnSandboxDenial has fully returned —
 	// deferred waiter-prune and emit attempt included — and drained closes
-	// only after Close's close(s.events) ended the drain loop with every
+	// only after Close's close(s.stream.queue) ended the drain loop with every
 	// delivered event appended. After both, evs is final: no sleep, no
 	// deadline, and a dropped emit is indistinguishable from none ever sent,
 	// which is exactly the contract under test.

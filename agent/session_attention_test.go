@@ -2355,7 +2355,7 @@ func TestDelegateAttention_FailedTerminalDeliveryRetriesFromRootPump(t *testing.
 	}
 	t.Cleanup(func() { _ = rootWriter.Close() })
 	clock := agenttest.NewFakeClock()
-	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c, events: make(chan events.SessionEvent, 16), profile: NewOpenAIProfile("gpt-5.2"), clock: clock}
+	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c, stream: newEventStream(16), profile: NewOpenAIProfile("gpt-5.2"), clock: clock}
 	root.contextMgr = contextmgr.NewManager(root.profile, nil, newAuxCaller(nil))
 	root.sessionCtx, root.cancelFunc = context.WithCancel(context.Background())
 	t.Cleanup(root.cancelFunc)
@@ -4056,7 +4056,7 @@ func drainSessionWarnings(s *Session) []events.WarningData {
 	var warnings []events.WarningData
 	for {
 		select {
-		case event := <-s.events:
+		case event := <-s.Events():
 			if warning, ok := event.Data.(events.WarningData); ok && event.Kind == events.EventWarning {
 				warnings = append(warnings, warning)
 			}
@@ -4299,7 +4299,7 @@ func TestDelegateAttention_PrelaunchStopWaitsForTakenInlineCommit(t *testing.T) 
 // forever.
 func TestDelegateAttention_PrelaunchStopAbandonsInlineReceiptWithLostCommit(t *testing.T) {
 	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, inline: true, realRoot: true})
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a lost inline commit = %v, want the abandoned receipt to settle the stop", err)
 	}
@@ -4343,7 +4343,7 @@ func TestDelegateAttention_PrelaunchStopAbandonsInlineReceiptWithLostCommit(t *t
 // rather than reporting a lost result or replaying the pending delivery.
 func TestDelegateAttention_PrelaunchStopRetriesInlineAcknowledgment(t *testing.T) {
 	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, retryable: true, inline: true, topLevel: true, realRoot: true})
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a retryable inline delivery = %v, want the retried acknowledgment to settle the stop", err)
 	}
@@ -4374,7 +4374,7 @@ func TestDelegateAttention_PrelaunchStopAcknowledgesCallerCommittedInlineDeliver
 	f := newStrandedStopFixture(t, strandedStopOptions{
 		updates: 1, retryable: true, inline: true, callerCommitted: true, topLevel: true, realRoot: true,
 	})
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	if err := f.drain(t, 2*time.Second); err != nil {
 		t.Fatalf("stop with a caller-committed inline delivery = %v, want the retried acknowledgment to settle the stop", err)
 	}
@@ -4589,7 +4589,7 @@ func TestDelegateAttention_PrelaunchStopSurvivesDeliveryWakeFailure(t *testing.T
 	if f.root == nil {
 		t.Fatal("fixture did not create the root runtime")
 	}
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	var armCalls atomic.Int32
 	updateSessionTestConfig(f.root, func(cfg *testConfig) {
 		cfg.delegateAttentionArmFault = func() error {
@@ -4673,10 +4673,10 @@ func TestDelegateAttention_WakeDeliveryReceiverBranches(t *testing.T) {
 // the reconciliation's error because that would drop the ack's plans.
 func TestDelegateAttention_ReportsDeliveryWakeErrors(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	root := &Session{id: c.rootSessionID, stateDir: c.stateDir, delegateController: c, events: make(chan events.SessionEvent, 1)}
+	root := &Session{id: c.rootSessionID, stateDir: c.stateDir, delegateController: c, stream: newEventStream(1)}
 	c.rootRuntime = root
 	c.reportDelegateWakeError(errors.New("wake failed"))
-	event := <-root.events
+	event := <-root.Events()
 	warning, ok := event.Data.(events.WarningData)
 	if event.Kind != events.EventWarning || !ok || warning.Message == "" {
 		t.Fatalf("wake failure event = %#v, want a warning", event)

@@ -137,8 +137,8 @@ func Convert(header transcript.Header, entries []transcript.Entry, opts Options)
 		turn := entry.Turn
 		if turn.OriginalOrdinal != nil {
 			// A compaction fold re-appends copies of the turns recorded during
-			// the fold after its markers. markLastPairOrdinalLocked in
-			// agent/session.go stamps each copy with the ordinal of the entry
+			// the fold after its markers. turnRecorder.settlePair in
+			// agent/turn_recorder.go retains the ordinal of the entry
 			// it copies, and publishFoldTransaction in
 			// agent/session_compaction.go writes the copies after the markers.
 			// The original is already in this trajectory, and a duplicated

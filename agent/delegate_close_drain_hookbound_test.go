@@ -83,14 +83,7 @@ func TestOrdinaryHookLifecycleKeepsTheUnboundedRoute(t *testing.T) {
 // describe, where a full buffer drops and the hook's fate is the question.
 func newPublicationRouteSession(t *testing.T) *Session {
 	t.Helper()
-	s := &Session{id: "sess_route", events: make(chan events.SessionEvent, 8)}
-	t.Cleanup(func() {
-		s.eventsMu.Lock()
-		if !s.eventsClosed {
-			s.eventsClosed = true
-			close(s.events)
-		}
-		s.eventsMu.Unlock()
-	})
+	s := &Session{id: "sess_route", stream: newEventStream(8)}
+	t.Cleanup(s.stream.close)
 	return s
 }

@@ -101,8 +101,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
 
 	// Mode rules.
-	{agentPackagePath, "Session", "eventsMu"}:                lockMode, // emit holds the read lock; Close takes the write lock
-	{agentPackagePath, "Session", "closeCtxMu"}:              lockMode, // hot path reads; the first emitter upgrades to write
+	{agentPackagePath, "eventStream", "mu"}:                  lockMode, // emit holds the read lock; Close takes the write lock
+	{agentPackagePath, "closeDeadline", "budgetMu"}:          lockMode, // hot path reads; the first emitter upgrades to write
 	{agentPackagePath, "Session", "clientMutationsInitMu"}:   lockMode, // one-time store initialization instance
 	{agentPackagePath, "Session", "outputReductionMu"}:       lockMode, // guards outputReductionWarned alone
 	{agentPackagePath, "Session", "delegateAttentionWarnMu"}: lockMode, // guards delegateAttentionWarned alone

@@ -584,7 +584,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		state:                         SessionIdle,
 		jobActivityClock:              jobClock,
 		hubWatchSignal:                make(chan struct{}),
-		events:                        make(chan events.SessionEvent, 256),
+		stream:                        newEventStream(256),
 		history:                       []schema.Turn{},
 		frontierStartupPending:        true,
 		responsesContinuationDisabled: map[responsesContinuationDisabledKey]bool{},
@@ -629,7 +629,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// that carries its bytes; the synthetic boundary follows the prefix
 		// and carries no range.
 		inheritedBoundary = schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
-		s.pendingTranscriptTurns = append(s.pendingTranscriptTurns, inheritedBoundary)
+		s.recorder.held = append(s.recorder.held, inheritedBoundary)
 	}
 	if !s.cfg.ToolsOnly {
 		s.captureModelAvailability(selectedModels)
@@ -765,7 +765,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			// A served session creates it before its first turn
 			// (createMissingTranscript); an unserved one runs without a
 			// transcript, as it always has.
-			s.missingTranscript = &hdr
+			s.recorder.missing = &hdr
 		}
 	}
 	if inheritedContext != nil {
@@ -1148,7 +1148,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		stateDir:                 cfg.StateDir,
 		installID:                resolveInstallationID(cfg, cfg.StateDir),
 		state:                    SessionIdle,
-		events:                   make(chan events.SessionEvent, 256),
+		stream:                   newEventStream(256),
 		history:                  resumeHistory,
 		frontierStartupPending:   true,
 		turns:                    meta.AcceptedInputTurns,

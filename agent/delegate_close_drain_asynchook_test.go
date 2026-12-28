@@ -46,7 +46,7 @@ func TestIncompleteCloseHookDoesNotHoldTheWorkAfterItsPublication(t *testing.T) 
 		Prompt:  "report $MESSAGE",
 	})
 
-	s := &Session{id: "sess_async_hook", events: make(chan events.SessionEvent, 8)}
+	s := &Session{id: "sess_async_hook", stream: newEventStream(8)}
 	s.env = execenv.NewLocalExecutionEnvironment(t.TempDir())
 	s.hookRunner = runner
 	// The production policy, so the hook's lifecycle events are published the way
@@ -147,8 +147,8 @@ func TestIncompleteCloseHookDoesNotHoldTheWorkAfterItsPublication(t *testing.T) 
 // hookLifecycleOnStream reports whether the session's channel carried a start
 // and an end for the named hook event.
 func hookLifecycleOnStream(s *Session, event plugin.HookEvent) (started, ended bool) {
-	for len(s.events) > 0 {
-		ev := <-s.events
+	for len(s.Events()) > 0 {
+		ev := <-s.Events()
 		switch data := ev.Data.(type) {
 		case events.HookStartData:
 			started = started || (ev.Kind == events.EventHookStart && data.Event == string(event))

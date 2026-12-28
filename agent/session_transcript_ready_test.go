@@ -49,7 +49,7 @@ func TestTurnRecordedBeforeTranscriptWriterExistsReachesTheFile(t *testing.T) {
 	w := sess.transcript
 	sess.mu.Lock()
 	sess.transcript = nil
-	sess.transcriptReady = false
+	sess.recorder.ready = false
 	sess.mu.Unlock()
 
 	sess.recordTurn(
@@ -84,7 +84,7 @@ func TestDurableTurnRecordedBeforeTranscriptWriterExistsReachesTheFile(t *testin
 	w := sess.transcript
 	sess.mu.Lock()
 	sess.transcript = nil
-	sess.transcriptReady = false
+	sess.recorder.ready = false
 	sess.mu.Unlock()
 
 	// A non-owner durable write (recorded-or-nil): pre-attach it is held, then
@@ -130,8 +130,8 @@ func TestTurnsAreNotHeldOnceTheSessionKnowsItHasNoTranscript(t *testing.T) {
 		)
 	}
 	sess.mu.Lock()
-	held := len(sess.pendingTranscriptTurns)
-	ready := sess.transcriptReady
+	held := len(sess.recorder.held)
+	ready := sess.recorder.ready
 	sess.mu.Unlock()
 	if !ready {
 		t.Fatal("a session with no state directory never became transcript-ready; turns would accumulate for its lifetime")
@@ -150,14 +150,14 @@ func TestAttachTranscriptWithNilWriterDrainsWithoutPanic(t *testing.T) {
 	drainSessionEvents(sess)
 	sess.mu.Lock()
 	sess.transcript = nil
-	sess.transcriptReady = false
-	sess.pendingTranscriptTurns = []schema.Turn{schema.NewTurn(schema.TurnSteering, llm.User("orphan"))}
+	sess.recorder.ready = false
+	sess.recorder.held = []schema.Turn{schema.NewTurn(schema.TurnSteering, llm.User("orphan"))}
 	sess.mu.Unlock()
 
 	sess.attachTranscript(nil, nil)
 
 	sess.mu.Lock()
-	held := len(sess.pendingTranscriptTurns)
+	held := len(sess.recorder.held)
 	sess.mu.Unlock()
 	if held != 0 {
 		t.Fatalf("held turns after attaching a nil writer: got %d, want 0", held)

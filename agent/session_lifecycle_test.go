@@ -1620,14 +1620,14 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	// below cannot be delivered and takes exactly the path the asymmetry is
 	// about. Emitting past the buffer is what proves it is full: a session with
 	// no authoritative consumer drops rather than waiting.
-	emitN(sess, cap(sess.events)*2)
-	if got := len(sess.events); got != cap(sess.events) {
-		t.Fatalf("buffered %d events, want the buffer full at %d", got, cap(sess.events))
+	emitN(sess, cap(sess.Events())*2)
+	if got := len(sess.Events()); got != cap(sess.Events()) {
+		t.Fatalf("buffered %d events, want the buffer full at %d", got, cap(sess.Events()))
 	}
 	sess.CloseForShutdown()
 
 	terminal := 0
-	for ev := range sess.events {
+	for ev := range sess.Events() {
 		if ev.Kind != events.EventSessionEnd {
 			continue
 		}

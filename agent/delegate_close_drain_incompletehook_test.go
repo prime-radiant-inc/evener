@@ -46,8 +46,8 @@ func TestIncompleteCloseWarningDispatchesItsHookDespiteAFullBuffer(t *testing.T)
 
 	// The best-effort buffer is FULL, which is the condition that dropped the
 	// notification: the event cannot land, and the hook must fire anyway.
-	s.events = make(chan events.SessionEvent, 1)
-	s.events <- events.New(events.HookStartData{Event: "occupies the only slot"})
+	s.stream.queue = make(chan events.SessionEvent, 1)
+	s.stream.queue <- events.New(events.HookStartData{Event: "occupies the only slot"})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

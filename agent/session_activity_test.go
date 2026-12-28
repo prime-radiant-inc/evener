@@ -168,14 +168,14 @@ func TestSessionActivity451JobsPreserveMembershipAndCurrentStatus(t *testing.T) 
 func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	t.Parallel()
 	fixture := newStableWatchRuntimeBase(t, nil)
-	fixture.source.events = make(chan events.SessionEvent, 64)
+	fixture.source.stream.queue = make(chan events.SessionEvent, 64)
 	fixture.sourceJM.retirementOwner = fixture.source
 	args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(jobNotification) {}}
 	result, err := fixture.sourceJM.configureWatch(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireSessionActivityInvalidation(t, fixture.source.events, fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
+	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
 	params := appwire.SessionActivityListParams{Ref: encodeRef("", fixture.root.ID())}
 	page, err := fixture.root.ListActivityWatches(t.Context(), params)
 	if err != nil {
@@ -192,7 +192,7 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 		t.Fatalf("source inherited receiver watch: %+v", childPage)
 	}
 	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "delivery"})
-	requireSessionActivityInvalidation(t, fixture.source.events, fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
+	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
 	page, err = fixture.root.ListActivityWatches(t.Context(), params)
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	if _, err = fixture.sourceJM.clearReceiverWatchByID(result.WatchID, fixture.root.ID(), ""); err != nil {
 		t.Fatal(err)
 	}
-	requireSessionActivityInvalidation(t, fixture.source.events, fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
+	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
 	page, err = fixture.root.ListActivityWatches(t.Context(), params)
 	if err != nil {
 		t.Fatal(err)
@@ -573,7 +573,7 @@ func TestSessionActivityRealDelegateTree(t *testing.T) {
 	// while retaining the affected child as the logical owner.
 	c.rootRuntime.emitSessionActivityChanged(grandchildSessionID, appwire.SessionActivityResourceJobs)
 	for _, target := range []string{grandchildSessionID, parent.ChildSessionID, s.ID()} {
-		requireSessionActivityInvalidation(t, s.events, target, grandchildSessionID, appwire.SessionActivityResourceJobs)
+		requireSessionActivityInvalidation(t, s.Events(), target, grandchildSessionID, appwire.SessionActivityResourceJobs)
 	}
 	fixture.releaseMiddle(t)
 	retained, err := s.ListActivityDelegates(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", parent.ChildSessionID)})
@@ -930,7 +930,7 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
 			fixture := newStableWatchRuntimeBase(t, nil)
-			fixture.source.events = make(chan events.SessionEvent, 64)
+			fixture.source.stream.queue = make(chan events.SessionEvent, 64)
 			fixture.sourceJM.retirementOwner = fixture.source
 			target := fixture.root.ID()
 			args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: target, ReceiverNotify: func(jobNotification) {}}
@@ -943,7 +943,7 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			requireSessionActivityInvalidation(t, fixture.source.events, target, target, appwire.SessionActivityResourceWatches)
+			requireSessionActivityInvalidation(t, fixture.source.Events(), target, target, appwire.SessionActivityResourceWatches)
 			fixture.sourceJM.mu.Lock()
 			for key, cfg := range fixture.sourceJM.watches {
 				if cfg.watchID == result.WatchID {
@@ -962,14 +962,14 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				requireSessionActivityInvalidation(t, fixture.source.events, target, target, appwire.SessionActivityResourceWatches)
+				requireSessionActivityInvalidation(t, fixture.source.Events(), target, target, appwire.SessionActivityResourceWatches)
 				return
 			}
 			if !errors.Is(err, os.ErrPermission) {
 				t.Fatalf("rejected clear=%v", err)
 			}
 			select {
-			case event := <-fixture.source.events:
+			case event := <-fixture.source.Events():
 				t.Fatalf("rejected clear emitted mutation: %+v", event)
 			default:
 			}

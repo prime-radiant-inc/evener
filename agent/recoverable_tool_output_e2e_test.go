@@ -79,7 +79,7 @@ func task7ExecutedToolStarts(s *Session, toolName string) int {
 	count := 0
 	for {
 		select {
-		case event := <-s.events:
+		case event := <-s.Events():
 			if event.Kind != events.EventToolCallStart {
 				continue
 			}

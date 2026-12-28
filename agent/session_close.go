@@ -190,7 +190,7 @@ func closedWhenDone(wg *sync.WaitGroup) <-chan struct{} {
 // the join. The joins exist for DELIVERY ORDERING — an in-flight tool's end
 // event, a detached emitter's event, reaching the stream before it closes —
 // which is a nicety, not a safety property:
-// sendEvent takes eventsMu and re-checks eventsClosed, so a straggler that
+// sendEvent takes eventStream.mu and re-checks stream.closed, so a straggler that
 // emits after this gives up is dropped, never a send on a closed channel.
 //
 // Weighed against that: a goroutine parked in an operation nothing can cancel
@@ -385,7 +385,7 @@ func (s *Session) releaseRuntimeOnce(ctx context.Context, options closeOptions, 
 // jobs, disposes isolation lanes, runs the SessionEnd hook and announces
 // session_closed.
 func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
-	budgetCtx, cancelBudget := s.publishCloseBudget(ctx)
+	budgetCtx, cancelBudget := s.shutdown.publish(ctx)
 	defer cancelBudget()
 	// Sampled before beginClosing mutates state and closing: a shutdown close may
 	// claim prompt_input_exit only if the session was idle at that instant.
@@ -583,7 +583,7 @@ func (s *Session) exportsATIF() bool {
 // and leaves the session state as it was.
 func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions) error {
 	var releaseErr error
-	budgetCtx, cancelBudget := s.publishCloseBudget(ctx)
+	budgetCtx, cancelBudget := s.shutdown.publish(ctx)
 	defer cancelBudget()
 	s.beginClosing(options.forceTerminal, false)
 	joins := s.observeEventStreamJoins()
@@ -636,23 +636,49 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 	return releaseErr
 }
 
-// publishCloseBudget returns the close cascade's shared deadline: the
+// closeDeadline is published independently of the event stream lock: a
+// blocked publisher holds that lock and needs the deadline to release it.
+type closeDeadline struct {
+	budgetMu sync.RWMutex
+	ctx      context.Context
+	signal   chan struct{}
+}
+
+func (d *closeDeadline) current() context.Context {
+	d.budgetMu.RLock()
+	defer d.budgetMu.RUnlock()
+	return d.ctx
+}
+
+// The signal is stable even for senders that arrive before close starts.
+func (d *closeDeadline) done() <-chan struct{} {
+	d.budgetMu.RLock()
+	signal := d.signal
+	d.budgetMu.RUnlock()
+	if signal == nil {
+		d.budgetMu.Lock()
+		if d.signal == nil {
+			d.signal = make(chan struct{})
+		}
+		signal = d.signal
+		d.budgetMu.Unlock()
+	}
+	return signal
+}
+
+// publish returns the close cascade's shared deadline: the
 // initiating close mints it, and descendants reached via close(budgetCtx,
 // closeOptions{}) reuse it rather than minting their own. The caller defers the
 // returned cancel.
-func (s *Session) publishCloseBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+func (d *closeDeadline) publish(ctx context.Context) (context.Context, context.CancelFunc) {
 	budgetCtx, cancelBudget := ensureCloseBudget(ctx)
-	// Publish the shared deadline independently of eventsMu: an emitter may
-	// already hold eventsMu.RLock while waiting for the authoritative bridge.
-	// Its send must observe this context so the final close can acquire the
-	// write lock after the deadline instead of waiting behind that emitter.
-	s.closeCtxMu.Lock()
-	s.closeCtx = budgetCtx
-	if s.closeSignal == nil {
-		s.closeSignal = make(chan struct{})
+	d.budgetMu.Lock()
+	d.ctx = budgetCtx
+	if d.signal == nil {
+		d.signal = make(chan struct{})
 	}
-	closeSignal := s.closeSignal
-	s.closeCtxMu.Unlock()
+	closeSignal := d.signal
+	d.budgetMu.Unlock()
 	go func() {
 		<-budgetCtx.Done()
 		close(closeSignal)
@@ -933,11 +959,8 @@ func (s *Session) closeEventStream(budgetCtx context.Context, joins eventJoinSig
 		s.emitCloseBudgetWarning(budgetCtx, abandoned)
 	}
 	s.releaseAPILogRoute()
-	// Close under eventsMu so a caller-owned emit() (the client-mutation queue
+	// Close under eventStream.mu so a caller-owned emit() (the client-mutation queue
 	// handlers or the ProcessInput loop — goroutines the session cannot join)
 	// can never send on the closed channel.
-	s.eventsMu.Lock()
-	s.eventsClosed = true
-	close(s.events)
-	s.eventsMu.Unlock()
+	s.stream.close()
 }

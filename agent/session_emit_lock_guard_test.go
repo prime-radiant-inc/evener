@@ -16,7 +16,7 @@ import (
 // dropping (session_events.go). A goroutine that emits while holding a lock
 // that consumer takes therefore wedges the pair: the consumer cannot drain, the
 // emitter cannot proceed, and because the emitter blocks holding
-// eventsMu.RLock the session can no longer even be closed. Nothing in the
+// eventStream.mu.RLock the session can no longer even be closed. Nothing in the
 // compiler, in `go vet`, or in any linter here checks that.
 //
 // What DOES check it is the emit path itself — incidentally, as a side effect

@@ -3269,7 +3269,7 @@ func TestDelegateResourceSupervision_QuietAttentionAppendFailureRetriesSameIdent
 	}
 	root.mu.Lock()
 	root.transcript = reopened
-	root.transcriptReady = true
+	root.recorder.ready = true
 	root.mu.Unlock()
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("retry quiet tick: %v", err)
