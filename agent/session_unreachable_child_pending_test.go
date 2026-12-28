@@ -229,7 +229,7 @@ func TestRetryRestoredPendingWatchSendsKeepsASendWhoseDropFailed(t *testing.T) {
 // the parent's drain reports no error for it.
 func TestDrainPendingWatchSendsSkipsAChildWithoutAJobManager(t *testing.T) {
 	t.Parallel()
-	parent := &Session{subagents: newSubagentManager(0)}
+	parent := &Session{subagents: newSubagentManager(0, nil)}
 	parent.subagents.track(&subagent{id: "child-no-jm", sess: &Session{id: "child-no-jm"}, closed: true})
 
 	if _, err := parent.drainPendingWatchSendsReport(context.Background()); err != nil {

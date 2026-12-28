@@ -12,7 +12,7 @@ import (
 func TestSubagentManagerWaitForReconstructionsBlocksUntilPendingFinishes(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		m := newSubagentManager(0)
+		m := newSubagentManager(0, nil)
 		_, pending, leader, err := m.beginReconstruction("child")
 		if err != nil || !leader {
 			t.Fatalf("beginReconstruction = leader:%v err:%v, want leader", leader, err)
@@ -40,7 +40,7 @@ func TestSubagentManagerWaitForReconstructionsBlocksUntilPendingFinishes(t *test
 
 func TestSubagentManagerWaitForReconstructionsReturnsWhenNothingPending(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	m.waitForReconstructions()
 
 	_, pending, _, err := m.beginReconstruction("child")

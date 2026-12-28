@@ -1,0 +1,78 @@
+package agent
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+// tracedMutex is a sync.Mutex that reports every acquire and release to the
+// lockTracer its owner installed, so a test observer can record which locks a
+// goroutine holds and in which order. Its zero value is a plain mutex: with no
+// tracer it only locks and unlocks, and the rule name and tracer are set when
+// the owning struct is built and never written afterwards.
+type tracedMutex struct {
+	mu     sync.Mutex
+	rule   string
+	tracer *lockTracer
+}
+
+// Lock acquires the mutex and then reports the acquire to the installed
+// observer. The report happens after the acquire so an observer sees the lock
+// as held by the acquiring goroutine.
+func (l *tracedMutex) Lock() {
+	l.mu.Lock()
+	if observer := l.observer(); observer != nil {
+		observer.lockAcquired(l)
+	}
+}
+
+// Unlock reports the release to the installed observer and then unlocks the
+// mutex, so the observer sees the release while the lock is still held.
+func (l *tracedMutex) Unlock() {
+	if observer := l.observer(); observer != nil {
+		observer.lockReleased(l)
+	}
+	l.mu.Unlock()
+}
+
+// TryLock acquires the mutex without blocking and reports an acquire only when
+// it succeeded.
+func (l *tracedMutex) TryLock() bool {
+	if !l.mu.TryLock() {
+		return false
+	}
+	if observer := l.observer(); observer != nil {
+		observer.lockAcquired(l)
+	}
+	return true
+}
+
+// observer returns the observer this lock reports to, or nil when its tracer
+// is absent or no observer is installed on it.
+func (l *tracedMutex) observer() lockObserver {
+	if l.tracer == nil {
+		return nil
+	}
+	observer := l.tracer.observer.Load()
+	if observer == nil {
+		return nil
+	}
+	return *observer
+}
+
+// lockTracer holds the observer that every tracedMutex built against this
+// tracer reports to. A tracer with no observer installed observes nothing.
+// The observer is installed before any monitored activity starts, with no lock
+// held, and is never replaced while a lock built against the tracer is held;
+// the atomic pointer lets a lock read it without a lock of its own.
+type lockTracer struct {
+	observer atomic.Pointer[lockObserver]
+}
+
+// lockObserver receives every acquire and release of a tracedMutex whose tracer
+// holds it. The wrapper identifies itself by its own address; two fields that
+// share a rule name are two locks.
+type lockObserver interface {
+	lockAcquired(lock *tracedMutex)
+	lockReleased(lock *tracedMutex)
+}

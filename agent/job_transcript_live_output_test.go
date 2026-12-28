@@ -195,8 +195,8 @@ func newLiveJobTreeFixture(t *testing.T) liveJobTreeFixture {
 	rootID := identifier.MustNewSessionID()
 	coordinatorID := identifier.MustNewSessionID()
 	workerID := identifier.MustNewSessionID()
-	root := &Session{id: rootID, jobManager: &jobManager{}, subagents: newSubagentManager(0)}
-	coordinator := &Session{id: coordinatorID, jobManager: &jobManager{}, subagents: newSubagentManager(0)}
+	root := &Session{id: rootID, jobManager: &jobManager{}, subagents: newSubagentManager(0, nil)}
+	coordinator := &Session{id: coordinatorID, jobManager: &jobManager{}, subagents: newSubagentManager(0, nil)}
 	worker := &Session{id: workerID, jobManager: &jobManager{}}
 	controller := &delegateTreeController{
 		rootRuntime: root,

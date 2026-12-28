@@ -301,7 +301,7 @@ func TestCovLiveSubagentSession(t *testing.T) {
 	}
 
 	// Non-existent child — nil.
-	mgr := newSubagentManager(10)
+	mgr := newSubagentManager(10, nil)
 	if liveSubagentSession(mgr, "nonexistent") != nil {
 		t.Fatal("non-existent child should return nil")
 	}

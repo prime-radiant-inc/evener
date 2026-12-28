@@ -41,6 +41,14 @@ const (
 
 const agentPackagePath = "primeradiant.com/evener/agent"
 
+// tracedMutexTypeName is the sync.Mutex wrapper declared in package agent
+// (lock_trace.go). A field of that type is a lock field, and the one mutex
+// the wrapper declares inside itself is its implementation and is not
+// inventoried. A type of the same name in any other package is an ordinary
+// struct: its fields are not lock fields for that reason, and its own
+// sync.Mutex fields still are.
+const tracedMutexTypeName = "tracedMutex"
+
 // lockFieldInventory records every production lock field in the agent module
 // and its rule class where the production code and its guard tests state one.
 //
@@ -190,10 +198,10 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/transcript", "resumeDecodeBudget", "mu"}: lockUnclassified,
 }
 
-// TestLockFieldsAreInventoriedAndClassified pins every sync.Mutex and
-// sync.RWMutex struct field in the agent module's production code. Every lock
-// field must have one inventory entry, and the classified and unclassified
-// counts are fixed.
+// TestLockFieldsAreInventoriedAndClassified pins every sync.Mutex,
+// sync.RWMutex and tracedMutex struct field in the agent module's production
+// code. Every lock field must have one inventory entry, and the classified
+// and unclassified counts are fixed.
 func TestLockFieldsAreInventoriedAndClassified(t *testing.T) {
 	t.Parallel()
 
@@ -250,8 +258,8 @@ func (k lockFieldKey) String() string {
 
 // scanAgentLockFields walks every production Go file in the agent module,
 // including files excluded by build constraints, and returns every struct
-// field whose type is sync.Mutex or sync.RWMutex, including embedded fields
-// and pointers to those types. It skips test files, testdata, vendor,
+// field whose type is sync.Mutex, sync.RWMutex or tracedMutex, including
+// embedded fields and pointers to those types. It skips test files, testdata, vendor,
 // node_modules, directories whose names start with "." or "_", and nested
 // modules.
 func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
@@ -302,21 +310,20 @@ func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
 func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFieldKey]bool) {
 	t.Helper()
 
-	imports, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
-	if err != nil {
-		t.Fatalf("parse imports of %s: %v", path, err)
-	}
-	syncNames, dotSync := syncImportNames(imports)
-	if len(syncNames) == 0 && !dotSync {
-		return
-	}
-
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("parse %s: %v", path, err)
 	}
-	owners, aliases := structOwnersAndAliases(file, fset, path, syncNames, dotSync)
+	// Only package agent declares the wrapper; its name means nothing elsewhere.
+	wrapperDeclared := pkgPath == agentPackagePath
+	syncNames, dotSync := syncImportNames(file)
+	// Outside the wrapper's package a file with no sync import declares no
+	// lock field and no alias, so its tree needs no walk.
+	if !wrapperDeclared && len(syncNames) == 0 && !dotSync {
+		return
+	}
+	owners, aliases := structOwnersAndAliases(file, fset, path, syncNames, dotSync, wrapperDeclared)
 	for _, alias := range aliases {
 		t.Errorf("%s declares lock type alias %s; lock types may not be aliased", path, alias)
 	}
@@ -325,8 +332,11 @@ func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFiel
 			continue
 		}
 		for _, field := range st.Fields.List {
-			lockName := syncLockTypeName(field.Type, syncNames, dotSync)
+			lockName := syncLockTypeName(field.Type, syncNames, dotSync, wrapperDeclared)
 			if lockName == "" {
+				continue
+			}
+			if isWrappedMutex(owner, field, lockName, wrapperDeclared) {
 				continue
 			}
 			if len(field.Names) == 0 {
@@ -366,9 +376,17 @@ func syncImportNames(file *ast.File) (map[string]bool, bool) {
 	return names, dot
 }
 
+// isWrappedMutex reports whether field is the sync.Mutex named mu that the
+func isWrappedMutex(owner string, field *ast.Field, lockName string, wrapperDeclared bool) bool {
+	return wrapperDeclared && owner == tracedMutexTypeName && lockName == "Mutex" &&
+		len(field.Names) == 1 && field.Names[0].Name == "mu"
+}
+
 // syncLockTypeName returns "Mutex" or "RWMutex" when expr names one of the
-// sync mutex types through the file's sync import, and "" otherwise.
-func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync bool) string {
+// sync mutex types through the file's sync import, the wrapper's type name
+// when expr names tracedMutex and the file is in the package that declares
+// the wrapper, and "" otherwise.
+func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync, wrapperDeclared bool) string {
 	for {
 		switch e := expr.(type) {
 		case *ast.ParenExpr:
@@ -385,6 +403,9 @@ func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync bool) st
 			}
 			return ""
 		case *ast.Ident:
+			if e.Name == tracedMutexTypeName && wrapperDeclared {
+				return e.Name
+			}
 			if dotSync && (e.Name == "Mutex" || e.Name == "RWMutex") {
 				return e.Name
 			}
@@ -400,7 +421,7 @@ func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync bool) st
 // wherever they are declared. Named types use the type name, a package
 // variable whose value is an anonymous struct uses the variable name, and any
 // other anonymous struct is named by file and line.
-func structOwnersAndAliases(file *ast.File, fset *token.FileSet, path string, syncNames map[string]bool, dotSync bool) (map[*ast.StructType]string, []string) {
+func structOwnersAndAliases(file *ast.File, fset *token.FileSet, path string, syncNames map[string]bool, dotSync, wrapperDeclared bool) (map[*ast.StructType]string, []string) {
 	owners := map[*ast.StructType]string{}
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
@@ -437,7 +458,7 @@ func structOwnersAndAliases(file *ast.File, fset *token.FileSet, path string, sy
 				owners[n] = fmt.Sprintf("<anonymous@%s:%d>", filepath.Base(path), fset.Position(n.Pos()).Line)
 			}
 		case *ast.TypeSpec:
-			if n.Assign.IsValid() && syncLockTypeName(n.Type, syncNames, dotSync) != "" {
+			if n.Assign.IsValid() && syncLockTypeName(n.Type, syncNames, dotSync, wrapperDeclared) != "" {
 				aliases = append(aliases, n.Name.Name)
 			}
 		}

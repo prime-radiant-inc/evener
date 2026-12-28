@@ -379,7 +379,7 @@ func lcycDecodeReserve(data []byte) lcycReserveSpec {
 // endedAt per record so the eviction sort is a total order and thus
 // deterministic).
 func lcycBuildManager(spec lcycReserveSpec) *subagentManager {
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	m.maxRetainedTerminal = spec.cap
 	base := time.Unix(1000, 0)
 	for i, ss := range spec.subs {
