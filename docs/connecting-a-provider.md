@@ -111,7 +111,12 @@ Use your gateway's URL, and set `WORK_API_KEY` through your secret manager. A co
 
 **Save and test**, **Test again**, and **Test credentials** (in a connection's settings) ask the provider for its model list. Nothing is generated. A pass shows the endpoint accepted the request. It doesn't show that your account can generate, that your quota or billing is in order, or that a model can use tools.
 
-If Copilot accepts your credentials but no models are available, check **Models** in the connection's settings and your account's model access. Enable a supported model you can use, then test again. Guided setup stays open. **Continue without verification** is for providers that can't run a check. Copilot has no such option.
+If Copilot accepts your credentials but no models are available, guided setup stays open. Check which models your account can access, then open **Models** in the connection's settings.
+
+- If you see a supported model you can use, turn it on.
+- If you turned off every model and the list is now empty, open the hub host's `providers.toml` (normally `~/.config/evener/providers.toml`). Under one supported model's `[providers.<name>.models."<model-id>"]` heading, remove only `disabled = true`. Save the file, let the hub reload it, then select **Refresh live models**.
+
+Test the connection again. **Continue without verification** is for providers that can't run a check. Copilot has no such option.
 
 To find out whether a model can generate, run a small read-only task in a project with a README. This calls the model, so it may cost money:
 
@@ -134,7 +139,7 @@ Cancelling doesn't undo what's already saved, and a sign-in you cancel can still
 Open a connection in **Settings → Providers & credentials**.
 
 - **Save** applies edits to connection fields such as the name and endpoint. It stays disabled if you only switch models on or off. Each switch saves immediately. If it fails, the switch shows the saved state and the error appears next to it.
-- **Refresh live models** asks the provider for its current list. For example, Codex may show a cached list or the bundled catalog before a new model appears. Evener doesn't poll the account. A failed refresh keeps the cached rows and leaves connection edits alone.
+- **Refresh live models** asks the provider for its current list. For example, Codex may show a cached list or the bundled catalog before a new model appears. Evener doesn't poll the account. A failed refresh shows an error next to the control and leaves connection edits alone.
 - **★ make default** chooses the provider instance for model names without a provider. To [change models in one session](llm-providers.md#choose-a-model), use its composer instead.
 
 Keys are stored in `~/.config/evener/credentials.toml`. For which source wins, see [credential resolution](llm-providers.md#credential-resolution-order). Next: [daily work](daily-work.md).
