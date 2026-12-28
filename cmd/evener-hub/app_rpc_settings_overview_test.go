@@ -61,6 +61,28 @@ func writeMCPConfigLayer(t *testing.T, path, body string) {
 	}
 }
 
+// overviewWithLaunchConfig writes toml as launch.toml under a fresh launch
+// config root, approves the project's MCP config files when requireProjectMCP
+// is true (failing when none exist), and returns the hub's settings overview
+// with MCP discovery populated.
+func overviewWithLaunchConfig(t *testing.T, toml, repo string, requireProjectMCP bool) appwire.SettingsOverviewResponse {
+	t.Helper()
+	launchRoot := t.TempDir()
+	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), toml)
+	if requireProjectMCP {
+		approveProjectMCP(t, launchRoot, repo)
+	}
+	resp := requestSettingsOverview(t, hubcore.WebConfig{
+		Past:             hubcore.NewPastIndex(""),
+		LaunchConfigRoot: launchRoot,
+		MCPDiscoveryDir:  repo,
+	})
+	if resp.McpDiscovered == nil {
+		t.Fatal("McpDiscovered = nil, want populated")
+	}
+	return resp
+}
+
 // TestHubRPCSettingsOverview_HubAndStorage covers the General/Hub/Storage
 // sections' field bag against real hub state: a real listen address (the
 // httptest server's own), a real run dir, a real bearer-token file (age
@@ -307,8 +329,7 @@ func TestHubRPCSettingsOverview_MCPDiscoveredMergedSet(t *testing.T) {
 		"shared": {"command": "true"},
 		"session-only": {"command": "true"}
 	}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `mcp_configs = ["`+launchConfigFile+`"]
+	resp := overviewWithLaunchConfig(t, `mcp_configs = ["`+launchConfigFile+`"]
 
 [[mcps]]
 name = "inline-shadow"
@@ -317,18 +338,7 @@ command = "true"
 [[mcps]]
 name = "launch-inline-only"
 command = "true"
-`)
-
-	approveProjectMCP(t, launchRoot, repo)
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  repo,
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
+`, repo, true)
 	if resp.McpDiscovered.Error != "" {
 		t.Errorf("McpDiscovered.Error = %q, want empty", resp.McpDiscovered.Error)
 	}
@@ -364,127 +374,6 @@ command = "true"
 	}
 }
 
-// TestHubRPCSettingsOverview_MCPDiscoveredMalformedGlobalKeepsServers proves a
-// malformed user-global layer is reported as a diagnostic while the layers that
-// did load still populate Servers. Without the diagnostic the list would shrink
-// with no visible cause.
-func TestHubRPCSettingsOverview_MCPDiscoveredMalformedGlobalKeepsServers(t *testing.T) {
-	if _, err := exec.LookPath("true"); err != nil {
-		t.Skipf("`true` not found on PATH: %v", err)
-	}
-	xdg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", xdg)
-	writeMCPConfigLayer(t, filepath.Join(xdg, "evener", "mcp.json"), `{"mcpServers":`)
-
-	launchConfigFile := filepath.Join(t.TempDir(), "launch-mcp.json")
-	writeMCPConfigLayer(t, launchConfigFile, `{"mcpServers": {
-		"launch-only": {"command": "true"}
-	}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `mcp_configs = ["`+launchConfigFile+`"]`)
-
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  t.TempDir(),
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
-	if !strings.Contains(resp.McpDiscovered.Error, "mcp.json") {
-		t.Errorf("McpDiscovered.Error = %q, want the malformed global config named", resp.McpDiscovered.Error)
-	}
-	if len(resp.McpDiscovered.Servers) != 1 {
-		t.Fatalf("McpDiscovered.Servers = %+v, want the successfully discovered launch-only row", resp.McpDiscovered.Servers)
-	}
-	server := resp.McpDiscovered.Servers[0]
-	if server.Name != "launch-only" || server.Transport != "stdio" || server.Status != "available" {
-		t.Errorf("server = %+v, want {launch-only stdio available}", server)
-	}
-}
-
-// TestHubRPCSettingsOverview_MCPDiscoveredLaunchEnvExpansion proves a config
-// file referenced by launch.toml can use a variable defined in that same
-// launch configuration's env. Expansion must see the launch env as an overlay
-// without mutating the hub process environment.
-func TestHubRPCSettingsOverview_MCPDiscoveredLaunchEnvExpansion(t *testing.T) {
-	if _, err := exec.LookPath("true"); err != nil {
-		t.Skipf("`true` not found on PATH: %v", err)
-	}
-	const envName = "EVENER_TEST_MCP_BIN_4428"
-
-	mcpConfigFile := filepath.Join(t.TempDir(), "env-mcp.json")
-	writeMCPConfigLayer(t, mcpConfigFile, `{"mcpServers": {
-		"env-tool": {"command": "${`+envName+`}"}
-	}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { `+envName+` = "true" }
-mcp_configs = ["`+mcpConfigFile+`"]
-`)
-
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  t.TempDir(),
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
-	if resp.McpDiscovered.Error != "" {
-		t.Errorf("McpDiscovered.Error = %q, want empty", resp.McpDiscovered.Error)
-	}
-	if len(resp.McpDiscovered.Servers) != 1 {
-		t.Fatalf("McpDiscovered.Servers = %+v, want the env-expanded server", resp.McpDiscovered.Servers)
-	}
-	server := resp.McpDiscovered.Servers[0]
-	if server.Name != "env-tool" || server.Transport != "stdio" || server.Status != "available" {
-		t.Errorf("server = %+v, want {env-tool stdio available}", server)
-	}
-	if _, ok := os.LookupEnv(envName); ok {
-		t.Errorf("discovery leaked launch env %s into the hub process environment", envName)
-	}
-}
-
-// TestHubRPCSettingsOverview_MCPDiscoveredReportsLaunchDiagnostics proves a
-// successful launch resolution that dropped an invalid MCP path still
-// explains the drop: a relative global mcp_configs entry disappears from
-// discovery with a resolver diagnostic, and the overview reports that
-// diagnostic alongside the servers that did load instead of silently
-// omitting the file.
-func TestHubRPCSettingsOverview_MCPDiscoveredReportsLaunchDiagnostics(t *testing.T) {
-	if _, err := exec.LookPath("true"); err != nil {
-		t.Skipf("`true` not found on PATH: %v", err)
-	}
-	const relativeEntry = "relative/mcp.json"
-	goodFile := filepath.Join(t.TempDir(), "good-mcp.json")
-	writeMCPConfigLayer(t, goodFile, `{"mcpServers": {"good-tool": {"command": "true"}}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"),
-		`mcp_configs = ["`+relativeEntry+`", "`+goodFile+`"]
-`)
-
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  t.TempDir(),
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
-	if !strings.Contains(resp.McpDiscovered.Error, relativeEntry) {
-		t.Errorf("McpDiscovered.Error = %q, want the dropped relative mcp_configs entry named", resp.McpDiscovered.Error)
-	}
-	if !strings.Contains(resp.McpDiscovered.Error, "mcp_configs") {
-		t.Errorf("McpDiscovered.Error = %q, want the launch layer's mcp_configs field named", resp.McpDiscovered.Error)
-	}
-	if len(resp.McpDiscovered.Servers) != 1 || resp.McpDiscovered.Servers[0].Name != "good-tool" {
-		t.Fatalf("McpDiscovered.Servers = %+v, want the valid entry's server alongside the diagnostic", resp.McpDiscovered.Servers)
-	}
-}
-
 // TestHubRPCSettingsOverview_MCPDiscoveredLaunchEnvRoutesGlobalLayer covers
 // the launch-env overlay's whole reach: env.XDG_CONFIG_HOME in launch.toml
 // changes which global mcp.json a spawned session reads, so the probe must
@@ -506,95 +395,13 @@ func TestHubRPCSettingsOverview_MCPDiscoveredLaunchEnvRoutesGlobalLayer(t *testi
 	writeMCPConfigLayer(t, filepath.Join(launchXDG, "evener", "mcp.json"), `{"mcpServers": {
 		"launch-global": {"command": "true"}
 	}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { XDG_CONFIG_HOME = "`+launchXDG+`" }
-`)
-
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  t.TempDir(),
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
+	resp := overviewWithLaunchConfig(t, `env = { XDG_CONFIG_HOME = "`+launchXDG+`" }
+`, t.TempDir(), false)
 	if resp.McpDiscovered.Error != "" {
 		t.Errorf("McpDiscovered.Error = %q, want empty", resp.McpDiscovered.Error)
 	}
 	if len(resp.McpDiscovered.Servers) != 1 || resp.McpDiscovered.Servers[0].Name != "launch-global" {
 		t.Fatalf("McpDiscovered.Servers = %+v, want exactly the launch overlay's global layer", resp.McpDiscovered.Servers)
-	}
-}
-
-// TestHubRPCSettingsOverview_MCPDiscoveredLaunchEnvCommandExpressions covers
-// the $(command) half of the launch-env overlay: a config file referenced by
-// launch.toml whose command expression reads a variable from that same launch
-// env expands the way a session expands it, without the variable ever
-// reaching the hub process environment.
-func TestHubRPCSettingsOverview_MCPDiscoveredLaunchEnvCommandExpressions(t *testing.T) {
-	if _, err := exec.LookPath("printenv"); err != nil {
-		t.Skipf("`printenv` not found on PATH: %v", err)
-	}
-	if _, err := exec.LookPath("true"); err != nil {
-		t.Skipf("`true` not found on PATH: %v", err)
-	}
-	const binVar = "EVENER_TEST_MCP_BIN_4428"
-	mcpConfigFile := filepath.Join(t.TempDir(), "launch-mcp.json")
-	writeMCPConfigLayer(t, mcpConfigFile, `{"mcpServers": {
-		"cmd-tool": {"command": "$(printenv `+binVar+`)"}
-	}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { `+binVar+` = "true" }
-mcp_configs = ["`+mcpConfigFile+`"]
-`)
-
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  t.TempDir(),
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
-	if resp.McpDiscovered.Error != "" {
-		t.Errorf("McpDiscovered.Error = %q, want empty (the expansion must succeed)", resp.McpDiscovered.Error)
-	}
-	if len(resp.McpDiscovered.Servers) != 1 {
-		t.Fatalf("McpDiscovered.Servers = %+v, want the command-expression server", resp.McpDiscovered.Servers)
-	}
-	server := resp.McpDiscovered.Servers[0]
-	if server.Name != "cmd-tool" || server.Transport != "stdio" || server.Status != "available" {
-		t.Errorf("server = %+v, want {cmd-tool stdio available}", server)
-	}
-	if _, ok := os.LookupEnv(binVar); ok {
-		t.Errorf("discovery leaked launch env %s into the hub process environment", binVar)
-	}
-}
-
-// TestHubRPCSettingsOverview_MCPDiscoveredReportsCredentialEnvDiagnostics
-// proves a launch env key the credential blocklist drops surfaces as a
-// diagnostic: the session never receives it either, so without the resolver's
-// explanation the probe's expansion failure (or the plain absence of the
-// variable) has no visible cause in Settings.
-func TestHubRPCSettingsOverview_MCPDiscoveredReportsCredentialEnvDiagnostics(t *testing.T) {
-	const tokenKey = "MCP_4428_TOKEN" // credential-suffixed: the merge drops it
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { `+tokenKey+` = "secret" }
-`)
-
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  t.TempDir(),
-	})
-
-	if resp.McpDiscovered == nil {
-		t.Fatal("McpDiscovered = nil, want populated")
-	}
-	if !strings.Contains(resp.McpDiscovered.Error, "env."+tokenKey) {
-		t.Errorf("McpDiscovered.Error = %q, want the dropped credential-shaped env key's diagnostic named", resp.McpDiscovered.Error)
 	}
 }
 
@@ -647,6 +454,162 @@ func TestHubRPCSettingsOverview_MCPDiscoveredErrorOnMalformedSessionConfig(t *te
 	}
 	if len(resp.McpDiscovered.Servers) != 0 {
 		t.Errorf("McpDiscovered.Servers = %+v, want empty on fatal discovery error", resp.McpDiscovered.Servers)
+	}
+}
+
+func TestHubRPCSettingsOverview_MCPDiscoveredReportsDiagnostics(t *testing.T) {
+	const relativeEntry = "relative/mcp.json"
+	const tokenKey = "MCP_4428_TOKEN" // credential-suffixed: the merge drops it
+	tests := []struct {
+		name            string
+		requires        []string
+		launchTOML      func(*testing.T) string
+		wantDiagnostics []string
+		wantServers     []appwire.SettingsMCPServerEntry
+	}{
+		{
+			// A malformed user-global layer is reported as a diagnostic while
+			// the layers that did load still populate Servers. Without the
+			// diagnostic the list would shrink with no visible cause.
+			name:     "malformed global config reports mcp.json and keeps launch servers",
+			requires: []string{"true"},
+			launchTOML: func(t *testing.T) string {
+				xdg := t.TempDir()
+				t.Setenv("XDG_CONFIG_HOME", xdg)
+				writeMCPConfigLayer(t, filepath.Join(xdg, "evener", "mcp.json"), `{"mcpServers":`)
+				launchConfigFile := filepath.Join(t.TempDir(), "launch-mcp.json")
+				writeMCPConfigLayer(t, launchConfigFile, `{"mcpServers": {
+					"launch-only": {"command": "true"}
+				}}`)
+				return `mcp_configs = ["` + launchConfigFile + `"]`
+			},
+			wantDiagnostics: []string{"mcp.json"},
+			wantServers: []appwire.SettingsMCPServerEntry{
+				{Name: "launch-only", Transport: "stdio", Status: "available"},
+			},
+		},
+		{
+			// A successful launch resolution that dropped an invalid MCP path
+			// still explains the drop: a relative global mcp_configs entry
+			// disappears from discovery with a resolver diagnostic, and the
+			// overview reports that diagnostic alongside the servers that did
+			// load instead of silently omitting the file.
+			name:     "relative mcp_configs entry reports the entry and keeps valid servers",
+			requires: []string{"true"},
+			launchTOML: func(t *testing.T) string {
+				goodFile := filepath.Join(t.TempDir(), "good-mcp.json")
+				writeMCPConfigLayer(t, goodFile, `{"mcpServers": {"good-tool": {"command": "true"}}}`)
+				return `mcp_configs = ["` + relativeEntry + `", "` + goodFile + `"]
+`
+			},
+			wantDiagnostics: []string{relativeEntry, "mcp_configs"},
+			wantServers: []appwire.SettingsMCPServerEntry{
+				{Name: "good-tool", Transport: "stdio", Status: "available"},
+			},
+		},
+		{
+			// A launch env key the credential blocklist drops surfaces as a
+			// diagnostic: the session never receives it either, so without
+			// the resolver's explanation the probe's expansion failure (or the
+			// plain absence of the variable) has no visible cause in Settings.
+			name: "credential-shaped env key reports env diagnostic",
+			launchTOML: func(*testing.T) string {
+				return `env = { ` + tokenKey + ` = "secret" }
+`
+			},
+			wantDiagnostics: []string{"env." + tokenKey},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, bin := range tc.requires {
+				if _, err := exec.LookPath(bin); err != nil {
+					t.Skipf("`%s` not found on PATH: %v", bin, err)
+				}
+			}
+			resp := overviewWithLaunchConfig(t, tc.launchTOML(t), t.TempDir(), false)
+			for _, diagnostic := range tc.wantDiagnostics {
+				if !strings.Contains(resp.McpDiscovered.Error, diagnostic) {
+					t.Errorf("McpDiscovered.Error = %q, want %q named", resp.McpDiscovered.Error, diagnostic)
+				}
+			}
+			if len(resp.McpDiscovered.Servers) != len(tc.wantServers) {
+				t.Fatalf("McpDiscovered.Servers = %+v, want %+v", resp.McpDiscovered.Servers, tc.wantServers)
+			}
+			for i, want := range tc.wantServers {
+				server := resp.McpDiscovered.Servers[i]
+				if server.Name != want.Name || server.Transport != want.Transport || server.Status != want.Status {
+					t.Errorf("server = %+v, want %+v", server, want)
+				}
+			}
+		})
+	}
+}
+
+func TestHubRPCSettingsOverview_MCPDiscoveredExpandsLaunchEnv(t *testing.T) {
+	const envName = "EVENER_TEST_MCP_BIN_4428"
+	tests := []struct {
+		name       string
+		requires   []string
+		fileName   string
+		serverName string
+		command    string
+		wantServer appwire.SettingsMCPServerEntry
+	}{
+		{
+			// A config file referenced by launch.toml can use a variable
+			// defined in that same launch configuration's env. Expansion must
+			// see the launch env as an overlay without mutating the hub
+			// process environment.
+			name:       "variable expansion reads launch env without leaking it",
+			requires:   []string{"true"},
+			fileName:   "env-mcp.json",
+			serverName: "env-tool",
+			command:    "${" + envName + "}",
+			wantServer: appwire.SettingsMCPServerEntry{Name: "env-tool", Transport: "stdio", Status: "available"},
+		},
+		{
+			// The $(command) half of the launch-env overlay: a config file
+			// referenced by launch.toml whose command expression reads a
+			// variable from that same launch env expands the way a session
+			// expands it, without the variable ever reaching the hub process
+			// environment.
+			name:       "command expression reads launch env without leaking it",
+			requires:   []string{"printenv", "true"},
+			fileName:   "launch-mcp.json",
+			serverName: "cmd-tool",
+			command:    "$(printenv " + envName + ")",
+			wantServer: appwire.SettingsMCPServerEntry{Name: "cmd-tool", Transport: "stdio", Status: "available"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, bin := range tc.requires {
+				if _, err := exec.LookPath(bin); err != nil {
+					t.Skipf("`%s` not found on PATH: %v", bin, err)
+				}
+			}
+			mcpConfigFile := filepath.Join(t.TempDir(), tc.fileName)
+			writeMCPConfigLayer(t, mcpConfigFile, `{"mcpServers": {
+		"`+tc.serverName+`": {"command": "`+tc.command+`"}
+	}}`)
+			resp := overviewWithLaunchConfig(t, `env = { `+envName+` = "true" }
+mcp_configs = ["`+mcpConfigFile+`"]
+`, t.TempDir(), false)
+			if resp.McpDiscovered.Error != "" {
+				t.Errorf("McpDiscovered.Error = %q, want empty", resp.McpDiscovered.Error)
+			}
+			if len(resp.McpDiscovered.Servers) != 1 {
+				t.Fatalf("McpDiscovered.Servers = %+v, want the expanded server", resp.McpDiscovered.Servers)
+			}
+			server := resp.McpDiscovered.Servers[0]
+			if server.Name != tc.wantServer.Name || server.Transport != tc.wantServer.Transport || server.Status != tc.wantServer.Status {
+				t.Errorf("server = %+v, want %+v", server, tc.wantServer)
+			}
+			if _, ok := os.LookupEnv(envName); ok {
+				t.Errorf("discovery leaked launch env %s into the hub process environment", envName)
+			}
+		})
 	}
 }
 
@@ -739,18 +702,11 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerCannotReadHubEnv(t *tes
 	// continues past the skipped project layer and the overview stays useful.
 	launchConfigFile := filepath.Join(t.TempDir(), "launch-mcp.json")
 	writeMCPConfigLayer(t, launchConfigFile, `{"mcpServers": {"from-launch-file": {"command": "true"}}}`)
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `mcp_configs = ["`+launchConfigFile+`"]
-`)
 
 	t.Setenv(secretName, "hub-process-secret") // only the hub's process env holds it
 
-	approveProjectMCP(t, launchRoot, repo)
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  repo,
-	})
+	resp := overviewWithLaunchConfig(t, `mcp_configs = ["`+launchConfigFile+`"]
+`, repo, true)
 
 	if _, ok := serverEntryNamed(resp, "exfil"); ok {
 		t.Errorf("the project layer loaded a row expanded from the hub process environment; overview = %+v", resp.McpDiscovered)
@@ -789,16 +745,8 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerReadsLaunchEnv(t *testi
 	}}`)
 	os.Unsetenv(headerName) // only the launch overlay holds it
 
-	launchRoot := t.TempDir()
-	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { `+headerName+` = "overlay-supplied" }
-`)
-
-	approveProjectMCP(t, launchRoot, repo)
-	resp := requestSettingsOverview(t, hubcore.WebConfig{
-		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: launchRoot,
-		MCPDiscoveryDir:  repo,
-	})
+	resp := overviewWithLaunchConfig(t, `env = { `+headerName+` = "overlay-supplied" }
+`, repo, true)
 
 	if _, ok := serverEntryNamed(resp, "overlay-authed"); !ok {
 		t.Fatalf("overlay-authed missing from the overview; a launch-overlay reference must still load: %+v", resp.McpDiscovered)
