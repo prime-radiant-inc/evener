@@ -17,11 +17,11 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
-// deletedTargetStore creates a deletion store and records projectID's target
-// ref/threadID as deleted.
-func deletedTargetStore(t *testing.T, projectID, ref, threadID string) *hubcore.DeletionStore {
+// deletedTargetStore creates a deletion store at root and records projectID's
+// target ref/threadID as deleted.
+func deletedTargetStore(t *testing.T, root, projectID, ref, threadID string) *hubcore.DeletionStore {
 	t.Helper()
-	store, err := hubcore.NewDeletionStore(t.TempDir())
+	store, err := hubcore.NewDeletionStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func deletedTargetStore(t *testing.T, projectID, ref, threadID string) *hubcore.
 
 func TestDeletionFenceRejectsSourceResolution(t *testing.T) {
 	ref := localAppRef(webTestSessionID)
-	store := deletedTargetStore(t, "project-fence-0123456789", ref, webTestSessionID)
+	store := deletedTargetStore(t, t.TempDir(), "project-fence-0123456789", ref, webTestSessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
@@ -67,7 +67,7 @@ func TestDeletionFenceDoesNotFallBackToPastThread(t *testing.T) {
 	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	ref := localAppRef(sessionID)
-	store := deletedTargetStore(t, project.ID, ref, sessionID)
+	store := deletedTargetStore(t, root, project.ID, ref, sessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
@@ -101,7 +101,7 @@ func TestDeletionFenceRejectsResumeBeforeSpawner(t *testing.T) {
 	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	ref := localAppRef(sessionID)
-	store := deletedTargetStore(t, project.ID, ref, sessionID)
+	store := deletedTargetStore(t, root, project.ID, ref, sessionID)
 	resumeCalls := 0
 	spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		resumeCalls++
@@ -132,7 +132,7 @@ func TestDeletionFenceRejectsResumeBeforeSpawner(t *testing.T) {
 func TestDeletionFenceRejectsResumeWithNilSpawner(t *testing.T) {
 	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
 	ref := localAppRef(sessionID)
-	store := deletedTargetStore(t, "project-resume-nil-0123456789", ref, sessionID)
+	store := deletedTargetStore(t, t.TempDir(), "project-resume-nil-0123456789", ref, sessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
@@ -146,7 +146,7 @@ func TestDeletionFenceRejectsResumeWithNilSpawner(t *testing.T) {
 
 func TestDeletionFenceRejectsMutationWithTargetDeletedOutcome(t *testing.T) {
 	ref := localAppRef(webTestSessionID)
-	store := deletedTargetStore(t, "project-mutate-0123456789", ref, webTestSessionID)
+	store := deletedTargetStore(t, t.TempDir(), "project-mutate-0123456789", ref, webTestSessionID)
 	cfg := hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   hubcore.NewResumeLocks(),
@@ -217,7 +217,7 @@ func TestDeletionFenceRejectsMutationWithTargetDeletedOutcome(t *testing.T) {
 func TestDeletionFenceRejectsRelayBeforeSubscribe(t *testing.T) {
 	threadID := "02wMz5Txv1C3Hut0M8GCeB"
 	ref := localAppRef(threadID)
-	store := deletedTargetStore(t, "project-relay-0123456789", ref, threadID)
+	store := deletedTargetStore(t, t.TempDir(), "project-relay-0123456789", ref, threadID)
 	source := &deletionFenceRelaySource{
 		thread: appwire.Thread{
 			ID:     threadID,
@@ -436,7 +436,7 @@ func TestDeletionFenceTurnStartDoesNotWaitForRelayWhileOwningTarget(t *testing.T
 func TestDeletionFenceRejectsForkBeforeLaunchingChild(t *testing.T) {
 	threadID := "02wMz5Txv1C3Hut0M8GCeB"
 	ref := localAppRef(threadID)
-	store := deletedTargetStore(t, "project-fork-0123456789", ref, threadID)
+	store := deletedTargetStore(t, t.TempDir(), "project-fork-0123456789", ref, threadID)
 	oldAside := hubAsideSession
 	t.Cleanup(func() { hubAsideSession = oldAside })
 	launchCalls := 0
