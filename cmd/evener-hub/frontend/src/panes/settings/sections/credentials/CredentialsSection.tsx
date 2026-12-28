@@ -36,6 +36,7 @@ import {
 } from "@evener/appwire-client";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useAuthStatusesStore } from "../../../../stores/authStatuses";
+import { connectionStore } from "../../../../stores/connection";
 import { credentialsStore, isStaleListingRefusal, useCredentialsStore } from "../../../../stores/credentials";
 import {
   Button,
@@ -208,13 +209,12 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
     return true;
   }
 
-  // Pending credential tests and model errors belong to one connection. Observe
-  // its replacement directly: a fast listing can land before React renders the
-  // stale rows. Ordinary saves also replace the list but must keep other switches' errors.
+  // Pending tests and model errors belong to one client. The listing can stay
+  // stale across multiple replacements, and ordinary saves also replace rows.
   useEffect(
     () =>
-      credentialsStore.subscribe((current, previous) => {
-        if (!current.listingFromPreviousConnection || previous.listingFromPreviousConnection) return;
+      connectionStore.subscribe((current, previous) => {
+        if (current.client === previous.client) return;
         modelConnection.current += 1;
         setCredentialTests({});
         setModelToggleErrors(new Map());

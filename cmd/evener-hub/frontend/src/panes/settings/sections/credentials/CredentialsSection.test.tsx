@@ -1589,11 +1589,25 @@ describe("model toggles", () => {
     await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
     expect(credentialsStore.getState().refreshingInstances.has("work")).toBe(true);
 
+    // Refresh remains available while a replacement reads its first listing.
+    const listing = deferred<InstanceListResponse>();
+    const secondRefresh = deferred<InstanceListResponse>();
+    const interim = new FakeClient("ready");
+    interim.on("evener/instance/list", () => listing.promise);
+    interim.on("evener/instance/refreshModels", () => secondRefresh.promise);
+    await act(async () => connectionStore.getState().connect(interim));
+    expect(credentialsStore.getState().listingFromPreviousConnection).toBe(true);
+    expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
+    await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
+    expect(credentialsStore.getState().refreshingInstances.has("work")).toBe(true);
+
     const replacement = new FakeClient("ready");
     replacement.on("evener/instance/list", () => LIST);
     await act(async () => connectionStore.getState().connect(replacement));
     await waitFor(() => expect(credentialsStore.getState().listingFromPreviousConnection).toBe(false));
     await act(async () => refresh.reject(new Error("boom")));
+    await act(async () => secondRefresh.reject(new Error("boom")));
+    await act(async () => listing.resolve(LIST));
     expect(modelToggleAlert("claude-opus-4-6")).toBeNull();
     expect(refreshAlert()).toBeNull();
   });
