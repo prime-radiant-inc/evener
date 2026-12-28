@@ -23,8 +23,28 @@ func (f *failingTB) Fatalf(format string, args ...any) {
 
 func TestWriteFileCreatesMissingParentsAndWritesContent(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "nested", "deeper", "file.txt")
+	root := t.TempDir()
+	path := filepath.Join(root, "nested", "deeper", "file.txt")
 	WriteFile(t, path, "first")
+	for _, dir := range []string{filepath.Join(root, "nested"), filepath.Join(root, "nested", "deeper")} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat created parent directory %s: %v", dir, err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("created parent %s is not a directory", dir)
+		}
+		if got := info.Mode().Perm(); got != 0o755 {
+			t.Fatalf("created parent %s mode = %04o, want %04o", dir, got, 0o755)
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat written file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Fatalf("written file mode = %04o, want %04o", got, 0o644)
+	}
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read written file: %v", err)
