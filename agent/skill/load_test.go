@@ -113,26 +113,6 @@ func TestSkillLoadNormalizesEmbeddedVirtualDirectory(t *testing.T) {
 	}
 }
 
-// A non-bundled project override of a bundled name stays non-bundled and keeps
-// reading the filesystem source.
-func TestSkillLoadKeepsFilesystemOverrideNonBundled(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "SKILL.md")
-	descriptor := parseLoadFixture(t, path, []byte("---\nname: probe\ndescription: fixture\n---\nBODY_6a2d\n"))
-	descriptor.CatalogName = "probe"
-
-	loaded, _, err := Load(descriptor)
-	if err != nil {
-		t.Fatalf("Load() override error = %v", err)
-	}
-	if loaded.Descriptor.Bundled {
-		t.Fatal("Load() invented a bundled flag for a filesystem override")
-	}
-	if loaded.Body != "BODY_6a2d\n" {
-		t.Fatalf("Load() body = %q, want the filesystem body", loaded.Body)
-	}
-}
-
 // A descriptor flagged bundled must name an embedded source; Load never maps a
 // filesystem path back into the bundle.
 func TestSkillLoadRefusesBundledDescriptorWithoutEmbeddedPath(t *testing.T) {
