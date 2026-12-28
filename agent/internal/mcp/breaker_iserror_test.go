@@ -80,8 +80,12 @@ func TestMCPBreaker_IsErrorFailuresParkAtThird(t *testing.T) {
 	if !third.IsError {
 		t.Fatalf("call 3: IsError=false, output=%q", third.Output)
 	}
-	if !strings.HasPrefix(third.Output, tool.ParkPrefix) {
-		t.Errorf("call 3 park text = %q, want prefix %q", third.Output, tool.ParkPrefix)
+	if !third.BreakerParked {
+		t.Errorf("call 3: BreakerParked = false, want true")
+	}
+	want := "evener did not execute this call: s__probe with equivalent arguments has now failed 3 times with the same error; it will not be executed again until you change the arguments or the approach."
+	if !strings.HasPrefix(third.Output, want) {
+		t.Errorf("call 3 park text = %q, want prefix %q", third.Output, want)
 	}
 	if !strings.Contains(third.Output, "boom: upstream 400") {
 		t.Errorf("call 3 park text omits the failure snippets: %q", third.Output)
