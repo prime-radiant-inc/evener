@@ -8,12 +8,17 @@ import (
 // tracedMutex is a sync.Mutex that reports every acquire and release to the
 // lockTracer its owner installed, so a test observer can record which locks a
 // goroutine holds and in which order. Its zero value is a plain mutex: with no
-// tracer it only locks and unlocks, and the rule name and tracer are set when
-// the owning struct is built and never written afterwards.
+// tracer it only locks and unlocks. The owner sets the rule name and tracer
+// once, before any other goroutine can reach the lock.
 type tracedMutex struct {
 	mu     sync.Mutex
 	rule   string
 	tracer *lockTracer
+}
+
+func (l *tracedMutex) name(rule string, tracer *lockTracer) {
+	l.rule = rule
+	l.tracer = tracer
 }
 
 // Lock acquires the mutex and then reports the acquire to the installed

@@ -1141,7 +1141,7 @@ type Session struct {
 	// Guarded by its own mutex; never taken while holding sub.mu. Where it is
 	// held together with the job manager mutex, jm.mu is taken FIRST and this
 	// one second.
-	pendingJobNotifsMu sync.Mutex
+	pendingJobNotifsMu tracedMutex
 	pendingJobNotifs   []jobNotification
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls jobStatusPolls

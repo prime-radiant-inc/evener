@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -31,6 +30,7 @@ const (
 
 type delegateTreeControllerConfig struct {
 	store               *delegatestore.Store
+	tracer              *lockTracer
 	rootRuntime         *Session
 	rootSessionID       string
 	stateDir            string
@@ -69,7 +69,7 @@ type delegateHoldEntry struct {
 }
 
 type delegateTreeController struct {
-	mu sync.Mutex
+	mu tracedMutex
 
 	store   *delegatestore.Store
 	durable delegatestore.State
@@ -544,6 +544,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		runStarts:           runStarts,
 		owedAdmission:       true,
 	}
+	c.mu.name("delegateTreeController.mu", cfg.tracer)
 	for _, event := range events {
 		if event.Created != nil {
 			c.noteActivityAdmissionLocked(event)

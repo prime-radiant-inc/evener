@@ -647,6 +647,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}()
 	}
 	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal, s.lockTracer)
+	s.pendingJobNotifsMu.name("Session.pendingJobNotifsMu", s.lockTracer)
 	newJM := newJobManager
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
 		newJM = newJobManagerNoSync
@@ -660,6 +661,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if err != nil {
 		return nil, fmt.Errorf("job manager: %w", err)
 	}
+	jm.nameLocks(s.lockTracer)
 	defer func() {
 		if !initComplete {
 			_ = jm.closeStoreOnly()
@@ -1765,6 +1767,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 
 func (s *Session) createRestoredJobManager() (*jobManager, error) {
 	s.subagents = newSubagentManager(s.cfg.MaxRetainedTerminal, s.lockTracer)
+	s.pendingJobNotifsMu.name("Session.pendingJobNotifsMu", s.lockTracer)
 	newJM := newJobManager
 	if s.cfg.testOnly.noSyncJobStore || testSpeedIO(s.cfg) {
 		newJM = newJobManagerNoSync
@@ -1773,6 +1776,7 @@ func (s *Session) createRestoredJobManager() (*jobManager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("job manager: %w", err)
 	}
+	jm.nameLocks(s.lockTracer)
 	return jm, nil
 }
 

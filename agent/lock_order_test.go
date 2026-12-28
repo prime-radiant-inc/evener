@@ -343,6 +343,27 @@ func (b *joinBarrier) releaseAndWait() {
 	testwait.Receive(b.t, "the lock-order workers to exit", b.allExited)
 }
 
+func TestLockOrderSessionLocksReportToRoot(t *testing.T) {
+	t.Parallel()
+	root := newOwnTimerFixture(t).root
+	rec := newLockRecorder()
+	rec.observe(t, root.lockTracer)
+	for name, lock := range map[string]sync.Locker{
+		"jobManager.mu":              &root.jobManager.mu,
+		"jobManager.watchNotifyMu":   &root.jobManager.watchNotifyMu,
+		"Session.pendingJobNotifsMu": &root.pendingJobNotifsMu,
+		"delegateTreeController.mu":  &root.delegateController.mu,
+	} {
+		lock.Lock()
+		held := rec.snapshot().heldLocks()
+		lock.Unlock()
+		if len(held) != 1 || held[0].rule != name {
+			t.Errorf("acquired %s, recorder saw %v", name, held)
+		}
+	}
+	rec.snapshot().requireClean(t)
+}
+
 // TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock drives
 // the production path that nests the locks on a real session. A send to a
 // cold delegate restores it through delegateRuntime.restoreIdle, which names

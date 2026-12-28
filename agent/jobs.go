@@ -64,7 +64,7 @@ type jobManager struct {
 	// retirementOwner is installed before publication and never rebound. Unlike
 	// stable-parent routing, process admission follows the Session's atomic pointer.
 	retirementOwner *Session
-	mu              sync.Mutex
+	mu              tracedMutex
 	// liveActivityFold folds this manager's own journal for the live activity
 	// path. It lives here, not in the process-wide fold cache, so the activity
 	// read has a committed boundary (this manager's store), a lifetime tied to
@@ -73,7 +73,7 @@ type jobManager struct {
 	liveActivityFold       liveJobFold
 	watchActivityMu        sync.Mutex
 	watchActivityReceivers map[string]struct{}
-	watchNotifyMu          sync.Mutex
+	watchNotifyMu          tracedMutex
 	watchPersistMu         sync.Mutex
 	// watchPersistDone is non-nil while one watch-journal transition owns the
 	// process-local serialization token. Waiters observe it under watchPersistMu
@@ -823,6 +823,11 @@ func jobsDir(stateDir, sessionID string) string {
 
 type jobStoreOpener func(string) (*jobstore.Store, error)
 type outputStoreOpener func(string, int64) (*jobstore.OutputStore, error)
+
+func (jm *jobManager) nameLocks(tracer *lockTracer) {
+	jm.mu.name("jobManager.mu", tracer)
+	jm.watchNotifyMu.name("jobManager.watchNotifyMu", tracer)
+}
 
 func newJobManager(stateDir, sessionID string, enqueue func(jobNotification)) (*jobManager, error) {
 	return newJobManagerWithStoreOpen(stateDir, sessionID, enqueue, jobstore.Open, jobstore.CreateOutput)

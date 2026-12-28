@@ -38,6 +38,7 @@ func (s *Session) bootstrapDelegateResources() error {
 	}
 	controller, err := openDelegateTreeController(delegateTreeControllerConfig{
 		store:               store,
+		tracer:              s.lockTracer,
 		rootRuntime:         s,
 		rootSessionID:       s.id,
 		stateDir:            s.stateDir,
