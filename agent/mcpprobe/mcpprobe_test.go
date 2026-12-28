@@ -26,12 +26,12 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mcphttp"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/mcpprobe"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/oauthservertest"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -1352,7 +1352,7 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 						w.WriteHeader(http.StatusUnauthorized)
 					})
 				})
-				authClient := agenttest.NewTLSClient(t, oauth.srv, srv)
+				authClient := oauthservertest.NewTLSClient(t, oauth.srv, srv)
 				authClient.Timeout = 5 * time.Second
 				h := newOAuthProbeHarness(t, "tls-auth-client", "http", oauth, srv, authClient, true)
 				saveProbeOAuthToken(t, h.store, oauth.url(), h.endpoint, accessToken, "probe-refresh-token")
@@ -1805,7 +1805,7 @@ func TestProbe_ReportsTypedAuthErrorKind(t *testing.T) {
 				t.Cleanup(srv.Close)
 				endpoint := mustCanonicalEndpoint(t, srv.URL)
 				oauth.serveMetadata(t, endpoint)
-				httpClient := agenttest.NewTLSClient(t, oauth.srv, srv)
+				httpClient := oauthservertest.NewTLSClient(t, oauth.srv, srv)
 				store, auth := newProbeOAuthAuth(t, httpClient)
 				saveProbeOAuthTokenWithState(t, store, oauth.url(), endpoint, "reauth-access", "reauth-refresh", mcpauth.TokenStateReauthRequired)
 				cfg := mcpconfig.ServerConfig{

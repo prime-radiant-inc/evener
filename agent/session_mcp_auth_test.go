@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/internal/oauthservertest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -232,7 +233,7 @@ func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
 		})
 	})
 
-	client := agenttest.NewTLSClient(t, oauth.srv, needsSrv, lateSrv)
+	client := oauthservertest.NewTLSClient(t, oauth.srv, needsSrv, lateSrv)
 	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
@@ -371,7 +372,7 @@ func TestSessionInitMCPRegistersProtectedServerFromSavedCredential(t *testing.T)
 		t.Fatalf("write MCP config: %v", err)
 	}
 
-	client := agenttest.NewTLSClient(t, oauth.srv, srv)
+	client := oauthservertest.NewTLSClient(t, oauth.srv, srv)
 	dir := t.TempDir()
 	initGitRepo(t, dir)
 	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
