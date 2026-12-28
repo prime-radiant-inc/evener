@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -1005,5 +1006,66 @@ func TestSubagent_WorkingDir_SharesParentPIDTracking(t *testing.T) {
 	_, ok := env.runningPIDs.Load(12345)
 	if !ok {
 		t.Fatal("PID stored in child env not visible in parent env — PID tracking is not shared")
+	}
+}
+
+// TestIsLocalEnv covers isLocalEnv (lines 278-280).
+func TestIsLocalEnv(t *testing.T) {
+	if !isLocalEnv(NewLocalExecutionEnvironment(t.TempDir())) {
+		t.Fatal("expected LocalExecutionEnvironment to be local")
+	}
+	if isLocalEnv(nil) {
+		t.Fatal("expected nil env to not be local")
+	}
+}
+
+// TestIsNilExecutionEnvironment covers the nil detection (lines 27-37).
+func TestIsNilExecutionEnvironment(t *testing.T) {
+	if !isNilExecutionEnvironment(nil) {
+		t.Fatal("expected nil to be nil")
+	}
+	if isNilExecutionEnvironment(NewLocalExecutionEnvironment(t.TempDir())) {
+		t.Fatal("expected local env to not be nil")
+	}
+}
+
+func TestFilesystem_DefaultUsesHostFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	e := &LocalExecutionEnvironment{}
+	path := filepath.Join(dir, "written-through-default-fs")
+	const want = "host payload"
+	if err := afero.WriteFile(e.filesystem(), path, []byte(want), 0o600); err != nil {
+		t.Fatalf("write through default filesystem: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read host file: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("host file = %q, want %q", got, want)
+	}
+	if e.filesystem() != e.fs {
+		t.Fatal("filesystem() did not reuse its initialized filesystem")
+	}
+}
+
+func TestFilesystem_UsesInjectedFilesystem(t *testing.T) {
+	memfs := afero.NewMemMapFs()
+	e := &LocalExecutionEnvironment{fs: memfs}
+	hostDir := t.TempDir()
+	path := filepath.Join(hostDir, "only-in-memfs")
+	const want = "memory payload"
+	if err := afero.WriteFile(e.filesystem(), path, []byte(want), 0o600); err != nil {
+		t.Fatalf("write through injected filesystem: %v", err)
+	}
+	got, err := afero.ReadFile(memfs, path)
+	if err != nil {
+		t.Fatalf("read injected filesystem: %v", err)
+	}
+	if string(got) != want {
+		t.Fatalf("injected file = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("injected filesystem write leaked to host: os.Stat error = %v", err)
 	}
 }

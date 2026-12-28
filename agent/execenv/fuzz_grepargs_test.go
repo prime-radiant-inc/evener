@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// FuzzFc2BuildRipgrepArgs drives buildRipgrepArgsWithFilters — the pure
+// FuzzBuildRipgrepArgs drives buildRipgrepArgsWithFilters — the pure
 // ripgrep argument-vector core lifted out of Grep — over adversarial output
 // modes, glob filters, patterns, and directories. Oracles (beyond never-panic):
 //   - determinism;
@@ -24,7 +24,7 @@ import (
 //   - a literal "--" always immediately precedes the pattern, so a pattern that
 //     itself looks like a flag is never parsed as one;
 //   - the pattern and directory are always the final two args, in that order.
-func FuzzFc2BuildRipgrepArgs(f *testing.F) {
+func FuzzBuildRipgrepArgs(f *testing.F) {
 	f.Add("content", false, "", "foo", "/root", 0)
 	f.Add("files_with_matches", true, "*.go", "bar", "/root/sub", 2)
 	f.Add("count", true, "  ", "baz", "rel", 3)
@@ -147,13 +147,13 @@ func FuzzFc2BuildRipgrepArgs(f *testing.F) {
 	})
 }
 
-// FuzzFc2ResolveGrepDir drives resolveGrepDir — the pure directory-resolution core
+// FuzzResolveGrepDir drives resolveGrepDir — the pure directory-resolution core
 // shared by Grep's ripgrep and native-fallback arms. Oracles (beyond never-panic):
 //   - determinism;
 //   - a blank/whitespace path under an absolute root resolves to the root;
 //   - an absolute path is returned verbatim (trimmed);
 //   - the result is absolute whenever the root is absolute.
-func FuzzFc2ResolveGrepDir(f *testing.F) {
+func FuzzResolveGrepDir(f *testing.F) {
 	f.Add("", "/root")
 	f.Add("   ", "/root")
 	f.Add("sub/dir", "/root")

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // publishedRevisionFixture keeps the original install's files and directory
@@ -118,7 +119,7 @@ func TestEmptySHACommitPublishesDistinctRevisions(t *testing.T) {
 	publish := func(body string) string {
 		t.Helper()
 		staging := filepath.Join(t.TempDir(), "staging")
-		writeTestFile(t, filepath.Join(staging, "resource.txt"), body)
+		testfs.WriteFile(t, filepath.Join(staging, "resource.txt"), body)
 		final, err := m.commitStaged("acme", "widget", staging, "")
 		if err != nil {
 			t.Fatal(err)
@@ -265,13 +266,13 @@ func TestPublishedRevisionSurvivesRealPublicationFailure(t *testing.T) {
 		}},
 		{name: "plugin dropped from the catalog", wantErr: ErrPluginNotFound, inject: func(t *testing.T, f publishedRevisionFixture) {
 			catalog := filepath.Join(f.manager.marketplaceDir("acme"), ".claude-plugin", "marketplace.json")
-			writeTestFile(t, catalog, `{"name":"acme","owner":{"name":"o"},"plugins":[]}`)
+			testfs.WriteFile(t, catalog, `{"name":"acme","owner":{"name":"o"},"plugins":[]}`)
 		}},
 		{name: "marketplace no longer registered", wantErr: ErrMarketplaceNotFound, inject: func(t *testing.T, f publishedRevisionFixture) {
-			writeTestFile(t, f.manager.marketplacesFile(), "{}")
+			testfs.WriteFile(t, f.manager.marketplacesFile(), "{}")
 		}},
 		{name: "registry unreadable", publishesBeforeFailing: "install", inject: func(t *testing.T, f publishedRevisionFixture) {
-			writeTestFile(t, f.manager.registryPath(), "{")
+			testfs.WriteFile(t, f.manager.registryPath(), "{")
 		}},
 		{name: "cache directory not writable", inject: func(t *testing.T, f publishedRevisionFixture) {
 			requireUnwritableDirEnforced(t)

@@ -317,6 +317,8 @@ public enum DemoScenario: Sendable, CaseIterable {
     case steadyBands
     /// A pending approval with follow-ups waiting behind the current turn.
     case queuedApproval
+    /// Two Managers, on different hosts, sending work to one session.
+    case managerMessages
     /// An idle conversation with its delegates split across pages.
     case pagedActivity
     /// An ended parent with two ended children: a tree delete removes one

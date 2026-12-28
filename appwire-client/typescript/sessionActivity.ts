@@ -1,7 +1,7 @@
 // Decode evener/activity/read for the browser. Keep the quiet thresholds
 // in sync with SessionActivityRules in EvenerKit.
 import { isPlainObject } from "./plainObject";
-import type { SessionActivity } from "./types.gen";
+import { MAX_INTENT_RUNES, type SessionActivity } from "./types.gen";
 
 /** A working session reads Quiet after three minutes without transcript motion. */
 export const QUIET_AFTER_MS = 3 * 60_000;
@@ -19,7 +19,7 @@ export function isStuck(silenceMs: number, runningSubagents: number): boolean {
  * whole of what a row may carry rather than a runaway backstop. Counting code
  * points rather than UTF-16 units is what stops an astral character from
  * measuring as two and smuggling a longer line past the bound. */
-export const MAX_INTENT_CODE_POINTS = 200;
+export const MAX_INTENT_CODE_POINTS = MAX_INTENT_RUNES;
 
 /** Whether value is an intent the wire's bound allows: at most
  * MAX_INTENT_CODE_POINTS code points, astral characters counted once. The walk

@@ -20,6 +20,7 @@ import (
 // rendering callers still rely on (round two's disposition: shellquote.Literal
 // leaves non-ASCII bytes bare).
 func TestGrepPassesRipgrepArgsAsArgv(t *testing.T) {
+	t.Parallel()
 	const rgPath = "/fixture/rg"
 	cases := []struct {
 		name    string
@@ -145,7 +146,7 @@ type grepArgvRecorder struct {
 
 func (r *grepArgvRecorder) Shell(command string) commandRuntime {
 	r.shellCommands = append(r.shellCommands, command)
-	return &grepArgvRuntime{}
+	return inertCommandRuntime{}
 }
 
 func (r *grepArgvRecorder) Argv(name string, args ...string) commandRuntime {
@@ -153,18 +154,5 @@ func (r *grepArgvRecorder) Argv(name string, args ...string) commandRuntime {
 	r.argvName = name
 	r.argvArgs = append([]string(nil), args...)
 	r.argvAll = append(r.argvAll, append([]string{name}, args...))
-	return &grepArgvRuntime{}
+	return inertCommandRuntime{}
 }
-
-// grepArgvRuntime is an inert commandRuntime: it starts, produces no output, and
-// exits zero, so Grep's success path is exercised without forking.
-type grepArgvRuntime struct{}
-
-func (c *grepArgvRuntime) Args() []string                 { return nil }
-func (c *grepArgvRuntime) Configure(commandRuntimeConfig) {}
-func (c *grepArgvRuntime) Start() error                   { return nil }
-func (c *grepArgvRuntime) Wait() error                    { return nil }
-func (c *grepArgvRuntime) PID() int                       { return 0 }
-func (c *grepArgvRuntime) ExitCode(error) (int, bool)     { return 0, false }
-func (c *grepArgvRuntime) Terminate()                     {}
-func (c *grepArgvRuntime) Kill()                          {}

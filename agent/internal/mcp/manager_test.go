@@ -397,15 +397,6 @@ func TestMCPManager_Servers(t *testing.T) {
 	}
 }
 
-// TestMCPManager_Servers_Nil verifies Servers() on nil manager returns nil.
-func TestMCPManager_Servers_Nil(t *testing.T) {
-	var mgr *Manager
-	servers := mgr.Servers()
-	if servers != nil {
-		t.Errorf("expected nil, got %v", servers)
-	}
-}
-
 func TestMergeEnv(t *testing.T) {
 	// mergeEnv uses os.Environ so we can only test that extra vars appear
 	// and that overriding works correctly.

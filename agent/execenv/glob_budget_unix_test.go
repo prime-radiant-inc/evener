@@ -27,6 +27,7 @@ import (
 // whole directory and only then reports the refusal, which is exactly the
 // shape the OOM this bound exists for takes; peakDirEntries is what tells the
 // two apart.
+// Not parallel: it lowers maxGlobDirEntries and globDirChunk.
 func TestSandboxedGlobStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	env, home, _ := sandboxedEnv(t, sandbox.ModeReadOnly)
 
@@ -97,6 +98,7 @@ func TestSandboxedGlobStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 // environment is sandboxed, exercising the inheritance through the real entry
 // point rather than by constructing secureDirFS directly the way the
 // entries-cap sibling above does.
+// Not parallel: it lowers maxGlobDirEntries and maxGlobLiveEntries.
 func TestSandboxedGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 
@@ -152,6 +154,7 @@ func TestSandboxedGlobStopsWhenTooManyEntriesAreHeldLiveAcrossADeepTree(t *testi
 // sfs.grepNative whenever e.sandbox() is non-nil, even with ripgrep present —
 // so env.Grep is enough to reach this arm without defeating ripgrep
 // detection.
+// Not parallel: it lowers maxGlobDirListings.
 func TestSandboxedGrepWalkIsChargedToTheBudget(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 
@@ -200,6 +203,7 @@ func TestSandboxedGrepWalkIsChargedToTheBudget(t *testing.T) {
 // own are more than enough to cross the budget of 25 partway through (the
 // walk gives up as soon as the running total does, well short of a
 // legitimate 18): that is the only way this test can fail.
+// Not parallel: it lowers maxGlobDirListings.
 func TestSandboxedGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 

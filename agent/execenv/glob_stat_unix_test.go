@@ -19,6 +19,7 @@ import (
 // filesystem through fs.Stat, so the loss shows up in an ordinary literal-name
 // glob. File permissions are meaningless outside Unix, hence the build tag.
 func TestGlobMatchesAStatableUnreadableFile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const name = "secret.txt"
 	path := filepath.Join(root, name)

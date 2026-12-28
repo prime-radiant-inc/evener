@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+// inertCommandRuntime starts, produces no output, and exits zero, so a test can
+// observe the runtime choice without forking.
+type inertCommandRuntime struct{}
+
+func (inertCommandRuntime) Args() []string                 { return nil }
+func (inertCommandRuntime) Configure(commandRuntimeConfig) {}
+func (inertCommandRuntime) Start() error                   { return nil }
+func (inertCommandRuntime) Wait() error                    { return nil }
+func (inertCommandRuntime) PID() int                       { return 0 }
+func (inertCommandRuntime) ExitCode(error) (int, bool)     { return 0, false }
+func (inertCommandRuntime) Terminate()                     {}
+func (inertCommandRuntime) Kill()                          {}
+
 // TestCommandOutputWriteError covers the commandOutputWriteError type's
 // Error and Unwrap methods (lines 77-78, 79-80).
 func TestCommandOutputWriteError(t *testing.T) {
@@ -99,26 +112,6 @@ func TestSystemCommandRuntime_PID_NilProcess(t *testing.T) {
 	// Process is nil before Start is called.
 	if got := c.PID(); got != 0 {
 		t.Fatalf("PID() = %d, want 0 for nil process", got)
-	}
-}
-
-// TestIsLocalEnv covers isLocalEnv (lines 278-280).
-func TestIsLocalEnv(t *testing.T) {
-	if !isLocalEnv(NewLocalExecutionEnvironment(t.TempDir())) {
-		t.Fatal("expected LocalExecutionEnvironment to be local")
-	}
-	if isLocalEnv(nil) {
-		t.Fatal("expected nil env to not be local")
-	}
-}
-
-// TestIsNilExecutionEnvironment covers the nil detection (lines 27-37).
-func TestIsNilExecutionEnvironment(t *testing.T) {
-	if !isNilExecutionEnvironment(nil) {
-		t.Fatal("expected nil to be nil")
-	}
-	if isNilExecutionEnvironment(NewLocalExecutionEnvironment(t.TempDir())) {
-		t.Fatal("expected local env to not be nil")
 	}
 }
 

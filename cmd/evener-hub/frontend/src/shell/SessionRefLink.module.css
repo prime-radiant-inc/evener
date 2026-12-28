@@ -1,0 +1,21 @@
+.link {
+  color: var(--accent-ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-chip);
+}
+
+.ref {
+  composes: link;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}

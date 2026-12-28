@@ -14,38 +14,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func assistantText(s string) llm.ContentPart {
-	return llm.ContentPart{Kind: llm.ContentText, Text: s}
-}
-
-func toolCall(name, args string) llm.ContentPart {
-	return llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-		ID: "tc-" + name, Name: name, Arguments: json.RawMessage(args)}}
-}
-
-// rejectedToolCall is toolCall for a call whose arguments were not valid
-// JSON: Arguments holds the replay-safe {} placeholder while raw_arguments
-// carries the model's bytes.
-func rejectedToolCall(name, raw string) llm.ContentPart {
-	return rejectedToolCallWithID("tc-"+name, name, raw)
-}
-
-// rejectedToolCallWithID is rejectedToolCall with an explicit ID, for fixtures
-// holding several distinct rejected calls to the same tool.
-func rejectedToolCallWithID(id, name, raw string) llm.ContentPart {
-	return llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-		ID: id, Name: name, Arguments: json.RawMessage(`{}`), RawArguments: raw}}
-}
-
-func toolResult(name string, content any, isError bool) llm.ContentPart {
-	return llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
-		ToolCallID: "tc-" + name,
-		Name:       name,
-		Content:    content,
-		IsError:    isError,
-	}}
-}
-
 func countFixture(t *testing.T) (base, sid string) {
 	t.Helper()
 	base = t.TempDir()
@@ -266,7 +234,10 @@ func TestCount_PrefersExactResolvedToolNameWhenWireAliasNamesACustomTool(t *test
 
 func TestCount_RenderDisambiguates(t *testing.T) {
 	base, sid := countFixture(t)
-	ds, _ := Count(t.Context(), base, sid, "delegate_send")
+	ds, err := Count(t.Context(), base, sid, "delegate_send")
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := RenderCount(ds)
 	if !strings.Contains(out, "0 calls") {
 		t.Errorf("render should say 0 calls: %q", out)
@@ -313,7 +284,10 @@ func TestTranscript_RangeLastN(t *testing.T) {
 
 func TestTranscript_ResultToolDefaultsToCommunicate(t *testing.T) {
 	base, sid := countFixture(t)
-	r, _ := Transcript(t.Context(), base, sid, TranscriptOpts{})
+	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.ResultTool != "communicate" {
 		t.Errorf("ResultTool = %q, want communicate", r.ResultTool)
 	}
@@ -356,34 +330,61 @@ func TestTranscript_RendersToolResultPreviews(t *testing.T) {
 	}
 }
 
-// TestTranscript_ToolCallShowsExplicitIntent pins the current-key path: a
-// tool call's stated "intent" surfaces both structurally (ToolCallSummary.
-// Intent) and in the rendered markdown card.
-func TestTranscript_ToolCallShowsExplicitIntent(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	sid := sidC
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			toolCall("shell", `{"command":"ls","intent":"list the directory"}`),
-		}}),
-	}
-	writeRichSession(t, bucket, sid, turns, nil, schema.SessionMeta{})
+func TestTranscript_ToolCallIntentSources(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       string
+		wantIntent string
+		wantRender string
+	}{
+		{
+			// TestTranscript_ToolCallShowsExplicitIntent pins the current-key path: a
+			// tool call's stated "intent" surfaces both structurally (ToolCallSummary.
+			// Intent) and in the rendered markdown card.
+			name:       "explicit intent key",
+			args:       `{"command":"ls","intent":"list the directory"}`,
+			wantIntent: "list the directory",
+			wantRender: "intent: list the directory",
+		},
+		{
+			// TestTranscript_ToolCallIntentFallsBackToPurpose verifies that tool calls
+			// recorded before the purpose->intent rename (7512a736e, 2026-08-29) carry
+			// the model's stated reason under "purpose", not "intent" -- doctor must
+			// surface that reason the same way the hub, the read_transcript agent tool,
+			// and the TUI already do.
+			name:       "legacy purpose key",
+			args:       `{"command":"ls","purpose":"list the directory"}`,
+			wantIntent: "list the directory",
+			wantRender: "intent: list the directory",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			sid := sidC
+			turns := []schema.Turn{
+				schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+					toolCall("shell", tc.args),
+				}}),
+			}
+			writeRichSession(t, bucket, sid, turns, nil, schema.SessionMeta{})
 
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := len(r.Turns[0].ToolCalls); got != 1 {
-		t.Fatalf("tool calls = %d, want 1", got)
-	}
-	if got := r.Turns[0].ToolCalls[0].Intent; got != "list the directory" {
-		t.Fatalf("Intent = %q, want %q", got, "list the directory")
-	}
+			r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(r.Turns[0].ToolCalls); got != 1 {
+				t.Fatalf("tool calls = %d, want 1", got)
+			}
+			if got := r.Turns[0].ToolCalls[0].Intent; got != tc.wantIntent {
+				t.Fatalf("Intent = %q, want %q", got, tc.wantIntent)
+			}
 
-	out := RenderTranscript(r, "markdown")
-	if !strings.Contains(out, "intent: list the directory") {
-		t.Fatalf("rendered transcript missing intent line:\n%s", out)
+			out := RenderTranscript(r, "markdown")
+			if !strings.Contains(out, tc.wantRender) {
+				t.Fatalf("rendered transcript missing %q:\n%s", tc.wantRender, out)
+			}
+		})
 	}
 }
 
@@ -440,39 +441,6 @@ func TestTranscript_ToolCallShowsRejectedRawArguments(t *testing.T) {
 	}
 }
 
-// TestTranscript_ToolCallIntentFallsBackToPurpose verifies that tool calls
-// recorded before the purpose->intent rename (7512a736e, 2026-08-29) carry
-// the model's stated reason under "purpose", not "intent" -- doctor must
-// surface that reason the same way the hub, the read_transcript agent tool,
-// and the TUI already do.
-func TestTranscript_ToolCallIntentFallsBackToPurpose(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	sid := sidC
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			toolCall("shell", `{"command":"ls","purpose":"list the directory"}`),
-		}}),
-	}
-	writeRichSession(t, bucket, sid, turns, nil, schema.SessionMeta{})
-
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := len(r.Turns[0].ToolCalls); got != 1 {
-		t.Fatalf("tool calls = %d, want 1", got)
-	}
-	if got := r.Turns[0].ToolCalls[0].Intent; got != "list the directory" {
-		t.Fatalf("Intent = %q, want legacy purpose value %q", got, "list the directory")
-	}
-
-	out := RenderTranscript(r, "markdown")
-	if !strings.Contains(out, "intent: list the directory") {
-		t.Fatalf("rendered transcript missing intent line for legacy purpose arg:\n%s", out)
-	}
-}
-
 // salvagedLoopFixture writes a session whose one assistant turn carries text
 // far past DefaultTextMax, plus an equally long tool result. This is the shape
 // of a salvaged partial response (agent/salvage.go): the model's repeated tool
@@ -497,54 +465,35 @@ func salvagedLoopFixture(t *testing.T) (base, sid, turnText, resultText string) 
 	return base, sid, turnText, resultText
 }
 
-func TestTranscript_TextMaxDefaultTruncates(t *testing.T) {
+func TestTranscript_TextMaxBounds(t *testing.T) {
 	base, sid, turnText, resultText := salvagedLoopFixture(t)
-
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := r.Turns[0].Text, turnText[:DefaultTextMax]+"…"; got != want {
-		t.Errorf("default turn text = %q, want the first %d bytes plus an ellipsis (%q)",
-			got, DefaultTextMax, want)
-	}
-	if got, want := r.Turns[1].ToolResults[0].ContentPreview, resultText[:DefaultTextMax]+"…"; got != want {
-		t.Errorf("default tool-result preview = %q, want %q", got, want)
-	}
-}
-
-func TestTranscript_TextMaxFullRendersEveryByte(t *testing.T) {
-	base, sid, turnText, resultText := salvagedLoopFixture(t)
-
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{TextMax: TextMaxFull})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Turns[0].Text; got != turnText {
-		t.Errorf("TextMaxFull turn text is not the whole turn: got %d bytes, want %d\ngot:  %q\nwant: %q",
-			len(got), len(turnText), got, turnText)
-	}
-	if got := r.Turns[1].ToolResults[0].ContentPreview; got != resultText {
-		t.Errorf("TextMaxFull tool-result preview is not the whole result: got %d bytes, want %d",
-			len(got), len(resultText))
-	}
-	// The rendered output is what an operator actually reads.
-	if out := RenderTranscript(r, "markdown"); !strings.Contains(out, "END_OF_SALVAGED_TEXT") {
-		t.Errorf("markdown render dropped the tail of the turn text:\n%s", out)
-	}
-}
-
-func TestTranscript_TextMaxHonoursAnExplicitCap(t *testing.T) {
-	base, sid, turnText, _ := salvagedLoopFixture(t)
-	const textMax = 512
-
-	r, err := Transcript(t.Context(), base, sid, TranscriptOpts{TextMax: textMax})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := r.Turns[0].Text, turnText[:textMax]+"…"; got != want {
-		t.Errorf("TextMax=%d turn text = %d bytes (%q), want the first %d bytes plus an ellipsis",
-			textMax, len(got), got, textMax)
+	const explicitMax = 512
+	for _, tc := range []struct {
+		name        string
+		textMax     int
+		wantText    string
+		wantPreview string
+	}{
+		{"default cap truncates", 0, turnText[:200] + "…", resultText[:200] + "…"},
+		{"full renders every byte", TextMaxFull, turnText, resultText},
+		{"explicit cap truncates", explicitMax, turnText[:explicitMax] + "…", resultText[:explicitMax] + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := Transcript(t.Context(), base, sid, TranscriptOpts{TextMax: tc.textMax})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Turns[0].Text; got != tc.wantText {
+				t.Errorf("turn text = %q, want %q", got, tc.wantText)
+			}
+			if got := r.Turns[1].ToolResults[0].ContentPreview; got != tc.wantPreview {
+				t.Errorf("tool-result preview = %q, want %q", got, tc.wantPreview)
+			}
+			// The rendered output is what an operator actually reads.
+			if out := RenderTranscript(r, "markdown"); !strings.Contains(out, tc.wantText) {
+				t.Errorf("markdown render dropped the turn text %q:\n%s", tc.wantText, out)
+			}
+		})
 	}
 }
 

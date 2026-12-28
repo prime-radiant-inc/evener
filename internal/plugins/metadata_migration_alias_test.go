@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 const testDataVolumeAlias = "/System/Volumes/Data"
@@ -64,9 +66,9 @@ func TestManagedMetadataMigrationPreservesAliasTargets(t *testing.T) {
 
 			rev := filepath.Join(m.cacheDir(), "acme", "widget", "rev")
 			metadata := filepath.Join(rev, "metadata")
-			writeTestFile(t, filepath.Join(metadata, "object"), "metadata bytes")
+			testfs.WriteFile(t, filepath.Join(metadata, "object"), "metadata bytes")
 			ordinary := filepath.Join(rev, "README.md")
-			writeTestFile(t, ordinary, "ordinary bytes")
+			testfs.WriteFile(t, ordinary, "ordinary bytes")
 
 			entry := filepath.Join(rev, ".git")
 			target := aliasPath(metadata)
@@ -146,7 +148,7 @@ func TestManagedMetadataMigrationNativeIdentitySpellings(t *testing.T) {
 			m := NewManager(variantRoot)
 			rev := filepath.Join(actualRoot, "cache", "acme", "widget", "rev")
 			metadata := filepath.Join(rev, "metadata")
-			writeTestFile(t, filepath.Join(metadata, "object"), "metadata bytes")
+			testfs.WriteFile(t, filepath.Join(metadata, "object"), "metadata bytes")
 			entry := filepath.Join(rev, ".git")
 			if err := os.Symlink(metadata, entry); err != nil {
 				t.Fatal(err)

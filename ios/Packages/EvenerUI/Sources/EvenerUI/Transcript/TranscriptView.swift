@@ -1024,7 +1024,8 @@ private struct TranscriptList: View {
             default: return finding ? (.prose, nil) : nil
             }
         case .row(let row, _):
-            guard case .user(let message) = row.content, message.files.isEmpty, !message.steered else { return nil }
+            guard case .user(let message) = row.content, message.files.isEmpty, !message.steered,
+                  message.actor?.managerSessionRef == nil else { return nil }
             let rendered = MarkdownLinks.inline(message.text)
             guard rendered.characters.elementsEqual(message.text), canSplit(rendered) else { return nil }
             return (.message, fileScan(rendered))

@@ -1,22 +1,11 @@
 package repoaudit
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
-)
 
-// writeScriptFixture writes content to path, creating any missing parent
-// directories, for checks that read real files at chosen paths.
-func writeScriptFixture(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
+	"primeradiant.com/evener/internal/testfs"
+)
 
 // TestRecursiveDeleteAllowlistDoesNotInheritByBasename is the regression
 // test for #183's second defect: a poison file at a DIFFERENT path than an
@@ -27,7 +16,7 @@ func writeScriptFixture(t *testing.T, path, content string) {
 func TestRecursiveDeleteAllowlistDoesNotInheritByBasename(t *testing.T) {
 	dir := t.TempDir()
 	poisonPath := filepath.Join(dir, "unrelated", "install.sh")
-	writeScriptFixture(t, poisonPath, "#!/bin/sh\nrm -rf \"$stage\"\n")
+	testfs.WriteFile(t, poisonPath, "#!/bin/sh\nrm -rf \"$stage\"\n")
 
 	// allowedPath is a DIFFERENT file, never written here, that legitimately
 	// earned this allowance under review; poisonPath must not ride on it just
