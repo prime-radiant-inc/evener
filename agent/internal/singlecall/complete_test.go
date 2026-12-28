@@ -308,18 +308,19 @@ func TestCallerSkipsARouteTheClientCannotServe(t *testing.T) {
 }
 
 func TestCallerReturnsBothErrorsWhenFallbackFails(t *testing.T) {
+	refusalErr := llm.ErrorFromHTTPStatus("openai", 400,
+		"The provided model identifier is invalid.", nil, nil)
 	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
 	adapter.Respond = func(req llm.Request) (llm.Response, error) {
 		if req.Model == "gpt-4.1-nano" {
-			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400,
-				"The provided model identifier is invalid.", nil, nil)
+			return llm.Response{}, refusalErr
 		}
 		return llm.Response{}, context.DeadlineExceeded
 	}
 	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 
 	_, err := completeAux(t, caller, provider.NewOpenAIProfile("main"))
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "model identifier") {
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, refusalErr) {
 		t.Fatalf("Complete error = %v, want refusal and deadline", err)
 	}
 	if got := llm.Kind(err); got != llm.KindTimeout {
