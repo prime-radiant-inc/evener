@@ -23,12 +23,11 @@ import (
 // gpt-5.3-codex null-content); retried with escalating "you went silent" steering,
 // phase-only responses included — from bare text that bypassed the result tool,
 // which violates the all-user-facing-messages-go-through-the-result-tool contract
-// and is retried with "use the result tool" steering. It updates the retry counters
-// in t and returns retry=true to inject the steering and retry the round, or
+// and is retried with "use the result tool" steering. It updates the input
+// run's retry counters and returns retry=true to inject the steering and retry the round, or
 // retry=false with the terminal error once the relevant retry budget is spent.
-func (s *Session) handleNoToolCalls(noContent bool, t *retryTracker) (retry bool, ferr error) {
-	dec := decideNoToolCalls(noContent, *t, s.resultToolName())
-	*t = dec.Tracker
+func (s *Session) handleNoToolCalls(noContent bool, run *turnRun) (retry bool, ferr error) {
+	dec := run.decideNoToolCalls(noContent, s.resultToolName())
 	return s.applyNoToolCallsDecision(dec)
 }
 
