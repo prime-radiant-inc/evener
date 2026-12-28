@@ -323,22 +323,12 @@ func TestHubRPCThreadShutdownForwardsToRemoteHost(t *testing.T) {
 		t.Fatalf("ThreadShutdown on remote ref: %v", err)
 	}
 
-	var forwarded appwire.ThreadShutdownParams
-	shutdowns := 0
-	for _, call := range calls() {
-		if call.method != appwire.MethodThreadShutdown {
-			continue
-		}
-		if err := json.Unmarshal(call.params, &forwarded); err != nil {
-			t.Fatalf("decode forwarded shutdown params: %v", err)
-		}
-		shutdowns++
+	shutdowns := scriptedRemoteHubParams[appwire.ThreadShutdownParams](t, calls(), appwire.MethodThreadShutdown)
+	if len(shutdowns) != 1 {
+		t.Fatalf("forwarded thread/shutdown calls = %d, want exactly 1: the controller stopped the session locally instead of on its host", len(shutdowns))
 	}
-	if shutdowns != 1 {
-		t.Fatalf("forwarded thread/shutdown calls = %d, want exactly 1: the controller stopped the session locally instead of on its host", shutdowns)
-	}
-	if forwarded.Ref != "local:t1" {
-		t.Fatalf("forwarded shutdown ref = %q, want the remote hub's own local:t1", forwarded.Ref)
+	if shutdowns[0].Ref != "local:t1" {
+		t.Fatalf("forwarded shutdown ref = %q, want the remote hub's own local:t1", shutdowns[0].Ref)
 	}
 }
 
@@ -388,14 +378,7 @@ func TestHubRPCThreadReadSubscribeServesRemoteSnapshot(t *testing.T) {
 		t.Fatalf("read response = %+v, want a controller-owned continuation cursor", resp)
 	}
 	plainReads := 0
-	for _, call := range calls() {
-		if call.method != appwire.MethodThreadRead {
-			continue
-		}
-		var remoteParams appwire.ThreadReadParams
-		if err := json.Unmarshal(call.params, &remoteParams); err != nil {
-			t.Fatalf("decode remote read params: %v", err)
-		}
+	for _, remoteParams := range scriptedRemoteHubParams[appwire.ThreadReadParams](t, calls(), appwire.MethodThreadRead) {
 		if remoteParams.ReplaceSubscription {
 			t.Fatalf("remote read received replacement intent: %+v", remoteParams)
 		}
@@ -442,14 +425,7 @@ func TestHubRPCThreadReadSubscribeStartsRemoteRelay(t *testing.T) {
 	// once the attach is registered, so both calls are on the wire by now.
 	snapshots, attaches := 0, 0
 	var attach appwire.ThreadReadParams
-	for _, call := range calls() {
-		if call.method != appwire.MethodThreadRead {
-			continue
-		}
-		var params appwire.ThreadReadParams
-		if err := json.Unmarshal(call.params, &params); err != nil {
-			t.Fatalf("decode remote read params: %v", err)
-		}
+	for _, params := range scriptedRemoteHubParams[appwire.ThreadReadParams](t, calls(), appwire.MethodThreadRead) {
 		// A controller-level replacement would scope the whole shared remote
 		// connection to this thread and drop every other thread's subscription.
 		if params.ReplaceSubscription {
