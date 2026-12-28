@@ -646,19 +646,20 @@ func TestCallerKeepsRefusalFlightUntilAllFallbacksSettle(t *testing.T) {
 
 func TestCallerRetriesAfterFallbackFailure(t *testing.T) {
 	var fallbackCalls atomic.Int32
+	fallbackErr := errors.New("fallback unavailable")
 	adapter := &contextTrackingAdapter{Provider: "openai"}
 	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
 		if req.Model == "gpt-4.1-nano" {
 			return llm.Response{}, refusal(400, "The provided model identifier is invalid.")("openai", req.Model)
 		}
 		if fallbackCalls.Add(1) == 1 {
-			return llm.Response{}, errors.New("fallback unavailable")
+			return llm.Response{}, fallbackErr
 		}
 		return llm.Response{Message: llm.Assistant("answered")}, nil
 	}
 	caller := singlecall.New(singlecall.Config{Client: clientWith(adapter)})
 	profile := provider.NewOpenAIProfile("main")
-	if _, err := completeAux(t, caller, profile); err == nil || !strings.Contains(err.Error(), "fallback unavailable") {
+	if _, err := completeAux(t, caller, profile); !errors.Is(err, fallbackErr) {
 		t.Fatalf("first Complete error = %v, want fallback failure", err)
 	}
 	resp, err := completeAux(t, caller, profile)
