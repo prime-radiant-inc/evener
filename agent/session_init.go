@@ -1069,11 +1069,11 @@ func loadSessionMetaForRestore(restoreCfg RestoreSessionConfig, stateDir, id str
 // exists, the session starts with empty history (no snapshot fallback).
 // restoreCfg carries the runtime-only restore configuration.
 func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, restoreCfg RestoreSessionConfig) (*Session, error) {
-	if err := validateRestoreInputs(client, profile, env, meta); err != nil {
+	if err := validateRestoreInputs(client, profile, env, &meta); err != nil {
 		return nil, err
 	}
 	restoreComplete := false
-	meta, ownershipAcquired, err := acquireRestoredSessionOwnership(client, env, meta, restoreCfg)
+	meta, ownershipAcquired, err := acquireRestoredSessionOwnership(client, env, &meta, &restoreCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -1083,11 +1083,11 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 
-	cfg, savedModelFallbacks, err := buildRestoredSessionConfig(meta, restoreCfg, env)
+	cfg, savedModelFallbacks, err := buildRestoredSessionConfig(&meta, &restoreCfg, env)
 	if err != nil {
 		return nil, err
 	}
-	store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool := resolveRestoredResources(cfg, env)
+	store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool := resolveRestoredResources(&cfg, env)
 	defer func() {
 		if !restoreComplete {
 			if ownsArtifactStore {
@@ -1098,12 +1098,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			}
 		}
 	}()
-	clientMutations, err := loadRestoredClientMutationStore(cfg, meta)
+	clientMutations, err := loadRestoredClientMutationStore(&cfg, &meta)
 	if err != nil {
 		return nil, err
 	}
 
-	resumeTranscript, transcriptEntries, resumeStored, restoredTranscriptHeader, failures, err := openRestoredTranscript(cfg, meta, clientMutations)
+	resumeTranscript, transcriptEntries, resumeStored, failures, err := openRestoredTranscript(&cfg, &meta, clientMutations)
 	if err != nil {
 		return nil, err
 	}
@@ -1112,17 +1112,17 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			_ = resumeTranscript.Close()
 		}
 	}()
-	if err := prepareRestoredSessionState(cfg, env, restoreCfg, meta, transcriptEntries); err != nil {
+	if err := prepareRestoredSessionState(&cfg, env, &restoreCfg, &meta, transcriptEntries); err != nil {
 		return nil, err
 	}
 
-	resumeHistory, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems := recoverRestoredHistory(transcriptEntries, meta, cfg, clientMutations, store, resumeStored)
-	env, err = bindRestoredSessionApps(env, cfg, meta, restoreCfg)
+	resumeHistory, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems := recoverRestoredHistory(transcriptEntries, &meta, &cfg, clientMutations, store, resumeStored)
+	env, err = bindRestoredSessionApps(env, &cfg, &meta, &restoreCfg)
 	if err != nil {
 		return nil, err
 	}
 	defer releaseConstructorApps(env, &restoreComplete)
-	sessCtx, sessCancel, delegationAllowance, tc, dc, jobClock := startRestoredSessionRuntime(&cfg, meta)
+	sessCtx, sessCancel, delegationAllowance := startRestoredSessionRuntime(&cfg, &meta)
 	s := &Session{
 		id:                       meta.ID,
 		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
@@ -1135,10 +1135,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		savedModelFallbacks:      savedModelFallbacks,
 		depth:                    cfg.spawn.depth,
 		delegationAllowance:      delegationAllowance,
-		jobActivityClock:         jobClock,
+		jobActivityClock:         cfg.spawn.jobActivityClock,
 		hubWatchSignal:           make(chan struct{}),
-		treeCounter:              tc,
-		driveCounter:             dc,
+		treeCounter:              cfg.spawn.treeCounter,
+		driveCounter:             cfg.spawn.driveCounter,
 		env:                      env,
 		clock:                    cfg.clock,
 		stateDir:                 cfg.StateDir,
@@ -1186,8 +1186,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			s.releaseTranscriptFrontier()
 		}
 	}()
-	s.applyRestoredTranscriptState(transcriptEntries, artifactStoreErr, cfg)
-	restoredPrompt, persistFallbackPrompt := s.restoreEnvironmentContext(env, meta, cfg, restoreCfg, restoredTranscriptHeader, resumeHistory)
+	s.applyRestoredTranscriptState(transcriptEntries, artifactStoreErr)
+	restoredPrompt, persistFallbackPrompt := s.restoreEnvironmentContext(&meta, &restoreCfg, resumeTranscript.Header().SystemPrompt)
 	if err := s.bootstrapDelegateResources(); err != nil {
 		return nil, err
 	}
@@ -1210,11 +1210,11 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// have dropped it — and the hub's launch preflight cannot run that
 	// judgment without executing a command-backed credential. An ordinary
 	// resume that supplies no model keeps the fail-open restore behavior.
-	profile, modelChanged, err := s.resolveRestoredModel(client, profile, meta, savedModelFallbacks, restoreCfg)
+	profile, modelChanged, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
 	if err != nil {
 		return nil, err
 	}
-	jm, err := s.createRestoredJobManager(cfg)
+	jm, err := s.createRestoredJobManager()
 	if err != nil {
 		return nil, err
 	}
@@ -1224,21 +1224,21 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 	s.attachRestoredJobManager(jm)
-	if err := s.reconcileRestoredJobsBeforeInit(jm, restoreCfg); err != nil {
+	if err := s.reconcileRestoredJobsBeforeInit(jm, &restoreCfg); err != nil {
 		return nil, err
 	}
-	s.restoreGoalState(meta)
-	s.restoreSessionNotes(meta, restoredNotesBlock, notesEverProjected)
-	if err := s.restoreSessionSkills(meta, env); err != nil {
+	s.restoreGoalState(&meta)
+	s.restoreSessionNotes(&meta, restoredNotesBlock, notesEverProjected)
+	if err := s.restoreSessionSkills(&meta, env); err != nil {
 		return nil, err
 	}
-	s.restoreSessionMetadata(meta, restoreCfg)
+	s.restoreSessionMetadata(&meta, &restoreCfg)
 
 	// Re-enter the persisted active worktree BEFORE initSessionState runs, so
 	// the session is rooted in it before the environment snapshot, system
 	// prompt, and tool registry are built (native worktree tools spec §7
 	// "Persistence and resume": this ordering is load-bearing).
-	reenteredEnv, err := s.resumeRestoredWorktree(meta)
+	reenteredEnv, err := s.resumeRestoredWorktree(&meta)
 	if err != nil {
 		return nil, err
 	}
@@ -1261,7 +1261,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		endEnvironmentScratch(reenteredEnv)
 	}()
 
-	s.prepareRestoredFallbackPrompts(meta, modelChanged, savedModelFallbacks, persistFallbackPrompt)
+	s.prepareRestoredFallbackPrompts(&meta, modelChanged, persistFallbackPrompt)
 	promptSources, err := s.initSessionState(cfg.SessionStartKind, !restoreCfg.deferRestoreSideEffects, restoredPrompt)
 	if err != nil {
 		return nil, err
@@ -1285,13 +1285,13 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 
-	s.restoreContextUsage(meta)
+	s.restoreContextUsage(&meta)
 
 	// Open or create transcript for appending. Resume defers its SessionStart
 	// hooks to the first user turn, so nothing has been recorded yet — but
 	// attachTranscript still runs on both branches so the readiness gate that
 	// writeTranscript consults is closed exactly once, on every path.
-	tw, err := s.attachRestoredTranscript(meta, &resumeTranscript, failures, transcriptEntries)
+	tw, err := s.attachRestoredTranscript(&meta, &resumeTranscript, failures, transcriptEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -1300,7 +1300,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, err
 	}
 
-	if err := s.runPostInitRestoreSideEffects(jm, restoreCfg); err != nil {
+	if err := s.runPostInitRestoreSideEffects(jm, &restoreCfg); err != nil {
 		return nil, err
 	}
 
@@ -1308,14 +1308,14 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, err
 	}
 
-	s.restoreDerivedSessionState(meta, divergenceTurn, transcriptEntries, restoreCfg)
+	s.restoreDerivedSessionState(&meta, divergenceTurn, transcriptEntries, &restoreCfg)
 	s.emitRestoredSessionStart(profile, promptSources, transcriptEntries)
-	s.finishRestoredSessionStart(restoreCfg, modelChanged, meta)
+	s.finishRestoredSessionStart(&restoreCfg, modelChanged, &meta)
 	restoreComplete = true
 	return s, nil
 }
 
-func validateRestoreInputs(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta) error {
+func validateRestoreInputs(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta *schema.SessionMeta) error {
 	if err := requireSessionDeps(client, profile, env); err != nil {
 		return err
 	}
@@ -1330,30 +1330,25 @@ func validateRestoreInputs(client *llm.Client, profile *provider.Profile, env ex
 	return nil
 }
 
-func acquireRestoredSessionOwnership(client *llm.Client, env execenv.ExecutionEnvironment, meta schema.SessionMeta, restoreCfg RestoreSessionConfig) (schema.SessionMeta, bool, error) {
+func acquireRestoredSessionOwnership(client *llm.Client, env execenv.ExecutionEnvironment, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (schema.SessionMeta, bool, error) {
 	ownershipAcquired := false
+	current := *meta
 	if restoreCfg.AcquireSessionOwnership != nil {
 		if !restoreCfg.OwnershipAlreadyAcquired {
-			if err := restoreCfg.AcquireSessionOwnership(meta.ID); err != nil {
-				return meta, false, fmt.Errorf("acquire session ownership: %w", err)
+			if err := restoreCfg.AcquireSessionOwnership(current.ID); err != nil {
+				return current, false, fmt.Errorf("acquire session ownership: %w", err)
 			}
 			ownershipAcquired = true
 		}
 		if restoreCfg.StateDir != "" {
-			var currentMeta schema.SessionMeta
-			var err error
-			if fs := restoreCfg.testOnly.metaFS; fs != nil {
-				currentMeta, err = schema.LoadSessionMetaWithFS(fs, restoreCfg.StateDir, meta.ID)
-			} else {
-				currentMeta, err = schema.LoadSessionMeta(restoreCfg.StateDir, meta.ID)
-			}
+			reloaded, err := loadSessionMetaForRestore(*restoreCfg, restoreCfg.StateDir, current.ID)
 			if err != nil {
 				if ownershipAcquired {
-					_ = client.ReleaseSessionAPILog(meta.ID)
+					_ = client.ReleaseSessionAPILog(current.ID)
 				}
-				return meta, ownershipAcquired, fmt.Errorf("reload session metadata after ownership: %w", err)
+				return current, ownershipAcquired, fmt.Errorf("reload session metadata after ownership: %w", err)
 			}
-			meta = currentMeta
+			current = reloaded
 		}
 	}
 	// A delegate's own environment was named when it was prepared, and a shared
@@ -1382,12 +1377,12 @@ func acquireRestoredSessionOwnership(client *llm.Client, env execenv.ExecutionEn
 	// (refuseBareDelegateResume in cmd/evener), so this branch is reached by the
 	// restore constructor's own contract, not by that command.
 	if restoreCfg.spawn.parentSessionID == "" {
-		nameRootScratch(env, meta.RestoredScratchTreeRoot(), meta.RestoredScratchDirSession(), meta.ScratchTempDir)
+		nameRootScratch(env, current.RestoredScratchTreeRoot(), current.RestoredScratchDirSession(), current.ScratchTempDir)
 	}
-	return meta, ownershipAcquired, nil
+	return current, ownershipAcquired, nil
 }
 
-func buildRestoredSessionConfig(meta schema.SessionMeta, restoreCfg RestoreSessionConfig, env execenv.ExecutionEnvironment) (SessionConfig, bool, error) {
+func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig, env execenv.ExecutionEnvironment) (SessionConfig, bool, error) {
 	cfg := configFromSnapshot(meta.Config)
 	cfg.MemoryStateRoot = restoreCfg.MemoryStateRoot
 	cfg.DisableMemory = cfg.DisableMemory || restoreCfg.DisableMemory
@@ -1402,7 +1397,7 @@ func buildRestoredSessionConfig(meta schema.SessionMeta, restoreCfg RestoreSessi
 		// host code reading .git metadata, and memory files keep their own
 		// confined roots, so the workspace policy provisioned later does not
 		// govern it.
-		cfg.MemoryProjectID = homeMemoryProjectID(env, meta)
+		cfg.MemoryProjectID = homeMemoryProjectID(env, *meta)
 	}
 	// A pre-normalization meta.json may carry a mixed-case level or disable
 	// alias; canonicalize so the loop detector's and request builder's
@@ -1500,13 +1495,13 @@ func buildRestoredSessionConfig(meta schema.SessionMeta, restoreCfg RestoreSessi
 	return cfg, savedModelFallbacks, nil
 }
 
-func resolveRestoredResources(cfg SessionConfig, env execenv.ExecutionEnvironment) (artifactStore, bool, error, *codemode.WorkerPool, bool) {
+func resolveRestoredResources(cfg *SessionConfig, env execenv.ExecutionEnvironment) (artifactStore, bool, error, *codemode.WorkerPool, bool) {
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
-	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
+	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(*cfg, env)
 	return store, ownsArtifactStore, artifactStoreErr, workerPool, ownsCodeWorkerPool
 }
 
-func loadRestoredClientMutationStore(cfg SessionConfig, meta schema.SessionMeta) (*clientMutationStore, error) {
+func loadRestoredClientMutationStore(cfg *SessionConfig, meta *schema.SessionMeta) (*clientMutationStore, error) {
 	clientMutations, err := newClientMutationStore(cfg.StateDir, meta.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
@@ -1514,7 +1509,7 @@ func loadRestoredClientMutationStore(cfg SessionConfig, meta schema.SessionMeta)
 	return clientMutations, nil
 }
 
-func openRestoredTranscript(cfg SessionConfig, meta schema.SessionMeta, clientMutations *clientMutationStore) (*transcript.Writer, *transcript.Entries, []schema.TurnStored, transcript.Header, *transcript.FailureCounter, error) {
+func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, clientMutations *clientMutationStore) (*transcript.Writer, *transcript.Entries, []schema.TurnStored, *transcript.FailureCounter, error) {
 	// Validate and reserve the existing transcript before initialization can
 	// mutate any session artifacts. Missing transcripts are created later;
 	// every other open or parse error fails the resume closed.
@@ -1524,28 +1519,24 @@ func openRestoredTranscript(cfg SessionConfig, meta schema.SessionMeta, clientMu
 	// which the scan drops once it has counted them.
 	failures := transcript.NewFailureCounter(meta.DivergenceTurn)
 	var resumeStored []schema.TurnStored
-	var restoredTranscriptHeader transcript.Header
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
 		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
-			return nil, nil, nil, transcript.Header{}, nil, fmt.Errorf("open transcript for resume: %w", openErr)
-		}
-		if resumeTranscript != nil {
-			restoredTranscriptHeader = resumeTranscript.Header()
+			return nil, nil, nil, nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
 	}
 	// A fork's copied prefix names turns this session's store never reserved;
 	// its own turns are named above them.
 	clientMutations.raiseTurnSequence(highestClientMutationTurnSequence(transcriptEntries.All()))
-	return resumeTranscript, transcriptEntries, resumeStored, restoredTranscriptHeader, failures, nil
+	return resumeTranscript, transcriptEntries, resumeStored, failures, nil
 }
 
-func prepareRestoredSessionState(cfg SessionConfig, env execenv.ExecutionEnvironment, restoreCfg RestoreSessionConfig, meta schema.SessionMeta, transcriptEntries *transcript.Entries) error {
+func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnvironment, restoreCfg *RestoreSessionConfig, meta *schema.SessionMeta, transcriptEntries *transcript.Entries) error {
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
-	prepareSessionStateDirs(cfg)
+	prepareSessionStateDirs(*cfg)
 
 	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
 	// layer governs only a fresh session; on resume the persisted request is
@@ -1555,7 +1546,7 @@ func prepareRestoredSessionState(cfg SessionConfig, env execenv.ExecutionEnviron
 	// than resuming unconfined, and config drift can never widen an old session's
 	// box. An off/empty mode skips the probe and restores byte-identically.
 	if !restoreCfg.sandboxProvisioned {
-		if err := provisionRestoredSandbox(cfg, env); err != nil {
+		if err := provisionRestoredSandbox(*cfg, env); err != nil {
 			return err
 		}
 	}
@@ -1575,7 +1566,7 @@ func prepareRestoredSessionState(cfg SessionConfig, env execenv.ExecutionEnviron
 	return nil
 }
 
-func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta schema.SessionMeta, cfg SessionConfig, clientMutations *clientMutationStore, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
+func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *clientMutationStore, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
 	// Recover history from transcript JSONL. No snapshot fallback.
 	var resumeHistory []schema.Turn
 	var repairInsertions []int
@@ -1639,21 +1630,21 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta schema.S
 	return resumeHistory, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
 }
 
-func bindRestoredSessionApps(env execenv.ExecutionEnvironment, cfg SessionConfig, meta schema.SessionMeta, restoreCfg RestoreSessionConfig) (execenv.ExecutionEnvironment, error) {
-	env, err := bindSessionApps(env, cfg, meta.ID, meta.IsSubagent, restoreCfg.NonInteractiveLaunch)
+func bindRestoredSessionApps(env execenv.ExecutionEnvironment, cfg *SessionConfig, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (execenv.ExecutionEnvironment, error) {
+	env, err := bindSessionApps(env, *cfg, meta.ID, meta.IsSubagent, restoreCfg.NonInteractiveLaunch)
 	if err != nil {
 		return nil, err
 	}
 	return env, nil
 }
 
-func startRestoredSessionRuntime(cfg *SessionConfig, meta schema.SessionMeta) (context.Context, context.CancelFunc, int, *treeCounter, *treeCounter, *jobActivityClock) {
+func startRestoredSessionRuntime(cfg *SessionConfig, meta *schema.SessionMeta) (context.Context, context.CancelFunc, int) {
 	owner := cfg.LifetimeContext
 	if owner == nil {
 		owner = context.Background()
 	}
 	sessCtx, sessCancel := context.WithCancel(owner)
-	delegationAllowance, tc, dc := cfg.bindSpawnCounters()
+	delegationAllowance, _, _ := cfg.bindSpawnCounters()
 	// A restore without the parent's live tree carrier is a new root runtime.
 	// Persisted ancestor identity remains useful to durable history traversal,
 	// but must not route new lifecycle notifications to that old tree.
@@ -1661,17 +1652,17 @@ func startRestoredSessionRuntime(cfg *SessionConfig, meta schema.SessionMeta) (c
 	if jobClock != nil {
 		jobClock.ensureAtLeast(meta.JobTreeRevision)
 	}
-	return sessCtx, sessCancel, delegationAllowance, tc, dc, jobClock
+	return sessCtx, sessCancel, delegationAllowance
 }
 
-func (s *Session) applyRestoredTranscriptState(transcriptEntries *transcript.Entries, artifactStoreErr error, cfg SessionConfig) {
+func (s *Session) applyRestoredTranscriptState(transcriptEntries *transcript.Entries, artifactStoreErr error) {
 	s.restoreConversation(transcriptEntries.All())
 	s.reconcileCodeWorkspaceFromTranscript(transcriptEntries.All())
 	s.bufferArtifactStoreWarning(artifactStoreErr)
-	s.retirementController.Store(cfg.spawn.retirementController)
+	s.retirementController.Store(s.cfg.spawn.retirementController)
 }
 
-func (s *Session) restoreEnvironmentContext(env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg SessionConfig, restoreCfg RestoreSessionConfig, restoredTranscriptHeader transcript.Header, resumeHistory []schema.Turn) (string, bool) {
+func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig, restoredTranscriptSystemPrompt string) (string, bool) {
 	s.initEnvContext(meta.EnvContext)
 	// The environment turn is durable before meta.EnvContext is checkpointed.
 	// Replay only the effective resumed history, not folded transcript prefix
@@ -1680,14 +1671,14 @@ func (s *Session) restoreEnvironmentContext(env execenv.ExecutionEnvironment, me
 	// means the next turn must emit a fresh full block even if meta is stale.
 	restoredPrompt, ignoreLaunchBaseline := resolveEffectiveSavedSystemPrompt(
 		func(id string) (schema.SessionMeta, error) {
-			return loadSessionMetaForRestore(restoreCfg, cfg.StateDir, id)
+			return loadSessionMetaForRestore(*restoreCfg, s.stateDir, id)
 		},
-		meta, restoredTranscriptHeader.SystemPrompt,
+		*meta, restoredTranscriptSystemPrompt,
 	)
-	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptHeader.SystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
+	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptSystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
 	s.envTracker = envctx.NewTracker(envctx.State{})
 	s.envContextState = nil
-	scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env))
+	scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(s.env))
 	scrubbedAppsDisclosure := scrubbed != restoredPrompt
 	restoredPrompt = scrubbed
 	if !ignoreLaunchBaseline {
@@ -1709,8 +1700,8 @@ func (s *Session) restoreEnvironmentContext(env execenv.ExecutionEnvironment, me
 		s.envTracker.RequireFullInventory()
 	}
 	// Replay the projected text so the tracker never ingests stale surface rows.
-	scrubbedAppsDisclosure = projectRetainedAppsHistory(env, resumeHistory) || scrubbedAppsDisclosure
-	for _, turn := range resumeHistory {
+	scrubbedAppsDisclosure = projectRetainedAppsHistory(s.env, s.history) || scrubbedAppsDisclosure
+	for _, turn := range s.history {
 		if turn.Kind == schema.TurnEnvironment && s.envTracker.ReplayBlock(turn.Message.Text()) {
 			state := s.envTracker.State()
 			s.envContextState = &state
@@ -1719,13 +1710,13 @@ func (s *Session) restoreEnvironmentContext(env execenv.ExecutionEnvironment, me
 	if scrubbedAppsDisclosure { // after ReplayBlock: a replayed baseline still lists the removed surface
 		s.envTracker.RequireFullInventory()
 	}
-	if !s.envTracker.State().HasSent && len(resumeHistory) > 0 { // resumed into a moved worktree
+	if !s.envTracker.State().HasSent && len(s.history) > 0 { // resumed into a moved worktree
 		s.armEnvContext()
 	}
 	return restoredPrompt, persistFallbackPrompt
 }
 
-func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta schema.SessionMeta, savedModelFallbacks bool, restoreCfg RestoreSessionConfig) (*provider.Profile, bool, error) {
+func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (*provider.Profile, bool, error) {
 	modelChanged := meta.ProfileID != profile.ID() || meta.Model != profile.Model()
 	var selectedModels liveModelEnumeration
 	if restoreCfg.SelectedModel || modelChanged {
@@ -1753,7 +1744,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 			s.profile = candidate
 		}
 	}
-	if savedModelFallbacks {
+	if s.savedModelFallbacks {
 		kept := make([]string, 0, len(s.cfg.ModelFallbacks))
 		for _, fbModel := range s.cfg.ModelFallbacks {
 			if err := s.googleMigrationFallbackError(fbModel); err != nil {
@@ -1770,10 +1761,10 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 	return profile, modelChanged, nil
 }
 
-func (s *Session) createRestoredJobManager(cfg SessionConfig) (*jobManager, error) {
-	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal)
+func (s *Session) createRestoredJobManager() (*jobManager, error) {
+	s.subagents = newSubagentManager(s.cfg.MaxRetainedTerminal)
 	newJM := newJobManager
-	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
+	if s.cfg.testOnly.noSyncJobStore || testSpeedIO(s.cfg) {
 		newJM = newJobManagerNoSync
 	}
 	jm, err := newJM(s.stateDir, s.id, nil)
@@ -1796,7 +1787,7 @@ func (s *Session) attachRestoredJobManager(jm *jobManager) {
 	}
 }
 
-func (s *Session) reconcileRestoredJobsBeforeInit(jm *jobManager, restoreCfg RestoreSessionConfig) error {
+func (s *Session) reconcileRestoredJobsBeforeInit(jm *jobManager, restoreCfg *RestoreSessionConfig) error {
 	if !restoreCfg.deferRestoreSideEffects {
 		if err := s.restoreSideEffect("reconcile_lost_jobs", jm.reconcileLostJobs); err != nil {
 			return fmt.Errorf("job reconcile: %w", err)
@@ -1813,7 +1804,7 @@ func (s *Session) reconcileRestoredJobsBeforeInit(jm *jobManager, restoreCfg Res
 	return nil
 }
 
-func (s *Session) restoreGoalState(meta schema.SessionMeta) {
+func (s *Session) restoreGoalState(meta *schema.SessionMeta) {
 	// Restore persisted goal state before initSessionState so the goal store is
 	// populated before any turn runs. No kick is wired yet ("loaded but idle"):
 	// the goal resumes on the user's next turn via the normal gate path.
@@ -1850,7 +1841,7 @@ func (s *Session) restoreGoalState(meta schema.SessionMeta) {
 	}
 }
 
-func (s *Session) restoreSessionNotes(meta schema.SessionMeta, restoredNotesBlock string, notesEverProjected bool) {
+func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlock string, notesEverProjected bool) {
 	s.pinnedNoteText = meta.PinnedNote
 	// Legacy values predate the write-path control strip: a note or URL label
 	// persisted then can still drive a terminal through the details drawer, the
@@ -1874,7 +1865,7 @@ func (s *Session) restoreSessionNotes(meta schema.SessionMeta, restoredNotesBloc
 	s.restoreMemoryProjection(s.history)
 }
 
-func (s *Session) restoreSessionSkills(meta schema.SessionMeta, env execenv.ExecutionEnvironment) error {
+func (s *Session) restoreSessionSkills(meta *schema.SessionMeta, env execenv.ExecutionEnvironment) error {
 	if meta.Skills != nil {
 		s.skillLifecycle = meta.Skills.Clone()
 		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
@@ -1896,7 +1887,7 @@ func (s *Session) restoreSessionSkills(meta schema.SessionMeta, env execenv.Exec
 	return nil
 }
 
-func (s *Session) restoreSessionMetadata(meta schema.SessionMeta, restoreCfg RestoreSessionConfig) {
+func (s *Session) restoreSessionMetadata(meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) {
 	// Preserve the saved launch origin across resume; new sessions leave it empty.
 	s.origin = meta.Origin
 
@@ -1924,8 +1915,8 @@ func (s *Session) restoreSessionMetadata(meta schema.SessionMeta, restoreCfg Res
 	}
 }
 
-func (s *Session) resumeRestoredWorktree(meta schema.SessionMeta) (execenv.ExecutionEnvironment, error) {
-	if err := s.resumeWorktreeReentry(meta); err != nil {
+func (s *Session) resumeRestoredWorktree(meta *schema.SessionMeta) (execenv.ExecutionEnvironment, error) {
+	if err := s.resumeWorktreeReentry(*meta); err != nil {
 		return nil, err
 	}
 	if st := s.envTracker.State(); st.HasSent && s.currentEnv().WorkingDirectory() != st.Last.Cwd {
@@ -1934,7 +1925,7 @@ func (s *Session) resumeRestoredWorktree(meta schema.SessionMeta) (execenv.Execu
 	return s.env, nil
 }
 
-func (s *Session) prepareRestoredFallbackPrompts(meta schema.SessionMeta, modelChanged, savedModelFallbacks, persistFallbackPrompt bool) {
+func (s *Session) prepareRestoredFallbackPrompts(meta *schema.SessionMeta, modelChanged, persistFallbackPrompt bool) {
 	// meta is the only place a header that carries no prompt can record the one
 	// this session renders, so a later restore does not re-render from live inputs.
 	s.persistFallbackPrompt = persistFallbackPrompt
@@ -1944,7 +1935,7 @@ func (s *Session) prepareRestoredFallbackPrompts(meta schema.SessionMeta, modelC
 	// entries that no longer validate against the picked profile drop per
 	// entry, before initSessionState's all-or-nothing check can strand a valid
 	// pick. An ordinary resume revalidates nothing and keeps the strict check.
-	if modelChanged && savedModelFallbacks {
+	if modelChanged && s.savedModelFallbacks {
 		s.mu.Lock()
 		dropped := s.revalidateModelFallbacksLocked()
 		s.lastDroppedModelFallbacks = dropped
@@ -1958,7 +1949,7 @@ func (s *Session) prepareRestoredFallbackPrompts(meta schema.SessionMeta, modelC
 	}
 }
 
-func (s *Session) restoreContextUsage(meta schema.SessionMeta) {
+func (s *Session) restoreContextUsage(meta *schema.SessionMeta) {
 	// Seed the persisted measurement only when this resume restored the target
 	// that produced it and the history still holds the measured prefix. A meta
 	// written before the measured length existed has no prefix to check, and its
@@ -1970,16 +1961,11 @@ func (s *Session) restoreContextUsage(meta schema.SessionMeta) {
 	// Seed persisted cumulative token totals before the first autosave can
 	// overwrite them (WS2 K2 regression).
 	if s.contextMgr != nil {
-		s.contextMgr.SetCumulativeUsage(llm.Usage{
-			InputTokens:     int(meta.CumulativeUsage.InputTokens),
-			OutputTokens:    int(meta.CumulativeUsage.OutputTokens),
-			TotalTokens:     int(meta.CumulativeUsage.TotalTokens),
-			CacheReadTokens: cacheReadPtr(meta.CumulativeUsage.CacheReadTokens),
-		})
+		s.contextMgr.SetCumulativeUsage(usageFromCumulative(&meta.CumulativeUsage))
 	}
 }
 
-func (s *Session) attachRestoredTranscript(meta schema.SessionMeta, resumeTranscript **transcript.Writer, failures *transcript.FailureCounter, transcriptEntries *transcript.Entries) (*transcript.Writer, error) {
+func (s *Session) attachRestoredTranscript(meta *schema.SessionMeta, resumeTranscript **transcript.Writer, failures *transcript.FailureCounter, transcriptEntries *transcript.Entries) (*transcript.Writer, error) {
 	var tw *transcript.Writer
 	if s.stateDir != "" {
 		tw = *resumeTranscript
@@ -2090,7 +2076,7 @@ func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntr
 	return transcriptEntries, nil
 }
 
-func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg RestoreSessionConfig) error {
+func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg *RestoreSessionConfig) error {
 	if !restoreCfg.deferRestoreSideEffects {
 		if err := s.restoreSideEffect("retry_watch_sends", func() error { return s.retryRestoredPendingWatchSends(context.Background()) }); err != nil {
 			return fmt.Errorf("watch send retry: %w", err)
@@ -2105,7 +2091,7 @@ func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg Resto
 	return nil
 }
 
-func (s *Session) restoreDerivedSessionState(meta schema.SessionMeta, divergenceTurn int, transcriptEntries *transcript.Entries, restoreCfg RestoreSessionConfig) {
+func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenceTurn int, transcriptEntries *transcript.Entries, restoreCfg *RestoreSessionConfig) {
 	// Only an unanswered ask can restore awaiting. The divergence scopes
 	// steering provenance to this session's own turns, never its inherited prefix.
 	steeringProvenance := s.clientMutations.steeringOrigins()
@@ -2154,7 +2140,7 @@ func (s *Session) emitRestoredSessionStart(profile *provider.Profile, promptSour
 	}, promptSources)
 }
 
-func (s *Session) finishRestoredSessionStart(restoreCfg RestoreSessionConfig, modelChanged bool, meta schema.SessionMeta) {
+func (s *Session) finishRestoredSessionStart(restoreCfg *RestoreSessionConfig, modelChanged bool, meta *schema.SessionMeta) {
 	if !restoreCfg.deferRestoreSideEffects {
 		// Re-lock this session's own undisposed isolation lanes (spec §P3 resume
 		// re-lock). A clean close unlocked its KEPT lanes; leaving them unlocked
