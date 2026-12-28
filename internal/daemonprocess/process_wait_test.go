@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // signalingProcess is a handle whose OS reports the exit as a signal, the shape
@@ -53,23 +55,17 @@ func TestWaitParksOnTheExitSignal(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- p.Wait(context.Background()) }()
 
-	select {
-	case <-k.parked:
-	case <-time.After(5 * time.Second): // TRIPWIRE: proves the waiter parks; only fires on a genuine hang.
-		t.Fatal("Wait never parked on the exit signal")
-	}
+	// TRIPWIRE: proves the waiter parks; only fires on a genuine hang.
+	testwait.Receive(t, "the waiter to park on the exit signal", k.parked)
 	// Still unanswered: the waiter must be parked, not spinning. A polling
 	// waiter cannot make progress past its first question while the exit is
 	// unreported, so the count after the exit is the evidence — no sleep needed
 	// to prove the absence of a spin (see docs/developing-evener/testing.md).
 	close(k.release)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Wait: %v", err)
-		}
-	case <-time.After(5 * time.Second): // TRIPWIRE: the signal was delivered; only fires on a genuine hang.
-		t.Fatal("Wait did not return when the exit signal arrived")
+	// TRIPWIRE: the signal was delivered; only fires on a genuine hang.
+	err = testwait.Receive(t, "Wait to return when the exit signal arrives", done)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
 	}
 	if got := k.waits.Load(); got != 1 {
 		t.Fatalf("waiter asked %d times for a single exit, want 1", got)
