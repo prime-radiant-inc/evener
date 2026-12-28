@@ -131,8 +131,8 @@ func TestParsePluginManifest_MissingName(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing name")
 	}
-	if !strings.Contains(err.Error(), "name") {
-		t.Errorf("error %q should mention 'name'", err.Error())
+	if !errors.Is(err, ErrInvalidPluginName) {
+		t.Errorf("error %v is not ErrInvalidPluginName", err)
 	}
 }
 

@@ -25,7 +25,7 @@ func readFileNoFollowOS(path string) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		if err == unix.ELOOP {
-			return nil, fmt.Errorf("open %q: leaf path is a symlink, refusing to follow it", path)
+			return nil, fmt.Errorf("open %q: leaf path is a %w, refusing to follow it", path, ErrMetaSymlink)
 		}
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}

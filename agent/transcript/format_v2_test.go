@@ -1,13 +1,15 @@
 package transcript
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -114,8 +116,8 @@ func TestOpenTranscriptAppendFile_NonRegular(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error opening non-regular file as transcript")
 	}
-	if !strings.Contains(err.Error(), "not a regular file") {
-		t.Fatalf("error = %v, want 'not a regular file'", err)
+	if !errors.Is(err, identifier.ErrNotRegularFile) {
+		t.Fatalf("error = %v, want identifier.ErrNotRegularFile", err)
 	}
 }
 
@@ -127,7 +129,7 @@ func TestOpenTranscriptAppendFile_NotExist(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing file")
 	}
-	if !strings.Contains(err.Error(), "no such file or directory") {
-		t.Fatalf("error = %v, want error containing 'no such file or directory'", err)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("error = %v, want fs.ErrNotExist", err)
 	}
 }

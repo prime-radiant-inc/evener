@@ -779,9 +779,9 @@ func (s *TaskStore) updateLocked(updates []TaskUpdate) (map[int]bool, error) {
 			}
 		}
 		if blockers == 1 {
-			return nil, fmt.Errorf("only one task may be in_progress; %d %q is currently in_progress — complete or defer it in the same updates array", blocker.ID, blocker.Description)
+			return nil, &TaskInProgressBlockerError{TaskID: blocker.ID, TaskDescription: blocker.Description}
 		}
-		return nil, fmt.Errorf("only one task may be in_progress at a time; update would result in %d", inProgressCount)
+		return nil, &TaskInProgressCountError{Count: inProgressCount}
 	}
 
 	// Validate dependency changes against the PROJECTED graph up front — like the
@@ -917,4 +917,27 @@ func (s *TaskStore) validateUpdateIDsLocked(updates []TaskUpdate) error {
 		}
 	}
 	return nil
+}
+
+// TaskInProgressBlockerError reports an update refused because a task stays
+// in_progress while another task would also be in_progress. It names the
+// blocking task.
+type TaskInProgressBlockerError struct {
+	TaskID          int
+	TaskDescription string
+}
+
+func (e *TaskInProgressBlockerError) Error() string {
+	return fmt.Sprintf("only one task may be in_progress; %d %q is currently in_progress — complete or defer it in the same updates array", e.TaskID, e.TaskDescription)
+}
+
+// TaskInProgressCountError reports an update refused because it would leave
+// more than one task in_progress. Count is the number of tasks that would be
+// in_progress.
+type TaskInProgressCountError struct {
+	Count int
+}
+
+func (e *TaskInProgressCountError) Error() string {
+	return fmt.Sprintf("only one task may be in_progress at a time; update would result in %d", e.Count)
 }

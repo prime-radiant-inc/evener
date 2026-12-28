@@ -976,7 +976,7 @@ func metaComponentWalk(fs afero.Fs, path, root string) error {
 	for dir != root && dir != "" && dir != string(filepath.Separator) && dir != "." {
 		info, _ := lstatIfPossible(fs, dir)
 		if info != nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("path %q traverses a symlink (%q): symlinks are not allowed on the meta read path", path, dir)
+			return fmt.Errorf("path %q traverses a %w (%q): symlinks are not allowed on the meta read path", path, ErrMetaSymlink, dir)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -1140,3 +1140,7 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 
 	return metas, failures, nil
 }
+
+// ErrMetaSymlink marks a session metadata read refused because a symlink sits
+// on the meta read path, in an intermediate component or at the leaf.
+var ErrMetaSymlink = errors.New("symlink")

@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -361,27 +362,31 @@ func TestParseAgentRejects(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		data        string
+		wantField   string
+		wantMissing bool
 		errContains []string
 	}{
 		{
 			name:        "missing_name",
 			data:        "---\ndescription: No name here\n---\nBody.\n",
-			errContains: []string{"name"},
+			wantField:   "name",
+			wantMissing: true,
 		},
 		{
 			name:        "missing_description",
 			data:        "---\nname: no-desc\n---\nBody.\n",
-			errContains: []string{"description"},
+			wantField:   "description",
+			wantMissing: true,
 		},
 		{
-			name:        "empty_name",
-			data:        "---\nname: \"\"\ndescription: desc\n---\nBody.\n",
-			errContains: []string{"name"},
+			name:      "empty_name",
+			data:      "---\nname: \"\"\ndescription: desc\n---\nBody.\n",
+			wantField: "name",
 		},
 		{
-			name:        "empty_description",
-			data:        "---\nname: name\ndescription: \"\"\n---\nBody.\n",
-			errContains: []string{"description"},
+			name:      "empty_description",
+			data:      "---\nname: name\ndescription: \"\"\n---\nBody.\n",
+			wantField: "description",
 		},
 		{
 			name: "comma_tools_all_element",
@@ -473,6 +478,13 @@ Body.
 			}
 			if !reflect.DeepEqual(got, Agent{}) {
 				t.Errorf("ParseAgent = %+v, want the zero Agent", got)
+			}
+			if tc.wantField != "" {
+				if fieldErr, ok := errors.AsType[*AgentFieldError](err); !ok {
+					t.Errorf("error %v is not *AgentFieldError, want field %q", err, tc.wantField)
+				} else if fieldErr.Field != tc.wantField || fieldErr.Missing != tc.wantMissing {
+					t.Errorf("field error = %+v, want field %q missing=%v", fieldErr, tc.wantField, tc.wantMissing)
+				}
 			}
 			for _, want := range tc.errContains {
 				if !strings.Contains(err.Error(), want) {

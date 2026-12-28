@@ -51,11 +51,11 @@ func ParseAgent(data []byte, pluginName string) (Agent, error) {
 	getString := func(key string) (string, error) {
 		v, ok := doc.Meta[key]
 		if !ok {
-			return "", fmt.Errorf("agent missing required field %q", key)
+			return "", &AgentFieldError{Field: key, Missing: true}
 		}
 		s, ok := v.(string)
 		if !ok || s == "" {
-			return "", fmt.Errorf("agent field %q must be a non-empty string", key)
+			return "", &AgentFieldError{Field: key}
 		}
 		return s, nil
 	}
@@ -228,4 +228,18 @@ func discoverPluginAgents(pluginDir string, agentsOverride json.RawMessage, plug
 	}
 
 	return agents, skipped, nil
+}
+
+// AgentFieldError reports an agent definition whose required frontmatter
+// field is missing or not a non-empty string.
+type AgentFieldError struct {
+	Field   string
+	Missing bool
+}
+
+func (e *AgentFieldError) Error() string {
+	if e.Missing {
+		return fmt.Sprintf("agent missing required field %q", e.Field)
+	}
+	return fmt.Sprintf("agent field %q must be a non-empty string", e.Field)
 }

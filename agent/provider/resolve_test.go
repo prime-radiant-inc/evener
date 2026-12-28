@@ -1,21 +1,24 @@
 package provider
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/llm/registry"
 )
 
 // TestResolveUnknownInstanceNamesTheAvailableOnes pins that Resolve reports
-// the registry's own reference errors verbatim: naming an instance nobody
-// configured lists the ones that exist, and an empty model half is a bad
-// reference rather than a lookup miss.
+// the registry's own unknown-instance error with the configured instances,
+// and rejects an empty model half as ErrEmptyModelReference rather than a
+// lookup miss.
 func TestResolveUnknownInstanceNamesTheAvailableOnes(t *testing.T) {
 	r := fixtureRegistry(t)
 	_, err := Resolve(r, "nope/model")
 	if err == nil || !strings.Contains(err.Error(), `unknown instance "nope"`) || !strings.Contains(err.Error(), "anthropic") {
 		t.Fatalf("want the registry's unknown-instance error, got %v", err)
 	}
-	if _, err := Resolve(r, "anthropic/"); err == nil || !strings.Contains(err.Error(), "empty model reference") {
+	if _, err := Resolve(r, "anthropic/"); err == nil || !errors.Is(err, registry.ErrEmptyModelReference) {
 		t.Fatalf("an empty model half is a bad reference, got %v", err)
 	}
 	for _, ref := range []string{"", "   ", "missing/model"} {
@@ -42,7 +45,7 @@ func TestResolveCodexAllowlist(t *testing.T) {
 		t.Fatalf("an allowlisted Codex model resolves without a credential: %v", err)
 	}
 	_, err := Resolve(r, "openai-codex/not-on-the-allowlist")
-	if err == nil || !strings.Contains(err.Error(), "unknown model on the Codex transport") {
+	if err == nil || !errors.Is(err, registry.ErrCodexModelNotListed) {
 		t.Fatalf("want the Codex allowlist error, got %v", err)
 	}
 }

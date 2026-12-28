@@ -497,7 +497,7 @@ func (r *Registry) ResolveLiveCandidateListing(ref string) (Resolved, error) {
 func (r *Registry) resolveMode(ref string, depth resolveDepth, includeLive, allowCodexCandidate bool) (Resolved, error) {
 	pr := ParseRef(ref)
 	if pr.Model == "" {
-		return Resolved{}, fmt.Errorf("%q: empty model reference", ref)
+		return Resolved{}, fmt.Errorf("%q: %w", ref, ErrEmptyModelReference)
 	}
 	var warnings []string
 	if pr.Instance == "" {
@@ -2405,3 +2405,6 @@ func (r *Registry) ResolveCatalog(id, model string) (Resolved, error) {
 	}
 	return r.resolveOn(rec, Ref{Instance: id, Model: model}, warnings)
 }
+
+// ErrEmptyModelReference reports a model reference with no model half.
+var ErrEmptyModelReference = errors.New("empty model reference")
