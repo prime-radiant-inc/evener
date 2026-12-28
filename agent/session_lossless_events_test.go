@@ -170,13 +170,9 @@ func TestBlockedAuthoritativeSendReleasedByTheSessionLifetime(t *testing.T) {
 		defer close(emitterDone)
 		s.sendEvent(events.WarningData{Message: "blocked"}, nil)
 	}()
-	select {
-	case <-blocked:
 	// TRIPWIRE: this ceiling only fires if the emitter fails to reach the
 	// saturated channel; the callback is the deterministic synchronization.
-	case <-time.After(10 * time.Second):
-		t.Fatal("ordinary emitter did not reach the saturated channel")
-	}
+	testwait.Receive(t, "the ordinary emitter to reach the saturated channel", blocked)
 
 	s.closeCtxMu.RLock()
 	published := s.closeCtx
@@ -299,13 +295,9 @@ func TestBudgetPublishedAfterAParkStillOwnsTheEvent(t *testing.T) {
 		_, _, delivered := s.sendEventContext(context.Background(), events.WarningData{Message: "parked before the close"}, nil)
 		results <- delivered
 	}()
-	select {
-	case <-parked:
 	// TRIPWIRE: this ceiling only fires if the emitter fails to reach the
 	// saturated channel; the callback is the deterministic synchronization.
-	case <-time.After(10 * time.Second):
-		t.Fatal("ordinary emitter did not reach the saturated channel")
-	}
+	testwait.Receive(t, "the ordinary emitter to reach the saturated channel", parked)
 
 	// Close's own order: publish the budget, then cancel the session context.
 	s.closeCtxMu.Lock()
@@ -326,16 +318,12 @@ func TestBudgetPublishedAfterAParkStillOwnsTheEvent(t *testing.T) {
 	}
 
 	<-s.events
-	select {
-	case delivered := <-results:
-		if !delivered {
-			t.Fatal("a send parked before the close lost its event to the session lifetime; " +
-				"the budget that close published still had its whole window left")
-		}
 	// TRIPWIRE: this ceiling only fires if the send neither delivers nor
 	// returns; the drain above is the real completion signal.
-	case <-time.After(10 * time.Second):
-		t.Fatal("blocked authoritative send never returned after the consumer drained")
+	delivered := testwait.Receive(t, "the blocked send's delivery result", results)
+	if !delivered {
+		t.Fatal("a send parked before the close lost its event to the session lifetime; " +
+			"the budget that close published still had its whole window left")
 	}
 }
 
