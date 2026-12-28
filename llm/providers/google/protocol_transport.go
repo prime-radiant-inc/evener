@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/internal/protocolhttp"
@@ -224,11 +223,7 @@ func effectiveToolChoiceMode(v any) string {
 
 func reclassifyGemini(res registry.Resolved) func(status int, body []byte, err error) error {
 	return func(status int, body []byte, err error) error {
-		var retryAfter *time.Duration
-		if le, ok := errors.AsType[llm.Error](err); ok {
-			retryAfter = le.RetryAfter()
-		}
-		out := llm.RewriteErrorProvider(classifyGeminiError(status, body, retryAfter, err), res.Instance)
+		out := llm.RewriteErrorProvider(protocolhttp.RefineRPCError("google", status, body, err, geminiHTTPStatus), res.Instance)
 		if remedy, ok := regionalVertexLocationRemedy(res, status); ok {
 			return &llm.ConfigurationError{
 				ProviderInstance: res.Instance,
