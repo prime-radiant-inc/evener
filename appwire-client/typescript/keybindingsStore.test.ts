@@ -43,6 +43,16 @@ function clientServing(revision: number, served: KeybindingsOverrides["rules"] =
   return client;
 }
 
+function wedgePaletteDefault(registry: KeybindingsRegistry): void {
+  const paletteDefault = registryWithDefaults()
+    .getState()
+    .bindings.find((b) => b.id === ACTIONS.paletteOpen);
+  if (paletteDefault === undefined) throw new Error("test setup: no default for palette.open");
+  registry
+    .getState()
+    .registerBinding({ id: "foreign.squatter", actionId: "foreign", chord: serializeChord(paletteDefault.chord) });
+}
+
 describe("two stores share nothing", () => {
   test("a hub payload applied through one store reconciles only that store's registry and state", async () => {
     const registryA = registryWithDefaults();
@@ -470,13 +480,7 @@ describe("the checkpointed draft editor", () => {
     // A foreign binding squats palette.open's default chord: restoring the
     // default - what reconciling the confirmed empty rules below requires,
     // since the override this generation applied is going away - throws.
-    const paletteDefault = registryWithDefaults()
-      .getState()
-      .bindings.find((b) => b.id === ACTIONS.paletteOpen);
-    if (paletteDefault === undefined) throw new Error("test setup: no default for palette.open");
-    registry
-      .getState()
-      .registerBinding({ id: "foreign.squatter", actionId: "foreign", chord: serializeChord(paletteDefault.chord) });
+    wedgePaletteDefault(registry);
 
     client.on(getMethod, () => payload(5, []));
     await store.getState().refreshOverrides();
@@ -900,16 +904,6 @@ describe("the checkpointed draft editor", () => {
   // reconciler throw (a wedged registry that has already rolled back) still
   // publishes `saving: false` alongside the hubError, so the editor is never
   // left disabled with nothing left to clear it.
-  function wedgePaletteDefault(registry: KeybindingsRegistry): void {
-    const paletteDefault = registryWithDefaults()
-      .getState()
-      .bindings.find((b) => b.id === ACTIONS.paletteOpen);
-    if (paletteDefault === undefined) throw new Error("test setup: no default for palette.open");
-    registry
-      .getState()
-      .registerBinding({ id: "foreign.squatter", actionId: "foreign", chord: serializeChord(paletteDefault.chord) });
-  }
-
   test("a post-rename durable failure whose local reconcile throws still clears saving", async () => {
     const registry = registryWithDefaults();
     const drafts = memoryDraftStorage<KeybindingDraftCheckpoint>();
@@ -1569,13 +1563,7 @@ describe("a retired payload fences every reply still in flight", () => {
    * wedge). */
   function wedge(registry: KeybindingsRegistry): void {
     registry.getState().unregisterBinding(`${ACTIONS.paletteOpen}#override`);
-    const paletteDefault = registryWithDefaults()
-      .getState()
-      .bindings.find((b) => b.id === ACTIONS.paletteOpen);
-    if (paletteDefault === undefined) throw new Error("test setup: no default for palette.open");
-    registry
-      .getState()
-      .registerBinding({ id: "foreign.squatter", actionId: "foreign", chord: serializeChord(paletteDefault.chord) });
+    wedgePaletteDefault(registry);
   }
 
   const resetSites: [string, (store: KeybindingsStore, registry: KeybindingsRegistry) => void][] = [
@@ -1694,15 +1682,7 @@ describe("saveDraft's post-reply sequence: fence, decode, apply, storage", () =>
       name: "the reconciler throws on the confirmed rules (a foreign binding took the default chord meanwhile)",
       rules: [],
       arrange: (_store, registry) => {
-        const paletteDefault = registryWithDefaults()
-          .getState()
-          .bindings.find((b) => b.id === ACTIONS.paletteOpen);
-        if (paletteDefault === undefined) throw new Error("test setup: no default for palette.open");
-        registry.getState().registerBinding({
-          id: "foreign.squatter",
-          actionId: "foreign",
-          chord: serializeChord(paletteDefault.chord),
-        });
+        wedgePaletteDefault(registry);
       },
       rejects: true,
       after: { writeUncertain: false, stored: null, hubError: true },
