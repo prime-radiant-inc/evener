@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -57,12 +58,8 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			var request llm.Request
-			select {
-			case request = <-adapter.entered:
-			case <-time.After(10 * time.Second): // TRIPWIRE: the scripted provider signals the first request.
-				t.Fatal("child did not issue a request")
-			}
+			// TRIPWIRE: the scripted provider signals the first request.
+			request := testwait.Receive(t, "the child's first request", adapter.entered)
 			wantHistory := option == true
 			for _, marker := range []string{"parent-context-sentinel", "current-input-sentinel"} {
 				if got := requestContainsText(request, marker); got != wantHistory {
@@ -150,13 +147,10 @@ func TestDelegateForkContext_DescendantsStartClean(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	select {
-	case req := <-grandchild.entered:
-		if requestContainsText(req, "ancestor-context-sentinel") || requestContainsText(req, "middle-assignment-sentinel") || !requestContainsText(req, "grandchild-unit-sentinel") {
-			t.Fatal("grandchild inherited context without opting in")
-		}
-	case <-time.After(10 * time.Second): // TRIPWIRE: real delegate dispatch must reach the scripted grandchild provider.
-		t.Fatal("grandchild did not issue a request")
+	// TRIPWIRE: real delegate dispatch must reach the scripted grandchild provider.
+	req := testwait.Receive(t, "the grandchild's first request", grandchild.entered)
+	if requestContainsText(req, "ancestor-context-sentinel") || requestContainsText(req, "middle-assignment-sentinel") || !requestContainsText(req, "grandchild-unit-sentinel") {
+		t.Fatal("grandchild inherited context without opting in")
 	}
 }
 
@@ -197,11 +191,8 @@ func TestDelegateForkContext_ColdResumePreservesSnapshot(t *testing.T) {
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second): // TRIPWIRE: scripted completion; synchronization is the closed run channel.
-		t.Fatal("child did not complete")
-	}
+	// TRIPWIRE: scripted completion; synchronization is the closed run channel.
+	testwait.Receive(t, "the child to complete", done)
 	root.delegateController.mu.Lock()
 	root.delegateController.maxRetainedTerminal = 1
 	root.delegateController.mu.Unlock()
@@ -219,12 +210,8 @@ func TestDelegateForkContext_ColdResumePreservesSnapshot(t *testing.T) {
 	if outcome.result.Err != nil {
 		t.Fatal(outcome.result.Err)
 	}
-	var req llm.Request
-	select {
-	case req = <-resumedAdapter.entered:
-	case <-time.After(10 * time.Second): // TRIPWIRE: the restored runtime must reach the scripted provider.
-		t.Fatal("resumed child did not issue a request")
-	}
+	// TRIPWIRE: the restored runtime must reach the scripted provider.
+	req := testwait.Receive(t, "the resumed child's first request", resumedAdapter.entered)
 	for _, marker := range []string{"parent-summary-sentinel", "recent-parent-sentinel", "child-unit-sentinel", "followup-sentinel"} {
 		if !requestContainsText(req, marker) {
 			t.Errorf("missing resumed context %s", marker)
