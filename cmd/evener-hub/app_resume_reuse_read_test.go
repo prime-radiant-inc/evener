@@ -38,77 +38,84 @@ func (p *flippableReadProber) Probe(entry rendezvous.Entry) hubcore.ProbeResult 
 	return hubcore.ProbeResult{SessionID: p.sessionID, Status: appwire.ThreadStatusIdle, OK: true}
 }
 
+// startReadDaemon starts a local daemon server whose thread/read answers with
+// handle, and closes it when the test ends.
+func startReadDaemon(t *testing.T, handle func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)) *httptest.Server {
+	t.Helper()
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, handle)
+	server := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// ownerEntry builds the rendezvous record a daemon at server publishes for
+// sessionID.
+func ownerEntry(pid int, server *httptest.Server, sessionID, workingDir string, startedAt time.Time) rendezvous.Entry {
+	return rendezvous.Entry{
+		PID:          pid,
+		Protocol:     appwire.ProtocolVersion,
+		Endpoint:     "ws" + strings.TrimPrefix(server.URL, "http"),
+		SourceID:     appwire.LocalSourceID,
+		ThreadID:     sessionID,
+		SessionID:    sessionID,
+		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
+		WorkingDir:   workingDir,
+		StartedAt:    startedAt,
+	}
+}
+
+// establishRelay acquires the hub's relay lease for ref, subscribes once so
+// the handoff commits, and returns the lease for later reads.
+func establishRelay(t *testing.T, sources *appsource.Registry, ref appwire.Ref) appsource.RelaySessionRoutePublicationLease {
+	t.Helper()
+	relaySource, ok := sources.Source(appwire.LocalSourceID)
+	if !ok {
+		t.Fatal("persistent registry has no local source")
+	}
+	relaySessions, ok := relaySource.(appsource.RelaySessionSource)
+	if !ok {
+		t.Fatal("local source has no relay session API")
+	}
+	lease, err := relaySessions.AcquireRelaySession(ref)
+	if err != nil {
+		t.Fatalf("acquire canonical relay: %v", err)
+	}
+	first, err := lease.Read(t.Context(), appwire.ThreadReadParams{Ref: ref.String(), Subscribe: true})
+	if err != nil {
+		t.Fatalf("establish canonical relay: %v", err)
+	}
+	if first.Handoff == nil || !first.Handoff.Commit() {
+		t.Fatal("establish canonical relay: handoff did not commit")
+	}
+	return lease
+}
+
 // TestResumeUnreadableOwnerSpawnsReplacement reproduces the resume fail-loop
 // from #5530: the roster names a live daemon, its thread/read is unavailable,
 // and the hub must not keep reusing that route. It falls through to one
 // replacement spawn, and the replacement becomes the routed owner.
 func TestResumeUnreadableOwnerSpawnsReplacement(t *testing.T) {
-	root := t.TempDir()
-	workingDir := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-5530-0000000000")
-	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-
 	// The wedged owner: alive enough for discovery, but its read is
 	// unavailable, which is the shape that failed 190 times in the incident.
 	// It serves reads until the relay below is established, then stops.
-	var oldUnreadable atomic.Bool
-	oldDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
-	appserver.HandleTyped(oldDaemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		if !oldUnreadable.Load() {
-			return appwire.ThreadReadResponse{Thread: liveProjectThread(sessionID, workingDir)}, nil
-		}
-		return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("thread history is closed")
-	})
-	oldHTTP := httptest.NewServer(http.HandlerFunc(oldDaemon.ServeWebSocket))
-	defer oldHTTP.Close()
+	f := newUnreadableOwnerResumeFixture(t, "project-5530-0000000000", "thread history is closed", true)
+	sessionID := f.sessionID
+	workingDir := f.workingDir
+	oldEntry := f.oldEntry
 
 	// The replacement serves the resumed session.
-	replacementDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
-	appserver.HandleTyped(replacementDaemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	replacementHTTP := startReadDaemon(t, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		return appwire.ThreadReadResponse{Thread: liveProjectThread(sessionID, workingDir)}, nil
 	})
-	replacementHTTP := httptest.NewServer(http.HandlerFunc(replacementDaemon.ServeWebSocket))
-	defer replacementHTTP.Close()
+	replacementEntry := ownerEntry(108085, replacementHTTP, sessionID, workingDir, oldEntry.StartedAt.Add(30*time.Second))
 
-	started := time.Now().UTC().Add(-time.Minute)
-	oldEntry := rendezvous.Entry{
-		PID:          108084,
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws" + strings.TrimPrefix(oldHTTP.URL, "http"),
-		SourceID:     appwire.LocalSourceID,
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
-		WorkingDir:   workingDir,
-		StartedAt:    started,
-	}
-	replacementEntry := rendezvous.Entry{
-		PID:          108085,
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws" + strings.TrimPrefix(replacementHTTP.URL, "http"),
-		SourceID:     appwire.LocalSourceID,
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
-		WorkingDir:   workingDir,
-		StartedAt:    started.Add(30 * time.Second),
-	}
-
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, oldEntry)
-	prober := &flippableReadProber{sessionID: sessionID}
-	roster := hubcore.NewRoster(runDir, prober)
-	// Synthetic PIDs must not depend on whether they exist on this host: the
-	// process must read as alive so a failed probe preserves the stale route.
-	roster.SetProcessAlive(func(int) bool { return true })
-	roster.Refresh()
+	runDir := f.cfg.RunDir
+	prober := f.prober
+	roster := f.cfg.Roster
 	if _, ok := liveDaemonForThread(roster, sessionID); !ok {
 		t.Fatal("fixture lost the confirmed owner before the resume")
 	}
-
-	// The daemon stops answering for its session while its process stays alive.
-	prober.failPID.Store(int64(oldEntry.PID))
 
 	spawnCalls := 0
 	spawner := &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
@@ -119,41 +126,18 @@ func TestResumeUnreadableOwnerSpawnsReplacement(t *testing.T) {
 		writeRendezvous(t, runDir, replacementEntry)
 		return replacementEntry, nil
 	}}
-	cfg := hubcore.WebConfig{
-		RunDir:      runDir,
-		Roster:      roster,
-		Spawner:     spawner,
-		Past:        past,
-		ResumeLocks: hubcore.NewResumeLocks(),
-	}
+	cfg := f.cfg
+	cfg.Spawner = spawner
 
 	// One persistent registry for the relay and the resume. Its relay session is
 	// keyed by the canonical ref the replacement also uses, so a retained
 	// connection must be invalidated after the swap.
 	sources := newHubSourceRegistry(cfg)
-	relaySource, ok := sources.Source(appwire.LocalSourceID)
-	if !ok {
-		t.Fatal("persistent registry has no local source")
-	}
-	relaySessions, ok := relaySource.(appsource.RelaySessionSource)
-	if !ok {
-		t.Fatal("local source has no relay session API")
-	}
 	canonicalRef := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}
-	lease, err := relaySessions.AcquireRelaySession(canonicalRef)
-	if err != nil {
-		t.Fatalf("acquire canonical relay: %v", err)
-	}
+	lease := establishRelay(t, sources, canonicalRef)
 	defer lease.Close()
 	relayCtx := t.Context()
-	first, err := lease.Read(relayCtx, appwire.ThreadReadParams{Ref: canonicalRef.String(), Subscribe: true})
-	if err != nil {
-		t.Fatalf("establish canonical relay: %v", err)
-	}
-	if first.Handoff == nil || !first.Handoff.Commit() {
-		t.Fatal("establish canonical relay: handoff did not commit")
-	}
-	oldUnreadable.Store(true)
+	f.oldUnreadable.Store(true)
 
 	response, err := resumeThreadLocked(context.Background(), cfg, sources, appwire.ThreadResumeParams{Session: sessionID})
 	if err != nil {
@@ -209,50 +193,56 @@ func TestResumeUnreadableOwnerSpawnsReplacement(t *testing.T) {
 	}
 }
 
+type unreadableOwnerFixture struct {
+	cfg           hubcore.WebConfig
+	sessionID     string
+	workingDir    string
+	oldEntry      rendezvous.Entry
+	prober        *flippableReadProber
+	oldUnreadable atomic.Bool
+}
+
 // newUnreadableOwnerResumeFixture builds a primed roster whose only owner is a
-// live daemon that answers thread/read with readMessage, plus the past session
-// a resume needs. The caller installs its own spawner.
-func newUnreadableOwnerResumeFixture(t *testing.T, project, readMessage string) (cfg hubcore.WebConfig, sessionID string) {
+// live daemon that answers thread/read with readMessage once oldUnreadable is
+// set, plus the past session a resume needs. oldReadable starts the daemon
+// answering reads until the caller flips oldUnreadable. The caller installs its
+// own spawner.
+func newUnreadableOwnerResumeFixture(t *testing.T, project, readMessage string, oldReadable bool) *unreadableOwnerFixture {
 	t.Helper()
+	f := &unreadableOwnerFixture{}
 	root := t.TempDir()
 	workingDir := t.TempDir()
 	stateDir := filepath.Join(root, "projects", project)
-	sessionID = buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
+	f.workingDir = workingDir
+	f.sessionID = buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 
-	oldDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
-	appserver.HandleTyped(oldDaemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		return appwire.ThreadReadResponse{}, appwire.SessionUnavailable(readMessage)
+	f.oldUnreadable.Store(!oldReadable)
+	oldHTTP := startReadDaemon(t, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		if f.oldUnreadable.Load() {
+			return appwire.ThreadReadResponse{}, appwire.SessionUnavailable(readMessage)
+		}
+		return appwire.ThreadReadResponse{Thread: liveProjectThread(f.sessionID, workingDir)}, nil
 	})
-	oldHTTP := httptest.NewServer(http.HandlerFunc(oldDaemon.ServeWebSocket))
-	t.Cleanup(oldHTTP.Close)
-
-	oldEntry := rendezvous.Entry{
-		PID:          108084,
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws" + strings.TrimPrefix(oldHTTP.URL, "http"),
-		SourceID:     appwire.LocalSourceID,
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
-		WorkingDir:   workingDir,
-		StartedAt:    time.Now().UTC().Add(-time.Minute),
-	}
+	f.oldEntry = ownerEntry(108084, oldHTTP, f.sessionID, workingDir, time.Now().UTC().Add(-time.Minute))
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, oldEntry)
-	prober := &flippableReadProber{sessionID: sessionID}
+	writeRendezvous(t, runDir, f.oldEntry)
+	prober := &flippableReadProber{sessionID: f.sessionID}
+	f.prober = prober
 	roster := hubcore.NewRoster(runDir, prober)
 	roster.SetProcessAlive(func(int) bool { return true })
 	roster.Refresh()
-	prober.failPID.Store(int64(oldEntry.PID))
+	// Synthetic PIDs must not depend on whether they exist on this host: the
+	// process must read as alive so a failed probe preserves the stale route.
+	prober.failPID.Store(int64(f.oldEntry.PID))
 
-	cfg = hubcore.WebConfig{
+	f.cfg = hubcore.WebConfig{
 		RunDir:      runDir,
 		Roster:      roster,
 		Past:        past,
 		ResumeLocks: hubcore.NewResumeLocks(),
 	}
-	return cfg, sessionID
+	return f
 }
 
 // assertHubLaunchRefusal requires the structured hub-launch classification,
@@ -277,7 +267,9 @@ func assertHubLaunchRefusal(t *testing.T, err error) {
 func TestResumeReplacementFailureKeepsReadCauseAndIsNotRetried(t *testing.T) {
 	readSentinel := "read-sentinel-" + t.Name()
 	launchSentinel := "launch-sentinel-" + t.Name()
-	cfg, sessionID := newUnreadableOwnerResumeFixture(t, "project-5530-failed-spawn-0000000000", readSentinel)
+	f := newUnreadableOwnerResumeFixture(t, "project-5530-failed-spawn-0000000000", readSentinel, false)
+	cfg := f.cfg
+	sessionID := f.sessionID
 	spawnCalls := 0
 	spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		spawnCalls++
@@ -323,26 +315,15 @@ func TestResumeReplacementFailureKeepsReadCauseAndIsNotRetried(t *testing.T) {
 func TestResumeReplacementTemporaryFailureIsRetried(t *testing.T) {
 	readSentinel := "read-sentinel-" + t.Name()
 	temporarySentinel := "temporary-launch-sentinel-" + t.Name()
-	cfg, sessionID := newUnreadableOwnerResumeFixture(t, "project-5530-temporary-failure-0000000000", readSentinel)
+	f := newUnreadableOwnerResumeFixture(t, "project-5530-temporary-failure-0000000000", readSentinel, false)
+	cfg := f.cfg
+	sessionID := f.sessionID
 	replacementWorkingDir := t.TempDir()
 
-	replacementDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
-	appserver.HandleTyped(replacementDaemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	replacementHTTP := startReadDaemon(t, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		return appwire.ThreadReadResponse{Thread: liveProjectThread(sessionID, replacementWorkingDir)}, nil
 	})
-	replacementHTTP := httptest.NewServer(http.HandlerFunc(replacementDaemon.ServeWebSocket))
-	t.Cleanup(replacementHTTP.Close)
-	replacementEntry := rendezvous.Entry{
-		PID:          108085,
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws" + strings.TrimPrefix(replacementHTTP.URL, "http"),
-		SourceID:     appwire.LocalSourceID,
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
-		WorkingDir:   replacementWorkingDir,
-		StartedAt:    time.Now().UTC(),
-	}
+	replacementEntry := ownerEntry(108085, replacementHTTP, sessionID, replacementWorkingDir, time.Now().UTC())
 	spawnCalls := 0
 	spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		spawnCalls++
@@ -389,105 +370,36 @@ func TestResumeReplacementTemporaryFailureIsRetried(t *testing.T) {
 func TestResumeFailedConfirmationCompletesRetirementOnRetry(t *testing.T) {
 	readSentinel := "read-sentinel-" + t.Name()
 	confirmationSentinel := "confirmation-sentinel-" + t.Name()
-	root := t.TempDir()
-	workingDir := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-5530-confirmation-retry-0000000000")
-	sessionID := buildRPCParentSessionWithWorkingDir(t, stateDir, workingDir)
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-
-	var oldUnreadable atomic.Bool
-	oldDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
-	appserver.HandleTyped(oldDaemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		if oldUnreadable.Load() {
-			return appwire.ThreadReadResponse{}, appwire.SessionUnavailable(readSentinel)
-		}
-		return appwire.ThreadReadResponse{Thread: liveProjectThread(sessionID, workingDir)}, nil
-	})
-	oldHTTP := httptest.NewServer(http.HandlerFunc(oldDaemon.ServeWebSocket))
-	t.Cleanup(oldHTTP.Close)
+	f := newUnreadableOwnerResumeFixture(t, "project-5530-confirmation-retry-0000000000", readSentinel, true)
+	workingDir := f.workingDir
+	sessionID := f.sessionID
 
 	var replacementReads atomic.Int32
-	replacementDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
-	appserver.HandleTyped(replacementDaemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	replacementHTTP := startReadDaemon(t, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if replacementReads.Add(1) == 1 {
 			return appwire.ThreadReadResponse{}, appwire.SessionUnavailable(confirmationSentinel)
 		}
 		return appwire.ThreadReadResponse{Thread: liveProjectThread(sessionID, workingDir)}, nil
 	})
-	replacementHTTP := httptest.NewServer(http.HandlerFunc(replacementDaemon.ServeWebSocket))
-	t.Cleanup(replacementHTTP.Close)
-
-	started := time.Now().UTC().Add(-time.Minute)
-	oldEntry := rendezvous.Entry{
-		PID:          108084,
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws" + strings.TrimPrefix(oldHTTP.URL, "http"),
-		SourceID:     appwire.LocalSourceID,
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
-		WorkingDir:   workingDir,
-		StartedAt:    started,
-	}
-	replacementEntry := rendezvous.Entry{
-		PID:          108085,
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws" + strings.TrimPrefix(replacementHTTP.URL, "http"),
-		SourceID:     appwire.LocalSourceID,
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
-		WorkingDir:   workingDir,
-		StartedAt:    started.Add(30 * time.Second),
-	}
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, oldEntry)
-	prober := &flippableReadProber{sessionID: sessionID}
-	roster := hubcore.NewRoster(runDir, prober)
-	roster.SetProcessAlive(func(int) bool { return true })
-	roster.Refresh()
-	prober.failPID.Store(int64(oldEntry.PID))
+	replacementEntry := ownerEntry(108085, replacementHTTP, sessionID, workingDir, f.oldEntry.StartedAt.Add(30*time.Second))
 
 	spawnCalls := 0
 	spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		spawnCalls++
-		writeRendezvous(t, runDir, replacementEntry)
+		writeRendezvous(t, f.cfg.RunDir, replacementEntry)
 		return replacementEntry, nil
 	}}
-	cfg := hubcore.WebConfig{
-		RunDir:      runDir,
-		Roster:      roster,
-		Spawner:     spawner,
-		Past:        past,
-		ResumeLocks: hubcore.NewResumeLocks(),
-	}
+	cfg := f.cfg
+	cfg.Spawner = spawner
 	sources := newHubSourceRegistry(cfg)
 
-	relaySource, ok := sources.Source(appwire.LocalSourceID)
-	if !ok {
-		t.Fatal("persistent registry has no local source")
-	}
-	relaySessions, ok := relaySource.(appsource.RelaySessionSource)
-	if !ok {
-		t.Fatal("local source has no relay session API")
-	}
 	canonicalRef := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}
-	lease, err := relaySessions.AcquireRelaySession(canonicalRef)
-	if err != nil {
-		t.Fatalf("acquire canonical relay: %v", err)
-	}
+	lease := establishRelay(t, sources, canonicalRef)
 	defer lease.Close()
-	first, err := lease.Read(t.Context(), appwire.ThreadReadParams{Ref: canonicalRef.String(), Subscribe: true})
-	if err != nil {
-		t.Fatalf("establish canonical relay: %v", err)
-	}
-	if first.Handoff == nil || !first.Handoff.Commit() {
-		t.Fatal("establish canonical relay: handoff did not commit")
-	}
 
 	// The old owner stops serving, and the replacement cannot be confirmed yet.
-	oldUnreadable.Store(true)
-	prober.failReplacementPID.Store(int64(replacementEntry.PID))
+	f.oldUnreadable.Store(true)
+	f.prober.failReplacementPID.Store(int64(replacementEntry.PID))
 	if _, err := resumeThreadLocked(context.Background(), cfg, sources, appwire.ThreadResumeParams{Session: sessionID}); err == nil {
 		t.Fatal("resume unexpectedly confirmed the replacement")
 	}
@@ -508,12 +420,12 @@ func TestResumeFailedConfirmationCompletesRetirementOnRetry(t *testing.T) {
 	}
 
 	// The retry must finish the retirement the failed request could not.
-	entries, err := rendezvous.ListStrict(runDir)
+	entries, err := rendezvous.ListStrict(cfg.RunDir)
 	if err != nil {
 		t.Fatalf("list rendezvous: %v", err)
 	}
 	for _, entry := range entries {
-		if entry.PID == oldEntry.PID {
+		if entry.PID == f.oldEntry.PID {
 			t.Fatalf("retry left the superseded owner's rendezvous record behind: %+v", entry)
 		}
 	}
