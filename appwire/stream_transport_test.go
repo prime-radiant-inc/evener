@@ -609,6 +609,12 @@ func TestStreamTransportPartialWritePoisons(t *testing.T) {
 	}
 }
 
+// streamCloseTestBound is the wall-clock budget for a test that proves Close is
+// bounded. It is 60x the 50ms seam those tests set, so a loaded machine still has
+// ample margin, while a pre-fix hang reports as a failure rather than hanging the
+// suite (the form used for the RED evidence).
+const streamCloseTestBound = 3 * time.Second
+
 // newShortTimeoutTransport builds a transport whose shutdown waits use the small
 // test seam instead of the production default, so a bounded Close is provable in
 // milliseconds rather than seconds.
@@ -619,14 +625,18 @@ func newShortTimeoutTransport(t *testing.T, rw io.ReadWriteCloser) *StreamTransp
 	return tr
 }
 
-// requireErrWithin waits for one transport result and asserts it reports want.
-// It keeps the bounded-wait assertion in one place so the three calls below
-// cannot drift apart.
+// requireErrWithin waits for one transport result within streamCloseTestBound and
+// asserts it reports want. It keeps the bounded-wait assertion in one place so
+// the three calls below cannot drift apart.
 func requireErrWithin(t *testing.T, what string, result <-chan error, want error) {
 	t.Helper()
-	err := testwait.Receive(t, what, result)
-	if !errors.Is(err, want) {
-		t.Fatalf("%s = %v, want %v", what, err, want)
+	select {
+	case err := <-result:
+		if !errors.Is(err, want) {
+			t.Fatalf("%s = %v, want %v", what, err, want)
+		}
+	case <-time.After(streamCloseTestBound):
+		t.Fatalf("%s did not return within %s", what, streamCloseTestBound)
 	}
 }
 
