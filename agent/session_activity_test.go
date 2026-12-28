@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -494,12 +495,8 @@ func newRealDelegateTree(t *testing.T, descendantEvents func(events.SessionEvent
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	select {
-	case <-done:
 	// TRIPWIRE: scripted local delegates finish in milliseconds; ten seconds only detects a stuck completion signal.
-	case <-time.After(10 * time.Second):
-		t.Fatal("scripted parent did not finish")
-	}
+	testwait.Receive(t, "the scripted parent to finish", done)
 	c := s.delegateController
 	c.mu.Lock()
 	parentRuntime := c.live[parent.DelegateID].runtime
@@ -519,12 +516,8 @@ func newRealDelegateTree(t *testing.T, descendantEvents func(events.SessionEvent
 	childSub.mu.Lock()
 	childDone := childSub.done
 	childSub.mu.Unlock()
-	select {
-	case <-childDone:
 	// TRIPWIRE: scripted local delegates finish in milliseconds; ten seconds only detects a stuck completion signal.
-	case <-time.After(10 * time.Second):
-		t.Fatal("scripted grandchild did not finish")
-	}
+	testwait.Receive(t, "the scripted grandchild to finish", childDone)
 	return realDelegateTree{s: s, c: c, parent: parent, parentRuntime: parentRuntime, grandchildID: grandchildID, grandchildSessionID: grandchildSessionID, grandchildRuntime: grandchildRuntime}
 }
 
