@@ -163,11 +163,7 @@ func (g *gateHook) hook() {
 
 func (g *gateHook) wait(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-g.arrived:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for %s to reach the host gate", what)
-	}
+	testwait.Receive(t, what+" to reach the host gate", g.arrived)
 }
 
 // open releases a parked caller. Idempotent, so a test can defer it and still
@@ -663,13 +659,9 @@ func TestEnsureHonorsContextWhileWaitingForHostLock(t *testing.T) {
 	arrival.open()
 	cancel()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Ensure with a canceled context = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Ensure stayed parked on the host gate despite its canceled context")
+	err := testwait.Receive(t, "Ensure to return after its context is canceled", done)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Ensure with a canceled context = %v, want context.Canceled", err)
 	}
 }
 
@@ -884,25 +876,17 @@ func TestFailedEnsureDuringLinkDropStillRecovers(t *testing.T) {
 				// recovery Attached is the proof, so Ensure is released only after it.
 				waitForEventCount(t, log, 2, "the supervisor's recovery attach", startupKind(EventAttached))
 				gate.open()
-				select {
-				case err := <-done:
-					if err != nil {
-						t.Fatalf("Ensure after the supervisor recovered = %v, want the live channel", err)
-					}
-				case <-time.After(2 * time.Second):
-					t.Fatal("Ensure never returned")
+				err = testwait.Receive(t, "Ensure to return after the supervisor recovered", done)
+				if err != nil {
+					t.Fatalf("Ensure after the supervisor recovered = %v, want the live channel", err)
 				}
 				return
 			}
 			// Ensure runs first and eats the failure; the parked supervisor must
 			// still find the host its own and recover it.
-			select {
-			case err := <-done:
-				if !errors.Is(err, ErrSSHStart) {
-					t.Fatalf("Ensure = %v, want the retryable failure it consumed", err)
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("Ensure never returned")
+			err = testwait.Receive(t, "Ensure to return after consuming the failure", done)
+			if !errors.Is(err, ErrSSHStart) {
+				t.Fatalf("Ensure = %v, want the retryable failure it consumed", err)
 			}
 			gate.open()
 			waitForEventCount(t, log, 2, "the supervisor's recovery attach", startupKind(EventAttached))
@@ -957,16 +941,12 @@ func TestReconnectSleepDoesNotHoldHostLock(t *testing.T) {
 		ch, err := m.Ensure(context.Background(), "alpha")
 		done <- result{ch: ch, err: err}
 	}()
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("Ensure during backoff: %v", r.err)
-		}
-		if r.ch == ch1 {
-			t.Fatal("Ensure returned the lost channel")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Ensure blocked while the supervisor slept: the host lock is held across the backoff")
+	r := testwait.Receive(t, "Ensure to return while the supervisor sleeps", done)
+	if r.err != nil {
+		t.Fatalf("Ensure during backoff: %v", r.err)
+	}
+	if r.ch == ch1 {
+		t.Fatal("Ensure returned the lost channel")
 	}
 
 	// Waking up, the supervisor must stand down instead of clobbering the fresh
@@ -1482,11 +1462,7 @@ func TestReconnectLostPublishedChannelIsNotAnnounced(t *testing.T) {
 	drop.Store(true)
 	ch.markLost()
 
-	select {
-	case <-liveAttached:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the supervisor never announced a usable replacement channel")
-	}
+	testwait.Receive(t, "the supervisor to announce a usable replacement channel", liveAttached)
 	if got := announcedLost.Load(); got != 0 {
 		t.Fatalf("%d already-lost channels were announced as attached", got)
 	}
