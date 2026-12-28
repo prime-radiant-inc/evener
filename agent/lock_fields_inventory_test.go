@@ -78,10 +78,10 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > mu
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
 	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // acquired before s.mu, never the other way
-	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // under watchNotifyMu or controller.mu; released before session hooks; not seen under sub.mu
-	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu in routing and teardown
-	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // under subagentManager.mu; controller.mu > jm.mu
-	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // forwarded watches: jm.watchNotifyMu > receiver's lock; never nested with jm.mu; not seen under sub.mu
+	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
+	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
+	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // subagentManager.mu > controller.mu > jm.mu
+	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
 	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // s.mu > readFilesMu
 	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // sampling takes mu before this leaf
 	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // attentionMu > s.mu; non-blocking readers use TryLock
