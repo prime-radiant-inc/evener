@@ -469,7 +469,7 @@ type Session struct {
 	// locks are not recursive: a path that takes RLock and then reaches
 	// another Session RLock or Lock can wedge when a writer is pending, so no
 	// reader may call another.
-	mu sync.RWMutex
+	mu tracedRWMutex
 	// retirementController is process-owned and published atomically so admission
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
@@ -481,7 +481,7 @@ type Session struct {
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
-	metaSaveMu sync.Mutex
+	metaSaveMu tracedMutex
 
 	// jobTreeShapeUnsaved records that the activity clock moved for a change
 	// in the tree's shape (a delegate created) whose new revision has not
@@ -490,13 +490,12 @@ type Session struct {
 	// goalUpdateMu serializes each goal-store mutation with the GOAL_UPDATED event
 	// that announces it. It is always acquired before mu; emit runs after mu is
 	// released, so observers see mutation order without event emission under mu.
-	goalUpdateMu sync.Mutex
-	// notesUpdateMu serializes each shared-notes store mutation with the event
-	// that announces it, mirroring goalUpdateMu: the mutation and its
-	// snapshot capture run under this lock plus mu, and emit runs after both
-	// are released, so concurrent saves publish in store order and a stale
-	// event never wins at the projector.
-	notesUpdateMu sync.Mutex
+	goalUpdateMu tracedMutex
+	// notesUpdateMu serializes each shared-notes mutation through emission
+	// so concurrent saves publish in store order. The writer releases mu
+	// before emit, which reads session provenance and takes jobManager.mu
+	// through the event sink while notesUpdateMu remains held.
+	notesUpdateMu tracedMutex
 
 	// --- native worktree occupancy (spec §7) ---
 	//
@@ -556,10 +555,11 @@ type Session struct {
 	// responseSideEffectsMu serializes a response's user-visible side-effect
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
-	responseSideEffectsMu sync.Mutex
-	// drainAbandonedMu guards drainAbandonedChildren and drainGraceChildren. It is a lock of its own,
-	// not mu, because every drain walk and every drive path reads the set while
-	// holding a subagent row's lock, and mu sits above those.
+	responseSideEffectsMu tracedMutex
+	// drainAbandonedMu guards drainAbandonedChildren and drainGraceChildren.
+	// Drain walks and drive paths read these sets under a child's sub.mu.
+	// A drive turn takes Session.mu under sub.mu; close takes the subagent
+	// manager mutex under Session.mu.
 	// LOCK ORDER: drainAbandonedMu is a leaf — nothing is acquired under it.
 	drainAbandonedMu sync.Mutex
 	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of
@@ -725,7 +725,7 @@ type Session struct {
 	// queueEventsMu makes an inputQueue mutation and its EventQueueChanged emit
 	// atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
 	// LOCK ORDER: queueEventsMu > mu.
-	queueEventsMu sync.Mutex
+	queueEventsMu tracedMutex
 	// publishedQueueRevision is guarded by queueEventsMu and prevents a late
 	// publisher from installing a queue projection older than one already
 	// emitted.
@@ -742,7 +742,7 @@ type Session struct {
 	// one-directional (queuePersistMu, then briefly mu, for the snapshot copy;
 	// never the reverse, and never held across any other Session lock), so it
 	// cannot invert against queueEventsMu > mu or responseSideEffectsMu > mu.
-	queuePersistMu sync.Mutex
+	queuePersistMu tracedMutex
 	// clientMutations owns the durable retry-safe mutation journal and its
 	// materialized client-side queue projection. It has its own serializer;
 	// callers must not hold Session.mu while reserving or updating it because
@@ -841,7 +841,7 @@ type Session struct {
 	transcriptFrontier transcriptFrontierBinding
 	// executionFrontierMu is a leaf: the append hook never acquires Session.mu
 	// or emits while holding it. Sampling takes mu before this leaf.
-	executionFrontierMu sync.Mutex
+	executionFrontierMu tracedMutex
 	executionFrontier   events.ExecutionFrontier
 	frontierWake        chan struct{}
 	frontierPending     []string
@@ -1304,7 +1304,7 @@ type Session struct {
 
 	// read-before-write guardrail
 	readFiles   map[string]bool
-	readFilesMu sync.RWMutex
+	readFilesMu tracedRWMutex
 	// fileStamps records the last observed (size, mtime) stamp per resolved
 	// path from a successful read or write in this session. Guarded by
 	// readFilesMu.
@@ -1396,7 +1396,7 @@ type Session struct {
 	// and suppressing the committed publication on its behalf would leave the
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
-	modelSwitchPublishMu sync.Mutex
+	modelSwitchPublishMu tracedMutex
 	// goalDependentsHeld records that the just-finished turn held its goal
 	// continuation because wake-pending dependents (running delegates or
 	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
@@ -1471,9 +1471,9 @@ type Session struct {
 	transcript *transcript.Writer
 	// attentionMu serializes transcript-backed attention resolution for this
 	// resident Session. The transcript remains the only stored attention state.
-	attentionMu               sync.Mutex
+	attentionMu               tracedMutex
 	attentionCallbacks        int // guarded by attentionMu; includes pre-retirement-attachment callbacks
-	delegateDeliveryMu        sync.Mutex
+	delegateDeliveryMu        tracedMutex
 	delegateDeliveryCommits   map[string][]*delegateToolResultCommit
 	pendingDelegateDeliveries []delegateDeliveryPlan
 	// attentionFoldCursor is the incremental fold of this Session's own
@@ -1628,6 +1628,23 @@ type Session struct {
 	systemPromptFrozen     bool        // cachedSystemPrompt is the immutable launch prompt
 	persistFallbackPrompt  bool        // a restored header carries none, so meta records it
 	savedFallbackPrompt    string      // the launch prompt as restored, before any scrub
+}
+
+// nameLocks binds the session's locks to the tracer shared by its tree.
+func (s *Session) nameLocks() {
+	s.mu.name("Session.mu", s.lockTracer)
+	s.responseSideEffectsMu.name("Session.responseSideEffectsMu", s.lockTracer)
+	s.delegateDeliveryMu.name("Session.delegateDeliveryMu", s.lockTracer)
+	s.metaSaveMu.name("Session.metaSaveMu", s.lockTracer)
+	s.goalUpdateMu.name("Session.goalUpdateMu", s.lockTracer)
+	s.notesUpdateMu.name("Session.notesUpdateMu", s.lockTracer)
+	s.queueEventsMu.name("Session.queueEventsMu", s.lockTracer)
+	s.queuePersistMu.name("Session.queuePersistMu", s.lockTracer)
+	s.modelSwitchPublishMu.name("Session.modelSwitchPublishMu", s.lockTracer)
+	s.attentionMu.name("Session.attentionMu", s.lockTracer)
+	s.readFilesMu.name("Session.readFilesMu", s.lockTracer)
+	s.executionFrontierMu.name("Session.executionFrontierMu", s.lockTracer)
+	s.pendingJobNotifsMu.name("Session.pendingJobNotifsMu", s.lockTracer)
 }
 
 type sessionDetachedProcess struct {

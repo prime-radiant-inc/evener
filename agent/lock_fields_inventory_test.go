@@ -41,21 +41,20 @@ const (
 
 const agentPackagePath = "primeradiant.com/evener/agent"
 
-// tracedMutexTypeName is the sync.Mutex wrapper declared in package agent
-// (lock_trace.go). A field of that type is a lock field, and the one mutex
-// the wrapper declares inside itself is its implementation and is not
-// inventoried. A type of the same name in any other package is an ordinary
-// struct: its fields are not lock fields for that reason, and its own
-// sync.Mutex fields still are.
-const tracedMutexTypeName = "tracedMutex"
+// Only package agent declares the traced wrappers. Types with the same
+// names in other packages are ordinary structs.
+const (
+	tracedMutexTypeName   = "tracedMutex"
+	tracedRWMutexTypeName = "tracedRWMutex"
+)
 
 // lockFieldInventory records every production lock field in the agent module
 // and its rule class where the production code and its guard tests state one.
 //
 // The Session struct's lock order is stated beside the struct
 // (agent/session.go), in session_envelope_sampling.go, and in
-// docs/internals/architecture.md. The subagent manager states its outer/inner
-// order on subagentManager (agent/subagent_manager.go). Leaf exclusions,
+// docs/internals/architecture.md. The subagent manager and child lock orders
+// are documented in agent/subagent_manager.go. Leaf exclusions,
 // never-nested rules, read-mode rules, and one-instance guards come from the
 // field comments and their guard tests.
 //
@@ -69,24 +68,24 @@ const tracedMutexTypeName = "tracedMutex"
 // removed.
 var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Order rules.
-	{agentPackagePath, "Session", "mu"}:                    lockOrder, // central lock; every ordered pair below names mu
-	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // responseSideEffectsMu > mu
-	{agentPackagePath, "Session", "delegateDeliveryMu"}:    lockOrder, // delegateDeliveryMu > mu
-	{agentPackagePath, "Session", "metaSaveMu"}:            lockOrder, // metaSaveMu > mu
-	{agentPackagePath, "Session", "goalUpdateMu"}:          lockOrder, // goalUpdateMu > mu
-	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu
-	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > mu
+	{agentPackagePath, "Session", "mu"}:                    lockOrder, // under session serializers, jm.watchNotifyMu and sub.mu; before readFilesMu, executionFrontierMu and subagentManager.mu
+	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesUpdateMu, metaSaveMu, executionFrontierMu, controller.mu, jm.mu and subagentManager.mu
+	{agentPackagePath, "Session", "delegateDeliveryMu"}:    lockOrder, // delegateDeliveryMu > mu, attentionMu and controller.mu
+	{agentPackagePath, "Session", "metaSaveMu"}:            lockOrder, // under responseSideEffectsMu, notesUpdateMu and modelSwitchPublishMu; before mu
+	{agentPackagePath, "Session", "goalUpdateMu"}:          lockOrder, // goalUpdateMu > mu and jm.mu
+	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu, attentionMu, metaSaveMu, executionFrontierMu and jm.mu
+	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > queuePersistMu and mu
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
-	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // acquired before s.mu, never the other way
+	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // before mu, attentionMu, executionFrontierMu, metaSaveMu and jm.mu; never under mu
 	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
 	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
 	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // subagentManager.mu > controller.mu > jm.mu
 	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
-	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // s.mu > readFilesMu
-	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // sampling takes mu before this leaf
-	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // attentionMu > s.mu; non-blocking readers use TryLock
-	{agentPackagePath, "subagentManager", "mu"}:            lockOrder, // manager mutex is the outer lock
-	{agentPackagePath, "subagent", "mu"}:                   lockOrder, // each sub.mu is the inner lock
+	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // fold takes this leaf for writing under attentionMu and mu
+	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
+	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // before s.mu, controller.mu and jm.mu; descendant before root on retry; non-blocking readers use TryLock
+	{agentPackagePath, "subagentManager", "mu"}:            lockOrder, // under responseSideEffectsMu and s.mu on close; before controller.mu on reconstruction
+	{agentPackagePath, "subagent", "mu"}:                   lockOrder, // sub.mu > s.mu on notification drive; retirement releases the manager mutex before taking sub.mu
 
 	// Exclusion rules.
 	{agentPackagePath, "Session", "delegateExclusionsMu"}:   lockExclusion, // nothing takes s.mu while held
@@ -198,8 +197,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/transcript", "resumeDecodeBudget", "mu"}: lockUnclassified,
 }
 
-// TestLockFieldsAreInventoriedAndClassified pins every sync.Mutex,
-// sync.RWMutex and tracedMutex struct field in the agent module's production
+// TestLockFieldsAreInventoriedAndClassified pins every plain and traced
+// mutex and read-write mutex field in the agent module's production
 // code. Every lock field must have one inventory entry, and the classified
 // and unclassified counts are fixed.
 func TestLockFieldsAreInventoriedAndClassified(t *testing.T) {
@@ -258,7 +257,7 @@ func (k lockFieldKey) String() string {
 
 // scanAgentLockFields walks every production Go file in the agent module,
 // including files excluded by build constraints, and returns every struct
-// field whose type is sync.Mutex, sync.RWMutex or tracedMutex, including
+// field whose type is a plain or traced mutex or read-write mutex, including
 // embedded fields and pointers to those types. It skips test files, testdata, vendor,
 // node_modules, directories whose names start with "." or "_", and nested
 // modules.
@@ -376,15 +375,16 @@ func syncImportNames(file *ast.File) (map[string]bool, bool) {
 	return names, dot
 }
 
-// isWrappedMutex reports whether field is the sync.Mutex named mu that the
+// isWrappedMutex identifies each wrapper's own backing mutex.
 func isWrappedMutex(owner string, field *ast.Field, lockName string, wrapperDeclared bool) bool {
-	return wrapperDeclared && owner == tracedMutexTypeName && lockName == "Mutex" &&
-		len(field.Names) == 1 && field.Names[0].Name == "mu"
+	return wrapperDeclared && len(field.Names) == 1 && field.Names[0].Name == "mu" &&
+		((owner == tracedMutexTypeName && lockName == "Mutex") ||
+			(owner == tracedRWMutexTypeName && lockName == "RWMutex"))
 }
 
 // syncLockTypeName returns "Mutex" or "RWMutex" when expr names one of the
 // sync mutex types through the file's sync import, the wrapper's type name
-// when expr names tracedMutex and the file is in the package that declares
+// when expr names a traced lock and the file is in the package that declares
 // the wrapper, and "" otherwise.
 func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync, wrapperDeclared bool) string {
 	for {
@@ -403,7 +403,7 @@ func syncLockTypeName(expr ast.Expr, syncNames map[string]bool, dotSync, wrapper
 			}
 			return ""
 		case *ast.Ident:
-			if e.Name == tracedMutexTypeName && wrapperDeclared {
+			if wrapperDeclared && (e.Name == tracedMutexTypeName || e.Name == tracedRWMutexTypeName) {
 				return e.Name
 			}
 			if dotSync && (e.Name == "Mutex" || e.Name == "RWMutex") {
