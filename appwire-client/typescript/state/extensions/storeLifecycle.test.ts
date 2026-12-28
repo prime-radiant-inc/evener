@@ -12,6 +12,7 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConnectionState } from "../../client";
+import { friendlyErrorMessage, WireError } from "../../errors";
 import { createFrameworkFreeStore, type FrameworkFreeStore } from "../../frameworkFreeStore";
 import { answerRequests, callsTo, FakeClient, failRequests, gateSettlements } from "../../testing/fakeClient";
 import { permissiveHubWriteGate } from "../../testing/hubWriteGate";
@@ -39,6 +40,8 @@ interface LifecycleCase<S> {
    * itself here as data rather than as a closure per script. */
   listMethod: MethodName;
   listResponse: unknown;
+  /** The message of the hub-reported WireError a failed list stores. */
+  failureMessage: string;
   mutationMethod: MethodName;
   mutationResponse: unknown;
   /** The list the store holds, null until something has read it. */
@@ -48,6 +51,8 @@ interface LifecycleCase<S> {
   mutate(state: S): Promise<void>;
   /** True while the list is loading - the field the store's own fetch sets. */
   loading(state: S): boolean;
+  /** The field that holds a failed list's error. */
+  error(state: S): unknown;
   /** The list fields reset() must restore. */
   initial: Partial<S>;
   /** A piece of state that changes exactly when the lifecycle's onNotified
@@ -67,11 +72,13 @@ const MARKETPLACES: LifecycleCase<MarketplacesState> = {
   notifyUnrelated: (fake) => fake.emitNotification({ method: "evener/plugin/updated", params: {} }),
   listMethod: "evener/marketplace/list",
   listResponse: { marketplaces: [] },
+  failureMessage: "marketplace registry is locked",
   mutationMethod: "evener/marketplace/remove",
   mutationResponse: { marketplaces: [] },
   fetch: (state) => state.fetchMarketplaces(),
   mutate: (state) => state.removeMarketplace("acme"),
   loading: (state) => state.marketplacesLoading,
+  error: (state) => state.marketplacesError,
   list: (state) => state.marketplaces,
   initial: { marketplaces: null, marketplacesLoading: false, marketplacesError: null },
   invalidationMarker: (state) => state.browseCatalogs,
@@ -87,11 +94,13 @@ const PLUGINS: LifecycleCase<PluginsState> = {
   notifyUnrelated: (fake) => fake.emitNotification({ method: "evener/marketplace/updated", params: {} }),
   listMethod: "evener/plugin/list",
   listResponse: { plugins: [] },
+  failureMessage: "plugin index is rebuilding",
   mutationMethod: "evener/plugin/remove",
   mutationResponse: { plugins: [] },
   fetch: (state) => state.fetchPlugins(),
   mutate: (state) => state.removePlugin("linter", "acme"),
   loading: (state) => state.pluginsLoading,
+  error: (state) => state.pluginsError,
   list: (state) => state.plugins,
   initial: { plugins: null, pluginsLoading: false, pluginsError: null, pluginRevision: 0 },
   invalidationMarker: (state) => state.pluginRevision,
@@ -108,11 +117,13 @@ const LAUNCH_LAYER: LifecycleCase<LaunchLayerState> = {
   notifyUnrelated: (fake) => fake.emitNotification({ method: "evener/plugin/updated", params: {} }),
   listMethod: "evener/launch/getLayer",
   listResponse: {},
+  failureMessage: "launch.toml is being rewritten",
   mutationMethod: "evener/launch/setLayer",
   mutationResponse: { effective: {} },
   fetch: (state) => state.fetchLaunchLayer(),
   mutate: (state) => state.setLaunchLayer({ pluginDirs: ["/opt/plugins"] }),
   loading: (state) => state.launchLayerLoading,
+  error: (state) => state.launchLayerError,
   list: (state) => state.launchLayer,
   initial: { launchLayer: null, launchLayerLoading: false, launchLayerError: null },
   // launchLayer's lifecycle passes no onNotified at all, so there is nothing
@@ -650,6 +661,21 @@ function runLifecycleSuite<S>(name: string, lifecycle: LifecycleCase<S>): void {
       await lifecycle.fetch(store.getState());
       expect(lifecycle.loading(store.getState())).toBe(false);
       expect(callsTo(fake, lifecycle.listMethod)).toBe(2);
+    });
+
+    // The list error is translated while it still has its type: a hub's own
+    // WireError explanation survives, and a client-side failure gets the shared
+    // friendly form. A host translating the stored text would lose the detail.
+    test.each([
+      ["a hub-reported WireError", new WireError(lifecycle.failureMessage, -32000)],
+      ["a client-side Error", new Error("AppwireClient internal detail")],
+    ])("a failed list stores %s in its friendly form", async (_label, err) => {
+      const { fake, store } = createLifecycleKit(lifecycle);
+      fake.on(lifecycle.listMethod, () => {
+        throw err;
+      });
+      await lifecycle.fetch(store.getState());
+      expect(lifecycle.error(store.getState())).toBe(friendlyErrorMessage(err));
     });
   });
 }
