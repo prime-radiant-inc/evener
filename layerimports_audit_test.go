@@ -19,23 +19,29 @@ import (
 const evenerModulePrefix = "primeradiant.com/evener/"
 
 // layerPrefixes orders repo-relative import-path prefixes from lowest to
-// highest. A package belongs to the highest layer whose prefix matches on a
-// path boundary, and to the top layer when no prefix matches.
+// highest. A leaf package, meaning none of its Imports, TestImports or
+// XTestImports starts with evenerModulePrefix, belongs to layer 0 even when a
+// prefix in a higher layer matches it. Every other package belongs to the
+// highest layer whose prefix matches on a path boundary, and to the top layer
+// when no prefix matches.
 var layerPrefixes = [][]string{
-	{"execsupport", "envvars", "auth", "identifier", "invariant", "fuzz"},
+	{"execsupport", "envvars", "identifier", "invariant", "buildinfo", "gittest", "auth", "fuzz", "llm/apilog", "llm/effort", "llm/registry", "internal/shorthash", "internal/bundled", "internal/testwait", "internal/testfs", "agent/internal/lineend", "agent/internal/frontmatter", "agent/internal/toolname", "agent/internal/cappedoutput", "agent/internal/tool/wirenames", "agent/internal/tool/repair"},
 	{"llm"},
 	{"appwire"},
-	{"internal/shorthash", "internal/bundled", "internal/testwait", "internal/testfs", "gittest", "buildinfo", "rendezvous", "internal/acpinstall", "internal/acpprofile"},
-	{"internal/schedule", "internal/appitempaging", "internal/commitprovenance", "internal/acpdiag"},
-	{"agent/provenance", "agent/activitybound"},
-	{"agent/schema", "agent/transcript", "agent/events", "agent/argrepair", "agent/searchresult"},
-	{"internal/apptranscript", "internal/plugins"},
+	{"internal/acpinstall", "internal/acpprofile", "rendezvous", "internal/acpdiag", "internal/schedule", "internal/appitempaging", "internal/commitprovenance", "agent/sandbox", "agent/mcpauth", "agent/execenv", "agent/task", "agent/schema"},
+	{"agent/events", "agent/transcript", "agent/diagnostic"},
+	{"agent/internal/tool", "agent/argrepair"},
+	{"internal/apptranscript", "agent/skill", "agent/mcpconfig", "agent/plugin", "internal/plugins"},
 	{"internal/transcriptindex", "internal/appoverlay"},
 	{"agent"},
 }
 
-// packageLayer returns the layer index of an Evener package import path.
-func packageLayer(importPath string) int {
+// packageLayer returns the layer index of an Evener package import path; a
+// package absent from nonLeaf is a leaf and belongs to layer 0.
+func packageLayer(importPath string, nonLeaf map[string]bool) int {
+	if !nonLeaf[importPath] {
+		return 0
+	}
 	rel := strings.TrimPrefix(importPath, evenerModulePrefix)
 	layer := len(layerPrefixes)
 	longest := -1
@@ -104,9 +110,9 @@ func workspaceModuleDirs(t *testing.T, root string) []string {
 	return dirs
 }
 
-// listModulePackages runs go list in dir and returns every package it reports,
-// including packages with errors.
-func listModulePackages(t *testing.T, root, dir string) []listedPackage {
+// listModulePackages runs go list in dir for goos and returns every package
+// it reports, including packages with errors.
+func listModulePackages(t *testing.T, root, dir, goos string) []listedPackage {
 	t.Helper()
 	cmd := exec.Command("go", "list", "-json", "-e", "./...")
 	cmd.Dir = dir
@@ -114,6 +120,8 @@ func listModulePackages(t *testing.T, root, dir string) []listedPackage {
 		"GOWORK="+filepath.Join(root, "go.work"),
 		"GOFLAGS=",
 		"GOPROXY=off",
+		"GOOS="+goos,
+		"CGO_ENABLED=0",
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -137,36 +145,61 @@ func listModulePackages(t *testing.T, root, dir string) []listedPackage {
 
 // scanUpwardLayerImports returns every upward Evener-to-Evener import in the
 // workspace, split into production edges and test edges. Production edges
-// come from Imports; test edges come from TestImports and XTestImports.
+// come from Imports; test edges come from TestImports and XTestImports. The
+// scan covers both platforms the repository ships on, so the result does not
+// depend on the host.
 func scanUpwardLayerImports(t *testing.T, root string) (production, testEdges []layerImportEdge) {
 	t.Helper()
+	var listings []listedPackage
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, dir := range workspaceModuleDirs(t, root) {
+			listings = append(listings, listModulePackages(t, root, dir, goos)...)
+		}
+	}
+	nonLeaf := map[string]bool{}
+	for _, pkg := range listings {
+		if hasEvenerImport(pkg) {
+			nonLeaf[pkg.ImportPath] = true
+		}
+	}
 	productionSet := map[layerImportEdge]bool{}
 	testSet := map[layerImportEdge]bool{}
-	for _, dir := range workspaceModuleDirs(t, root) {
-		for _, pkg := range listModulePackages(t, root, dir) {
-			if !strings.HasPrefix(pkg.ImportPath, evenerModulePrefix) {
-				continue
-			}
-			fromLayer := packageLayer(pkg.ImportPath)
-			for _, imported := range pkg.Imports {
-				recordIfUpward(productionSet, pkg.ImportPath, imported, fromLayer)
-			}
-			for _, imported := range pkg.TestImports {
-				recordIfUpward(testSet, pkg.ImportPath, imported, fromLayer)
-			}
-			for _, imported := range pkg.XTestImports {
-				recordIfUpward(testSet, pkg.ImportPath, imported, fromLayer)
-			}
+	for _, pkg := range listings {
+		if !strings.HasPrefix(pkg.ImportPath, evenerModulePrefix) {
+			continue
+		}
+		fromLayer := packageLayer(pkg.ImportPath, nonLeaf)
+		for _, imported := range pkg.Imports {
+			recordIfUpward(productionSet, nonLeaf, pkg.ImportPath, imported, fromLayer)
+		}
+		for _, imported := range pkg.TestImports {
+			recordIfUpward(testSet, nonLeaf, pkg.ImportPath, imported, fromLayer)
+		}
+		for _, imported := range pkg.XTestImports {
+			recordIfUpward(testSet, nonLeaf, pkg.ImportPath, imported, fromLayer)
 		}
 	}
 	return sortedLayerImportEdges(productionSet), sortedLayerImportEdges(testSet)
 }
 
-func recordIfUpward(set map[layerImportEdge]bool, from, to string, fromLayer int) {
+// hasEvenerImport reports whether any direct import of pkg, production or
+// test, is an Evener package.
+func hasEvenerImport(pkg listedPackage) bool {
+	for _, imports := range [][]string{pkg.Imports, pkg.TestImports, pkg.XTestImports} {
+		for _, imported := range imports {
+			if strings.HasPrefix(imported, evenerModulePrefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func recordIfUpward(set map[layerImportEdge]bool, nonLeaf map[string]bool, from, to string, fromLayer int) {
 	if !strings.HasPrefix(to, evenerModulePrefix) {
 		return
 	}
-	if packageLayer(to) > fromLayer {
+	if packageLayer(to, nonLeaf) > fromLayer {
 		set[layerImportEdge{from: from, to: to}] = true
 	}
 }
