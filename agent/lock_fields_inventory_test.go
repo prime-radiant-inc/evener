@@ -11,16 +11,187 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 )
 
+// lockFieldClass is the rule class a lock field carries in the agent module.
+type lockFieldClass string
+
+const (
+	// lockOrder marks a lock that takes part in a rule about which lock comes
+	// first.
+	lockOrder lockFieldClass = "order"
+	// lockExclusion marks a lock with a rule that something must never happen
+	// while it is held, or that it must never be taken while another is held.
+	lockExclusion lockFieldClass = "exclusion"
+	// lockMode marks a lock with a rule about read mode or a single instance.
+	lockMode lockFieldClass = "mode"
+	// lockUnclassified marks a lock field whose rule class is not recorded yet.
+	lockUnclassified lockFieldClass = "unclassified"
+)
+
+const (
+	// classifiedLockCountPin is the exact number of lock fields whose rule
+	// class is recorded.
+	classifiedLockCountPin = 31
+	// unclassifiedLockCountPin is the exact number of lock fields still waiting
+	// for a rule class. The count may go down in a change that lowers this pin;
+	// it never goes up.
+	unclassifiedLockCountPin = 69
+)
+
+const agentPackagePath = "primeradiant.com/evener/agent"
+
+// lockFieldInventory records every production lock field in the agent module
+// and its rule class where the production code and its guard tests state one.
+//
+// The Session struct's lock order is stated beside the struct
+// (agent/session.go), in session_envelope_sampling.go, and in
+// docs/internals/architecture.md. The subagent manager states its outer/inner
+// order on subagentManager (agent/subagent_manager.go). Leaf exclusions,
+// never-nested rules, read-mode rules, and one-instance guards come from the
+// field comments and their guard tests.
+//
+// The count of unclassified locks never grows: a new lock must be classified,
+// and an entry leaves the unclassified class when its lock is classified or
+// removed.
+var lockFieldInventory = map[lockFieldKey]lockFieldClass{
+	// Order rules.
+	{agentPackagePath, "Session", "mu"}:                    lockOrder, // central lock; every ordered pair below names mu
+	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // responseSideEffectsMu > mu
+	{agentPackagePath, "Session", "delegateDeliveryMu"}:    lockOrder, // delegateDeliveryMu > mu
+	{agentPackagePath, "Session", "metaSaveMu"}:            lockOrder, // metaSaveMu > mu
+	{agentPackagePath, "Session", "goalUpdateMu"}:          lockOrder, // goalUpdateMu > mu
+	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu
+	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > mu
+	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
+	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // acquired before s.mu, never the other way
+	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.mu first, pendingJobNotifsMu second; never under sub.mu
+	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // s.mu > readFilesMu
+	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // sampling takes mu before this leaf
+	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // attentionMu > s.mu; non-blocking readers use TryLock
+	{agentPackagePath, "subagentManager", "mu"}:            lockOrder, // manager mutex is the outer lock
+	{agentPackagePath, "subagent", "mu"}:                   lockOrder, // each sub.mu is the inner lock
+
+	// Exclusion rules.
+	{agentPackagePath, "Session", "delegateExclusionsMu"}:   lockExclusion, // nothing takes s.mu while held
+	{agentPackagePath, "Session", "evidenceProbesMu"}:       lockExclusion, // no other lock, I/O, emit, or channel wait under it
+	{agentPackagePath, "Session", "drainAbandonedMu"}:       lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "laneEvidenceMu"}:         lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "childCommittedSendMu"}:   lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "uploadsInitMu"}:          lockExclusion, // no staging while the sweep holds it
+	{agentPackagePath, "Session", "externalSessionStartMu"}: lockExclusion, // taken outside any worker lock
+	{agentPackagePath, "Session", "codeEscalationMu"}:       lockExclusion, // at most one pending escalation card per cell
+	{agentPackagePath, "Session", "memoryMu"}:               lockExclusion, // no host I/O under it; shared through the pre-read window
+	{agentPackagePath, "Session", "turnNameRetryMu"}:        lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
+
+	// Mode rules.
+	{agentPackagePath, "Session", "eventsMu"}:                lockMode, // emit holds the read lock; Close takes the write lock
+	{agentPackagePath, "Session", "closeCtxMu"}:              lockMode, // hot path reads; the first emitter upgrades to write
+	{agentPackagePath, "Session", "clientMutationsInitMu"}:   lockMode, // one-time store initialization instance
+	{agentPackagePath, "Session", "outputReductionMu"}:       lockMode, // guards outputReductionWarned alone
+	{agentPackagePath, "Session", "delegateAttentionWarnMu"}: lockMode, // guards delegateAttentionWarned alone
+
+	// Unclassified locks, grouped by package path and owner type.
+	// primeradiant.com/evener/agent
+	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent", "clientMutationStore", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent", "clientMutationStore", "stateMu"}:    lockUnclassified,
+	{"primeradiant.com/evener/agent", "delegateAttentionCauses", "mu"}:     lockUnclassified,
+	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent", "delegateShellReceipt", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent", "delegateTreeController", "mu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
+	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                   lockUnclassified,
+	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent", "jobManager", "mu"}:                  lockUnclassified,
+	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:     lockUnclassified,
+	{"primeradiant.com/evener/agent", "jobManager", "watchNotifyMu"}:       lockUnclassified,
+	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent", "jobStatusPolls", "mu"}:              lockUnclassified,
+	{"primeradiant.com/evener/agent", "liveJobFold", "mu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent", "nestedCallScheduler", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent", "owedBootstrapRestore", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}:   lockUnclassified,
+	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
+	{"primeradiant.com/evener/agent", "shellEvidenceMemo", "mu"}:           lockUnclassified,
+	{"primeradiant.com/evener/agent", "startOnlyContext", "mu"}:            lockUnclassified,
+	{"primeradiant.com/evener/agent", "transcriptHydration", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent", "treeCounter", "freedMu"}:            lockUnclassified,
+	// primeradiant.com/evener/agent/acpdelegate
+	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "closeMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "mu"}:      lockUnclassified,
+	// primeradiant.com/evener/agent/execenv
+	{"primeradiant.com/evener/agent/execenv", "ConfinedFileRoot", "mu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent/execenv", "LocalExecutionEnvironment", "envMu"}:     lockUnclassified,
+	{"primeradiant.com/evener/agent/execenv", "LocalExecutionEnvironment", "sbMu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent/execenv", "LocalExecutionEnvironment", "scratchMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/execenv", "gitRootCache", "mu"}:                     lockUnclassified,
+	{"primeradiant.com/evener/agent/execenv", "ignoreMatcherCache", "mu"}:               lockUnclassified,
+	{"primeradiant.com/evener/agent/execenv", "sandboxFS", "mu"}:                        lockUnclassified,
+	// primeradiant.com/evener/agent/internal/agenttest
+	{"primeradiant.com/evener/agent/internal/agenttest", "FakeAdapter", "mu"}:          lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/agenttest", "FakeClock", "mu"}:            lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/agenttest", "ModelTrackingAdapter", "mu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/agenttest", "Script", "mu"}:               lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/agenttest", "ScriptedAdapter", "mu"}:      lockUnclassified,
+	// primeradiant.com/evener/agent/internal/artifactstore
+	{"primeradiant.com/evener/agent/internal/artifactstore", "Store", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/codemode
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:       lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:   lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:   lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/contextmgr
+	{"primeradiant.com/evener/agent/internal/contextmgr", "Manager", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/delegatestore
+	{"primeradiant.com/evener/agent/internal/delegatestore", "Store", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/foldcache
+	{"primeradiant.com/evener/agent/internal/foldcache", "Cache", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/goal
+	{"primeradiant.com/evener/agent/internal/goal", "Store", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/jobstore
+	{"primeradiant.com/evener/agent/internal/jobstore", "OutputStore", "mu"}:   lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/jobstore", "Store", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/jobstore", "journalWriter", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/mcp
+	{"primeradiant.com/evener/agent/internal/mcp", "authRefusalObserver", "mu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/mcp", "conn", "mu"}:                lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/mcp", "reconnectFlight", "mu"}:     lockUnclassified,
+	// primeradiant.com/evener/agent/internal/sessionlog
+	{"primeradiant.com/evener/agent/internal/sessionlog", "SessionLog", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/singlecall
+	{"primeradiant.com/evener/agent/internal/singlecall", "auxState", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/tool
+	{"primeradiant.com/evener/agent/internal/tool", "Registry", "mu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/tool", "failureLedger", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/mcpauth
+	{"primeradiant.com/evener/agent/mcpauth", "Service", "mu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent/mcpauth", "authenticatingTransport", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/sandbox
+	{"primeradiant.com/evener/agent/sandbox", "BackendRecheck", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/task
+	{"primeradiant.com/evener/agent/task", "TaskStore", "mu"}:                    lockUnclassified,
+	{"primeradiant.com/evener/agent/task", "TaskStore", "mutationPublicationMu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/transcript
+	{"primeradiant.com/evener/agent/transcript", "Writer", "mu"}:             lockUnclassified,
+	{"primeradiant.com/evener/agent/transcript", "appendTail", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent/transcript", "openTails", "mu"}:          lockUnclassified,
+	{"primeradiant.com/evener/agent/transcript", "resumeDecodeBudget", "mu"}: lockUnclassified,
+}
+
 // TestLockFieldsAreInventoriedAndClassified pins every sync.Mutex and
 // sync.RWMutex struct field in the agent module's production code. Every lock
-// field must have exactly one entry, in classifiedLockFields or in
-// unclassifiedLockFields, and the counts of both lists are fixed.
+// field must have one inventory entry, and the classified and unclassified
+// counts are fixed.
 func TestLockFieldsAreInventoriedAndClassified(t *testing.T) {
 	t.Parallel()
 
@@ -29,54 +200,38 @@ func TestLockFieldsAreInventoriedAndClassified(t *testing.T) {
 		t.Fatal("scan found no lock fields in the agent module; it has stopped checking anything")
 	}
 
-	accounted := make(map[lockFieldKey]lockFieldClass, len(found))
-	for _, key := range sortedLockFieldKeys(classifiedLockFields) {
-		switch class := classifiedLockFields[key]; class {
-		case lockOrder, lockExclusion, lockMode:
+	classifiedCount := 0
+	unclassifiedCount := 0
+	for _, key := range sortedLockFieldKeys(lockFieldInventory) {
+		class := lockFieldInventory[key]
+		switch class {
+		case lockOrder, lockExclusion, lockMode, lockUnclassified:
 		default:
-			t.Errorf("classifiedLockFields entry %s has unknown rule class %q", key, class)
+			t.Errorf("lockFieldInventory entry %s has unknown rule class %q", key, class)
 		}
-	}
-	for key, class := range classifiedLockFields {
-		accounted[key] = class
-	}
-
-	unclassified := make(map[lockFieldKey]bool, len(unclassifiedLockFields))
-	for _, key := range unclassifiedLockFields {
-		if unclassified[key] {
-			t.Errorf("unclassifiedLockFields lists %s more than once", key)
+		if class == lockUnclassified {
+			unclassifiedCount++
+		} else {
+			classifiedCount++
 		}
-		unclassified[key] = true
-		if class, ok := classifiedLockFields[key]; ok {
-			t.Errorf("%s is both classified as %s and listed as unclassified", key, class)
-		}
-		accounted[key] = lockFieldClass("unclassified")
-	}
-
-	for _, key := range sortedLockFieldKeys(classifiedLockFields) {
 		if !found[key] {
-			t.Errorf("classifiedLockFields names %s, which is not a lock field in the agent module any more: remove the stale entry", key)
-		}
-	}
-	for _, key := range sortedLockFieldKeys(unclassified) {
-		if !found[key] {
-			t.Errorf("unclassifiedLockFields names %s, which is not a lock field in the agent module any more: remove the stale entry", key)
+			t.Errorf("lockFieldInventory names %s, which is not a lock field in the agent module any more: remove the stale entry", key)
 		}
 	}
 	for _, key := range sortedLockFieldKeys(found) {
-		if _, ok := accounted[key]; !ok {
+		if _, ok := lockFieldInventory[key]; !ok {
 			t.Errorf("lock field %s has no inventory entry: classify it with its rule class; if it truly has no rule, report it to the inventory owner instead of pinning it", key)
 		}
 	}
 
-	if got := len(classifiedLockFields); got != classifiedLockCountPin {
-		t.Errorf("classified lock field count is %d, want pinned %d", got, classifiedLockCountPin)
+	if classifiedCount != classifiedLockCountPin {
+		t.Errorf("classified lock field count is %d, want pinned %d", classifiedCount, classifiedLockCountPin)
 	}
-	if got := len(unclassified); got != unclassifiedLockCountPin {
-		if got > unclassifiedLockCountPin {
-			t.Errorf("unclassified lock field count grew from pinned %d to %d: classify the new lock instead of pinning it", unclassifiedLockCountPin, got)
+	if unclassifiedCount != unclassifiedLockCountPin {
+		if unclassifiedCount > unclassifiedLockCountPin {
+			t.Errorf("unclassified lock field count grew from pinned %d to %d: classify the new lock instead of pinning it", unclassifiedLockCountPin, unclassifiedCount)
 		} else {
-			t.Errorf("unclassified lock field count dropped from pinned %d to %d: lower the pin in the same change", unclassifiedLockCountPin, got)
+			t.Errorf("unclassified lock field count dropped from pinned %d to %d: lower the pin in the same change", unclassifiedLockCountPin, unclassifiedCount)
 		}
 	}
 }
@@ -112,11 +267,7 @@ func scanAgentLockFields(t *testing.T) map[lockFieldKey]bool {
 	seenFiles := map[string]bool{}
 	for _, goos := range []string{"linux", "darwin"} {
 		for _, pkg := range listAgentPackages(t, goos) {
-			files := make([]string, 0, len(pkg.GoFiles)+len(pkg.IgnoredGoFiles)+len(pkg.CgoFiles))
-			files = append(files, pkg.GoFiles...)
-			files = append(files, pkg.IgnoredGoFiles...)
-			files = append(files, pkg.CgoFiles...)
-			for _, name := range files {
+			for _, name := range slices.Concat(pkg.GoFiles, pkg.IgnoredGoFiles, pkg.CgoFiles) {
 				if strings.HasSuffix(name, "_test.go") {
 					continue
 				}
@@ -179,25 +330,27 @@ func listAgentPackages(t *testing.T, goos string) []listedPackage {
 func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFieldKey]bool) {
 	t.Helper()
 
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, 0)
+	imports, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
 	if err != nil {
-		t.Fatalf("parse %s: %v", path, err)
+		t.Fatalf("parse imports of %s: %v", path, err)
 	}
-	syncNames, dotSync := syncImportNames(file)
+	syncNames, dotSync := syncImportNames(imports)
 	if len(syncNames) == 0 && !dotSync {
 		return
+	}
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
 	}
 	for _, alias := range lockTypeAliases(file, syncNames, dotSync) {
 		t.Errorf("%s declares lock type alias %s; lock types may not be aliased", path, alias)
 	}
-	owners := structOwnerNames(file, fset, path)
-	ast.Inspect(file, func(n ast.Node) bool {
-		st, ok := n.(*ast.StructType)
-		if !ok || st.Fields == nil {
-			return true
+	for st, owner := range structOwnerNames(file, fset, path) {
+		if st.Fields == nil {
+			continue
 		}
-		owner := owners[st]
 		for _, field := range st.Fields.List {
 			lockName := syncLockTypeName(field.Type, syncNames, dotSync)
 			if lockName == "" {
@@ -211,8 +364,7 @@ func scanLockFieldsInFile(t *testing.T, pkgPath, path string, found map[lockFiel
 				found[lockFieldKey{PackagePath: pkgPath, OwnerType: owner, FieldName: name.Name}] = true
 			}
 		}
-		return true
-	})
+	}
 }
 
 // lockTypeAliases returns the package-level type aliases in file whose right
