@@ -178,17 +178,36 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 			}
 
 			mem := afero.NewMemMapFs()
-			fileMeta := meta
-			fileMeta.Revision = 1
-			if err := SaveSessionMetaWithFS(mem, "/state", fileMeta); err != nil {
+			first := meta
+			first.Revision = 1
+			if err := SaveSessionMetaWithFS(mem, "/state", first); err != nil {
 				t.Fatalf("save: %v", err)
 			}
-			got, err := loadSessionMetaFS(mem, "/state", fileMeta.ID)
+			loaded, err := loadSessionMetaFS(mem, "/state", first.ID)
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
-			if !reflect.DeepEqual(got, fileMeta) {
-				t.Fatalf("file round trip = %+v, want %+v", got, fileMeta)
+			if !reflect.DeepEqual(loaded, first) {
+				t.Fatalf("file round trip = %+v, want %+v", loaded, first)
+			}
+			if err := SaveSessionMetaWithFS(mem, "/state", loaded); err != nil {
+				t.Fatalf("rewrite save: %v", err)
+			}
+			got, err := loadSessionMetaFS(mem, "/state", loaded.ID)
+			if err != nil {
+				t.Fatalf("rewrite load: %v", err)
+			}
+			wantRewritten := meta
+			wantRewritten.Revision = 2
+			if !reflect.DeepEqual(got, wantRewritten) {
+				t.Fatalf("rewritten file round trip = %+v, want %+v", got, wantRewritten)
+			}
+			persisted, err := afero.ReadFile(mem, SessionMetaPath("/state", loaded.ID))
+			if err != nil {
+				t.Fatalf("read rewritten meta: %v", err)
+			}
+			if !strings.Contains(string(persisted), tc.wireKey) || !strings.Contains(string(persisted), tc.wantJSON) {
+				t.Fatalf("rewritten meta = %s, want key %q and %s", persisted, tc.wireKey, tc.wantJSON)
 			}
 		})
 	}
