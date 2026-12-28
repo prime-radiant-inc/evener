@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestManagerHostLocksReleasedAfterRemove pins the round-7 M3 finding: the
@@ -87,12 +88,8 @@ func TestManagerHostLockNotDroppedWhileHeld(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 	lock.Unlock()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RemoveHost(alpha) after the release: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("RemoveHost(alpha) never completed after its gate was released")
+	err := testwait.Receive(t, "RemoveHost(alpha) to complete after its gate was released", done)
+	if err != nil {
+		t.Fatalf("RemoveHost(alpha) after the release: %v", err)
 	}
 }
