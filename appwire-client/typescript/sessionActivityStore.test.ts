@@ -37,10 +37,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function wireThread(overrides: Partial<ThreadReadResponse["thread"]> = {}): ThreadReadResponse["thread"] {
+  return { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", ...overrides };
+}
+
 function runtimeClient() {
   const client = activityClient();
   client.on("thread/read", () => ({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session" },
+    thread: wireThread(),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
@@ -83,15 +87,12 @@ test("escalation frames clear one approval at a time from the activity runtime",
     deniedPath: "/outside",
   });
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
         pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
       },
-    },
+    }),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
@@ -144,12 +145,9 @@ test("a status frame before the initial read keeps askPending in the activity ru
     params: { ref: activityRef, threadId: "wire-root", status: { type: "awaiting" }, askPending: true },
   });
   late.resolve({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    }),
   });
   await activityState(store, () => store.getSnapshot().runtime?.askPending === true);
   expect(store.getSnapshot().runtime?.askPending).toBe(true);
@@ -257,15 +255,12 @@ test("a resolved frame before the initial response keeps the other approval in t
     params: { threadId: "wire-root", ref: activityRef, escalationId: "esc_1" },
   });
   late.resolve({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
         pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
       },
-    },
+    }),
   });
   await activityState(store, () => store.getSnapshot().runtime?.approvalPending === true);
   expect(store.getSnapshot().runtime).toMatchObject({
@@ -286,12 +281,9 @@ test("a resync keeps an approval that remains pending in the activity runtime", 
     deniedPath: "/outside",
   };
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: { ...threadFixture().thread.evener, pendingEscalations: [escalation] },
-    },
+    }),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
@@ -321,15 +313,12 @@ test("a resync with no pending approvals clears the activity runtime approval", 
   };
   let pending = true;
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
         ...(pending ? { pendingEscalations: [escalation] } : {}),
       },
-    },
+    }),
   }));
   client.on("evener/thread/activity/read", () => ({
     ...summaryFixture(),
@@ -359,15 +348,12 @@ test("a collection runtime seeds pending approvals before the summary recovers",
     deniedPath: "/outside",
   });
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       evener: {
         ...threadFixture().thread.evener,
         pendingEscalations: [escalation("esc_1"), escalation("esc_2")],
       },
-    },
+    }),
   }));
   client.on("evener/thread/activity/read", () => {
     throw new WireError("summary failed", -32014, { retryDisposition: "automatic" });
@@ -401,13 +387,10 @@ test("a same-thread resync lets the recovery read replace a cached idle status",
     params: { ref: activityRef, threadId: "wire-root", status: { type: "idle" } },
   });
   client.on("thread/read", () => ({
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
-      sessionId: "root-session",
+    thread: wireThread({
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   }));
   client.emitNotification({
     method: "evener/thread/resync",
@@ -586,13 +569,11 @@ test("a resync during the initial metadata read still recovers runtime", async (
   const initial = deferred<ThreadReadResponse>(),
     entered = deferred<void>();
   const question: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
-      id: "wire-root",
+    thread: wireThread({
       sessionId: "session",
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -611,7 +592,7 @@ test("a resync during the initial metadata read still recovers runtime", async (
     params: { ref: activityRef, threadId: "wire-root" },
   });
   initial.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "session" },
+    thread: wireThread({ sessionId: "session" }),
   });
   await activityState(store, () => store.getSnapshot().runtime?.askPending === true);
   expect(reads).toBe(2);
@@ -640,7 +621,7 @@ test("a replacement resync fences a recovery read already in flight", async () =
   });
   expect(store.getSnapshot().runtime).toBeNull();
   recovery.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session" },
+    thread: wireThread(),
   });
   await settled.promise;
   await vi.advanceTimersByTimeAsync(0);
@@ -660,21 +641,18 @@ test("a replacement summary does not discard recovery metadata", async () => {
     entered = deferred<void>(),
     recoveryEntered = deferred<void>();
   const old: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-old",
-      sessionId: "root-session",
       evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    }),
   };
   const fresh: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-new",
       sessionId: "replacement-session",
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -720,21 +698,18 @@ test("a replacement summary keeps recovery after a transient metadata failure", 
     failed = deferred<void>(),
     entered = deferred<void>();
   const old: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-old",
-      sessionId: "root-session",
       evener: { ...threadFixture().thread.evener, askPending: false },
-    },
+    }),
   };
   const fresh: ThreadReadResponse = {
-    thread: {
-      ...threadFixture().thread,
+    thread: wireThread({
       id: "wire-new",
       sessionId: "replacement-session",
       status: { type: "awaiting" },
       evener: { ...threadFixture().thread.evener, askPending: true },
-    },
+    }),
   };
   let reads = 0;
   client.on("thread/read", () => {
@@ -844,7 +819,7 @@ test.each([
 test("a reopened activity store reads a released status from the reused subscription, not stale metadata", async () => {
   const client = runtimeClient();
   client.on("thread/read", () => ({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "active" } },
+    thread: wireThread({ status: { type: "active" } }),
   }));
   // A transcript owner holds the same ref across the inspector's lifetime, so
   // the subscription survives close and re-open and no fresh read confirms it.
@@ -904,7 +879,7 @@ test("a reconnect snapshot begun before a matching status cannot overwrite the n
     params: { ref: activityRef, threadId: "wire-root", status: { type: "active" } },
   });
   older.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "idle" } },
+    thread: wireThread({ status: { type: "idle" } }),
   });
   await activityState(
     store,
@@ -938,7 +913,7 @@ test("a status before the first lean reply waits for both wire and activity iden
   });
   expect(store.getSnapshot().runtime).toBeNull();
   read.resolve({
-    thread: { ...threadFixture().thread, id: "wire-root", sessionId: "root-session", status: { type: "idle" } },
+    thread: wireThread({ status: { type: "idle" } }),
   });
   await activityState(store, () => store.getSnapshot().summary !== null);
   expect(store.getSnapshot().runtime).toEqual({
@@ -1005,13 +980,12 @@ test("replacement status waits for its context and survives retirement of the fo
     });
     await entered.promise;
     client.on("thread/read", () => ({
-      thread: {
-        ...threadFixture().thread,
+      thread: wireThread({
         id: "wire-replacement",
         sessionId: "replacement-session",
         status: { type: "idle" },
         turns: [],
-      },
+      }),
     }));
     await transcript.read({ includeTurns: true });
     client.emitNotification({
@@ -2793,7 +2767,7 @@ test("replacement resolved session retires retained membership before publishing
   const client = activityClient(),
     context = { ...activityContext("epoch-2"), sessionId: "replacement", ref: "remote:replacement" };
   client.on("thread/read", () => ({
-    thread: { ...threadFixture().thread, id: "replacement-thread", sessionId: "replacement" },
+    thread: wireThread({ id: "replacement-thread", sessionId: "replacement" }),
   }));
   client.on("evener/thread/activity/read", () => ({ ...summaryFixture(), context }));
   client.on("evener/thread/jobs/list", () => ({
