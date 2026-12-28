@@ -38,6 +38,9 @@ func FuzzMutationSnapshotDecode(f *testing.F) {
 		if err != nil {
 			t.Fatalf("cannot restore encoded snapshot: %v", err)
 		}
+		if _, err := Decode(append(first, '{', '}'), id); err == nil {
+			t.Fatal("journal accepted a second JSON value")
+		}
 		second, err := json.Marshal(restored)
 		if err != nil {
 			t.Fatal(err)
