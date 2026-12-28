@@ -84,6 +84,27 @@ extension DemoScenario {
                 session.nextQueueNumber += 1
             }
             session.queueRevision += 1
+        case .managerMessages:
+            world.addProjects()
+            let review = world.addSession("Review the fixes", in: DemoProjects.harbor, minutesAgo: 25, id: "review")
+            review.manager = true
+            world.addHistory(review, [world.exchange("Review the changes.", [], answer: "I assigned the [review](task:1).")])
+            let release = world.addSession("Prepare the release", in: DemoProjects.harbor, minutesAgo: 20, id: "release")
+            release.source = "studio"
+            release.manager = true
+            world.addHistory(release, [world.exchange("Prepare a release.", [], answer: "I assigned the [release notes](task:2).")])
+            let worker = world.addSession("Write release notes", in: DemoProjects.harbor, minutesAgo: 15, id: "worker")
+            let sender = SessionActor(kind: "manager", managerRef: release.ref)
+            world.addHistory(worker, [world.exchange("Summarize the fixes.", [], answer: "The summary is ready.")])
+            worker.turns[0].items[0].actor = sender
+            worker.pendingSteers = [PendingMutation(
+                actor: SessionActor(kind: "manager", managerRef: review.ref), clientMutationId: "review-notes",
+                method: WireMethod.turnSteer.name, input: [InputItem(type: "text", text: "Check the examples.")])]
+            let text = "Add the upgrade steps."
+            worker.queue = [DemoQueueEntry(id: "queue_1", clientMutationId: "upgrade", text: text,
+                                           input: [InputItem(type: "text", text: text)], actor: sender)]
+            worker.nextQueueNumber = 2
+            worker.queueRevision = 1
         case .partialDelete:
             world.addPartialDeleteScenario()
         }
