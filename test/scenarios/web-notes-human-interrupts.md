@@ -16,8 +16,8 @@ and at e2e level by step 6 below).
 The Go layer covers the store, the steer, and the gate with unit tests
 (`agent/session_notes_test.go:TestSetHumanNoteStoresAndSteers`,
 `TestSetHumanNoteRetryOfOneOuterIDSteersOnce`,
-`cmd/evener-hub/app_rpc_test.go:1485`
-`TestHubRPCNotesHumanSetGatedByCapability`); this is the live-stack
+`cmd/evener-hub/app_rpc_test.go:1489`
+`TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource`); this is the live-stack
 counterpart that proves the interrupt, the label, and the rejoin actually
 work. It exercises four things in one run:
 
@@ -101,8 +101,8 @@ round on. Read the session ref off the resulting `/s/local:<SID>` path.
    **appwire** `ThreadCapabilities` that carries the bit (which the hub's
    `shared-notes` pre-flight gate reads,
    `app_session_resume.go:97`); a `false` here means the gate will refuse
-   step 2 and the negative path is covered by
-   `TestHubRPCNotesHumanSetGatedByCapability` instead.
+   step 2 and the negative path is covered by the notes/human/set row of
+   `TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource` instead.
 
 2. **[browser-free] Set the human note over the wire while the turn runs —
    the exact interrupt proof.** On the same socket, call:

@@ -118,7 +118,7 @@ read-only with no edit trigger and no remove buttons; (3) capability set
 and live → full section with edit and remove. The two hub RPCs reject when
 the capability is unset — so an old daemon with a new hub fails closed
 instead of dropping writes. Hub reject is a pre-flight gate like `goal/set`
-(`TestHubRPCGoalSetGatedByCapability` precedent: the hub reads the
+(`TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource` precedent: the hub reads the
 capabilities from its own thread/read and returns structured Unavailable
 before the call reaches the source), named in the relay beside the goal
 gate. TUI plumbing is explicit because the TUI never reads
@@ -229,7 +229,7 @@ the projector path, agent context injection containing current notes and
 URLs, `notes/read` returning current values. Wire: retry-safe-mutation
 conformance for the two hub RPCs (fencing, idempotent retry, rejoin snapshot
 carries notes and URLs), hub pre-flight reject-when-unset for both hub RPCs
-(`TestHubRPCGoalSetGatedByCapability` pattern), `pastThreadCapabilities`
+(`TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource` pattern), `pastThreadCapabilities`
 carrying `SharedNotes: true` with past-thread projection of stored notes
 and URLs, notes RPC on an ended session resuming first (goal/set-resumes-past
 pattern). Hub: `DetailsPanel.test.tsx`-style component tests
