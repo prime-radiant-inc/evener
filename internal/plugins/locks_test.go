@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // The invariant lockStore establishes needs the marketplaces file, so every
@@ -285,7 +287,7 @@ func TestAcquireLock_RefusesALockItCannotCreate(t *testing.T) {
 // wait for; a lock file that exists but cannot be opened is a failure, not an
 // absent one.
 func TestAcquireExistingLock_AnUnreadableLockFileIsAFailureNotAnAbsentOne(t *testing.T) {
-	requireUnreadablePathEnforced(t)
+	testperm.RequireUnreadablePathEnforced(t)
 	lp := filepath.Join(t.TempDir(), "l.lock")
 	if err := os.WriteFile(lp, nil, 0o000); err != nil {
 		t.Fatal(err)

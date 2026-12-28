@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func writeTestFile(t *testing.T, path string, data []byte) {
@@ -49,14 +50,7 @@ func requireUnwritableDir(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	probe := filepath.Join(dir, "probe")
-	file, err := os.OpenFile(probe, os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	_ = file.Close()
-	_ = os.Remove(probe)
-	t.Skip("host does not enforce directory write permissions")
+	testperm.RequireUnwritableDirEnforced(t)
 }
 
 func TestMigrateFailures(t *testing.T) {

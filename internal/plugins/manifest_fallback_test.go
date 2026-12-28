@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	agentplugin "primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestHasPluginManifest(t *testing.T) {
@@ -511,7 +512,7 @@ func TestEnsureManifestFallback_FailsWhereTheManifestCannotBeWritten(t *testing.
 		}
 	})
 	t.Run("manifest directory is read-only", func(t *testing.T) {
-		requireUnwritableDirEnforced(t)
+		testperm.RequireUnwritableDirEnforced(t)
 		dir := t.TempDir()
 		manifestDir := filepath.Join(dir, ".claude-plugin")
 		if err := os.MkdirAll(manifestDir, 0o755); err != nil {

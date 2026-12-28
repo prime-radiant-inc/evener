@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 // findFinding returns the first finding whose Message contains substr, or
@@ -226,7 +228,7 @@ func TestDoctor_StoreRootThatCannotBeProbedIsReportedNotWritable(t *testing.T) {
 		{"the root is a file", func(*testing.T) string { return file }, true},
 		{"the root is below a file", func(*testing.T) string { return filepath.Join(file, "store") }, false},
 		{"the root cannot be written", func(t *testing.T) string {
-			requireUnwritableDirEnforced(t)
+			testperm.RequireUnwritableDirEnforced(t)
 			root := filepath.Join(t.TempDir(), "store")
 			if err := os.Mkdir(root, 0o500); err != nil {
 				t.Fatal(err)
@@ -965,7 +967,7 @@ func TestDoctorChecks(t *testing.T) {
 		{
 			name: "orphan-scan-skips-unreadable-directories",
 			setup: func(t *testing.T) (*Manager, func(*testing.T, []DoctorFinding)) {
-				requireUnreadablePathEnforced(t)
+				testperm.RequireUnreadablePathEnforced(t)
 				m := NewManager(t.TempDir())
 				orphan := m.pluginCacheDir("acme", "widget", "deadbeef")
 				writePlugin(t, orphan, "widget", nil)

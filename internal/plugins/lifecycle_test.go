@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/internal/testperm"
 )
 
 func TestRemoveEnableDisable(t *testing.T) {
@@ -177,7 +179,7 @@ func TestPluginOperations_TreatAnEntryWithNoInstallsAsNotListed(t *testing.T) {
 // published files stay where they are.
 func TestRemove_ARegistryItCannotSaveLeavesThePluginInstalled(t *testing.T) {
 	skipWithoutGit(t)
-	requireUnwritableDirEnforced(t)
+	testperm.RequireUnwritableDirEnforced(t)
 	mktRepo, name := makeInstallableMarketplace(t)
 	m := NewManager(t.TempDir())
 	m.Stderr = io.Discard
