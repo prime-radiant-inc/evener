@@ -80,6 +80,18 @@ Set `MODEL` to a configured `provider/model`. A direct `evener` command **doesn'
 - Provider file edits are picked up by the hub. If an edit is invalid, the hub keeps the last good version.
 - Changes to `hub.toml` or the shell environment need a hub restart.
 
+## Session spawning
+
+Session spawning is a host-wide default (`session_spawning`), off by default. Set it under **Settings → Agent setup → Session defaults**. A fresh native launch can override it with `sessionSpawning`: `Default` follows the host default, `On` allows spawning, and `Off` withholds it even when the host default is on. Use **Session spawning** on **New session**, or `evener serve --session-spawning` on the command line. It is not a project setting.
+
+The per-launch choice is saved with the session and survives resume, restart and Clear. Changing the host default affects new sessions only; existing sessions keep their saved allowance. Each session started by another session resolves the host default in effect at its own start and does not copy the starter's per-launch override. With the host default on, those sessions can start further sessions; there is no hub-wide or depth limit.
+
+A native root session allowed to spawn sessions can [start an independent ordinary session](automation.md#sessions-that-start-sessions) with `start_session(task)`. That session is not a delegate and the starter gains no management or supervision authority over it.
+
+The new session uses the starter's model and reasoning effort while that provider instance is enabled. If the starter leaves effort unset, the new session uses the model's reported default when available. If you disable the instance, new sessions use the usual launch defaults for both settings. The hub refuses the start if there's no enabled default model.
+
+The new session uses the stricter of the starter's sandbox and the current host sandbox. If neither mode satisfies both sets of restrictions, the hub refuses the start. Tools stay offline if either sandbox blocks network access.
+
 ## Trust a repository's settings
 
 A repository can come with its own Evener settings. Evener doesn't use them until you trust them. Your session still starts, and tells you what it left out.

@@ -15,7 +15,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 )
 
 const expectedDelegateWatchSourceKind watchSourceKind = 3
@@ -818,14 +820,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		fixture := newStableWatchRuntimeBase(t, nil)
 		seedDelegateControllerIdle(t, fixture.controller, "dlg_receiver", "dlg_source")
 		receiverID := fixture.controller.durable["dlg_receiver"].Descriptor.ChildSessionID
-		receiverPath := transcriptPath(fixture.controller.stateDir, receiverID)
-		writer, err := transcript.NewWriter(receiverPath, transcript.Header{SessionID: receiverID})
-		if err != nil {
-			t.Fatalf("create cold watch receiver transcript: %v", err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatalf("close cold watch receiver transcript: %v", err)
-		}
+		transcripttest.SeedTranscript(t, fixture.controller.stateDir, schema.SessionMeta{ID: receiverID})
 		if _, err := fixture.sourceJM.configureWatch(watchArgs{
 			Source:               "dlg_source",
 			Target:               runtimeMessageAliasCaller,

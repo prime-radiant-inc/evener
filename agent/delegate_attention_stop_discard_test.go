@@ -30,7 +30,7 @@ func TestDelegateAttention_LiveStopCompletionDiscardsLateBoundWake(t *testing.T)
 	)
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, delegateID, "")
-	writeDelegateAttentionTranscript(t, transcriptPath(c.stateDir, childSessionID), childSessionID, attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, childSessionID, attentionID)
 
 	result, cancelPlan, _, err := c.StopSubtree(rootDelegateActor("root-session"), delegateID)
 	if err != nil {
@@ -112,7 +112,7 @@ func TestDelegateAttention_LiveStopSettlementDiscardsBoundAttention(t *testing.T
 	)
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, delegateID, "")
-	writeDelegateAttentionTranscript(t, transcriptPath(c.stateDir, childSessionID), childSessionID, attentionID)
+	writeDelegateAttentionTranscript(t, c.stateDir, childSessionID, attentionID)
 	c.noteDelegateAttention(delegateID, attentionID)
 	if !c.hasPendingDelegateAttention() {
 		t.Fatal("armed attention is not pending before the stop")

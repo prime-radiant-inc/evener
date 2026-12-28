@@ -12,6 +12,7 @@
   font-size: var(--font-size-body);
   font-weight: var(--font-weight-semibold);
   color: var(--ink-hi);
+  overflow-wrap: anywhere;
 }
 
 /* "{label} · {time}" for the agent, the clock or a provisional caption for

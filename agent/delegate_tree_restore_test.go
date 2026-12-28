@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -41,8 +42,7 @@ func TestDelegateAttentionSchemaStrictRoundTrip(t *testing.T) {
 func TestDelegateControllerCloseExecutesColdAttentionCleanup(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_target.transcript.jsonl")
-	writeDelegateAttentionTranscript(t, path, "child-dlg_target", "attention-close")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", "attention-close")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -166,8 +166,7 @@ func appendColdAttentionResolutionMarker(t *testing.T, path, sessionID, attentio
 func TestDelegateAttentionAppendFailureLeavesStopPending(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_target.transcript.jsonl")
-	writeDelegateAttentionTranscript(t, path, "child-dlg_target", "attention-failure")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", "attention-failure")
 	if _, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target"); err != nil {
 		t.Fatalf("StopSubtree: %v", err)
 	}
@@ -203,7 +202,7 @@ func TestDelegateAttentionCleanupRejectsReplacedRuntime(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	path := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_target.transcript.jsonl")
-	writeDelegateAttentionTranscript(t, path, "child-dlg_target", "attention-stale")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", "attention-stale")
 	originalWriter, _, err := transcript.OpenWriterForSession(path, "child-dlg_target")
 	if err != nil {
 		t.Fatalf("OpenWriterForSession original runtime: %v", err)
@@ -256,8 +255,7 @@ func TestDelegateAttentionCleanupRejectsNilRuntimeReplacementAndStaleEvidence(t 
 		t.Run(test.name, func(t *testing.T) {
 			c, _ := newDelegateControllerTestHarness(t, 1, 1)
 			seedDelegateControllerIdle(t, c, "dlg_target", "")
-			path := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_target.transcript.jsonl")
-			writeDelegateAttentionTranscript(t, path, "child-dlg_target", "attention-stale")
+			writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", "attention-stale")
 			if _, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target"); err != nil {
 				t.Fatalf("StopSubtree: %v", err)
 			}
@@ -365,7 +363,7 @@ func TestDelegateControllerStopRescansAttentionCreatedByCancellation(t *testing.
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	path := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_target.transcript.jsonl")
-	writeDelegateAttentionTranscript(t, path, "child-dlg_target", "attention-before-cancel")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", "attention-before-cancel")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	c.live["dlg_target"].binding.cancel = func() {
 		appendDelegateAttentionTurn(t, path, "child-dlg_target", "attention-from-cancel")
@@ -610,8 +608,7 @@ func TestDelegateControllerRestartCleansAttentionWithoutRuntime(t *testing.T) {
 	c, path := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	requestSeq := appendDelegateControllerStopRequest(t, c, "dlg_target")
-	transcriptPath := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_target.transcript.jsonl")
-	writeDelegateAttentionTranscriptState(t, transcriptPath, "child-dlg_target", "attention-1", false)
+	writeDelegateAttentionTranscriptState(t, c.stateDir, "child-dlg_target", "attention-1", false)
 	restarted := reopenDelegateController(t, c, path)
 	requirements := restarted.ReconcileRequirements()
 	evidence, err := collectDelegateReconcileEvidence(restarted.stateDir, requirements)
@@ -625,7 +622,7 @@ func TestDelegateControllerRestartCleansAttentionWithoutRuntime(t *testing.T) {
 	if err != nil || len(plans.attention) != 1 || plans.attention[0].runtime != nil {
 		t.Fatalf("cold attention plans = %#v err=%v", plans.attention, err)
 	}
-	writeDelegateAttentionTranscriptState(t, transcriptPath, "child-dlg_target", "attention-1", true)
+	writeDelegateAttentionTranscriptState(t, c.stateDir, "child-dlg_target", "attention-1", true)
 	if _, err := restarted.ReportAttentionResolved(requestSeq, evidence.evidenceVersion, "dlg_target", "attention-1", delegateAttentionDiscarded, nil); err != nil {
 		t.Fatalf("ReportAttentionResolved: %v", err)
 	}
@@ -810,29 +807,19 @@ func countDelegateRunFinished(t *testing.T, c *delegateTreeController, delegateI
 	return count
 }
 
-func writeDelegateAttentionTranscriptState(t *testing.T, path, sessionID, attentionID string, resolved bool) {
+func writeDelegateAttentionTranscriptState(t *testing.T, stateDir, sessionID, attentionID string, resolved bool) {
 	t.Helper()
-	writeDelegateAttentionTranscript(t, path, sessionID, attentionID)
+	writeDelegateAttentionTranscript(t, stateDir, sessionID, attentionID)
 	if resolved {
-		appendColdAttentionResolutionMarker(t, path, sessionID, attentionID, delegateAttentionDiscarded, 0)
+		appendColdAttentionResolutionMarker(t, transcriptPath(stateDir, sessionID), sessionID, attentionID, delegateAttentionDiscarded, 0)
 	}
 }
 
-func writeDelegateAttentionTranscript(t *testing.T, path, sessionID, attentionID string) {
+func writeDelegateAttentionTranscript(t *testing.T, stateDir, sessionID, attentionID string) {
 	t.Helper()
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID})
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
 	turn := schema.NewTurn(schema.TurnSteering, llm.User("attention"))
 	turn.AttentionID = attentionID
-	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-		_ = writer.Close()
-		t.Fatalf("Record(DoorDurable) attention: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close attention writer: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID}, turn)
 }
 
 func appendDelegateAttentionTurn(t *testing.T, path, sessionID, attentionID string) {

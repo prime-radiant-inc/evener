@@ -410,6 +410,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
 	nonInteractive := fs.Bool("non-interactive", false, "mark this daemon session as headless/non-interactive")
 	managerMode := fs.Bool("manager", false, "start this session as a Manager of the sessions its hub can reach (a start-time property; persisted with the session)")
+	sessionSpawning := fs.Bool("session-spawning", false, "allow this native root session to start independent child sessions (a start-time property; persisted with the session)")
 	peerMessaging := fs.Bool("peer-messaging", false, "offer the tools for listing and messaging this hub's other sessions (the Hub passes its peer_messaging setting)")
 	pluginRoot := fs.String("plugin-root", "", "internal plugin registry root override")
 	agentsDoc := fs.String("agents-doc", "", "personal AGENTS.md loaded ahead of project docs (default: <user config root>/AGENTS.md)")
@@ -759,6 +760,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		PreloadTools:                []string(lf.preloadTools),
 		NonInteractive:              *nonInteractive,
 		Manager:                     *managerMode,
+		SessionSpawning:             *sessionSpawning,
 		PeerMessaging:               *peerMessaging,
 		SystemPromptAsUser:          *lf.systemPromptAsUser,
 		ModelFallbacks:              []string(modelFallbacks),

@@ -176,7 +176,7 @@ func NoticeItem(turnID string, entryIndex int, entry schema.Turn) (appwire.Threa
 		return appwire.ThreadItem{}, false
 	}
 	item.TranscriptEntryIndex = entryIndex
-	item.Actor = projectedActor(entry.Notice.Actor)
+	item.Actor = projectedActor(&entry.Notice.Actor)
 	item.StartedAt = entryStartedAt(entry)
 	return item, true
 }
@@ -197,11 +197,11 @@ func CompletionItem(turnID string, entryIndex int, entry schema.Turn) (appwire.T
 	return SystemMessage(announcement, fmt.Sprintf("item_turn_uncertain_%d", entryIndex), turnID)
 }
 
-func projectedActor(actor schema.SessionActor) *appwire.SessionActor {
-	if actor.Kind == "" {
+func projectedActor(actor *schema.SessionActor) *appwire.SessionActor {
+	if actor == nil || actor.Kind == "" {
 		return nil
 	}
-	return &appwire.SessionActor{Kind: actor.Kind, ManagerRef: actor.ManagerRef}
+	return new(appwire.SessionActor(*actor))
 }
 
 func noticeAnnouncement(notice schema.NoticeInfo) (NoticeAnnouncement, bool) {

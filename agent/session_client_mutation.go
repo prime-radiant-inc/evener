@@ -29,7 +29,10 @@ var (
 	errClientMutationOwner    = errors.New("client mutation owner is no longer active")
 )
 
-func validateSessionActor(actor schema.SessionActor) error {
+func validateSessionActor(actor schema.SessionActor, method string) error {
+	if actor.Kind != "agent" && (actor.AgentRef != "" || actor.AgentSessionID != "") {
+		return appwire.InvalidParams("invalid session actor")
+	}
 	switch actor.Kind {
 	case "human":
 		if actor.ManagerRef == "" {
@@ -39,6 +42,12 @@ func validateSessionActor(actor schema.SessionActor) error {
 		if ref, err := appwire.ParseRef(actor.ManagerRef); err == nil && ref.String() == actor.ManagerRef {
 			return nil
 		}
+	case "agent":
+		if method == clientMutationMethodStart && actor.ManagerRef == "" && appwire.ValidRefPart(actor.AgentSessionID) {
+			if _, err := appwire.ParseRef(actor.AgentRef); err == nil {
+				return nil
+			}
+		}
 	}
 	return appwire.InvalidParams("invalid session actor")
 }
@@ -47,7 +56,7 @@ func wireSessionActor(actor schema.SessionActor) appwire.SessionActor {
 	if actor.Kind == "" {
 		actor.Kind = "human"
 	} // transcripts predating actor metadata
-	return appwire.SessionActor{Kind: actor.Kind, ManagerRef: actor.ManagerRef}
+	return appwire.SessionActor(actor)
 }
 
 func (s *Session) clientMutationActor(id string) schema.SessionActor {
@@ -459,7 +468,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		return clientMutationLookup{}, err
 	}
 	if spec.actor.Kind != "" {
-		if err := validateSessionActor(spec.actor); err != nil {
+		if err := validateSessionActor(spec.actor, spec.method); err != nil {
 			return clientMutationLookup{}, err
 		}
 		request.Actor = spec.actor
@@ -800,7 +809,7 @@ func (s *Session) AcceptClientMutationStart(params appwire.TurnStartParams) (app
 
 // AcceptClientMutationStartAs accepts or replays a start attributed to actor.
 func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, actor schema.SessionActor) (appwire.TurnStartResponse, error) {
-	if err := validateSessionActor(actor); err != nil {
+	if err := validateSessionActor(actor, clientMutationMethodStart); err != nil {
 		return appwire.TurnStartResponse{}, err
 	}
 	var response appwire.TurnStartResponse

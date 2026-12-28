@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -74,16 +75,7 @@ func TestPublishHTMLToolAndForkPin(t *testing.T) {
 		t.Fatal(fail)
 	}
 	entry := transcript.Entry{Turn: schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: "call1", ToolState: json.RawMessage(result.Output)}}}})}
-	w, err := transcript.NewWriter(schema.SessionTranscriptPath(root, parent), transcript.Header{SessionID: parent})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, root, schema.SessionMeta{ID: parent}, entry.Turn)
 	if err := inheritHTMLDisplays(root, parent, child, []transcript.Entry{entry}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -428,19 +420,8 @@ func TestForkInheritsFileDirectoryCollision(t *testing.T) {
 		if err := schema.SaveSessionMeta(root, schema.SessionMeta{ID: "parent", ProfileID: "openai", Model: "gpt-5.2", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
-		w, err := transcript.NewWriter(schema.SessionTranscriptPath(root, "parent"), transcript.Header{SessionID: "parent"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("fork me")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
+		transcripttest.SeedTranscript(t, root, schema.SessionMeta{ID: "parent"},
+			entry.Turn, schema.NewTurn(schema.TurnUserInput, llm.User("fork me")))
 		child, err := ForkSession(root, "parent", 2, "forked task", "")
 		if err != nil {
 			t.Fatalf("fork with pins %s then %s: %v", order.first, order.second, err)

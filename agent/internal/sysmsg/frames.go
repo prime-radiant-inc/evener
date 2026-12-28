@@ -13,7 +13,8 @@ const AnswersMarker = "[answers]"
 
 // HarnessFrameOpeners are the faux-XML frames only the harness opens at the
 // start of a line: a delegate's report or note, a finished job or a watch
-// fire, another session's message, runtime context, shared notes, and a skill's complete instructions.
+// fire, another session's message or a session's assigned task, runtime
+// context, shared notes, and a skill's complete instructions.
 // A model's own prose opening one of them reads to the next turn as runtime
 // direction rather than as the model's words.
 var HarnessFrameOpeners = []string{
@@ -23,6 +24,7 @@ var HarnessFrameOpeners = []string{
 	"<system-notification",
 	"<watch-notification",
 	"<agent-peer-message",
+	"<agent-session-task",
 	"<system-reminder",
 	"<SYSTEM-REMINDER",
 	"<environment_context",

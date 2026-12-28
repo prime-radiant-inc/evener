@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -225,11 +226,7 @@ func TestRetireProbeConnStopsTheKeepaliveBeforeClosing(t *testing.T) {
 	}
 
 	retireProbeConn(conn)
-	select {
-	case <-closed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("retireProbeConn never closed the connection")
-	}
+	testwait.Receive(t, "the retired connection to close", closed)
 	if closedEarly.Load() {
 		t.Fatal("the connection closed before its keepalive was stopped")
 	}

@@ -243,6 +243,20 @@ as a Send that runs first. A client that opens or reconnects between the
 acceptance of an ordinary start and its turn, while older messages are parked,
 shows that start as going with the next turn too, until its turn begins.
 
+## Tasks from starting sessions
+
+When an agent calls [`start_session`](../automation.md#sessions-that-start-sessions),
+the hub identifies the sender from its live binding. The new session records
+the opening task verbatim, even if it starts with a slash command or skill name.
+The web and iOS transcripts show the sender separately from the task. Only
+model input uses an `<agent-session-task>` frame naming the sender. It wraps
+the escaped task for the conversation and an escaped excerpt for automatic
+session naming. Session-log and OODA checkpoints keep the task as an agent
+message and reserve the original prompt for the person's input. The task
+conveys no human approval or permission. `SessionStart` hooks still run.
+The agent's assignment skips `UserPromptSubmit`; later prompts from the
+person run it as usual.
+
 ## Messages from other sessions
 
 With [peer tools](subsystems.md#capabilities-and-configuration), pass the

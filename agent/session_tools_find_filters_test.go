@@ -3,14 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -43,23 +41,7 @@ func findRefSet(t *testing.T, deps *toolDeps, args map[string]any) map[string]bo
 // writeFindTranscript writes a transcript holding exactly the given turns.
 func writeFindTranscript(t *testing.T, bucketDir, id string, created time.Time, turns ...schema.Turn) {
 	t.Helper()
-	tpath := transcriptPath(bucketDir, id)
-	if err := os.MkdirAll(filepath.Dir(tpath), 0o755); err != nil {
-		t.Fatalf("writeFindTranscript mkdir: %v", err)
-	}
-	w, err := transcript.NewWriter(tpath, transcript.Header{SessionID: id, CreatedAt: created})
-	if err != nil {
-		t.Fatalf("writeFindTranscript %s: %v", id, err)
-	}
-	for _, turn := range turns {
-		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			_ = w.Close()
-			t.Fatalf("append %s: %v", id, err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close %s: %v", id, err)
-	}
+	transcripttest.SeedTranscript(t, bucketDir, schema.SessionMeta{ID: id, CreatedAt: created}, turns...)
 }
 
 // TestFind_MetadataFilters covers the typed metadata-only filters: kind,

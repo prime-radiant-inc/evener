@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import { sessionSpawningOption } from "../../../testing/launchOptionFixtures";
 import { LaunchServerSection } from "./launchServer";
 import { shownReasons } from "./reasonTestUtils";
 
@@ -109,6 +110,30 @@ describe("save", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
     await waitFor(() => expect(screen.getByText("post-save warning")).toBeTruthy());
+  });
+
+  test("a global-only session spawning option saves explicit false to the global layer", async () => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/launch/schema", () => ({ options: [sessionSpawningOption] }));
+    fake.on("evener/launch/getLayer", () => ({}));
+    fake.on("evener/launch/resolve", () => RESOLVED);
+    const saved: unknown[] = [];
+    fake.on("evener/launch/setLayer", (params) => {
+      saved.push(params);
+      return RESOLVED;
+    });
+    const { container } = render(<LaunchServerSection sectionId="launch-evener" />);
+    const select = await waitFor(() => {
+      const control = container.querySelector<HTMLSelectElement>("#launch-field-session_spawning");
+      if (!control) throw new Error("session spawning control was not rendered");
+      return control;
+    });
+    expect(select.value).toBe("");
+    const user = userEvent.setup();
+    await user.selectOptions(select, "false");
+    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toMatchObject({ cwd: "/", layer: "global", config: { sessionSpawning: false } });
   });
 });
 

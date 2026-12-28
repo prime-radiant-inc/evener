@@ -24,7 +24,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -1063,13 +1063,6 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 		// the selection of — a DIFFERENT generation's pending intent.
 		stateDir := t.TempDir()
 		id := identifier.MustNewSessionID()
-		if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
-			t.Fatalf("mkdir sessions: %v", err)
-		}
-		writer, err := transcript.NewWriter(transcriptPath(stateDir, id), transcript.Header{SessionID: id, ProfileID: "openai", Model: "gpt-5.2"})
-		if err != nil {
-			t.Fatalf("create transcript: %v", err)
-		}
 		cancelledTurn := schema.NewTurn(schema.TurnUserInput, llm.User("fixture entry carrying a cancelled receipt"))
 		cancelledTurn.SkillState = &schema.SkillTurnState{Compaction: &schema.SkillCompactionReceipt{
 			Revision:  50,
@@ -1078,12 +1071,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 			Phase:     skillCompactionReceiptCancelled,
 			Reason:    skillCompactionCancelForcedNotPublished,
 		}}
-		if _, err := writer.Record(cancelledTurn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			t.Fatalf("append fixture: %v", err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatalf("close transcript: %v", err)
-		}
+		transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2"}, cancelledTurn)
 		meta := schema.SessionMeta{
 			ID:        id,
 			ProfileID: "openai",
@@ -1132,13 +1120,6 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 		// receipts show was already delivered — and consume its selection.
 		stateDir := t.TempDir()
 		id := identifier.MustNewSessionID()
-		if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
-			t.Fatalf("mkdir sessions: %v", err)
-		}
-		writer, err := transcript.NewWriter(transcriptPath(stateDir, id), transcript.Header{SessionID: id, ProfileID: "openai", Model: "gpt-5.2"})
-		if err != nil {
-			t.Fatalf("create transcript: %v", err)
-		}
 		deliveredTurn := schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nfixture delivered receipt\n[END SUMMARY]"))
 		deliveredTurn.SkillState = &schema.SkillTurnState{Compaction: &schema.SkillCompactionReceipt{
 			Revision:  60,
@@ -1146,12 +1127,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 			Operation: schema.SkillCompactionOperation{Generation: 8, Origin: "forced", Phase: "published", PublicationID: "fold-9"},
 			Phase:     skillCompactionReceiptDelivered,
 		}}
-		if _, err := writer.Record(deliveredTurn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-			t.Fatalf("append fixture: %v", err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatalf("close transcript: %v", err)
-		}
+		transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2"}, deliveredTurn)
 		meta := schema.SessionMeta{
 			ID:        id,
 			ProfileID: "openai",

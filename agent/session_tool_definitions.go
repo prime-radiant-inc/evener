@@ -388,6 +388,7 @@ var defaultPreloadedTools = map[string]bool{
 	"tool_search":     true,
 	"session_control": true,
 	"schedule":        true,
+	"start_session":   true,
 	"run_code":        true,
 }
 
@@ -427,7 +428,7 @@ func (s *Session) isCodeModeOnlySurface() bool {
 func (s *Session) isCodeModeOnlyDirectToolLocked(canonicalName string) bool {
 	switch canonicalName {
 	// HTML publishing needs its own recorded tool call in the transcript.
-	case "run_code", "communicate", "ask_user", "compact_context", "use_skill", "display_html":
+	case "run_code", "communicate", "ask_user", "compact_context", "use_skill", "display_html", "start_session":
 		return true
 	case "update_goal":
 		return s.hasGoalConfigured()
@@ -713,6 +714,8 @@ func (s *Session) rebuildToolDefsCache() {
 			if canMessageDelegates {
 				defs[i] = tool.WithCommunicateDelegatePointer(defs[i])
 			}
+		} else if canonical == startSessionToolName {
+			defs[i] = tool.WithoutIntentParameter(defs[i])
 		} else {
 			// Same wire contract as wireToolDef: intent is required in the
 			// advertised schema, optional in the registry's validation schema.

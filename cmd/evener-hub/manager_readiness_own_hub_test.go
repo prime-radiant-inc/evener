@@ -299,13 +299,17 @@ func assertSavedManagerResults(t *testing.T, turns []appwire.Turn, managerRef st
 }
 
 func managerRequestHasTool(call *fakellm.Call, wanted string) bool {
+	return requestToolFunction(call, wanted) != nil
+}
+
+func requestToolFunction(call *fakellm.Call, wanted string) map[string]any {
 	tools, _ := call.Body["tools"].([]any)
 	for _, raw := range tools {
 		tool, _ := raw.(map[string]any)
 		function, _ := tool["function"].(map[string]any)
 		if function["name"] == wanted {
-			return true
+			return function
 		}
 	}
-	return false
+	return nil
 }
