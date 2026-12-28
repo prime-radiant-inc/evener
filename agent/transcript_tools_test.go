@@ -12,7 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
@@ -115,18 +115,8 @@ func TestReadTranscriptReadsUnpersistedShellJobRef(t *testing.T) {
 func TestReadTranscriptPublicDefinitionContinuesSessionExpansion(t *testing.T) {
 	dir := newBucket(t)
 	sessionID := identifier.MustNewSessionID()
-	path := transcriptPath(dir, sessionID)
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("expanded", 4000))), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		_ = w.Close()
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("expanded", 4000))))
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
 
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
@@ -291,26 +281,9 @@ func saveFindMeta(t testing.TB, bucketDir string, spec findMetaSpec) {
 // assistant text so the content scan can match it) and a SessionMeta for spec.
 func writeFindSession(t *testing.T, bucketDir string, spec findMetaSpec, turnText string) {
 	t.Helper()
-	tpath := transcriptPath(bucketDir, spec.id)
-	sessDir := filepath.Dir(tpath)
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
-		t.Fatalf("writeFindSession mkdir: %v", err)
-	}
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: spec.id,
-		CreatedAt: spec.updated,
-		ProfileID: spec.profileID,
-		Model:     spec.model,
-	})
-	if err != nil {
-		t.Fatalf("write find transcript %s: %v", spec.id, err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText)), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append find turn %s: %v", spec.id, err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close find transcript %s: %v", spec.id, err)
-	}
+	transcripttest.SeedTranscript(t, bucketDir, schema.SessionMeta{
+		ID: spec.id, CreatedAt: spec.updated, ProfileID: spec.profileID, Model: spec.model,
+	}, schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText)))
 	saveFindMeta(t, bucketDir, spec)
 }
 
@@ -2126,34 +2099,17 @@ func TestFind_ChildrenOf(t *testing.T) {
 // user/assistant turns, plus a SessionMeta. It is a helper for read tests.
 func writeMultiTurnSession(t *testing.T, bucketDir string, spec findMetaSpec, nTurns int) {
 	t.Helper()
-	tpath := transcriptPath(bucketDir, spec.id)
-	sessDir := filepath.Dir(tpath)
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
-		t.Fatalf("writeMultiTurnSession mkdir: %v", err)
-	}
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: spec.id,
-		CreatedAt: spec.updated,
-		ProfileID: spec.profileID,
-		Model:     spec.model,
-	})
-	if err != nil {
-		t.Fatalf("write multi-turn transcript %s: %v", spec.id, err)
-	}
+	turns := make([]schema.Turn, 0, nTurns)
 	for i := range nTurns {
 		if i%2 == 0 {
-			if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("user turn")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				t.Fatalf("append user turn %d: %v", i, err)
-			}
+			turns = append(turns, schema.NewTurn(schema.TurnUserInput, llm.User("user turn")))
 		} else {
-			if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("assistant turn")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				t.Fatalf("append assistant turn %d: %v", i, err)
-			}
+			turns = append(turns, schema.NewTurn(schema.TurnAssistant, llm.Assistant("assistant turn")))
 		}
 	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close multi-turn transcript %s: %v", spec.id, err)
-	}
+	transcripttest.SeedTranscript(t, bucketDir, schema.SessionMeta{
+		ID: spec.id, CreatedAt: spec.updated, ProfileID: spec.profileID, Model: spec.model,
+	}, turns...)
 	saveFindMeta(t, bucketDir, spec)
 }
 
@@ -2162,25 +2118,10 @@ func writeMultiTurnSession(t *testing.T, bucketDir string, spec findMetaSpec, nT
 // It returns the seq of the assistant turn (0-based).
 func writeSessionWithToolTurn(t *testing.T, bucketDir string, spec findMetaSpec) int {
 	t.Helper()
-	tpath := transcriptPath(bucketDir, spec.id)
-	sessDir := filepath.Dir(tpath)
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
-		t.Fatalf("writeSessionWithToolTurn mkdir: %v", err)
-	}
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: spec.id,
-		CreatedAt: spec.updated,
-		Model:     spec.model,
-	})
-	if err != nil {
-		t.Fatalf("write tool-turn transcript: %v", err)
-	}
 	callID := "call-expand-001"
 	toolCallArgs := json.RawMessage(`{"command":"ls -la"}`)
 	// Turn 0: user
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("run a command")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append user turn: %v", err)
-	}
+	turns := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("run a command"))}
 	// Turn 1: assistant with tool call
 	assistantMsg := llm.Message{
 		Role: llm.RoleAssistant,
@@ -2192,9 +2133,7 @@ func writeSessionWithToolTurn(t *testing.T, bucketDir string, spec findMetaSpec)
 			}},
 		},
 	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, assistantMsg), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append assistant tool-call turn: %v", err)
-	}
+	turns = append(turns, schema.NewTurn(schema.TurnAssistant, assistantMsg))
 	// Build a large result body: 60 UNIQUE non-empty lines so head+tail truncation
 	// elides the middle. With head=20 / tail=10, line 30 lands in the elided middle —
 	// the only honest probe for whether expand_turn actually un-truncates.
@@ -2213,12 +2152,10 @@ func writeSessionWithToolTurn(t *testing.T, bucketDir string, spec findMetaSpec)
 			}},
 		},
 	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnToolResults, resultMsg), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append tool-result turn: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close tool-turn transcript: %v", err)
-	}
+	turns = append(turns, schema.NewTurn(schema.TurnToolResults, resultMsg))
+	transcripttest.SeedTranscript(t, bucketDir, schema.SessionMeta{
+		ID: spec.id, CreatedAt: spec.updated, Model: spec.model,
+	}, turns...)
 	saveFindMeta(t, bucketDir, spec)
 	return 1 // assistant turn is seq 1
 }

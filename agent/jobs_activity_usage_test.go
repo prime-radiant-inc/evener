@@ -8,7 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -23,21 +23,9 @@ func TestLoadHistoricalActivityBaseReadsUsage(t *testing.T) {
 	savePastActivityMeta(t, stateDir, sessionID, "Usage child")
 	writeOneHistoricalJob(t, stateDir, sessionID)
 
-	tw, err := transcript.NewWriter(
-		schema.SessionTranscriptPath(stateDir, sessionID),
-		transcript.Header{
-			SessionID: sessionID,
-			Model:     "gpt-5.2",
-			CreatedAt: time.Unix(400, 0).UTC(),
-		},
-	)
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	appendTurnWithUsage(t, tw, llm.Usage{InputTokens: 1200, OutputTokens: 300, TotalTokens: 1500})
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, Model: "gpt-5.2", CreatedAt: time.Unix(400, 0).UTC(),
+	}, transcriptTurnWithUsage(llm.Usage{InputTokens: 1200, OutputTokens: 300, TotalTokens: 1500}))
 
 	loaded, err := loadHistoricalActivityBase(stateDir, sessionID, true, newHistoricalActivityCache(context.Background(), ""))
 	if err != nil {
@@ -60,21 +48,9 @@ func TestLoadHistoricalActivityBaseReadsUsageWithoutJobsFile(t *testing.T) {
 	sessionID := "histusagenojobs"
 	savePastActivityMeta(t, stateDir, sessionID, "No jobs")
 
-	tw, err := transcript.NewWriter(
-		schema.SessionTranscriptPath(stateDir, sessionID),
-		transcript.Header{
-			SessionID: sessionID,
-			Model:     "gpt-5.2",
-			CreatedAt: time.Unix(410, 0).UTC(),
-		},
-	)
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	appendTurnWithUsage(t, tw, llm.Usage{InputTokens: 42, OutputTokens: 7, TotalTokens: 49})
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, Model: "gpt-5.2", CreatedAt: time.Unix(410, 0).UTC(),
+	}, transcriptTurnWithUsage(llm.Usage{InputTokens: 42, OutputTokens: 7, TotalTokens: 49}))
 
 	loaded, err := loadHistoricalActivityBase(stateDir, sessionID, false, newHistoricalActivityCache(context.Background(), ""))
 	if err != nil {
@@ -99,21 +75,9 @@ func TestLoadHistoricalActivityBaseUsageNilWithoutTokenData(t *testing.T) {
 	savePastActivityMeta(t, stateDir, sessionID, "No usage")
 	writeOneHistoricalJob(t, stateDir, sessionID)
 
-	tw, err := transcript.NewWriter(
-		schema.SessionTranscriptPath(stateDir, sessionID),
-		transcript.Header{
-			SessionID: sessionID,
-			Model:     "gpt-5.2",
-			CreatedAt: time.Unix(420, 0).UTC(),
-		},
-	)
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	appendTurnWithUsage(t, tw, llm.Usage{})
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close transcript: %v", err)
-	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, Model: "gpt-5.2", CreatedAt: time.Unix(420, 0).UTC(),
+	}, transcriptTurnWithUsage(llm.Usage{}))
 
 	loaded, err := loadHistoricalActivityBase(stateDir, sessionID, true, newHistoricalActivityCache(context.Background(), ""))
 	if err != nil {
@@ -154,14 +118,11 @@ func writeOneHistoricalJob(t *testing.T, stateDir, sessionID string) {
 
 // appendTurnWithUsage appends one assistant turn carrying the given usage,
 // mirroring the writer idiom from atif_test.go.
-func appendTurnWithUsage(t *testing.T, tw *transcript.Writer, usage llm.Usage) {
-	t.Helper()
-	if _, err := tw.Record(schema.Turn{
+func transcriptTurnWithUsage(usage llm.Usage) schema.Turn {
+	return schema.Turn{
 		Kind:      schema.TurnAssistant,
 		Message:   llm.Assistant("done"),
 		Timestamp: time.Unix(402, 0).UTC(),
 		Usage:     usage,
-	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record turn with usage: %v", err)
 	}
 }

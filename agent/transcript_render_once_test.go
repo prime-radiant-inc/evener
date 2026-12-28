@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -86,23 +87,14 @@ func BenchmarkReadSessionTranscriptPagedExpansion(b *testing.B) {
 func TestReadSessionTranscriptPagedExpansionRendersTheTranscriptOnce(t *testing.T) {
 	dir := newBucket(t)
 	sessionID := identifier.MustNewSessionID()
-	path := transcriptPath(dir, sessionID)
 	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	var turns []schema.Turn
 	for _, text := range []string{"first turn", "second turn", "third turn"} {
 		turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
 		turn.Timestamp = fixed
-		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			_ = w.Close()
-			t.Fatal(err)
-		}
+		turns = append(turns, turn)
 	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"}, turns...)
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: fixed})
 
 	// The paged path (offset_bytes > 0 with an expansion larger than

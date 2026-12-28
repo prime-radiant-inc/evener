@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -208,7 +209,7 @@ func TestRestorePersistsModelChangeBeforeAck(t *testing.T) {
 		t.Fatalf("seed the dead daemon's meta: %v", err)
 	}
 	history := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("prior task"))}
-	seedTestTranscript(t, stateDir, meta, history...)
+	transcripttest.SeedTranscript(t, stateDir, meta, history...)
 	restored, err := RestoreSessionFromMetaWithConfig(
 		client,
 		withTestSessionNamer(client, NewOpenAIProfile("gpt-5.5-picked")),

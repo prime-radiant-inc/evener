@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -2932,7 +2933,7 @@ func TestAskUser_ForkedChildDoesNotApplyItsOwnJournalToAnInheritedAnsweringSteer
 		ParentSessionID: "01KPARENT0000000000000000",
 		DivergenceTurn:  len(inheritedHistory) + 1,
 	}
-	seedTestTranscript(t, stateDir, meta, inheritedHistory...)
+	transcripttest.SeedTranscript(t, stateDir, meta, inheritedHistory...)
 	restored, err := RestoreSessionFromMetaWithConfig(
 		c,
 		NewOpenAIProfile("gpt-5.2"),
@@ -3290,38 +3291,23 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 		t.Fatalf("marshal ask args: %v", err)
 	}
 
-	tpath := schema.SessionTranscriptPath(dir, id)
-	tw, err := transcript.NewWriter(tpath, transcript.Header{
-		SessionID: id,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append user turn: %v", err)
-	}
-	if _, err := tw.Record(schema.NewTurn(schema.TurnAssistant, llm.Message{
-		Role: llm.RoleAssistant,
-		Content: []llm.ContentPart{
-			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "ask1", Name: "ask_user", Arguments: askArgs, Type: "function"}},
-		},
-	}), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append assistant turn: %v", err)
-	}
-	// Deliberately nothing else: the process died before ask_user's tool
-	// result was ever recorded.
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close transcript writer: %v", err)
-	}
-
 	meta := schema.SessionMeta{
 		ID:        id,
 		ProfileID: "openai",
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{}).toSnapshot(),
 	}
+	transcripttest.SeedTranscript(t, dir, meta,
+		schema.NewTurn(schema.TurnUserInput, llm.User("which db should we use?")),
+		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentPart{
+				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "ask1", Name: "ask_user", Arguments: askArgs, Type: "function"}},
+			},
+		}},
+	)
+	// Deliberately nothing else: the process died before ask_user's tool
+	// result was ever recorded.
 	restored := restoreAskSession(t, meta, dir)
 
 	// Test-setup sanity: confirm the orphan-repair path actually ran, so a

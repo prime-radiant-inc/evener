@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -1299,22 +1300,11 @@ func TestReadSessionTranscriptOversizedExpansionIsBytePaged(t *testing.T) {
 	t.Parallel()
 	dir := newBucket(t)
 	const sessionID = "02wMz5Txv9yYdSRJat13MZ"
-	path := transcriptPath(dir, sessionID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	callID := "call-oversized-expansion"
 	assistant := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
 		Kind:     llm.ContentToolCall,
 		ToolCall: &llm.ToolCallData{ID: callID, Name: "shell", Arguments: json.RawMessage(`{"command":"large"}`)},
 	}}}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, assistant), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
 	var largeResult strings.Builder
 	for i := range 200 {
 		fmt.Fprintf(&largeResult, "oversized-line-%03d-%s\n", i, strings.Repeat("x", 3000))
@@ -1323,12 +1313,9 @@ func TestReadSessionTranscriptOversizedExpansionIsBytePaged(t *testing.T) {
 		Kind:       llm.ContentToolResult,
 		ToolResult: &llm.ToolResultData{ToolCallID: callID, Name: "shell", Content: largeResult.String()},
 	}}}
-	if _, err := w.Record(schema.NewTurn(schema.TurnToolResults, toolResult), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
+		schema.NewTurn(schema.TurnAssistant, assistant),
+		schema.NewTurn(schema.TurnToolResults, toolResult))
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
 
@@ -1399,26 +1386,13 @@ func TestReadSessionTranscriptOversizedAssistantSpansUseHeadTailWithinFinalOutpu
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newBucket(t)
 			sessionID := identifier.MustNewSessionID()
-			path := transcriptPath(dir, sessionID)
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
 			prefix := strings.ReplaceAll(tc.name, " ", "-")
 			head := prefix + "-head-sentinel"
 			middle := prefix + "-middle-sentinel"
 			tail := prefix + "-tail-sentinel"
 			payload := head + "\n" + strings.Repeat("h", 120_000) + middle + strings.Repeat("t", 120_000) + "\n" + tail
-			w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, tc.message(t, payload)), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-				_ = w.Close()
-				t.Fatal(err)
-			}
-			if err := w.Close(); err != nil {
-				t.Fatal(err)
-			}
+			transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
+				schema.NewTurn(schema.TurnAssistant, tc.message(t, payload)))
 			saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
 
 			result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{
@@ -1454,27 +1428,14 @@ func TestReadSessionTranscriptOversizedAssistantSpansUseHeadTailWithinFinalOutpu
 func TestReadSessionTranscriptOversizedEscapeHeavyExpansionBudgetsFinalOutput(t *testing.T) {
 	dir := newBucket(t)
 	sessionID := identifier.MustNewSessionID()
-	path := transcriptPath(dir, sessionID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	const (
 		head   = "escape-heavy-head-sentinel"
 		middle = "escape-heavy-middle-sentinel"
 		tail   = "escape-heavy-tail-sentinel"
 	)
 	payload := head + strings.Repeat("\x00", 40_000) + middle + strings.Repeat("\x00", 40_000) + tail
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant(payload)), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		_ = w.Close()
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant(payload)))
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
 
 	result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{
@@ -1507,27 +1468,14 @@ func TestReadSessionTranscriptOversizedEscapeHeavyExpansionBudgetsFinalOutput(t 
 func TestReadSessionTranscriptEscapeHeavyMarkdownStaysValidWithinSerializedBackstop(t *testing.T) {
 	dir := newBucket(t)
 	sessionID := identifier.MustNewSessionID()
-	path := transcriptPath(dir, sessionID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	const (
 		head   = "ordinary-escape-head-sentinel"
 		middle = "ordinary-escape-middle-sentinel"
 		tail   = "ordinary-escape-tail-sentinel"
 	)
 	payload := head + strings.Repeat("\x00", 55_000) + middle + strings.Repeat("\x00", 55_000) + tail
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User(payload)), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		_ = w.Close()
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
+		schema.NewTurn(schema.TurnUserInput, llm.User(payload)))
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
 
 	result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, nil)
@@ -1648,19 +1596,7 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 		turn(schema.TurnEnvironment, llm.System("environment")),
 		turn(schema.TurnNotesContext, llm.User("notes context")),
 	}
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, semanticTurn := range turns {
-		if _, err := w.Record(semanticTurn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			_ = w.Close()
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"}, turns...)
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: fixed})
 
 	lines := readTranscriptLines(t, path)[1:]
@@ -1752,17 +1688,8 @@ func TestReadSessionTranscriptExpansionPagesRawBytesNotEnvelopeEscapes(t *testin
 	dir := newBucket(t)
 	sessionID := identifier.MustNewSessionID()
 	path := transcriptPath(dir, sessionID)
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("\x00", 512))), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		_ = w.Close()
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
+		schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("\x00", 512))))
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
 	rawBytes := len(readTranscriptLines(t, path)[1]) + 1
 
@@ -1844,20 +1771,8 @@ func TestReadSessionTranscriptRejectsUnknownExpansionTurn(t *testing.T) {
 	t.Parallel()
 	dir := newBucket(t)
 	sessionID := identifier.MustNewSessionID()
-	path := transcriptPath(dir, sessionID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("only turn")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"},
+		schema.NewTurn(schema.TurnUserInput, llm.User("only turn")))
 	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()})
 
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}

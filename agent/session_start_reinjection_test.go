@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -91,7 +92,7 @@ func TestSessionStartDispatchIntoRestoredHistoryIsFlaggedAsReinjection(t *testin
 		Config:    schema.ConfigSnapshot{PluginDirs: []string{newResumeHookPluginDir(t)}},
 		TurnCount: 1,
 	}
-	seedTestTranscript(t, stateDir, meta,
+	transcripttest.SeedTranscript(t, stateDir, meta,
 		schema.NewTurn(schema.TurnUserInput, llm.User("prior user task")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("prior assistant answer")),
 	)
