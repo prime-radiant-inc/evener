@@ -35,13 +35,13 @@ func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 	// The stop's own retry would repair the writer on a real clock.
 	s.clock = agenttest.NewFakeClock()
 	// Served: failClosed only latches for a daemon-drained session.
-	s.authoritativeConsumer = true
+	s.stream.authoritativeConsumer = true
 	t.Cleanup(func() { s.Close() })
 
 	// ONE slot, and the warning's own send takes it, so the announcement that
 	// follows has nowhere to go. Authoritative, so the send PARKS instead of
 	// dropping: a drop would let this pass for the wrong reason.
-	s.events = make(chan events.SessionEvent, 1)
+	s.stream.queue = make(chan events.SessionEvent, 1)
 
 	// A partial write that poisons the writer and cannot be rolled back.
 	attachEnvironmentPoisoningWrite(t, s,
@@ -101,7 +101,7 @@ func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 
 	// And the other half: on a live path with room, the pending diagnostic is
 	// still reported, and only then is it marked announced.
-	<-s.events
+	<-s.Events()
 	s.announceFailClosed()
 	if !s.failedClosed.stop.Load().announced.Load() {
 		t.Fatal("the pending fail-closed diagnostic was not announced once a slot was free: leaving " +
@@ -115,8 +115,8 @@ func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 // warningOrErrorOnStream reports whether an error event reached the session's
 // channel, which is the premise that the announcement was delivered.
 func warningOrErrorOnStream(s *Session) bool {
-	for len(s.events) > 0 {
-		if ev := <-s.events; ev.Kind == events.EventError {
+	for len(s.Events()) > 0 {
+		if ev := <-s.Events(); ev.Kind == events.EventError {
 			return true
 		}
 	}
@@ -141,7 +141,7 @@ func TestCloseAnnouncesAPendingFailClosedDiagnosticBeforeClosingTheStream(t *tes
 	s.clock = agenttest.NewFakeClock()
 	// ONE slot, so a single filler event is the whole buffer. Replaced before the
 	// drain is registered, so the drain is the only reader of this channel.
-	s.events = make(chan events.SessionEvent, 1)
+	s.stream.queue = make(chan events.SessionEvent, 1)
 
 	consumer := newGatedFailClosedConsumer()
 	// Served: failClosed only latches for a daemon-drained session, and a send
@@ -251,11 +251,11 @@ func (c *gatedFailClosedConsumer) record(ev events.SessionEvent) {
 // session's only slot. It returns with the consumer parked and the buffer full.
 func (c *gatedFailClosedConsumer) fillAndHold(t *testing.T, s *Session) {
 	t.Helper()
-	s.events <- events.New(events.HookStartData{Event: "the consumer takes this one"})
+	s.stream.queue <- events.New(events.HookStartData{Event: "the consumer takes this one"})
 	// Await the park rather than the buffer: once the consumer is parked it has
 	// already taken the filler, so the slot this test fills next is the only one.
 	<-c.held
-	s.events <- events.New(events.HookStartData{Event: "occupies the only slot"})
+	s.stream.queue <- events.New(events.HookStartData{Event: "occupies the only slot"})
 }
 
 func (c *gatedFailClosedConsumer) resume() { c.resumed.Do(func() { close(c.gate) }) }

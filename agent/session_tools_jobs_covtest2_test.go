@@ -1043,7 +1043,7 @@ func TestCovConsumeTerminalJobNotification(t *testing.T) {
 	rec := records[jobID]
 	var consumedID string
 	jm.consume = func(id string) { consumedID = id }
-	s = &Session{id: jm.sessionID, events: make(chan events.SessionEvent, 1)}
+	s = &Session{id: jm.sessionID, stream: newEventStream(1)}
 	consumeTerminalJobNotification(s, jm, rec)
 	if rec.NotifyState != jobstore.NotifyConsumed || consumedID != jobID {
 		t.Fatalf("consumed state/callback = (%q, %q), want (%q, %q)", rec.NotifyState, consumedID, jobstore.NotifyConsumed, jobID)
@@ -1150,7 +1150,7 @@ func TestCovDeliverHookContext(t *testing.T) {
 // TestCovAppendSteeringTurn covers appendSteeringTurn.
 func TestCovAppendSteeringTurn(t *testing.T) {
 	t.Parallel()
-	s := &Session{id: "session_1", events: make(chan events.SessionEvent, 2)}
+	s := &Session{id: "session_1", stream: newEventStream(2)}
 	s.appendSteeringTurn("steer now", events.SteeringKindHookContext)
 	if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindHookContext || s.history[0].Message.Text() != "steer now" {
 		t.Fatalf("steering history = %+v", s.history)
@@ -1158,7 +1158,7 @@ func TestCovAppendSteeringTurn(t *testing.T) {
 	if len(s.pendingTranscriptTurns) != 1 || s.pendingTranscriptTurns[0].SteeringKind != events.SteeringKindHookContext || s.pendingTranscriptTurns[0].Message.Text() != "steer now" {
 		t.Fatalf("persisted steering queue = %+v", s.pendingTranscriptTurns)
 	}
-	event := <-s.events
+	event := <-s.Events()
 	data, ok := event.Data.(events.SteeringInjectedData)
 	if !ok || event.Kind != events.EventSteeringInjected || event.SessionID != "session_1" || data.Text != "steer now" || data.Kind != events.SteeringKindHookContext {
 		t.Fatalf("steering event = %#v with data %#v", event, event.Data)
@@ -1174,7 +1174,7 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 			t.Fatalf("NewWriter: %v", err)
 		}
 		t.Cleanup(func() { _ = writer.Close() })
-		s := &Session{id: "session_1", transcript: writer, transcriptReady: true, events: make(chan events.SessionEvent, 1)}
+		s := &Session{id: "session_1", transcript: writer, transcriptReady: true, stream: newEventStream(1)}
 		if err := s.appendSteeringTurnDurablyForOwner("durable steer", events.SteeringKindNotification, "turn_owner"); err != nil {
 			t.Fatalf("appendSteeringTurnDurablyForOwner: %v", err)
 		}
@@ -1203,7 +1203,7 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = writer.Close() })
 		fs.failNextSync()
-		s := &Session{id: "session_fail", transcript: writer, transcriptReady: true, events: make(chan events.SessionEvent, 1)}
+		s := &Session{id: "session_fail", transcript: writer, transcriptReady: true, stream: newEventStream(1)}
 		err = s.appendSteeringTurnDurablyForOwner("must not enter history", events.SteeringKindNotification, "turn_owner")
 		if err == nil || !strings.Contains(err.Error(), "injected attention resolution sync failure") {
 			t.Fatalf("durable append error = %v", err)
@@ -1211,7 +1211,7 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 		if len(s.history) != 0 {
 			t.Fatalf("failed durable append changed history: %+v", s.history)
 		}
-		event := <-s.events
+		event := <-s.Events()
 		warning, ok := event.Data.(events.WarningData)
 		wantWarning := events.WarningData{
 			Message: "transcript write failed: sync transcript entry: injected attention resolution sync failure",

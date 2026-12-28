@@ -47,7 +47,7 @@ type envelopeSamplingLock struct {
 func (l envelopeSamplingLock) String() string { return l.owner + "." + l.field }
 
 // envelopeSamplingForbiddenLocks is every agent mutex an envelope sample must
-// never block on. eventsMu is held as a READER because that is what the emit
+// never block on. eventStream.mu is held as a READER because that is what the emit
 // path holds at the blocking send; a sampler taking it for reading is harmless,
 // one taking it for writing wedges exactly like the rest.
 var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
@@ -55,13 +55,13 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.childCommittedSendMu.Lock()
 		return s.childCommittedSendMu.Unlock
 	}},
-	{owner: "Session", field: "closeCtxMu", hold: func(s *Session) func() {
-		s.closeCtxMu.Lock()
-		return s.closeCtxMu.Unlock
+	{owner: "closeDeadline", field: "mu", hold: func(s *Session) func() {
+		s.shutdown.mu.Lock()
+		return s.shutdown.mu.Unlock
 	}},
-	{owner: "Session", field: "eventsMu", hold: func(s *Session) func() {
-		s.eventsMu.RLock()
-		return s.eventsMu.RUnlock
+	{owner: "eventStream", field: "mu", hold: func(s *Session) func() {
+		s.stream.mu.RLock()
+		return s.stream.mu.RUnlock
 	}},
 	{owner: "Session", field: "goalUpdateMu", hold: func(s *Session) func() {
 		s.goalUpdateMu.Lock()
@@ -256,6 +256,8 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		typ  reflect.Type
 	}{
 		{"Session", reflect.TypeFor[Session]()},
+		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
+		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 
@@ -317,8 +319,8 @@ func callSamplerUnderHeldLock(t *testing.T, sess *Session, method, lockName stri
 			"That is the daemon wedge: this method runs on the authoritative consumer's drain "+
 			"goroutine, so a sample that waits on a lock an emitter holds stops the drain, fills "+
 			"the event buffer, blocks the emitter inside that same critical section, and leaves "+
-			"the session unclosable (the blocked send holds eventsMu.RLock; Close needs "+
-			"eventsMu.Lock). Sample a value the session already published, or move the read out "+
+			"the session unclosable (the blocked send holds eventStream.mu.RLock; Close needs "+
+			"eventStream.mu.Lock). Sample a value the session already published, or move the read out "+
 			"from under %s.\n\n%s", method, samplerBudget, lockName, lockName, goroutineDump())
 		return false
 	}

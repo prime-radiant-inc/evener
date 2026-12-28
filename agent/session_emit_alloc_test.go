@@ -34,9 +34,9 @@ const emitAllocationBudget = 4
 // Not parallel: testing.AllocsPerRun counts every allocation in the process, so
 // a concurrent test in this package would perturb the count.
 func TestEmitWithWatchProvenanceAllocationBudget(t *testing.T) {
-	watchSession := &Session{id: "session_alloc_watch", events: make(chan events.SessionEvent, 1)}
+	watchSession := &Session{id: "session_alloc_watch", stream: newEventStream(1)}
 	watchSession.replaceActiveProvenance(provenance.WithWatch(nil, "watch_alloc", "wg_1", "wd_1", "session_parent", "caller"))
-	plainSession := &Session{id: "session_alloc_plain", events: make(chan events.SessionEvent, 1)}
+	plainSession := &Session{id: "session_alloc_plain", stream: newEventStream(1)}
 
 	// The payload's interface conversion is hoisted out of the measured region:
 	// a caller boxed the payload, and the interface is reused for every emit, so
@@ -45,7 +45,7 @@ func TestEmitWithWatchProvenanceAllocationBudget(t *testing.T) {
 
 	watchAllocs := testing.AllocsPerRun(100, func() {
 		watchSession.emit(payload)
-		<-watchSession.events
+		<-watchSession.Events()
 	})
 	t.Logf("emit under a watch provenance: %v allocations per event", watchAllocs)
 	if watchAllocs > emitAllocationBudget {
@@ -57,7 +57,7 @@ func TestEmitWithWatchProvenanceAllocationBudget(t *testing.T) {
 	// allocates nothing, and it must stay that way.
 	plainAllocs := testing.AllocsPerRun(100, func() {
 		plainSession.emit(payload)
-		<-plainSession.events
+		<-plainSession.Events()
 	})
 	t.Logf("emit without provenance: %v allocations per event", plainAllocs)
 	if plainAllocs != 0 {
@@ -76,7 +76,7 @@ func TestEmitWithWatchProvenanceAllocationBudget(t *testing.T) {
 // the change and must pass after it unchanged.
 func TestEmitStreamCarriesIdenticalEnvelopes(t *testing.T) {
 	t.Parallel()
-	s := &Session{id: "session_contract", events: make(chan events.SessionEvent, 16)}
+	s := &Session{id: "session_contract", stream: newEventStream(16)}
 
 	s.emit(events.AssistantTextStartData{Model: "model-1"})
 	s.replaceActiveProvenance(provenance.WithWatch(nil, "watch_A", "wg_1", "wd_1", "session_parent", "caller"))
@@ -110,7 +110,7 @@ func TestEmitStreamCarriesIdenticalEnvelopes(t *testing.T) {
 		{name: "direct send", kind: events.EventAssistantTextDelta, data: events.AssistantTextDeltaData{Delta: "d"}, prov: watchC},
 	}
 	for i, tc := range cases {
-		ev := <-s.events
+		ev := <-s.Events()
 		if got := events.KindOf(ev.Data); got != tc.kind || ev.Kind != tc.kind {
 			t.Fatalf("event %d (%s) kind = %q (payload %q), want %q", i, tc.name, ev.Kind, got, tc.kind)
 		}
@@ -128,7 +128,7 @@ func TestEmitStreamCarriesIdenticalEnvelopes(t *testing.T) {
 		}
 	}
 	select {
-	case extra := <-s.events:
+	case extra := <-s.Events():
 		t.Fatalf("stream carried an extra event %q beyond the emitted sequence", extra.Kind)
 	default:
 	}
@@ -137,11 +137,11 @@ func TestEmitStreamCarriesIdenticalEnvelopes(t *testing.T) {
 	// that annotates or rewrites one envelope's stamp may not reach the other's.
 	// This is the aliasing hazard of emitting without a per-event copy, so it is
 	// asserted structurally rather than assumed.
-	aliasSession := &Session{id: "session_contract_alias", events: make(chan events.SessionEvent, 2)}
+	aliasSession := &Session{id: "session_contract_alias", stream: newEventStream(2)}
 	aliasSession.replaceActiveProvenance(provenance.WithWatch(nil, "watch_D", "wg_4", "wd_4", "session_parent", "caller"))
 	aliasSession.emit(events.AssistantTextDeltaData{Delta: "one"})
 	aliasSession.emit(events.AssistantTextDeltaData{Delta: "two"})
-	first, second := <-aliasSession.events, <-aliasSession.events
+	first, second := <-aliasSession.Events(), <-aliasSession.Events()
 	if first.Provenance == nil || second.Provenance == nil {
 		t.Fatalf("aliasing fixture lost its stamp: first=%#v second=%#v", first.Provenance, second.Provenance)
 	}

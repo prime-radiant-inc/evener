@@ -16,7 +16,7 @@ import (
 func newWatchNoticeFixture(t *testing.T) *stableWatchRuntimeFixture {
 	t.Helper()
 	fixture := newStableWatchRuntimeFixture(t, nil)
-	fixture.source.events = make(chan events.SessionEvent, 64)
+	fixture.source.stream.queue = make(chan events.SessionEvent, 64)
 	fixture.sourceJM.retirementOwner = fixture.source
 	fixture.sourceJM.publishWatchActivity()
 	takeWatchNotices(fixture)
@@ -29,7 +29,7 @@ func takeWatchNotices(f *stableWatchRuntimeFixture) int {
 	notices := 0
 	for {
 		select {
-		case event := <-f.source.events:
+		case event := <-f.source.Events():
 			payload, ok := event.Data.(events.SessionActivityChangedData)
 			if ok && payload.ThreadID == f.root.ID() && payload.SessionID == f.root.ID() &&
 				slices.Contains(payload.Resources, appwire.SessionActivityResourceWatches) {

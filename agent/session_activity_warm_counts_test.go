@@ -802,7 +802,7 @@ func TestSessionActivityDelegateAdmissionNoticeCarriesKnownJobCount(t *testing.T
 	if created := s.createDelegate(t.Context(), delegateArgs{Task: "settle at once"}); created.Err != nil {
 		t.Fatal(created.Err)
 	}
-	requireSessionActivityInvalidation(t, s.events, s.ID(), s.ID(), appwire.SessionActivityResourceDelegates)
+	requireSessionActivityInvalidation(t, s.Events(), s.ID(), s.ID(), appwire.SessionActivityResourceDelegates)
 	// The delegate runs on, and each of its own notices can overtake a read,
 	// which then asks for the next. The client reads until one does not.
 	var summary appwire.SessionActivitySummary

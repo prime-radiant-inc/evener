@@ -270,8 +270,8 @@ func TestSummaryFailureChildWithUnreadEvents(t *testing.T) {
 				turn := schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("child-human-%d-a8f3", i)))
 				sess.recordTurn(turn, turn)
 			}
-			for len(sess.events) < cap(sess.events) {
-				sess.events <- events.New(events.WarningData{Code: "filler"})
+			for len(sess.Events()) < cap(sess.Events()) {
+				sess.stream.queue <- events.New(events.WarningData{Code: "filler"})
 			}
 			if err := sess.Compact(context.Background()); err != nil {
 				t.Fatal(err)

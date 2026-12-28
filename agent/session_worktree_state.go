@@ -196,9 +196,7 @@ func (s *Session) worktreeControlRun(ctx context.Context, mainRepoRoot string) (
 // already cancelled. The returned done cancels the context and disposes the
 // control environment; the caller runs it when the rollback is over.
 func (s *Session) worktreeCleanupRun(mainRepoRoot string) (worktree.GitRunner, *execenv.LocalExecutionEnvironment, func(), error) {
-	s.closeCtxMu.RLock()
-	closeCtx := s.closeCtx
-	s.closeCtxMu.RUnlock()
+	closeCtx := s.shutdown.current()
 	budget := closePassBudget(closeCtx)
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	run, control, dispose, err := s.worktreeControlRun(ctx, mainRepoRoot)

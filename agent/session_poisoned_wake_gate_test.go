@@ -1038,9 +1038,9 @@ func startSampledTurnGate(t *testing.T, sess *Session) (sample func() *transcrip
 // markServed makes sess a daemon-served session: the state failClosed records.
 func markServed(t *testing.T, sess *Session) {
 	t.Helper()
-	sess.eventsMu.Lock()
-	sess.authoritativeConsumer = true
-	sess.eventsMu.Unlock()
+	sess.stream.mu.Lock()
+	sess.stream.authoritativeConsumer = true
+	sess.stream.mu.Unlock()
 }
 
 // poisonAttachedWriterWithoutFailingClosed poisons the session's attached

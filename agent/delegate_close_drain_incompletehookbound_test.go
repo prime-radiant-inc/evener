@@ -34,8 +34,8 @@ import (
 // on the cascade and publishes the lifecycle on the cutoff lets the hook fire.
 func TestIncompleteCloseHookRunsOnTheCascadeWhileItsLifecycleTakesTheCutoff(t *testing.T) {
 	dispatchLog := filepath.Join(t.TempDir(), "hook-dispatches")
-	s := &Session{id: "sess_incomplete_bound", events: make(chan events.SessionEvent, 1)}
-	s.authoritativeConsumer = true
+	s := &Session{id: "sess_incomplete_bound", stream: newEventStream(1)}
+	s.stream.authoritativeConsumer = true
 	s.env = execenv.NewLocalExecutionEnvironment(t.TempDir())
 
 	runner := hooks.NewRunner(nil, "test-model")
@@ -52,7 +52,7 @@ func TestIncompleteCloseHookRunsOnTheCascadeWhileItsLifecycleTakesTheCutoff(t *t
 
 	// The only slot is taken, and nothing drains it: an unbounded HOOK_START
 	// parks here and the hook command is never invoked.
-	s.events <- events.New(events.HookStartData{Event: "occupies the only slot"})
+	s.stream.queue <- events.New(events.HookStartData{Event: "occupies the only slot"})
 
 	// The cascade is LIVE, with NO deadline: a send bound to it parks until the
 	// test ends, which is after the assertions. t.Context() is cancelled at test

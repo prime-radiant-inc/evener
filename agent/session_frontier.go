@@ -59,7 +59,7 @@ func (s *Session) installTranscriptRecordedLocked() {
 		return
 	}
 	s.executionFrontierMu.Lock()
-	if s.frontierWake == nil && !s.closing && (s.events != nil || s.descendantEvent != nil) {
+	if s.frontierWake == nil && !s.closing && (s.stream.queue != nil || s.descendantEvent != nil) {
 		s.frontierWake = make(chan struct{}, 1)
 		s.frontierEmitterWG.Add(1)
 		go s.emitRecordedExecutions()

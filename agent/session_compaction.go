@@ -1377,9 +1377,7 @@ func (s *Session) foldHookContext(base context.Context) context.Context {
 	if ctx == nil {
 		ctx = s.sessionContext()
 	}
-	s.closeCtxMu.RLock()
-	closeCtx := s.closeCtx
-	s.closeCtxMu.RUnlock()
+	closeCtx := s.shutdown.current()
 	if closeCtx != nil {
 		ctx = closeCtx
 	}

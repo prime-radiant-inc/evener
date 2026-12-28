@@ -31,20 +31,20 @@ func TestCovDeliverHookContext_Empty(t *testing.T) {
 // deliverHookUserMessage.
 func TestCovDeliverHookUserMessage_Empty(t *testing.T) {
 	t.Parallel()
-	s := &Session{id: "session_1", events: make(chan events.SessionEvent, 4)}
+	s := &Session{id: "session_1", stream: newEventStream(4)}
 	s.deliverHookUserMessage("")
 	s.deliverHookUserMessage("  ")
-	if got := len(s.events); got != 0 {
+	if got := len(s.Events()); got != 0 {
 		t.Fatalf("empty hook user messages emitted %d warnings, want 0", got)
 	}
 
 	// Prove the sink is live so the zero count above observes the guard rather
 	// than an inert fixture.
 	s.deliverHookUserMessage("visible hook warning")
-	if got := len(s.events); got != 1 {
+	if got := len(s.Events()); got != 1 {
 		t.Fatalf("non-empty hook user message emitted %d warnings, want 1", got)
 	}
-	event := <-s.events
+	event := <-s.Events()
 	warning, ok := event.Data.(events.WarningData)
 	if !ok || event.Kind != events.EventWarning || event.SessionID != "session_1" || warning.Source != "hook" || warning.Message != "visible hook warning" {
 		t.Fatalf("hook warning event = %#v with data %#v", event, event.Data)

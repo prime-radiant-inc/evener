@@ -30,7 +30,7 @@ import (
 // dispatch would be a duplicate operator notification.
 func TestIncompleteCloseHookDispatchesOnceWhenThePublicationCutoffExpired(t *testing.T) {
 	dispatchLog := filepath.Join(t.TempDir(), "hook-dispatches")
-	s := &Session{id: "sess_incomplete", events: make(chan events.SessionEvent, 8)}
+	s := &Session{id: "sess_incomplete", stream: newEventStream(8)}
 	s.env = execenv.NewLocalExecutionEnvironment(t.TempDir())
 
 	runner := hooks.NewRunner(nil, "test-model")

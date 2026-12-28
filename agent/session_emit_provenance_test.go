@@ -102,8 +102,8 @@ type delegateProvenanceEmitFixture struct {
 
 func newDelegateProvenanceEmitFixture() delegateProvenanceEmitFixture {
 	stored := storedProvenance()
-	middle := &Session{id: "session-middle", events: make(chan events.SessionEvent, 4)}
-	root := &Session{id: "session-root", events: make(chan events.SessionEvent, 4)}
+	middle := &Session{id: "session-middle", stream: newEventStream(4)}
+	root := &Session{id: "session-root", stream: newEventStream(4)}
 	row := delegateSnapshot{
 		id:        "dlg_grandchild",
 		parentID:  "dlg_parent",
@@ -131,7 +131,7 @@ func newDelegateProvenanceEmitFixture() delegateProvenanceEmitFixture {
 		},
 		live: map[string]*delegateLiveState{"dlg_parent": {runtime: middle}},
 	}
-	emitter := &Session{id: "session-root", events: make(chan events.SessionEvent, 8), delegateController: controller}
+	emitter := &Session{id: "session-root", stream: newEventStream(8), delegateController: controller}
 	emitter.emitDelegateUpdate(delegateUpdatePlan{rows: []delegateSnapshot{row}})
 	return delegateProvenanceEmitFixture{middle: middle, root: root, stored: stored}
 }
@@ -160,7 +160,7 @@ func TestDelegateUpdateWithALiveOwnerCopiesTheDescriptorProvenance(t *testing.T)
 // event outlives the announcement, so the envelope must carry its own copy.
 func TestEmitJobStartedCopiesTheJobstoreProvenance(t *testing.T) {
 	t.Parallel()
-	session := &Session{id: "session_job_started_emit", events: make(chan events.SessionEvent, 4)}
+	session := &Session{id: "session_job_started_emit", stream: newEventStream(4)}
 	jm := &jobManager{emit: session.emitWithJobTreeRevision}
 	stored := storedProvenance()
 	jm.emitJobStarted(jobstore.Event{
@@ -177,7 +177,7 @@ func TestEmitJobStartedCopiesTheJobstoreProvenance(t *testing.T) {
 // finished event's own provenance.
 func TestEmitJobFinishedCopiesTheJobstoreProvenance(t *testing.T) {
 	t.Parallel()
-	session := &Session{id: "session_job_finished_emit", events: make(chan events.SessionEvent, 4)}
+	session := &Session{id: "session_job_finished_emit", stream: newEventStream(4)}
 	jm := &jobManager{emit: session.emitWithJobTreeRevision}
 	stored := storedProvenance()
 	jm.emitJobFinished(jobstore.Event{

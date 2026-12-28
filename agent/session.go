@@ -300,33 +300,13 @@ type Session struct {
 	// set a small value on their own session to exercise the oversized-line path
 	// without mutating a shared global.
 	strictTranscriptMaxLineBytes int
-	events                       chan events.SessionEvent
-	eventsMu                     sync.RWMutex // guards send-vs-close on events; all sends go through emit()
-	closeCtxMu                   sync.RWMutex
-	closeCtx                     context.Context // shared shutdown deadline for blocked authoritative sends
-	closeSignal                  chan struct{}
-	testOnlyBlockedSendEntered   func()
-	eventsClosed                 bool // set under eventsMu.Lock immediately before close(events)
+	stream                       eventStream
+	shutdown                     closeDeadline
 	// descendantEvent is inherited from the spawning root and remains immutable
 	// for this Session's lifetime. Children use it to expose their live event
 	// stream without acquiring an authoritative consumer for their own channel.
 	descendantEvent func(events.SessionEvent)
-	// authoritativeConsumer records that something has UNDERTAKEN to drain
-	// events and cannot be lied to. ConsumeEventsLossless is the ONLY writer,
-	// and it sets this in the same call that starts the drain, so the flag
-	// cannot be set without a drain being started. Do not add another way to set
-	// it: "lossless with nobody reading" is a permanent wedge, and the point of
-	// this shape is that it cannot be spelled. Read under eventsMu.RLock in
-	// sendEvent.
-	//
-	// It is "undertook to drain", NOT "is draining", and the gap is real: the
-	// flag is never cleared, so a consume callback that blocks forever or exits
-	// via runtime.Goexit leaves the mark standing over a dead loop, and every
-	// emitter then wedges once the buffer fills. Nothing here can detect that —
-	// the contract is on the consumer, which is why there is exactly one and it
-	// is the bridge.
-	authoritativeConsumer bool
-	envInfo               schema.EnvironmentInfo
+	envInfo         schema.EnvironmentInfo
 
 	// capabilities is the toolchain measurement the capability preamble renders
 	// (see session_capabilities.go). It is taken ONCE, at session start, by one

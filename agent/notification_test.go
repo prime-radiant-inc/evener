@@ -606,7 +606,7 @@ func TestNotificationTurnWithoutLaterArrivalsRunsItsOwnBatchOnly(t *testing.T) {
 func TestAcceptNotificationInput_PersistsNotificationKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.events = make(chan events.SessionEvent, 4)
+	s.stream.queue = make(chan events.SessionEvent, 4)
 	appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_A", nil)
 	s.enqueueJobNotification(jobNotification{
 		JobID:   "job_A",

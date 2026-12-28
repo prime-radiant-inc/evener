@@ -50,7 +50,7 @@ const closeDrainCascadeBudget = 10 * time.Second
 // acknowledgment behind instead.
 func TestDelegateCloseDrainReportsLostInlineResult(t *testing.T) {
 	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, inline: true, realRoot: true, outsidePending: true})
-	f.root.events = make(chan events.SessionEvent, 4)
+	f.root.stream.queue = make(chan events.SessionEvent, 4)
 	if err := f.controller.drainStopForClose(tripwireCtx(t), f.controller.stopForResult(f.stop)); err != nil {
 		t.Fatalf("close-driven drain with a lost inline commit = %v, want the abandoned receipt to settle the stop", err)
 	}
@@ -139,8 +139,8 @@ func TestOrdinaryStopDrainDispatchesTheLostResultHookOnce(t *testing.T) {
 
 	// The best-effort buffer is FULL, which is the condition that used to drop
 	// the notification: the event cannot land, and the hook must fire anyway.
-	f.root.events = make(chan events.SessionEvent, 1)
-	f.root.events <- events.New(events.HookStartData{Event: "occupies the only slot"})
+	f.root.stream.queue = make(chan events.SessionEvent, 1)
+	f.root.stream.queue <- events.New(events.HookStartData{Event: "occupies the only slot"})
 
 	// The ordinary stop driver, not the close drain.
 	if err := f.controller.drainStopAbandonable(tripwireCtx(t), f.controller.stopForResult(f.stop), f.root, nil, false); err != nil {
@@ -181,9 +181,9 @@ func TestIncompleteCloseWarningBeforeDisposalRunsOnTheCascadeCutoff(t *testing.T
 	// The parking consequence is pinned separately by
 	// TestCloseSubtreeDrainsShareOnePublicationCutoff and the drain's own bound
 	// tests.
-	root.events = make(chan events.SessionEvent, 8)
-	root.authoritativeConsumer = true
-	t.Cleanup(func() { root.authoritativeConsumer = false })
+	root.stream.queue = make(chan events.SessionEvent, 8)
+	root.stream.authoritativeConsumer = true
+	t.Cleanup(func() { root.stream.authoritativeConsumer = false })
 
 	restoreBudget := SetLaneClosePassBudget(closeDrainCascadeBudget)
 	defer restoreBudget()

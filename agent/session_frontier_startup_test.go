@@ -25,7 +25,7 @@ func newStartupFrontierPhase(t *testing.T, constructing bool) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		id: identifier.MustNewSessionID(), stateDir: t.TempDir(),
-		events:     make(chan events.SessionEvent, 256),
+		stream:     newEventStream(256),
 		sessionCtx: ctx, cancelFunc: cancel, frontierStartupPending: constructing,
 	}
 	w, err := transcript.NewWriter(transcriptPath(s.stateDir, s.id), transcript.Header{SessionID: s.id})
@@ -93,8 +93,8 @@ func TestExecutionFrontierStartupCleanup(t *testing.T) {
 				s.cancelFunc()
 			case "start-not-delivered":
 				// A best-effort stream with no consumer can reject the start.
-				for range cap(s.events) {
-					s.events <- events.SessionEvent{Kind: events.EventPromptLoaded}
+				for range cap(s.Events()) {
+					s.stream.queue <- events.SessionEvent{Kind: events.EventPromptLoaded}
 				}
 				s.emitSessionStartEnvelope(events.SessionStartData{CurrentWork: &events.CurrentWorkSeedData{}}, nil)
 			}
@@ -125,8 +125,8 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 			forwarded <- ev
 		}
 	}
-	for range cap(s.events) {
-		s.events <- events.SessionEvent{Kind: events.EventPromptLoaded}
+	for range cap(s.Events()) {
+		s.stream.queue <- events.SessionEvent{Kind: events.EventPromptLoaded}
 	}
 	if _, _, delivered := s.sendEventContext(context.Background(), events.PromptLoadedData{}, nil); delivered {
 		t.Fatal("channel-only delivery reported success for a full local channel")

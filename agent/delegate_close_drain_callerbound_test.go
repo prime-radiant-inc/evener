@@ -24,10 +24,10 @@ import (
 // wall-clock ceiling under host load agrees with a wrong policy sometimes, and
 // a mutex-backed observation of "the send returned" does not say why.
 func TestBoundedPublicationIsReleasedByTheCallersCancellationUnderACloseBudget(t *testing.T) {
-	s := &Session{id: "sess_bound", events: make(chan events.SessionEvent, 1)}
-	s.authoritativeConsumer = true
+	s := &Session{id: "sess_bound", stream: newEventStream(1)}
+	s.stream.authoritativeConsumer = true
 	// The buffer is full, so the send below has nowhere to go and must park.
-	s.events <- events.New(events.HookStartData{Event: "occupies the only slot"})
+	s.stream.queue <- events.New(events.HookStartData{Event: "occupies the only slot"})
 
 	// A close budget is published, and it is FAR from expiring. If the caller's
 	// cancellation is not armed on the parked select, only this budget can
@@ -37,7 +37,7 @@ func TestBoundedPublicationIsReleasedByTheCallersCancellationUnderACloseBudget(t
 
 	entered := make(chan struct{})
 	var once bool
-	s.testOnlyBlockedSendEntered = func() {
+	s.stream.testOnlyBlockedSendEntered = func() {
 		if !once {
 			once = true
 			close(entered)
@@ -91,13 +91,13 @@ func publishCloseBudgetForTest(t *testing.T, s *Session, budget time.Duration) c
 	// point is that a much shorter caller deadline releases the send first.
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	t.Cleanup(cancel)
-	s.closeCtxMu.Lock()
-	s.closeCtx = ctx
-	s.closeCtxMu.Unlock()
+	s.shutdown.mu.Lock()
+	s.shutdown.ctx = ctx
+	s.shutdown.mu.Unlock()
 	t.Cleanup(func() {
-		s.closeCtxMu.Lock()
-		s.closeCtx = nil
-		s.closeCtxMu.Unlock()
+		s.shutdown.mu.Lock()
+		s.shutdown.ctx = nil
+		s.shutdown.mu.Unlock()
 	})
 	return ctx
 }

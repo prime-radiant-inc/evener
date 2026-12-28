@@ -365,9 +365,9 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	awaitWithin(t, 30*time.Second, "the expired-budget close to return", func() {
 		root.close(expired, closeOptions{cleanupEnv: true})
 	})
-	middle.eventsMu.RLock()
-	middleStreamClosed := middle.eventsClosed
-	middle.eventsMu.RUnlock()
+	middle.stream.mu.RLock()
+	middleStreamClosed := middle.stream.closed
+	middle.stream.mu.RUnlock()
 	middle.mu.Lock()
 	pendingAfterClose := middle.naming.pending
 	middle.mu.Unlock()
