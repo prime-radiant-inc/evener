@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
+// Not parallel: it stubs the package-wide secureBrowseWalkDir walker.
 func TestGrepStopsWhenContextIsCanceled(t *testing.T) {
 	root := realTempDir(t)
 	if err := os.MkdirAll(filepath.Join(root, "nested"), 0o755); err != nil {
@@ -47,6 +48,7 @@ func TestGrepStopsWhenContextIsCanceled(t *testing.T) {
 	}
 }
 
+// Not parallel: it stubs the package-wide grepWalk walker.
 func TestUnsandboxedGrepStopsWhenContextIsCanceled(t *testing.T) {
 	root := realTempDir(t)
 	if err := os.WriteFile(filepath.Join(root, "match.txt"), []byte("needle\n"), 0o644); err != nil {
@@ -78,6 +80,7 @@ func TestUnsandboxedGrepStopsWhenContextIsCanceled(t *testing.T) {
 // A search cancelled while ripgrep runs reports the cancellation and no text, so
 // the result cannot read as "no matches".
 func TestGrepRipgrepStopsWhenContextIsCanceled(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"content", "files_with_matches"} {
 		t.Run(mode, func(t *testing.T) {
 			root := realTempDir(t)
