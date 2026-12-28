@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -582,11 +583,7 @@ func TestHubForceStopInterruptsStalledRPCOnSameConnection(t *testing.T) {
 			go func() {
 				shutdown <- client.Request(t.Context(), method, appwire.ThreadModelSetParams{Ref: ref, ModelProvider: "test", Model: "test"}, nil)
 			}()
-			select {
-			case <-entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("shutdown never reached daemon")
-			}
+			testwait.Receive(t, "shutdown to reach the daemon", entered)
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			if err := client.Request(ctx, appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: ref}, nil); err != nil {
@@ -691,11 +688,7 @@ func TestHubForceStopInterruptsStalledSpawnedResumeRead(t *testing.T) {
 		_, err := appwiretest.ThreadResume(t.Context(), client, appwire.ThreadResumeParams{Ref: ref})
 		resume <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("spawned read never reached daemon")
-	}
+	testwait.Receive(t, "the spawned read to reach the daemon", entered)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	if err := client.Request(ctx, appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: ref}, nil); err != nil {

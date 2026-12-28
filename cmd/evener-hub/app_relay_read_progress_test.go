@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
 )
@@ -605,13 +606,9 @@ func TestHubRelayRoutePublicationUnblocksPendingDelivery(t *testing.T) {
 		}
 	}
 	close(bothWaiting)
-	select {
-	case result := <-joined:
-		if result.err != nil || result.response.Thread.Evener.HumanNote != "replacement-second" {
-			t.Fatalf("replacement snapshot: note=%q err=%v", result.response.Thread.Evener.HumanNote, result.err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("route publication did not wake its retained deliveries")
+	result := testwait.Receive(t, "route publication to wake its retained deliveries", joined)
+	if result.err != nil || result.response.Thread.Evener.HumanNote != "replacement-second" {
+		t.Fatalf("replacement snapshot: note=%q err=%v", result.response.Thread.Evener.HumanNote, result.err)
 	}
 	for _, want := range []string{"old-owner", "replacement-first", "replacement-second"} {
 		if got := nextRelayProgressNote(f.ctx, t, existing); got.Ref != childRef || got.HumanNote != want {

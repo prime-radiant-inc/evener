@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // updateFixture is a hub host manager booted over a real hub.toml that already
@@ -811,11 +812,7 @@ func waitHubTOMLAddress(t *testing.T, configPath, name, want string) {
 func (pu *parkedUpdate) waitUpdateDone(t *testing.T) updateOutcome {
 	t.Helper()
 	pu.drainOnce.Do(func() {
-		select {
-		case pu.outcome = <-pu.updateDone:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the update never finished after its live phase was released")
-		}
+		pu.outcome = testwait.Receive(t, "the parked update's result", pu.updateDone)
 	})
 	return pu.outcome
 }
@@ -1532,16 +1529,12 @@ func TestHostManageUpdateRetiresTheAttachRecordInsideTheSwapHold(t *testing.T) {
 	// Release the reap: UpdateHost returns, and its response row is built while
 	// the just-recorded state must still be there.
 	reapOnce.Do(func() { close(runner.reapRelease) })
-	select {
-	case done := <-updateDone:
-		if done.err != nil {
-			t.Fatalf("Update: %v", done.err)
-		}
-		if !done.row.MidAttach {
-			t.Fatalf("update row = %+v, want the new identity's in-progress attach retained", done.row)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the update never returned after its reap was released")
+	done := testwait.Receive(t, "the update result", updateDone)
+	if done.err != nil {
+		t.Fatalf("Update: %v", done.err)
+	}
+	if !done.row.MidAttach {
+		t.Fatalf("update row = %+v, want the new identity's in-progress attach retained", done.row)
 	}
 	row, err := m.Status(context.Background(), appwire.HostStatusParams{Name: "side"})
 	if err != nil {
@@ -1621,11 +1614,7 @@ func TestHostManageUpdateStaleRowCannotResurrectRetiredState(t *testing.T) {
 	// The update has swapped the entry and run its retire hook, and is parked in
 	// the reap inside the manager call: the retirement is already done, and the
 	// stale writes below are direct state writes that take no gate.
-	select {
-	case <-runner.reapEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the update never reached its reap; the runner did not park the channel close")
-	}
+	testwait.Receive(t, "the update's reap", runner.reapEntered)
 
 	newEntry, ok := reg.Get("side")
 	if !ok {
@@ -1701,13 +1690,9 @@ func TestHostManageUpdateStaleRowCannotResurrectRetiredState(t *testing.T) {
 	}
 
 	reapOnce.Do(func() { close(runner.reapRelease) })
-	select {
-	case done := <-updateDone:
-		if done.err != nil {
-			t.Fatalf("Update: %v", done.err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the update never returned after its reap was released")
+	done := testwait.Receive(t, "the update result", updateDone)
+	if done.err != nil {
+		t.Fatalf("Update: %v", done.err)
 	}
 }
 
