@@ -499,16 +499,24 @@ func TestNavigationJobHeavyPageKeepsCompactCounts(t *testing.T) {
 func TestNavigationOversizedWatchHistoryKeepsSessionListedWithCompactCounts(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	cases := []struct {
-		name  string
-		key   navigationResourceKey
-		place func(*testNavigationSource, hubcore.TreeNode)
+		name           string
+		key            navigationResourceKey
+		place          func(*testNavigationSource, hubcore.TreeNode)
+		readMessage    string
+		sizeMessage    string
+		decodeMessage  string
+		sessionMessage string
 	}{
 		{
 			// Source watch delivery history does not multiply the cost of a navigation row.
 			// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on
 			// the only session row in the page.
-			name: "list row",
-			key:  navigationResourceKey{Kind: navigationResourceLive, Limit: maxNavigationSectionRows},
+			name:           "list row",
+			key:            navigationResourceKey{Kind: navigationResourceLive, Limit: maxNavigationSectionRows},
+			readMessage:    "readV3 with an oversized watch row = %v, want the session listed with compact counts",
+			sizeMessage:    "trimmed response is %d bytes, want at or below %d",
+			decodeMessage:  "decode trimmed snapshot: %v",
+			sessionMessage: "snapshot entities = %+v, want the watch-heavy session still listed",
 			place: func(source *testNavigationSource, node hubcore.TreeNode) {
 				source.inputs.Tree.Live = []hubcore.TreeNode{node}
 			},
@@ -517,8 +525,12 @@ func TestNavigationOversizedWatchHistoryKeepsSessionListedWithCompactCounts(t *t
 			// A deep link retains its own counts regardless of source watch detail volume.
 			// Roughly 3 MiB of delivery instants, past the 2 MiB response budget, on the
 			// session a deep link points at.
-			name: "location",
-			key:  navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + navigationTestSessionID},
+			name:           "location",
+			key:            navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + navigationTestSessionID},
+			readMessage:    "readV3 with an oversized location watch = %v, want the location served with compact counts",
+			sizeMessage:    "trimmed location response is %d bytes, want at or below %d",
+			decodeMessage:  "decode trimmed location snapshot: %v",
+			sessionMessage: "snapshot entities = %+v, want the watch-heavy location session still listed",
 			place: func(source *testNavigationSource, node hubcore.TreeNode) {
 				source.inputs.Tree.Projects[0].Current = []hubcore.TreeNode{node}
 				source.inputs.Tree.Live = []hubcore.TreeNode{node}
@@ -546,19 +558,19 @@ func TestNavigationOversizedWatchHistoryKeepsSessionListedWithCompactCounts(t *t
 			service := newTestNavigationService(t, source)
 			result, err := service.readV3(t.Context(), tc.key, nil)
 			if err != nil {
-				t.Fatalf("readV3 with an oversized %s watch = %v, want the session listed with compact counts", tc.name, err)
+				t.Fatalf(tc.readMessage, err)
 			}
 			data, err := json.Marshal(result.Response)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(data) > maxNavigationResponseBytes {
-				t.Fatalf("trimmed response is %d bytes, want at or below %d", len(data), maxNavigationResponseBytes)
+				t.Fatalf(tc.sizeMessage, len(data), maxNavigationResponseBytes)
 			}
 
 			var snapshot hubapi.NavigationSnapshot
 			if err := json.Unmarshal(result.Response.Data, &snapshot); err != nil {
-				t.Fatalf("decode trimmed snapshot: %v", err)
+				t.Fatalf(tc.decodeMessage, err)
 			}
 			var session *hubapi.NavigationSessionSummary
 			for _, entity := range snapshot.Entities {
@@ -572,7 +584,7 @@ func TestNavigationOversizedWatchHistoryKeepsSessionListedWithCompactCounts(t *t
 				session = &row
 			}
 			if session == nil || session.SessionID != navigationTestSessionID {
-				t.Fatalf("snapshot entities = %+v, want the watch-heavy session still listed", snapshot.Entities)
+				t.Fatalf(tc.sessionMessage, snapshot.Entities)
 			}
 			if session.WatchCount != 1 || session.ArmedWatchCount != 1 {
 				t.Fatalf("watch counts=%d/%d", session.WatchCount, session.ArmedWatchCount)
