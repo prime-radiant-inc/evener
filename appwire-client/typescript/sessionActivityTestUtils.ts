@@ -101,17 +101,24 @@ export const threadFixture = (): ThreadReadResponse => ({
     },
   },
 });
+export function serveDelegates(
+  client: FakeClient,
+  delegates: SessionDelegate[],
+  context: SessionActivityContext = activityContext(),
+): void {
+  client.on("evener/thread/delegates/list", ({ scope }) => ({
+    context,
+    scope: scope ?? "session",
+    page: { complete: true, issues: [] },
+    delegates,
+  }));
+}
 export function activityClient(state: "ready" | "connecting" = "ready"): FakeClient {
   const client = new FakeClient(state);
   client.on("thread/read", () => threadFixture());
   client.on("thread/unsubscribe", () => ({}));
   client.on("evener/thread/activity/read", ({ scope }) => summaryFixture(scope));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: activityContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateFixture()],
-  }));
+  serveDelegates(client, [delegateFixture()]);
   client.on("evener/thread/jobs/list", () => jobsFixture());
   client.on("evener/thread/watches/list", ({ scope }) => ({
     context: activityContext(),

@@ -113,6 +113,7 @@ import {
   disposeOwnedStores,
   jobFixture,
   jobsFixture,
+  serveDelegates,
   summaryFixture,
   threadFixture,
   trackOwnedStore,
@@ -406,6 +407,12 @@ const pushContext = (overrides: Partial<SessionActivityContext> = {}): SessionAc
   ...overrides,
 });
 
+const servePushedDelegates = (
+  client: ReturnType<typeof activityClient>,
+  delegates: SessionDelegate[],
+  context: SessionActivityContext = pushContext(),
+): void => serveDelegates(client, delegates, context);
+
 const delegateRow = (overrides: Partial<SessionDelegate> = {}): SessionDelegate => ({
   ...delegateFixture(),
   projectionRevision: 1,
@@ -449,12 +456,7 @@ const pushedFrameFrom = (bootGeneration: string, delegate: EvenerDelegateInfo): 
 function pushClient(): ReturnType<typeof activityClient> {
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ scope }) => ({ ...summaryFixture(scope), context: pushContext() }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow()],
-  }));
+  servePushedDelegates(client, [delegateRow()]);
   return client;
 }
 
@@ -495,12 +497,7 @@ test("a repeated delegate frame publishes nothing", async () => {
 test("a stale projectionRevision cannot regress a row", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 5, status: "completed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ projectionRevision: 5, status: "completed" })], context);
   const { store } = await pushOwner(client);
   client.emitNotification(pushedFrame(frameInfo({ projectionRevision: 3, status: "running" })));
   expect(store.getSnapshot().delegates.rows[0]?.status).toBe("completed");
@@ -513,12 +510,7 @@ test("a stale projectionRevision cannot regress a row", async () => {
 test("a hold at an unchanged revision still reaches a loaded row", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 4 })],
-  }));
+  servePushedDelegates(client, [delegateRow({ projectionRevision: 4 })], context);
   const { store } = await pushOwner(client);
   const loaded = store.getSnapshot().delegates.rows[0];
   expect(loaded?.drainHeldByJobs ?? false).toBe(false);
@@ -550,11 +542,9 @@ test("a hold at an unchanged revision still reaches a loaded row", async () => {
 test("clearing the hold at an unchanged revision empties the wait", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
+  servePushedDelegates(
+    client,
+    [
       delegateRow({
         projectionRevision: 4,
         drainHeldByJobs: true,
@@ -563,7 +553,8 @@ test("clearing the hold at an unchanged revision empties the wait", async () => 
         oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
       }),
     ],
-  }));
+    context,
+  );
   const { store } = await pushOwner(client);
   client.emitNotification(pushedFrame(frameInfo({ projectionRevision: 4, holdSequence: 6 })));
   const row = store.getSnapshot().delegates.rows[0];
@@ -581,11 +572,9 @@ test("clearing the hold at an unchanged revision empties the wait", async () => 
 test("a higher-revision frame does not roll the hold back", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
+  servePushedDelegates(
+    client,
+    [
       delegateRow({
         projectionRevision: 4,
         drainHeldByJobs: true,
@@ -594,7 +583,8 @@ test("a higher-revision frame does not roll the hold back", async () => {
         oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
       }),
     ],
-  }));
+    context,
+  );
   const { store } = await pushOwner(client);
 
   // One shell finished: higher revision, but its hold was sampled before the
@@ -625,18 +615,17 @@ test("a higher-revision frame does not roll the hold back", async () => {
 test("a delayed held frame cannot refill a cleared row's omitted hold fields", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
+  servePushedDelegates(
+    client,
+    [
       delegateRow({
         projectionRevision: 4,
         holdSequence: 12,
         // Cleared: no hold, and the count and oldest start are absent.
       }),
     ],
-  }));
+    context,
+  );
   const { store } = await pushOwner(client);
   expect(store.getSnapshot().delegates.rows[0]?.holdSequence).toBe(12);
 
@@ -725,12 +714,9 @@ test("a read that predates the hold cannot clear it", async () => {
 
 test("a resume clears the prior report", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ runGeneration: 1, projectionRevision: 5, reportPreview: "old", status: "completed" })],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ runGeneration: 1, projectionRevision: 5, reportPreview: "old", status: "completed" }),
+  ]);
   const { store } = await pushOwner(client);
   client.emitNotification(pushedFrame(frameInfo({ runGeneration: 2, projectionRevision: 6, status: "running" })));
   const row = store.getSnapshot().delegates.rows[0];
@@ -814,12 +800,7 @@ test("a run's second intent frame wins by revision", async () => {
 
 test("an intent frame stays behind the reportPreview gate", async () => {
   const client = activityClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: activityContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ latestIntent: "From the read." })],
-  }));
+  serveDelegates(client, [delegateRow({ latestIntent: "From the read." })]);
   const { store } = await pushOwner(client);
   expect(store.getSnapshot().delegates.rows[0]?.latestIntent).toBe("From the read.");
   client.emitNotification(pushedFrame(frameInfo({ projectionRevision: 2, latestIntent: "From a frame." })));
@@ -847,12 +828,7 @@ test("an over-bound or invalid frame intent applies as absent without dropping t
 
 test("a read row's over-bound intent applies as absent without dropping the row", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ latestIntent: "x".repeat(MAX_INTENT_CODE_POINTS + 1) })],
-  }));
+  servePushedDelegates(client, [delegateRow({ latestIntent: "x".repeat(MAX_INTENT_CODE_POINTS + 1) })]);
   const { store } = await pushOwner(client);
   const row = store.getSnapshot().delegates.rows[0];
   expect(row?.delegateId).toBe("delegate-1");
@@ -865,22 +841,17 @@ test("an older run's intent frame loses to a newer row's revision", async () => 
   // revision newer than the row it belongs to, so the strictly-greater revision
   // join keeps the older run's line off the newer run's row.
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
-      delegateRow({
-        runGeneration: 2,
-        projectionRevision: 6,
-        status: "running",
-        phase: "running",
-        lifecycle: "running",
-        terminal: false,
-        latestIntent: "New run.",
-      }),
-    ],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({
+      runGeneration: 2,
+      projectionRevision: 6,
+      status: "running",
+      phase: "running",
+      lifecycle: "running",
+      terminal: false,
+      latestIntent: "New run.",
+    }),
+  ]);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(frameInfo({ runGeneration: 1, projectionRevision: 5, latestIntent: "Old run." })),
@@ -910,12 +881,7 @@ test("a non-root session store accepts its own children and ignores a deeper des
   const client = pushClient();
   const context = pushContext({ sessionId: "parent-session" });
   client.on("evener/thread/activity/read", ({ scope }) => ({ ...summaryFixture(scope), context }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "running" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "running" })], context);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(
@@ -956,12 +922,7 @@ test("a root session store ignores a descendant-owned delegate frame without a r
 
 test("the served projectionRevision seeds the merge order", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 8, status: "completed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ projectionRevision: 8, status: "completed" })]);
   const { store } = await pushOwner(client);
   client.emitNotification(pushedFrame(frameInfo({ projectionRevision: 7, status: "running" })));
   expect(store.getSnapshot().delegates.rows[0]?.status).toBe("completed");
@@ -971,12 +932,9 @@ test("the served projectionRevision seeds the merge order", async () => {
 
 test("a lower-revision later-activity frame advances only the timestamp", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" })],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ projectionRevision: 5, status: "completed", latestActivityAt: "2026-01-01T00:00:00Z" }),
+  ]);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(frameInfo({ projectionRevision: 3, status: "running", latestActivityAt: "2026-01-02T00:00:00Z" })),
@@ -988,12 +946,9 @@ test("a lower-revision later-activity frame advances only the timestamp", async 
 
 test("a higher-revision frame does not move latestActivityAt backward", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 5, status: "running", latestActivityAt: "2026-01-02T00:00:00Z" })],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ projectionRevision: 5, status: "running", latestActivityAt: "2026-01-02T00:00:00Z" }),
+  ]);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(frameInfo({ projectionRevision: 6, status: "failed", latestActivityAt: "2026-01-01T00:00:00Z" })),
@@ -1005,12 +960,9 @@ test("a higher-revision frame does not move latestActivityAt backward", async ()
 
 test("a read landing after a newer frame neither clobbers it nor reopens a skipped revision", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 6, status: "running", latestActivityAt: "2026-01-01T00:00:00Z" })],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ projectionRevision: 6, status: "running", latestActivityAt: "2026-01-01T00:00:00Z" }),
+  ]);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(frameInfo({ projectionRevision: 10, status: "completed", latestActivityAt: "2026-01-02T00:00:00Z" })),
@@ -1044,12 +996,11 @@ test("an epoch change wins over an applied row with the same id at a lower revis
     ),
   );
   expect(store.getSnapshot().delegates.rows[0]?.reportPreview).toBe("frame");
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ epoch: "epoch-2" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 1, status: "running", reportPreview: "replacement" })],
-  }));
+  servePushedDelegates(
+    client,
+    [delegateRow({ projectionRevision: 1, status: "running", reportPreview: "replacement" })],
+    pushContext({ epoch: "epoch-2" }),
+  );
   await store.refresh("delegates");
   const row = store.getSnapshot().delegates.rows[0];
   expect(row?.projectionRevision).toBe(1);
@@ -1094,12 +1045,11 @@ test("a replacement epoch's frame is not judged by the retired hold sequence", a
 test("extending the epoch comparison to root reads neither loops nor misses the change", async () => {
   const { client, store } = await pushOwner();
   expect(callsTo(client, "evener/thread/delegates/list")).toBe(1);
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ epoch: "epoch-2" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 1, status: "failed" })],
-  }));
+  servePushedDelegates(
+    client,
+    [delegateRow({ projectionRevision: 1, status: "failed" })],
+    pushContext({ epoch: "epoch-2" }),
+  );
   await store.refresh("delegates");
   // Nothing announced the replacement, so the read that revealed it queues one
   // reconciliation read under the epoch it just adopted. That read sees the
@@ -1122,15 +1072,14 @@ test("an epoch change retires a buffered unknown-id frame", async () => {
     store,
     () => callsTo(client, "evener/thread/delegates/list") === before + 1 && !store.getSnapshot().delegates.loading,
   );
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ epoch: "epoch-2" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
+  servePushedDelegates(
+    client,
+    [
       delegateRow(),
       delegateRow({ delegateId: "delegate-2", projectionRevision: 1, status: "running", reportPreview: "replacement" }),
     ],
-  }));
+    pushContext({ epoch: "epoch-2" }),
+  );
   await store.refresh("delegates");
   const row = store.getSnapshot().delegates.rows.find((candidate) => candidate.delegateId === "delegate-2");
   expect(row?.projectionRevision).toBe(1);
@@ -1144,12 +1093,7 @@ test("an ineligible context never retires the delegate ordering for another epoc
     ...summaryFixture(scope),
     context: pushContext({ availability: "retained" }),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow()],
-  }));
+  servePushedDelegates(client, [delegateRow()], pushContext({ availability: "retained" }));
   const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
@@ -1188,12 +1132,11 @@ test("an epoch change observed only by the summary retires the delegate merge or
     ...summaryFixture(scope),
     context: pushContext({ epoch: "epoch-2" }),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ epoch: "epoch-2" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 1, status: "replacement", reportPreview: "replacement" })],
-  }));
+  servePushedDelegates(
+    client,
+    [delegateRow({ projectionRevision: 1, status: "replacement", reportPreview: "replacement" })],
+    pushContext({ epoch: "epoch-2" }),
+  );
   activityChanged(client, ["summary"]);
   await activityState(
     store,
@@ -1257,12 +1200,11 @@ test("a sibling collection catching up to the epoch keeps the current delegate o
   store.observe("delegates");
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().delegates.complete && store.getSnapshot().jobs.complete);
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ epoch: "epoch-2" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 1, status: "replacement" })],
-  }));
+  servePushedDelegates(
+    client,
+    [delegateRow({ projectionRevision: 1, status: "replacement" })],
+    pushContext({ epoch: "epoch-2" }),
+  );
   await store.refresh("delegates");
   expect(store.getSnapshot().delegates.context?.epoch).toBe("epoch-2");
   client.emitNotification(pushedFrame(frameInfo({ projectionRevision: 3, status: "running" })));
@@ -1281,12 +1223,7 @@ test("a sibling collection catching up to the epoch keeps the current delegate o
 
 test("a calendar-invalid timestamp never wins the activity move", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00Z" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00Z" })]);
   const { store } = await pushOwner(client);
   // Date normalizes 31 February into March; the projector's parser rejects it.
   client.emitNotification(
@@ -1297,12 +1234,9 @@ test("a calendar-invalid timestamp never wins the activity move", async () => {
 
 test("a sub-millisecond later activity still advances the move", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00.000000001Z" })],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00.000000001Z" }),
+  ]);
   const { store } = await pushOwner(client);
   // Equal to the millisecond, later by one nanosecond.
   client.emitNotification(
@@ -1315,12 +1249,7 @@ test("a sub-millisecond later activity still advances the move", async () => {
 
 test("a timestamp only Date.parse accepts never wins the activity move", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00Z" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ projectionRevision: 5, latestActivityAt: "2026-01-01T00:00:00Z" })]);
   const { store } = await pushOwner(client);
   // JS parses this one and the projector's RFC3339Nano does not, so it must not
   // advance the stored timestamp.
@@ -1336,12 +1265,7 @@ test("a gate change reconciles delegates parked by a permanent read refusal", as
     ...summaryFixture(scope),
     context: pushContext(),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "running" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "running" })]);
   const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
@@ -1355,12 +1279,7 @@ test("a gate change reconciles delegates parked by a permanent read refusal", as
     ...summaryFixture(scope),
     context: pushContext({ availability: "retained" }),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "failed" })], pushContext({ availability: "retained" }));
   const before = callsTo(client, "evener/thread/delegates/list");
   activityChanged(client, ["summary"]);
   // The gate turning ineligible is a new condition, so the parked resource is
@@ -1374,12 +1293,7 @@ test("a gate change reconciles delegates parked by a permanent read refusal", as
 
 test("an unparseable activity never displaces a parseable one", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ latestActivityAt: "2026-01-01T00:00:00Z" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ latestActivityAt: "2026-01-01T00:00:00Z" })]);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(frameInfo({ projectionRevision: 1, status: "completed", latestActivityAt: "not-a-date" })),
@@ -1389,12 +1303,7 @@ test("an unparseable activity never displaces a parseable one", async () => {
 
 test("a parseable activity displaces an unparseable one at a higher revision", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ latestActivityAt: "not-a-date" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ latestActivityAt: "not-a-date" })]);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(frameInfo({ projectionRevision: 2, status: "completed", latestActivityAt: "2026-02-02T00:00:00Z" })),
@@ -1456,15 +1365,10 @@ test("a read that does not serve a buffered frame's identity leaves it waiting w
 
 test("a frame whose identity matches neither of two rows under a shared id patches neither and asks once", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
-      delegateRow({ delegateId: "delegate-1", childRef: "local:first", status: "running" }),
-      delegateRow({ delegateId: "delegate-1", childRef: "local:second", status: "running" }),
-    ],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ delegateId: "delegate-1", childRef: "local:first", status: "running" }),
+    delegateRow({ delegateId: "delegate-1", childRef: "local:second", status: "running" }),
+  ]);
   const { store } = await pushOwner(client);
   expect(store.getSnapshot().delegates.rows).toHaveLength(2);
   const before = callsTo(client, "evener/thread/delegates/list");
@@ -1495,15 +1399,10 @@ test("a frame whose identity matches neither of two rows under a shared id patch
 
 test("a frame carrying its child ref patches the row its identity names under a shared delegate id", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
-      delegateRow({ childRef: "local:first", status: "running" }),
-      delegateRow({ childRef: "local:second", status: "running" }),
-    ],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ childRef: "local:first", status: "running" }),
+    delegateRow({ childRef: "local:second", status: "running" }),
+  ]);
   const { store } = await pushOwner(client);
   expect(store.getSnapshot().delegates.rows).toHaveLength(2);
   const before = callsTo(client, "evener/thread/delegates/list");
@@ -1666,12 +1565,9 @@ test("a legacy frame's advancing activity lands on its one row without a newer r
   // ReportActivityPhase advances latestActivityAt alone, and the read's
   // answer here stays at the pre-activity snapshot the way a page captured
   // before the report would.
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "running", projectionRevision: 1, latestActivityAt: "2026-09-30T12:00:00Z" })],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ status: "running", projectionRevision: 1, latestActivityAt: "2026-09-30T12:00:00Z" }),
+  ]);
   const { store } = await pushOwner(client);
   expect(store.getSnapshot().delegates.rows[0]?.latestActivityAt).toBe("2026-09-30T12:00:00Z");
   // The first frame asks for the one read its id is owed, and its heartbeat
@@ -1856,15 +1752,10 @@ test("a frame without a child ref arriving during a walk asks for its read once 
   );
   // The walk's pages predate the frame, so they carry the pre-frame snapshot;
   // the read the frame asked for re-serves the collection with its change.
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
-      delegateRow({ delegateId: "delegate-2", status: "running" }),
-      delegateRow({ status: "failed", projectionRevision: 9 }),
-    ],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({ delegateId: "delegate-2", status: "running" }),
+    delegateRow({ status: "failed", projectionRevision: 9 }),
+  ]);
   continuation.resolve({
     context: pushContext(),
     scope: "session",
@@ -2092,12 +1983,7 @@ test("a frame buffered during the replacement window survives the replacement re
     ...summaryFixture(scope),
     context: pushContext(),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "running" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "running" })]);
   const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
@@ -2136,12 +2022,7 @@ test("a gate that turns on recovers a permanently refused delegates read", async
     ...summaryFixture(scope),
     context: pushContext({ availability: "retained" }),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "running" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "running" })], pushContext({ availability: "retained" }));
   const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
@@ -2158,12 +2039,7 @@ test("a gate that turns on recovers a permanently refused delegates read", async
     ...summaryFixture(scope),
     context: pushContext(),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "failed" })]);
   activityChanged(client, ["summary"]);
   await activityState(store, () => store.getSnapshot().delegates.rows[0]?.status === "failed");
 });
@@ -2365,20 +2241,15 @@ test("a frame that arrives while a replacement is announced is not overwritten b
   // waiting on a shell, so the retained sequence is the old daemon's and is
   // higher than anything the replacement will assign for a long time.
   client.on("evener/thread/activity/read", ({ scope }) => ({ ...summaryFixture(scope), context: pushContext() }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
-      delegateRow({
-        status: "running",
-        drainHeldByJobs: true,
-        holdSequence: 900,
-        runningJobCount: 2,
-        oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
-      }),
-    ],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({
+      status: "running",
+      drainHeldByJobs: true,
+      holdSequence: 900,
+      runningJobCount: 2,
+      oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
+    }),
+  ]);
   const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
@@ -2502,12 +2373,11 @@ test("a retired epoch's late page cannot erase a frame the announcement window a
   // left and carries that journal's revision. It must not judge or overwrite
   // the record the window's frame owns, and the replacement's own read must
   // not clobber the frame with a snapshot that predates it.
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ epoch: "epoch-2" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "running", projectionRevision: 1 })],
-  }));
+  servePushedDelegates(
+    client,
+    [delegateRow({ status: "running", projectionRevision: 1 })],
+    pushContext({ epoch: "epoch-2" }),
+  );
   page.resolve({
     context: pushContext(),
     scope: "session",
@@ -2797,12 +2667,7 @@ test("a delegates-only observer keeps reading when its ancestor's runtime is rel
   expect(store.getSnapshot().delegates.rows[0]?.status).toBe("completed");
   // The ancestor releases its runtime: the invalidation arrives with no frame,
   // and nothing else this store observes would reveal the retained context.
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "failed" })], pushContext({ availability: "retained" }));
   activityChanged(client, ["delegates"]);
   await vi.advanceTimersByTimeAsync(0);
   // Without the read the invalidation would have skipped, nothing this
@@ -2825,12 +2690,7 @@ test("a delegates-and-jobs store without a summary still reads on its invalidati
   store.observe("jobs");
   await activityState(store, () => store.getSnapshot().delegates.complete && store.getSnapshot().jobs.complete);
   const before = callsTo(client, "evener/thread/delegates/list");
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "failed" })], pushContext({ availability: "retained" }));
   // The producer pairs the summary with every delegate change, but this store
   // never started the summary, so this invalidation refreshes no other resource:
   // without the delegates read nothing here could reveal the retained context.
@@ -2866,12 +2726,11 @@ test("a late sibling response from a retired epoch cannot reactivate the orderin
   client.on("evener/thread/jobs/list", () => late.promise);
   activityChanged(client, ["jobs"]);
   await vi.advanceTimersByTimeAsync(0);
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ epoch: "epoch-2" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 2, status: "completed" })],
-  }));
+  servePushedDelegates(
+    client,
+    [delegateRow({ projectionRevision: 2, status: "completed" })],
+    pushContext({ epoch: "epoch-2" }),
+  );
   await store.refresh("delegates");
   expect(store.getSnapshot().delegates.context?.epoch).toBe("epoch-2");
   const settledReads = callsTo(client, "evener/thread/delegates/list");
@@ -2916,12 +2775,7 @@ test("a permanent summary failure reconciles the delegates its read stood in for
   client.on("evener/thread/activity/read", () => {
     throw new WireError("thread not found: session", -32012, { evenerErrorInfo: "sessionUnavailable" });
   });
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "failed" })], pushContext({ availability: "retained" }));
   activityChanged(client, ["summary", "delegates"]);
   await vi.advanceTimersByTimeAsync(0);
   expect(callsTo(client, "evener/thread/delegates/list")).toBeGreaterThan(before);
@@ -2941,12 +2795,7 @@ test("an explicit summary read is no substitute for the delegates read", async (
   client.on("evener/thread/activity/read", () => pending.promise);
   const summary = store.refresh("summary");
   await vi.advanceTimersByTimeAsync(0);
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "failed" })], pushContext({ availability: "retained" }));
   activityChanged(client, ["summary", "delegates"]);
   await vi.advanceTimersByTimeAsync(0);
   expect(callsTo(client, "evener/thread/delegates/list")).toBeGreaterThan(before);
@@ -3207,12 +3056,7 @@ test("a sibling walk does not consume the delegates' eviction recovery", async (
 
 test("a comma fraction does not order against the projector's timestamps", async () => {
   const client = pushClient();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ latestActivityAt: "2026-01-01T00:00:00.500Z" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ latestActivityAt: "2026-01-01T00:00:00.500Z" })]);
   const { store } = await pushOwner(client);
   client.emitNotification(
     pushedFrame(
@@ -3232,12 +3076,7 @@ test("a live context that becomes retained reconciles the observed delegates", a
     ...summaryFixture(scope),
     context: pushContext({ availability: "retained" }),
   }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext({ availability: "retained" }),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  servePushedDelegates(client, [delegateRow({ status: "failed" })], pushContext({ availability: "retained" }));
   const beforeDelegates = callsTo(client, "evener/thread/delegates/list");
   activityChanged(client, ["summary", "delegates"]);
   await activityState(
@@ -3254,12 +3093,7 @@ test("a context without the capability keeps reading delegates on the invalidati
   await activityState(store, () => store.getSnapshot().delegates.complete);
   expect(store.getSnapshot().context?.reportPreview).not.toBe(true);
   const before = callsTo(client, "evener/thread/delegates/list");
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: activityContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ status: "failed" })],
-  }));
+  serveDelegates(client, [delegateRow({ status: "failed" })]);
   activityChanged(client, ["delegates"]);
   await activityState(
     store,
@@ -3320,11 +3154,9 @@ const BOOT_TWO = "2";
 test("a replaced source's held row is retired, so the replacement's first unheld frame wins", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
+  servePushedDelegates(
+    client,
+    [
       delegateRow({
         projectionRevision: 4,
         drainHeldByJobs: true,
@@ -3333,7 +3165,8 @@ test("a replaced source's held row is retired, so the replacement's first unheld
         oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
       }),
     ],
-  }));
+    context,
+  );
   const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
@@ -3779,11 +3612,9 @@ test("a different owner and attested daemonless absence are still adopted", asyn
 test("unknown-owner does not retire a live source's hold", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
+  servePushedDelegates(
+    client,
+    [
       delegateRow({
         projectionRevision: 4,
         drainHeldByJobs: true,
@@ -3792,7 +3623,8 @@ test("unknown-owner does not retire a live source's hold", async () => {
         oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
       }),
     ],
-  }));
+    context,
+  );
   const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
@@ -3994,20 +3826,15 @@ test("a daemonless resync read does not displace the live source or its hold", a
   const client = pushClient();
   let bootGeneration = BOOT_ONE;
   client.on("thread/read", () => ({ ...threadFixture(), bootGeneration }));
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context: pushContext(),
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [
-      delegateRow({
-        projectionRevision: 2,
-        drainHeldByJobs: true,
-        holdSequence: 7,
-        runningJobCount: 1,
-        oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
-      }),
-    ],
-  }));
+  servePushedDelegates(client, [
+    delegateRow({
+      projectionRevision: 2,
+      drainHeldByJobs: true,
+      holdSequence: 7,
+      runningJobCount: 1,
+      oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
+    }),
+  ]);
   const store = createOwnedStore(client);
   store.start();
   store.observe("delegates");
@@ -4147,12 +3974,7 @@ test("a page the replaced daemon served is reconciled, not wiped, when the boot 
 test("a subagent hold reaches a loaded row, shrinks, and clears in sequence order", async () => {
   const client = pushClient();
   const context = pushContext();
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [delegateRow({ projectionRevision: 4 })],
-  }));
+  servePushedDelegates(client, [delegateRow({ projectionRevision: 4 })], context);
   const { store } = await pushOwner(client);
   expect(store.getSnapshot().delegates.rows[0]?.drainHeldBySubagents ?? false).toBe(false);
 
@@ -4306,12 +4128,7 @@ test("an identical stamped frame upgrades a page-loaded hold's provenance even t
     runningJobCount: 1,
     oldestRunningJobStartedAt: "2026-11-18T10:00:00Z",
   });
-  client.on("evener/thread/delegates/list", ({ scope }) => ({
-    context,
-    scope: scope ?? "session",
-    page: { complete: true, issues: [] },
-    delegates: [loaded],
-  }));
+  servePushedDelegates(client, [loaded], context);
   const store = createOwnedStore(client);
   store.observe("delegates");
   await activityState(store, () => store.getSnapshot().delegates.complete);
