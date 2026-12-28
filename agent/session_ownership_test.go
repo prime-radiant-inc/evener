@@ -3,7 +3,7 @@ package agent
 import (
 	"go/ast"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +29,7 @@ func TestSessionOwnershipFields(t *testing.T) {
 			missing = append(missing, name)
 		}
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	for _, name := range missing {
 		t.Errorf("Session field %q has no owner in sessionFieldOwners", name)
 	}
@@ -42,11 +42,11 @@ func TestSessionOwnershipFields(t *testing.T) {
 			unknownOwners = append(unknownOwners, owner)
 		}
 	}
-	sort.Strings(stale)
+	slices.Sort(stale)
 	for _, name := range stale {
 		t.Errorf("sessionFieldOwners names Session field %q, which Session does not declare", name)
 	}
-	sort.Strings(unknownOwners)
+	slices.Sort(unknownOwners)
 	for _, owner := range unknownOwners {
 		t.Errorf("sessionFieldOwners uses owner %q, which is not in the closed owner set", owner)
 	}
