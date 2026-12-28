@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/internal/selfupdate"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 func TestHubUpdateCheckReportsOnDiskBuild(t *testing.T) {
@@ -26,21 +27,13 @@ func TestHubUpdateCheckReportsOnDiskBuild(t *testing.T) {
 		}, nil
 	})
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	started := time.Date(2026, 10, 21, 12, 0, 0, 42, time.UTC)
-	previousStarted := hubProcessStartedAt
-	hubProcessStartedAt = started
-	t.Cleanup(func() { hubProcessStartedAt = previousStarted })
+	testswap.Swap(t, &hubProcessStartedAt, started)
 
 	resp, err := hubUpdateCheck(context.Background(), appwire.UpdateCheckParams{})
 	if err != nil {
@@ -297,16 +290,10 @@ func TestHubUpdateCheckKeepsLocalFieldsWhenChannelFails(t *testing.T) {
 
 func setRestartProbe(t *testing.T, body string) {
 	t.Helper()
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, body)
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, body))
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 }
 
 // TestHubUpdateCheckAcceptsCopiedBinEntrypoint covers an install launched
@@ -335,15 +322,9 @@ func TestHubUpdateCheckAcceptsCopiedBinEntrypoint(t *testing.T) {
 	if err := os.WriteFile(launch, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = launch
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+	testswap.Swap(t, &hubLaunchEntrypoint, launch)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 	previousArgs := hubProcessArgs
 	hubProcessArgs = func() []string { return []string{launch, "hub"} }
 	t.Cleanup(func() { hubProcessArgs = previousArgs })
@@ -374,15 +355,9 @@ func setManagedRestartProbe(t *testing.T, body string) string {
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = path
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+	testswap.Swap(t, &hubLaunchEntrypoint, path)
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 	previousArgs := hubProcessArgs
 	hubProcessArgs = func() []string { return []string{path, "hub"} }
 	t.Cleanup(func() { hubProcessArgs = previousArgs })

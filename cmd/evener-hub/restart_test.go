@@ -24,22 +24,17 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/testswap"
 )
 
 func TestHubRestartCommandWaitsForNewIncarnation(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	_, root := endpointTestRoot(t)
 	token, err := hubedge.LoadOrCreateAuthToken(root)
@@ -49,20 +44,16 @@ func TestHubRestartCommandWaitsForNewIncarnation(t *testing.T) {
 
 	var mu sync.Mutex
 	started := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
-	previousStarted := hubProcessStartedAt
-	hubProcessStartedAt = started
-	t.Cleanup(func() { hubProcessStartedAt = previousStarted })
+	testswap.Swap(t, &hubProcessStartedAt, started)
 	scheduled := false
 	var scheduleErr error
-	previousSchedule := scheduleHubRestartOnly
-	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) {
+	testswap.Swap(t, &scheduleHubRestartOnly, func(context.Context, restartPin, string, []string) {
 		mu.Lock()
 		started = started.Add(time.Second)
 		scheduleErr = republishRestartFixture(t, root, started)
 		scheduled = true
 		mu.Unlock()
-	}
-	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+	})
 
 	mux := http.NewServeMux()
 	appServer := newHubAppServer(hubcore.WebConfig{Past: hubcore.NewPastIndex("")}, appsource.NewRegistry())
@@ -105,16 +96,10 @@ func TestHubRestartCommandUsesResponseIncarnation(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return true }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return true })
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	_, root := endpointTestRoot(t)
 	token, err := hubedge.LoadOrCreateAuthToken(root)
@@ -124,9 +109,7 @@ func TestHubRestartCommandUsesResponseIncarnation(t *testing.T) {
 	var mu sync.Mutex
 	healthStarted := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	responseStarted := healthStarted.Add(time.Second)
-	previousStarted := hubProcessStartedAt
-	hubProcessStartedAt = responseStarted
-	t.Cleanup(func() { hubProcessStartedAt = previousStarted })
+	testswap.Swap(t, &hubProcessStartedAt, responseStarted)
 
 	mux := http.NewServeMux()
 	appServer := newHubAppServer(hubcore.WebConfig{Past: hubcore.NewPastIndex("")}, appsource.NewRegistry())
@@ -143,16 +126,14 @@ func TestHubRestartCommandUsesResponseIncarnation(t *testing.T) {
 	publishRestartFixture(t, root, addr, healthStarted)
 
 	var scheduleErr error
-	previousSchedule := scheduleHubRestartOnly
-	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) {
+	testswap.Swap(t, &scheduleHubRestartOnly, func(context.Context, restartPin, string, []string) {
 		// Process B accepted the request but never restarted. Its health
 		// answer is B, not the A the CLI read before sending.
 		mu.Lock()
 		healthStarted = responseStarted
 		scheduleErr = republishRestartFixture(t, root, healthStarted)
 		mu.Unlock()
-	}
-	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+	})
 
 	deps := defaultMainDeps()
 	deps.loadConfig = func(string, bool) (Config, error) {
@@ -223,16 +204,11 @@ func TestHubRestartCommandRediscoversSuccessor(t *testing.T) {
 			}
 			setBuild(t, "abc1234", "release")
 			t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
-			previousSupported := hubRestartSupported
-			hubRestartSupported = func() bool { return true }
-			t.Cleanup(func() { hubRestartSupported = previousSupported })
-			previousPath, previousErr := hubLaunchEntrypoint, errHubLaunchEntrypoint
-			hubLaunchEntrypoint, errHubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"), nil
-			t.Cleanup(func() { hubLaunchEntrypoint, errHubLaunchEntrypoint = previousPath, previousErr })
+			testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+			testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
+			testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 			before := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
-			previousStarted := hubProcessStartedAt
-			hubProcessStartedAt = before
-			t.Cleanup(func() { hubProcessStartedAt = previousStarted })
+			testswap.Swap(t, &hubProcessStartedAt, before)
 			after := before.Add(time.Second)
 			if name == "same-incarnation" {
 				after = before
@@ -343,8 +319,7 @@ func TestHubRestartCommandRediscoversSuccessor(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var scheduleErr error
-			previousSchedule := scheduleHubRestartOnly
-			scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) {
+			testswap.Swap(t, &scheduleHubRestartOnly, func(context.Context, restartPin, string, []string) {
 				mu.Lock()
 				defer mu.Unlock()
 				attempts.Add(1)
@@ -451,8 +426,7 @@ func TestHubRestartCommandRediscoversSuccessor(t *testing.T) {
 						scheduleErr = errors.New("restart RPC connection unavailable")
 					}
 				}
-			}
-			t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+			})
 			t.Cleanup(func() {
 				if rpcRequests.Load() == 0 {
 					return
@@ -593,15 +567,10 @@ func TestHubRestartCommandAbsentDefault(t *testing.T) {
 			}
 			setBuild(t, "abc1234", "release")
 			t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
-			previousSupported := hubRestartSupported
-			hubRestartSupported = func() bool { return true }
-			t.Cleanup(func() { hubRestartSupported = previousSupported })
-			previousPath, previousErr := hubLaunchEntrypoint, errHubLaunchEntrypoint
-			hubLaunchEntrypoint, errHubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"), nil
-			t.Cleanup(func() { hubLaunchEntrypoint, errHubLaunchEntrypoint = previousPath, previousErr })
-			previousStarted := hubProcessStartedAt
-			hubProcessStartedAt = record.StartedAt
-			t.Cleanup(func() { hubProcessStartedAt = previousStarted })
+			testswap.Swap(t, &hubRestartSupported, func() bool { return true })
+			testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
+			testswap.Swap(t, &errHubLaunchEntrypoint, nil)
+			testswap.Swap(t, &hubProcessStartedAt, record.StartedAt)
 			token, err := hubedge.LoadOrCreateAuthToken(cfg.HubStateRoot)
 			if err != nil {
 				t.Fatal(err)
@@ -642,8 +611,7 @@ func TestHubRestartCommandAbsentDefault(t *testing.T) {
 			}
 			var attempts atomic.Int32
 			var scheduleErr error
-			previousSchedule := scheduleHubRestartOnly
-			scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) {
+			testswap.Swap(t, &scheduleHubRestartOnly, func(context.Context, restartPin, string, []string) {
 				mu.Lock()
 				defer mu.Unlock()
 				attempts.Add(1)
@@ -661,8 +629,7 @@ func TestHubRestartCommandAbsentDefault(t *testing.T) {
 				if scheduleErr == nil {
 					scheduleErr = publish()
 				}
-			}
-			t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+			})
 			deps = defaultMainDeps()
 			deps.stdout = io.Discard
 			err = runHubRestart([]string{"--timeout", "2s"}, io.Discard, deps)
@@ -793,16 +760,10 @@ func TestHubRestartCommandReportsRefusal(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
 
-	previousSupported := hubRestartSupported
-	hubRestartSupported = func() bool { return false }
-	t.Cleanup(func() { hubRestartSupported = previousSupported })
+	testswap.Swap(t, &hubRestartSupported, func() bool { return false })
 
-	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
-	previousErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousErr })
+	testswap.Swap(t, &hubLaunchEntrypoint, writeProbeScript(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'"))
+	testswap.Swap(t, &errHubLaunchEntrypoint, nil)
 
 	_, root := endpointTestRoot(t)
 	token, err := hubedge.LoadOrCreateAuthToken(root)
