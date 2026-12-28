@@ -152,7 +152,7 @@ through a mode-`0000` path, so the test would take a branch the host never took
 and fail as a false regression. Call
 `testperm.RequireUnwritableDirEnforced(t)` for a write-denial injection and
 `testperm.RequireUnreadablePathEnforced(t)` for a read or traverse-denial
-injection (`cmd/evener-hub/internal/testperm`) before setting the mode. Each
+injection (`internal/testperm`) before setting the mode. Each
 helper performs the same access against a scratch file or directory and skips
 the test with the euid when the host allowed it, so the test runs in full on an
 ordinary unprivileged Linux or macOS host and skips cleanly where mode bits are
