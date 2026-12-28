@@ -41,13 +41,12 @@ const (
 
 const agentPackagePath = "primeradiant.com/evener/agent"
 
-// tracedMutexTypeName is the sync.Mutex wrapper declared in package agent
-// (lock_trace.go). A field of that type is a lock field, and the one mutex
-// the wrapper declares inside itself is its implementation and is not
-// inventoried. A type of the same name in any other package is an ordinary
-// struct: its fields are not lock fields for that reason, and its own
-// sync.Mutex fields still are.
-const tracedMutexTypeName = "tracedMutex"
+// Only package agent declares the traced wrappers. Types with the same
+// names in other packages are ordinary structs.
+const (
+	tracedMutexTypeName   = "tracedMutex"
+	tracedRWMutexTypeName = "tracedRWMutex"
+)
 
 // lockFieldInventory records every production lock field in the agent module
 // and its rule class where the production code and its guard tests state one.
@@ -376,10 +375,11 @@ func syncImportNames(file *ast.File) (map[string]bool, bool) {
 	return names, dot
 }
 
-// isWrappedMutex reports whether field is the sync.Mutex named mu that the
+// isWrappedMutex identifies each wrapper's own backing mutex.
 func isWrappedMutex(owner string, field *ast.Field, lockName string, wrapperDeclared bool) bool {
-	return wrapperDeclared && owner == tracedMutexTypeName && lockName == "Mutex" &&
-		len(field.Names) == 1 && field.Names[0].Name == "mu"
+	return wrapperDeclared && len(field.Names) == 1 && field.Names[0].Name == "mu" &&
+		((owner == tracedMutexTypeName && lockName == "Mutex") ||
+			(owner == tracedRWMutexTypeName && lockName == "RWMutex"))
 }
 
 // syncLockTypeName returns "Mutex" or "RWMutex" when expr names one of the

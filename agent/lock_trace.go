@@ -11,12 +11,31 @@ import (
 // tracer it only locks and unlocks. The owner sets the rule name and tracer
 // once, before any other goroutine can reach the lock.
 type tracedMutex struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	lockIdentity
+}
+
+// tracedRWMutex reports shared and exclusive holds separately. Its zero
+// value has the locking behavior of a sync.RWMutex.
+type tracedRWMutex struct {
+	mu sync.RWMutex
+	lockIdentity
+}
+
+type lockAccess string
+
+const (
+	lockWrite lockAccess = "W"
+	lockRead  lockAccess = "R"
+)
+
+// Each lock has its own identity even when several locks share a rule name.
+type lockIdentity struct {
 	rule   string
 	tracer *lockTracer
 }
 
-func (l *tracedMutex) name(rule string, tracer *lockTracer) {
+func (l *lockIdentity) name(rule string, tracer *lockTracer) {
 	l.rule = rule
 	l.tracer = tracer
 }
@@ -26,17 +45,13 @@ func (l *tracedMutex) name(rule string, tracer *lockTracer) {
 // as held by the acquiring goroutine.
 func (l *tracedMutex) Lock() {
 	l.mu.Lock()
-	if observer := l.observer(); observer != nil {
-		observer.lockAcquired(l)
-	}
+	l.acquired(lockWrite)
 }
 
 // Unlock reports the release to the installed observer and then unlocks the
 // mutex, so the observer sees the release while the lock is still held.
 func (l *tracedMutex) Unlock() {
-	if observer := l.observer(); observer != nil {
-		observer.lockReleased(l)
-	}
+	l.released(lockWrite)
 	l.mu.Unlock()
 }
 
@@ -46,15 +61,45 @@ func (l *tracedMutex) TryLock() bool {
 	if !l.mu.TryLock() {
 		return false
 	}
-	if observer := l.observer(); observer != nil {
-		observer.lockAcquired(l)
-	}
+	l.acquired(lockWrite)
 	return true
+}
+
+func (l *tracedRWMutex) Lock() {
+	l.mu.Lock()
+	l.acquired(lockWrite)
+}
+
+func (l *tracedRWMutex) Unlock() {
+	l.released(lockWrite)
+	l.mu.Unlock()
+}
+
+func (l *tracedRWMutex) RLock() {
+	l.mu.RLock()
+	l.acquired(lockRead)
+}
+
+func (l *tracedRWMutex) RUnlock() {
+	l.released(lockRead)
+	l.mu.RUnlock()
+}
+
+func (l *lockIdentity) acquired(mode lockAccess) {
+	if observer := l.observer(); observer != nil {
+		observer.lockAcquired(l, mode)
+	}
+}
+
+func (l *lockIdentity) released(mode lockAccess) {
+	if observer := l.observer(); observer != nil {
+		observer.lockReleased(l, mode)
+	}
 }
 
 // observer returns the observer this lock reports to, or nil when its tracer
 // is absent or no observer is installed on it.
-func (l *tracedMutex) observer() lockObserver {
+func (l *lockIdentity) observer() lockObserver {
 	if l.tracer == nil {
 		return nil
 	}
@@ -75,10 +120,8 @@ type lockTracer struct {
 	observer atomic.Pointer[lockObserver]
 }
 
-// lockObserver receives every acquire and release of a tracedMutex whose tracer
-// holds it. The wrapper identifies itself by its own address; two fields that
-// share a rule name are two locks.
+// lockObserver sees each acquisition and release while the lock is held.
 type lockObserver interface {
-	lockAcquired(lock *tracedMutex)
-	lockReleased(lock *tracedMutex)
+	lockAcquired(lock *lockIdentity, mode lockAccess)
+	lockReleased(lock *lockIdentity, mode lockAccess)
 }
