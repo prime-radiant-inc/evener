@@ -13,55 +13,84 @@ import (
 	"primeradiant.com/evener/internal/appitempaging"
 )
 
-func TestPackTranscriptItemPageCountLimit(t *testing.T) {
-	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "incarnation-1", ProjectionVersion: 1}
-	sourceCount := appwire.TranscriptItemPageLimit + 5
-	window := appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(sourceCount)}
-	var err error
-	window.OlderCursor, err = appitempaging.EncodeCursor(identity, window.Candidates[0].Position)
-	if err != nil {
-		t.Fatalf("source cursor: %v", err)
+func TestPackTranscriptItemPageCapsAtLimitAndRequestedLimit(t *testing.T) {
+	tests := []struct {
+		name           string
+		incarnation    string
+		sourceCount    int
+		requestedLimit int
+		sourceCursor   bool
+		exhausted      bool
+		wantCount      int
+		wantFirstID    string
+		wantLastID     string
+		wantPosition   appwire.ThreadItemPosition
+	}{
+		{
+			name:           "default page limit",
+			incarnation:    "incarnation-1",
+			sourceCount:    45,
+			requestedLimit: 0,
+			sourceCursor:   true,
+			exhausted:      false,
+			wantCount:      appwire.TranscriptItemPageLimit,
+			wantFirstID:    "item-05",
+			wantLastID:     "item-44",
+			wantPosition:   appwire.ThreadItemPosition{Entry: 5, Item: 0},
+		},
+		{
+			name:           "smaller requested limit",
+			incarnation:    "requested-limit",
+			sourceCount:    45,
+			requestedLimit: 3,
+			sourceCursor:   false,
+			exhausted:      true,
+			wantCount:      3,
+			wantFirstID:    "item-42",
+			wantLastID:     "item-44",
+			wantPosition:   appwire.ThreadItemPosition{Entry: 42, Item: 0},
+		},
 	}
-	got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
-		Candidates: window,
-		Identity:   identity,
-		Exhausted:  false,
-	}, nil)
-	if err != nil {
-		t.Fatalf("pack: %v", err)
-	}
-	items := flattenTestItems(got.Thread.Turns)
-	if len(items) != appwire.TranscriptItemPageLimit {
-		t.Fatalf("item count = %d, want %d", len(items), appwire.TranscriptItemPageLimit)
-	}
-	if got, want := items[0].ID, fmt.Sprintf("item-%02d", sourceCount-appwire.TranscriptItemPageLimit); got != want {
-		t.Fatalf("first item = %q, want %q", got, want)
-	}
-	if got, want := items[len(items)-1].ID, fmt.Sprintf("item-%02d", sourceCount-1); got != want {
-		t.Fatalf("last item = %q, want %q", got, want)
-	}
-	if got.OlderCursor == "" || got.OlderCursor == "source-cursor" {
-		t.Fatalf("older cursor = %q, want a rebased opaque cursor", got.OlderCursor)
-	}
-	position, err := appitempaging.DecodeCursor(got.OlderCursor, identity)
-	if err != nil {
-		t.Fatalf("decode older cursor: %v", err)
-	}
-	if position != (appwire.ThreadItemPosition{Entry: 5, Item: 0}) {
-		t.Fatalf("cursor position = %+v, want entry 5 item 0", position)
-	}
-}
-
-func TestPackTranscriptItemPageHonorsSmallerRequestedLimit(t *testing.T) {
-	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "requested-limit", ProjectionVersion: 1}
-	result := testWindowCandidateResult(testItemCandidates(45))
-	result.Identity = identity
-	got, err := packThreadReadItemCandidates(result, nil, 3)
-	if err != nil {
-		t.Fatalf("pack: %v", err)
-	}
-	if got := len(flattenTestItems(got.Thread.Turns)); got != 3 {
-		t.Fatalf("item count = %d, want requested limit 3", got)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: test.incarnation, ProjectionVersion: 1}
+			window := appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(test.sourceCount)}
+			if test.sourceCursor {
+				var err error
+				window.OlderCursor, err = appitempaging.EncodeCursor(identity, window.Candidates[0].Position)
+				if err != nil {
+					t.Fatalf("source cursor: %v", err)
+				}
+			}
+			got, err := packThreadReadItemCandidates(transcriptItemCandidateResult{
+				Candidates: window,
+				Identity:   identity,
+				Exhausted:  test.exhausted,
+			}, nil, test.requestedLimit)
+			if err != nil {
+				t.Fatalf("pack: %v", err)
+			}
+			items := flattenTestItems(got.Thread.Turns)
+			if len(items) != test.wantCount {
+				t.Fatalf("item count = %d, want %d", len(items), test.wantCount)
+			}
+			if got, want := items[0].ID, test.wantFirstID; got != want {
+				t.Fatalf("first item = %q, want %q", got, want)
+			}
+			if got, want := items[len(items)-1].ID, test.wantLastID; got != want {
+				t.Fatalf("last item = %q, want %q", got, want)
+			}
+			if got.OlderCursor == "" || got.OlderCursor == "source-cursor" {
+				t.Fatalf("older cursor = %q, want a rebased opaque cursor", got.OlderCursor)
+			}
+			position, err := appitempaging.DecodeCursor(got.OlderCursor, identity)
+			if err != nil {
+				t.Fatalf("decode older cursor: %v", err)
+			}
+			if position != test.wantPosition {
+				t.Fatalf("cursor position = %+v, want %+v", position, test.wantPosition)
+			}
+		})
 	}
 }
 
@@ -136,28 +165,6 @@ func TestPackTranscriptItemPageSoftLimit(t *testing.T) {
 			t.Fatal("oversized item was dropped")
 		}
 	})
-}
-
-func TestPackTranscriptItemPageTurnsListUsesSameRules(t *testing.T) {
-	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "incarnation-5", ProjectionVersion: 1}
-	result := testWindowCandidateResult(testItemCandidates(45))
-	result.Identity = identity
-	read, err := packThreadReadItemCandidates(result, nil)
-	if err != nil {
-		t.Fatalf("read pack: %v", err)
-	}
-	list, err := packThreadTurnsItemCandidates(result, nil)
-	if err != nil {
-		t.Fatalf("list pack: %v", err)
-	}
-	if got := flattenTestItems(read.Thread.Turns); len(got) != len(flattenTestItems(list.Data)) {
-		t.Fatalf("read/list item counts differ: %d/%d", len(got), len(flattenTestItems(list.Data)))
-	}
-	for i, item := range flattenTestItems(list.Data) {
-		if item.ID != flattenTestItems(read.Thread.Turns)[i].ID {
-			t.Fatalf("item %d differs: read=%q list=%q", i, flattenTestItems(read.Thread.Turns)[i].ID, item.ID)
-		}
-	}
 }
 
 // TestPackTranscriptItemPageIgnoresFixedEnvelopeInSoftLimit pins the soft
@@ -1231,59 +1238,60 @@ func TestPackTranscriptItemWindowWithholdsTheSuffixAfterCursorElision(t *testing
 	}
 }
 
-func TestPackTranscriptItemWindowRecoversWithheldInFlightItemByReread(t *testing.T) {
-	items := []appwire.ThreadItem{
-		{Type: "agentMessage", ID: "settled", Text: "settled", Version: 1},
-		{Type: "agentMessage", ID: "streaming", Text: "streaming"},
+func TestPackTranscriptItemWindowRecoversCapWithheldItemsByReread(t *testing.T) {
+	tests := []struct {
+		name            string
+		turnID          string
+		items           []appwire.ThreadItem
+		itemTypes       []string
+		wantCapWithheld int
+	}{
+		{
+			name:   "in-flight message withheld",
+			turnID: "turn-live",
+			items: []appwire.ThreadItem{
+				{Type: "agentMessage", ID: "settled", Text: "settled", Version: 1},
+				{Type: "agentMessage", ID: "streaming", Text: "streaming"},
+			},
+			itemTypes:       []string{"messages"},
+			wantCapWithheld: 1,
+		},
+		{
+			name:   "running tool with queued message withheld",
+			turnID: "turn-batch",
+			items: []appwire.ThreadItem{
+				{Type: "agentMessage", ID: "settled", Text: "settled", Version: 1},
+				{Type: "commandExecution", ID: "running", Text: "running"},
+				{Type: "agentMessage", ID: "queued", Text: "queued", Version: 3},
+			},
+			itemTypes:       []string{"messages", "commandExecution"},
+			wantCapWithheld: 2,
+		},
 	}
-	options := testWindowPackOptions(appwire.ThreadWindowParams{
-		TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn-live"},
-		ItemTypes:  []string{"messages"},
-	})
-	options.ItemLimit = 1
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			options := testWindowPackOptions(appwire.ThreadWindowParams{
+				TurnWindow: &appwire.ThreadTurnWindow{Turn: test.turnID},
+				ItemTypes:  test.itemTypes,
+			})
+			options.ItemLimit = 1
 
-	got, err := packThreadTurnsWindowItemCandidates(testWindowCandidateResult(testWindowTurnCandidates("turn-live", items)), nil, options)
-	if err != nil {
-		t.Fatalf("cap-withheld in-flight item: %v", err)
-	}
-	if len(got.Data) != 1 || len(got.Data[0].Items) != 1 || got.Data[0].Items[0].ID != "settled" {
-		t.Fatalf("cap-withheld page = %+v, want the settled item only", got.Data)
-	}
-	elision := got.Data[0].Elision
-	if elision == nil || elision.CapWithheld != 1 {
-		t.Fatalf("cap-withheld elision = %+v", elision)
-	}
-	if elision.CapWithheldRecovery != appwire.ThreadElisionRecoveryRereadSettled || elision.ContinuationCursor != "" {
-		t.Fatalf("in-flight recovery = %+v, want the settled reread without a cursor", elision)
-	}
-}
-
-func TestPackTranscriptItemWindowKeepsRereadRecoveryWhenAWithheldToolRuns(t *testing.T) {
-	items := []appwire.ThreadItem{
-		{Type: "agentMessage", ID: "settled", Text: "settled", Version: 1},
-		{Type: "commandExecution", ID: "running", Text: "running"},
-		{Type: "agentMessage", ID: "queued", Text: "queued", Version: 3},
-	}
-	options := testWindowPackOptions(appwire.ThreadWindowParams{
-		TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn-batch"},
-		ItemTypes:  []string{"messages", "commandExecution"},
-	})
-	options.ItemLimit = 1
-
-	got, err := packThreadTurnsWindowItemCandidates(testWindowCandidateResult(testWindowTurnCandidates("turn-batch", items)), nil, options)
-	if err != nil {
-		t.Fatalf("cap-withheld tool suffix: %v", err)
-	}
-	if len(got.Data) != 1 || len(got.Data[0].Items) != 1 || got.Data[0].Items[0].ID != "settled" {
-		t.Fatalf("cap-withheld page = %+v, want the settled item only", got.Data)
-	}
-	elision := got.Data[0].Elision
-	if elision == nil || elision.CapWithheld != 2 {
-		t.Fatalf("cap-withheld elision = %+v, want both withheld items counted", elision)
-	}
-	if elision.CapWithheldRecovery != appwire.ThreadElisionRecoveryRereadSettled || elision.ContinuationCursor != "" {
-		t.Fatalf("recovery = %q cursor = %q, want reread-after-settle with no continuation past the running tool",
-			elision.CapWithheldRecovery, elision.ContinuationCursor)
+			got, err := packThreadTurnsWindowItemCandidates(testWindowCandidateResult(testWindowTurnCandidates(test.turnID, test.items)), nil, options)
+			if err != nil {
+				t.Fatalf("cap-withheld item: %v", err)
+			}
+			if len(got.Data) != 1 || len(got.Data[0].Items) != 1 || got.Data[0].Items[0].ID != "settled" {
+				t.Fatalf("cap-withheld page = %+v, want the settled item only", got.Data)
+			}
+			elision := got.Data[0].Elision
+			if elision == nil || elision.CapWithheld != test.wantCapWithheld {
+				t.Fatalf("cap-withheld elision = %+v, want %d withheld items", elision, test.wantCapWithheld)
+			}
+			if elision.CapWithheldRecovery != appwire.ThreadElisionRecoveryRereadSettled || elision.ContinuationCursor != "" {
+				t.Fatalf("recovery = %q cursor = %q, want reread-after-settle without a continuation",
+					elision.CapWithheldRecovery, elision.ContinuationCursor)
+			}
+		})
 	}
 }
 
@@ -1437,83 +1445,96 @@ func TestPackTranscriptItemWindowBudgetMeasuresEncodedTurnsAndTrimsByMode(t *tes
 	}
 }
 
-func TestPackTranscriptItemWindowKeepsEmptyBoundaryOnServedPage(t *testing.T) {
-	candidates := append(
-		testWindowTurnCandidates("turn-1", []appwire.ThreadItem{{
-			Type: "reasoning", ID: "item-1", Text: strings.Repeat("a", 10_000), Version: 1,
-		}}),
-		testWindowTurnCandidates("turn-3", []appwire.ThreadItem{{
-			Type: "reasoning", ID: "item-3", Text: strings.Repeat("c", 10_000), Version: 1,
-		}})...,
-	)
-	renumberCandidates(candidates, func(index int) appwire.ThreadItemPosition {
-		return appwire.ThreadItemPosition{Entry: uint64(index)}
-	})
-	result := testWindowCandidateResult(candidates)
-	result.TurnIDs = []string{"turn-1", "turn-2", "turn-3"}
-	var continuation transcriptWindowContinuation
-	options := testWindowPackOptions(appwire.ThreadWindowParams{
-		TurnWindow:        &appwire.ThreadTurnWindow{Latest: 3},
-		WindowBudgetBytes: 1,
-	})
-	options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
+func TestPackTranscriptItemWindowPlacesEmptyBoundaryTurn(t *testing.T) {
+	tests := []struct {
+		name              string
+		firstTurnID       string
+		firstItemID       string
+		firstText         string
+		secondTurnID      string
+		secondItemID      string
+		secondText        string
+		turnIDs           []string
+		window            *appwire.ThreadTurnWindow
+		wantServedTurnIDs []string
+		wantFirstWithheld string
+		wantLastWithheld  string
+		wantDirection     transcriptWindowContinuationDirection
+		wantPosition      appwire.ThreadItemPosition
+	}{
+		{
+			name:              "empty middle turn stays served with backward continuation",
+			firstTurnID:       "turn-1",
+			firstItemID:       "item-1",
+			firstText:         "a",
+			secondTurnID:      "turn-3",
+			secondItemID:      "item-3",
+			secondText:        "c",
+			turnIDs:           []string{"turn-1", "turn-2", "turn-3"},
+			window:            &appwire.ThreadTurnWindow{Latest: 3},
+			wantServedTurnIDs: []string{"turn-2", "turn-3"},
+			wantFirstWithheld: "turn-1",
+			wantLastWithheld:  "turn-1",
+			wantDirection:     transcriptWindowContinuationBackward,
+			wantPosition:      appwire.ThreadItemPosition{Entry: 1},
+		},
+		{
+			name:              "trailing empty turn withheld with forward continuation",
+			firstTurnID:       "turn-1",
+			firstItemID:       "item-1",
+			firstText:         "a",
+			secondTurnID:      "turn-2",
+			secondItemID:      "item-2",
+			secondText:        "b",
+			turnIDs:           []string{"turn-1", "turn-2", "turn-3"},
+			window:            &appwire.ThreadTurnWindow{Since: "turn-0", Limit: 3},
+			wantServedTurnIDs: []string{"turn-1"},
+			wantFirstWithheld: "turn-2",
+			wantLastWithheld:  "turn-3",
+			wantDirection:     transcriptWindowContinuationForward,
+			wantPosition:      appwire.ThreadItemPosition{Entry: 1},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidates := append(
+				testWindowTurnCandidates(test.firstTurnID, []appwire.ThreadItem{{
+					Type: "reasoning", ID: test.firstItemID, Text: strings.Repeat(test.firstText, 10_000), Version: 1,
+				}}),
+				testWindowTurnCandidates(test.secondTurnID, []appwire.ThreadItem{{
+					Type: "reasoning", ID: test.secondItemID, Text: strings.Repeat(test.secondText, 10_000), Version: 1,
+				}})...,
+			)
+			renumberCandidates(candidates, func(index int) appwire.ThreadItemPosition {
+				return appwire.ThreadItemPosition{Entry: uint64(index)}
+			})
+			result := testWindowCandidateResult(candidates)
+			result.TurnIDs = test.turnIDs
+			var continuation transcriptWindowContinuation
+			options := testWindowPackOptions(appwire.ThreadWindowParams{
+				TurnWindow:        test.window,
+				WindowBudgetBytes: 1,
+			})
+			options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 
-	got, err := packThreadTurnsWindowItemCandidates(result, nil, options)
-	if err != nil {
-		t.Fatalf("pack: %v", err)
-	}
-	servedTurnIDs := make([]string, len(got.Data))
-	for index := range got.Data {
-		servedTurnIDs[index] = got.Data[index].ID
-	}
-	if !reflect.DeepEqual(servedTurnIDs, []string{"turn-2", "turn-3"}) {
-		t.Fatalf("served turns = %v, want empty turn with newest positioned turn", servedTurnIDs)
-	}
-	if got.Window == nil || got.Window.FirstWithheldTurnID != "turn-1" || got.Window.LastWithheldTurnID != "turn-1" {
-		t.Fatalf("window result = %+v, want only oldest positioned turn withheld", got.Window)
-	}
-	if continuation.Direction != transcriptWindowContinuationBackward || continuation.Position != (appwire.ThreadItemPosition{Entry: 1}) {
-		t.Fatalf("continuation = %+v, want boundary at first served item", continuation)
-	}
-}
-
-func TestPackTranscriptItemWindowMovesTrailingEmptyTurnWithForwardContinuation(t *testing.T) {
-	candidates := append(
-		testWindowTurnCandidates("turn-1", []appwire.ThreadItem{{
-			Type: "reasoning", ID: "item-1", Text: strings.Repeat("a", 10_000), Version: 1,
-		}}),
-		testWindowTurnCandidates("turn-2", []appwire.ThreadItem{{
-			Type: "reasoning", ID: "item-2", Text: strings.Repeat("b", 10_000), Version: 1,
-		}})...,
-	)
-	renumberCandidates(candidates, func(index int) appwire.ThreadItemPosition {
-		return appwire.ThreadItemPosition{Entry: uint64(index)}
-	})
-	result := testWindowCandidateResult(candidates)
-	result.TurnIDs = []string{"turn-1", "turn-2", "turn-3"}
-	var continuation transcriptWindowContinuation
-	options := testWindowPackOptions(appwire.ThreadWindowParams{
-		TurnWindow:        &appwire.ThreadTurnWindow{Since: "turn-0", Limit: 3},
-		WindowBudgetBytes: 1,
-	})
-	options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
-
-	got, err := packThreadTurnsWindowItemCandidates(result, nil, options)
-	if err != nil {
-		t.Fatalf("pack: %v", err)
-	}
-	servedTurnIDs := make([]string, len(got.Data))
-	for index := range got.Data {
-		servedTurnIDs[index] = got.Data[index].ID
-	}
-	if !reflect.DeepEqual(servedTurnIDs, []string{"turn-1"}) {
-		t.Fatalf("served turns = %v, want oldest positioned turn", servedTurnIDs)
-	}
-	if got.Window == nil || got.Window.FirstWithheldTurnID != "turn-2" || got.Window.LastWithheldTurnID != "turn-3" {
-		t.Fatalf("window result = %+v, want trailing empty turn on withheld page", got.Window)
-	}
-	if continuation.Direction != transcriptWindowContinuationForward || continuation.Position != (appwire.ThreadItemPosition{Entry: 1}) {
-		t.Fatalf("continuation = %+v, want boundary at first withheld item", continuation)
+			got, err := packThreadTurnsWindowItemCandidates(result, nil, options)
+			if err != nil {
+				t.Fatalf("pack: %v", err)
+			}
+			servedTurnIDs := make([]string, len(got.Data))
+			for index := range got.Data {
+				servedTurnIDs[index] = got.Data[index].ID
+			}
+			if !reflect.DeepEqual(servedTurnIDs, test.wantServedTurnIDs) {
+				t.Fatalf("served turns = %v, want %v", servedTurnIDs, test.wantServedTurnIDs)
+			}
+			if got.Window == nil || got.Window.FirstWithheldTurnID != test.wantFirstWithheld || got.Window.LastWithheldTurnID != test.wantLastWithheld {
+				t.Fatalf("window result = %+v, want withheld %q..%q", got.Window, test.wantFirstWithheld, test.wantLastWithheld)
+			}
+			if continuation.Direction != test.wantDirection || continuation.Position != test.wantPosition {
+				t.Fatalf("continuation = %+v, want direction %q at %+v", continuation, test.wantDirection, test.wantPosition)
+			}
+		})
 	}
 }
 
@@ -1611,65 +1632,96 @@ func testPartialTransferResult() transcriptItemCandidateResult {
 	return result
 }
 
-func TestPackTranscriptWindowResumesEveryUnservedTurnAfterPartialTransfer(t *testing.T) {
+func TestPackTranscriptWindowResumesUnservedTurnsAfterPartialTransfer(t *testing.T) {
 	tests := []struct {
 		name              string
 		window            *appwire.ThreadTurnWindow
-		wantDirection     transcriptWindowContinuationDirection
-		wantResume        func(*appwire.ThreadTurnWindow) (string, int)
+		windowBudgetBytes int
+		wantServedTurns   int
+		wantWithheldTurns int
 		wantFirstWithheld string
 		wantLastWithheld  string
+		wantDirection     transcriptWindowContinuationDirection
+		wantResumeID      string
+		wantResumeLimit   int
 	}{
 		{
-			name:          "latest",
-			window:        &appwire.ThreadTurnWindow{Latest: 12},
-			wantDirection: transcriptWindowContinuationBackward,
-			wantResume: func(resume *appwire.ThreadTurnWindow) (string, int) {
-				return resume.Before.TurnID, resume.Before.Limit
-			},
+			name:              "latest with one-byte budget",
+			window:            &appwire.ThreadTurnWindow{Latest: 12},
+			windowBudgetBytes: 1,
+			wantServedTurns:   3,
+			wantWithheldTurns: 9,
 			wantFirstWithheld: "upstream-first",
 			wantLastWithheld:  "turn-01",
+			wantDirection:     transcriptWindowContinuationBackward,
+			wantResumeID:      "turn-02",
+			wantResumeLimit:   9,
 		},
 		{
-			name:          "since",
-			window:        &appwire.ThreadTurnWindow{Since: "turn-seed", Limit: 12},
-			wantDirection: transcriptWindowContinuationForward,
-			wantResume: func(resume *appwire.ThreadTurnWindow) (string, int) {
-				return resume.Since, resume.Limit
-			},
+			name:              "since with one-byte budget",
+			window:            &appwire.ThreadTurnWindow{Since: "turn-seed", Limit: 12},
+			windowBudgetBytes: 1,
+			wantServedTurns:   3,
+			wantWithheldTurns: 9,
 			wantFirstWithheld: "turn-04",
 			wantLastWithheld:  "upstream-last",
+			wantDirection:     transcriptWindowContinuationForward,
+			wantResumeID:      "turn-03",
+			wantResumeLimit:   9,
 		},
 		{
-			name:          "before",
-			window:        &appwire.ThreadTurnWindow{Before: &appwire.ThreadTurnBoundary{TurnID: "turn-after", Limit: 12}},
-			wantDirection: transcriptWindowContinuationBackward,
-			wantResume: func(resume *appwire.ThreadTurnWindow) (string, int) {
-				return resume.Before.TurnID, resume.Before.Limit
-			},
+			name:              "before with one-byte budget",
+			window:            &appwire.ThreadTurnWindow{Before: &appwire.ThreadTurnBoundary{TurnID: "turn-after", Limit: 12}},
+			windowBudgetBytes: 1,
+			wantServedTurns:   3,
+			wantWithheldTurns: 9,
 			wantFirstWithheld: "upstream-first",
 			wantLastWithheld:  "turn-01",
+			wantDirection:     transcriptWindowContinuationBackward,
+			wantResumeID:      "turn-02",
+			wantResumeLimit:   9,
+		},
+		{
+			name:              "since with default budget",
+			window:            &appwire.ThreadTurnWindow{Since: "turn-seed", Limit: 12},
+			windowBudgetBytes: 0,
+			wantServedTurns:   4,
+			wantWithheldTurns: 8,
+			wantFirstWithheld: "upstream-first",
+			wantLastWithheld:  "upstream-last",
+			wantDirection:     transcriptWindowContinuationForward,
+			wantResumeID:      "turn-04",
+			wantResumeLimit:   8,
+		},
+		{
+			name:              "latest with default budget",
+			window:            &appwire.ThreadTurnWindow{Latest: 12},
+			windowBudgetBytes: 0,
+			wantServedTurns:   4,
+			wantWithheldTurns: 8,
+			wantFirstWithheld: "upstream-first",
+			wantLastWithheld:  "upstream-last",
+			wantDirection:     transcriptWindowContinuationBackward,
+			wantResumeID:      "turn-01",
+			wantResumeLimit:   8,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var continuation transcriptWindowContinuation
 			options := testWindowPackOptions(appwire.ThreadWindowParams{
-				TurnWindow: test.window, WindowBudgetBytes: 1,
+				TurnWindow: test.window, WindowBudgetBytes: test.windowBudgetBytes,
 			})
 			options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
 			got, err := packThreadTurnsWindowItemCandidates(testPartialTransferResult(), nil, options)
 			if err != nil {
 				t.Fatalf("pack: %v", err)
 			}
-			if ids := turnIDsFromTurns(got.Data); len(ids) != 3 {
-				t.Fatalf("served turns = %v, want three of the four delivered turns", ids)
+			if ids := turnIDsFromTurns(got.Data); len(ids) != test.wantServedTurns {
+				t.Fatalf("served turns = %v, want %d delivered turns", ids, test.wantServedTurns)
 			}
-			if got.Window == nil || got.Window.WithheldTurns != 9 {
-				t.Fatalf("window result = %+v, want the one locally withheld turn plus eight upstream", got.Window)
-			}
-			if got.Window.ContinuationCursor == "" {
-				t.Fatal("partial transfer minted no continuation")
+			if got.Window == nil || got.Window.WithheldTurns != test.wantWithheldTurns || got.Window.ContinuationCursor == "" {
+				t.Fatalf("window result = %+v, want %d withheld turns with a continuation", got.Window, test.wantWithheldTurns)
 			}
 			if got.Window.FirstWithheldTurnID != test.wantFirstWithheld || got.Window.LastWithheldTurnID != test.wantLastWithheld {
 				t.Fatalf("reported withheld turns = %q..%q, want %q..%q",
@@ -1682,78 +1734,16 @@ func TestPackTranscriptWindowResumesEveryUnservedTurnAfterPartialTransfer(t *tes
 				t.Fatal("continuation has no resume window")
 			}
 			if test.wantDirection == transcriptWindowContinuationForward {
-				if continuation.ResumeWindow.Since == "" {
-					t.Fatalf("forward resume window = %+v, want a since selector", continuation.ResumeWindow)
-				}
-			} else if continuation.ResumeWindow.Before == nil {
-				t.Fatalf("backward resume window = %+v, want a before selector", continuation.ResumeWindow)
-			}
-			if turnID, limit := test.wantResume(continuation.ResumeWindow); limit != 9 {
-				t.Fatalf("resume window %q limit = %d, want every unserved turn (9)", turnID, limit)
-			}
-		})
-	}
-}
-
-func TestPackTranscriptWindowResumesUpstreamTurnsWhenAllDeliveredTurnServed(t *testing.T) {
-	tests := []struct {
-		name          string
-		window        *appwire.ThreadTurnWindow
-		wantDirection transcriptWindowContinuationDirection
-		wantResumeID  string
-		wantLimit     int
-	}{
-		{
-			name:          "since",
-			window:        &appwire.ThreadTurnWindow{Since: "turn-seed", Limit: 12},
-			wantDirection: transcriptWindowContinuationForward,
-			wantResumeID:  "turn-04",
-			wantLimit:     8,
-		},
-		{
-			name:          "latest",
-			window:        &appwire.ThreadTurnWindow{Latest: 12},
-			wantDirection: transcriptWindowContinuationBackward,
-			wantResumeID:  "turn-01",
-			wantLimit:     8,
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var continuation transcriptWindowContinuation
-			options := testWindowPackOptions(appwire.ThreadWindowParams{TurnWindow: test.window})
-			options.MintContinuationCursor = captureContinuationCursor(t, &continuation, "window-continuation")
-			got, err := packThreadTurnsWindowItemCandidates(testPartialTransferResult(), nil, options)
-			if err != nil {
-				t.Fatalf("pack: %v", err)
-			}
-			if ids := turnIDsFromTurns(got.Data); len(ids) != 4 {
-				t.Fatalf("served turns = %v, want every delivered turn", ids)
-			}
-			if got.Window == nil || got.Window.WithheldTurns != 8 || got.Window.ContinuationCursor == "" {
-				t.Fatalf("window result = %+v, want the eight upstream turns withheld with a continuation", got.Window)
-			}
-			if got.Window.FirstWithheldTurnID != "upstream-first" || got.Window.LastWithheldTurnID != "upstream-last" {
-				t.Fatalf("reported withheld turns = %q..%q, want the upstream boundaries",
-					got.Window.FirstWithheldTurnID, got.Window.LastWithheldTurnID)
-			}
-			if continuation.Direction != test.wantDirection {
-				t.Fatalf("continuation direction = %q, want %q", continuation.Direction, test.wantDirection)
-			}
-			if continuation.ResumeWindow == nil {
-				t.Fatal("continuation has no resume window")
-			}
-			if test.wantDirection == transcriptWindowContinuationForward {
-				if continuation.ResumeWindow.Since != test.wantResumeID || continuation.ResumeWindow.Limit != test.wantLimit {
+				if continuation.ResumeWindow.Since != test.wantResumeID || continuation.ResumeWindow.Limit != test.wantResumeLimit {
 					t.Fatalf("forward resume window = %+v, want since %q limit %d",
-						continuation.ResumeWindow, test.wantResumeID, test.wantLimit)
+						continuation.ResumeWindow, test.wantResumeID, test.wantResumeLimit)
 				}
 			} else {
 				if continuation.ResumeWindow.Before == nil ||
 					continuation.ResumeWindow.Before.TurnID != test.wantResumeID ||
-					continuation.ResumeWindow.Before.Limit != test.wantLimit {
+					continuation.ResumeWindow.Before.Limit != test.wantResumeLimit {
 					t.Fatalf("backward resume window = %+v, want before %q limit %d",
-						continuation.ResumeWindow, test.wantResumeID, test.wantLimit)
+						continuation.ResumeWindow, test.wantResumeID, test.wantResumeLimit)
 				}
 			}
 		})
@@ -1932,7 +1922,7 @@ func TestPackTranscriptItemWindowAlwaysServesOneBoundedFragment(t *testing.T) {
 	}
 }
 
-func TestPackTranscriptItemLegacyWrappersKeepExactBytes(t *testing.T) {
+func TestPackTranscriptItemReadAndListWrappersKeepExactBytes(t *testing.T) {
 	candidates := testItemCandidates(45)
 	identity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "legacy-parity", ProjectionVersion: 1}
 	result := testWindowCandidateResult(candidates)
