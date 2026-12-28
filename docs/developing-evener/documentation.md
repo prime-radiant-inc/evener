@@ -25,6 +25,11 @@ the same operating references that the built-in skill loads. Read the
 moving a reference. Keep its agent instructions usable without a browser and
 its examples readable on the site.
 
+Keep one-off specs out of the repository root. Put active designs in
+`docs/superpowers/specs/` and local reports in the ignored `.superpowers/`
+directory. When a feature ships, document its behavior in the owning guide
+and point callers there. Retire superseded drafts. [Git keeps the history](../superpowers/README.md#what-is-here).
+
 For AppWire, change the [catalog](../../appwire/protocol.go) or the
 [reference template](../../internal/appwiredoc/protocol.md.tmpl), run
 `make generate`, and inspect the diff. Check examples against a client test.

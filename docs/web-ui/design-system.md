@@ -104,16 +104,14 @@ glyph in its own slot beside the text. Check the control at its rendered size
 in light and dark themes. The **IconButton**, **Menu** and **SendIcon** sections
 in `/dev/widgets` render the production drawings.
 
-Every web icon paints one optical weight: 1.5 CSS px at every box size
-(`widgets/internal/iconStroke.ts`). Lucide states its stroke in viewBox units,
-so each glyph opts into `nonScalingStroke`; a 12 px glyph and a 24 px glyph
-then draw the same line, and `styles/icon-family.contract.test.ts` fails any
-other declared weight, any icon element drawn without the exemption, and any
-stylesheet that states a stroke weight. A glyph reached through a lookup table
-(`widgets/toolicon`, `widgets/chevron`, `panes/session/transcript/tools/taskCheck`)
-is covered where it draws instead: each of those suites asserts the 1.5 px
-stroke and the non-scaling effect on the rendered nodes. The same contract applies to the glyphs that
-are not actions: `widgets/toolicon` (one glyph per tool family),
+Every web icon draws a 1.5 CSS px line at every box size. Lucide measures
+strokes in viewBox units, so pass `strokeWidth={ICON_STROKE}` with
+`nonScalingStroke` to keep the line equally thick on 12 px and 24 px glyphs.
+Use the shared weight in `widgets/internal/iconStroke.ts` and leave stroke
+width out of stylesheets. The `widgets/toolicon`, `widgets/chevron` and
+`panes/session/transcript/tools/taskCheck` tests check the weight and
+non-scaling effect on the rendered nodes. The same contract applies to
+glyphs that are not actions: `widgets/toolicon` (one glyph per tool family),
 `widgets/chevron`, `widgets/dialog/CloseIcon`, `widgets/openbutton`,
 `widgets/copybutton`, `widgets/sendicon`, `widgets/steeringglyph`,
 `widgets/failureglyph`, and the pane glyphs beside them.
@@ -1089,8 +1087,8 @@ Every widget lives at `src/widgets/<name>/` (`index.tsx` + `<name>.module.css` +
 `<name>.test.tsx`), is re-exported from the controller-owned barrel `src/widgets/index.ts`, and
 has a gallery section at `src/dev/gallery-sections/<name>.tsx` showing every documented state in
 both themes (enforced by `src/dev/WidgetGallery.test.tsx`'s completeness test — see §4).
-`src/widgets/internal/` (currently just `requireClass`, a CSS-Modules type-safety helper) is
-implementation machinery, not a widget: no gallery section, not in the barrel.
+Helpers in `src/widgets/internal/`, such as `requireClass` and `ICON_STROKE`,
+have no gallery section or barrel export.
 
 Every widget's public component and types are exported through that barrel,
 `src/widgets/index.ts`; VisuallyHidden, Banner, MermaidDiagram, HoverCard, and the CloseIcon and

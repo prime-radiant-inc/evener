@@ -382,6 +382,14 @@ that restarts its numbering; dropping that rule needs a continuity signal on
 the wire. The restart still interrupts the active wait; the summary clears with
 its turn.
 
+Within a runtime, clients remember the stamp of an ended quota wait so a stale
+thread read cannot revive it
+([`reconcileQuotaWait`](../../appwire-client/typescript/transcriptHistory.ts)).
+A saved-history fallback after a failed live read or a daemonless index read
+leaves the live wait and its retry details intact. A live daemon can report
+that the wait has ended even when the transcript items come from saved
+history.
+
 Question resolution returns the parent to work while its turn resumes; a turn
 that then ends with children still running leaves the parent waiting on them.
 Once the last running child settles, each client resumes its normal
