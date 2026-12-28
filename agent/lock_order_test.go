@@ -38,8 +38,6 @@ type lockOrderRule struct {
 
 // lockOrderRules are the lock-order rules the recorder checks.
 var lockOrderRules = []lockOrderRule{
-	// retirementDelegateBlockers holds the manager mutex while locking each child.
-	{outer: "subagentManager.mu", inner: "subagent.mu"},
 	// admitReconstructed holds the manager mutex while its bind closure calls AttachRuntime.
 	{outer: "subagentManager.mu", inner: "delegateTreeController.mu"},
 	// routeWatchNotifications, closeRuntimeState and releaseQuiescentRuntime take watchNotifyMu first.
@@ -774,13 +772,29 @@ func requireWatchDelivered(t *testing.T, root *Session) {
 	}
 }
 
-// observeRestoredChild drives
-// the production path that nests the locks on a real session. A send to a
-// cold delegate restores it through delegateRuntime.restoreIdle, which names
-// the child's lock from the session's manager, and the send admits the child
-// through admitReconstructed. retirementDelegateBlockers then holds the
-// manager mutex while it takes the child's mutex. The recorder is installed
-// on the session's tracer before the send.
+func (r *lockRecorder) checkRetirement(t *testing.T, root *Session, sub *subagent) lockRecorderSnapshot {
+	t.Helper()
+	before := r.snapshot().acquired
+	root.retirementDelegateBlockers()
+	snap := r.snapshot()
+	manager, child := &root.subagents.mu.lockIdentity, &sub.mu.lockIdentity
+	for _, name := range []string{manager.rule, child.rule} {
+		if snap.acquired[name] == before[name] {
+			t.Errorf("retirement did not acquire %s", name)
+		}
+	}
+	for edge := range snap.observed {
+		outer, inner := edge.outer.lockIdentity, edge.inner.lockIdentity
+		if (outer == manager && inner == child) || (outer == child && inner == manager) {
+			t.Errorf("undeclared retirement pair %s -> %s: %v", outer.rule, inner.rule, edge.frames)
+		}
+	}
+	return snap
+}
+
+// A send to a cold delegate restores it through delegateRuntime.restoreIdle,
+// which names the child's lock from the session's manager, and admits it
+// through admitReconstructed.
 func observeRestoredChild(t *testing.T) lockRecorderSnapshot {
 	fixture := newColdDelegateFixture(t, "")
 	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
@@ -817,21 +831,14 @@ func observeRestoredChild(t *testing.T) lockRecorderSnapshot {
 		}
 	}
 
-	root.retirementDelegateBlockers()
-
-	snap := rec.snapshot()
-	snap.requireOrdered(t, &root.subagents.mu, &sub.mu)
+	snap := rec.checkRetirement(t, root, sub)
 	snap.requireOrdered(t, &root.subagents.mu, &root.delegateController.mu)
 	root.Close()
 	return rec.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu", "jobManager.watchNotifyMu")
 }
 
-// observeSpawnedChild drives
-// the same retirement path after a spawn: createDelegate builds the child
-// through prepareDelegateRun, which names the child's lock from the session's
-// manager, and retirementDelegateBlockers nests the locks once the child is
-// at rest. The recorder is installed on the session's tracer before the
-// spawn.
+// createDelegate builds the child through prepareDelegateRun, which names
+// the child's lock from the session's manager.
 func observeSpawnedChild(t *testing.T) lockRecorderSnapshot {
 	fixture := newOwnTimerFixture(t)
 	fixture.root.SetNotifyFunc(nil)
@@ -847,20 +854,8 @@ func observeSpawnedChild(t *testing.T) lockRecorderSnapshot {
 		t.Error("the spawned child does not share the root's lock tracer")
 	}
 	requireSessionLockNames(t, sub.sess)
-	fixture.root.retirementDelegateBlockers()
-
-	snap := rec.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
-	snap.requireOrdered(t, &fixture.root.subagents.mu, &sub.mu)
-	return snap
-}
-
-// TestLockOrderInvertedAcquisitionIsReported takes the manager mutex while
-// holding a child's lock and expects the recorder to report exactly that pair.
-func TestLockOrderInvertedAcquisitionIsReported(t *testing.T) {
-	t.Parallel()
-	m, _ := newLockOrderManager(0)
-	child := newNamedChild(m, "child")
-	requireInversionReported(t, &m.mu, &child.mu)
+	rec.checkRetirement(t, fixture.root, sub)
+	return rec.requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
 }
 
 func TestLockOrderInvertedManagerController(t *testing.T) {
@@ -1025,9 +1020,9 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 			if !atBarrier.heldTogether(&s.subagents.mu, &children[i].mu) {
 				t.Errorf("at the barrier no goroutine holds session %s's manager mutex and child mutex together: %v", s.id, atBarrier.held)
 			}
-			if !slices.Contains(atBarrier.ordered, lockOrderPair{outer: &s.subagents.mu.lockIdentity, inner: &children[i].mu.lockIdentity}) {
-				t.Errorf("recorder did not observe session %s's child lock under its manager mutex", s.id)
-			}
+		}
+		if len(atBarrier.observed) != len(sessions) {
+			t.Errorf("observed %d nesting paths, want one per session", len(atBarrier.observed))
 		}
 	}
 	barrier.releaseAndWait()
@@ -1090,8 +1085,8 @@ func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 		if len(held) != len(want) || !slices.Contains(held, want[0]) || !slices.Contains(held, want[1]) {
 			t.Errorf("at the barrier the goroutines hold %v, want one goroutine on each of %v", held, want)
 		}
-		if len(atBarrier.ordered) != len(children) {
-			t.Errorf("recorder observed %d child locks taken under the manager mutex, want %d", len(atBarrier.ordered), len(children))
+		if len(atBarrier.observed) != len(children) {
+			t.Errorf("recorder observed %d child locks taken under the manager mutex, want %d", len(atBarrier.observed), len(children))
 		}
 	}
 	barrier.releaseAndWait()
@@ -1219,7 +1214,7 @@ func TestLockOrderConcurrentReaders(t *testing.T) {
 func TestLockOrderReadUnderWrite(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
-	inner := tracedRWMutex{rule: subagentLockRule, tracer: tracer}
+	inner := tracedRWMutex{rule: "delegateTreeController.mu", tracer: tracer}
 	rec := newLockRecorder()
 	rec.observe(t, tracer)
 	m.mu.Lock()

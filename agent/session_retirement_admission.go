@@ -41,19 +41,23 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	return blockers
 }
 
-// retirementDelegateBlockers reads only this runtime's local delivery and
-// child-manager obligations. It must not recursively scan the shared tree.
+// retirementDelegateBlockers checks only this runtime's local obligations.
+// No other lock is taken under the manager mutex: each child guards its own state.
 func (s *Session) retirementDelegateBlockers() []RetirementBlocker {
 	blocked := s.delegateDeliveryResiduePending()
 	if m := s.subagents; m != nil {
 		m.mu.Lock()
 		blocked = blocked || len(m.reconstructing) != 0 || m.closing
+		subs := make([]*subagent, 0, len(m.subs))
 		for _, sub := range m.subs {
+			subs = append(subs, sub)
+		}
+		m.mu.Unlock()
+		for _, sub := range subs {
 			sub.mu.Lock()
 			blocked = blocked || sub.running || sub.driving || sub.finalizing
 			sub.mu.Unlock()
 		}
-		m.mu.Unlock()
 	}
 	if blocked {
 		return []RetirementBlocker{{Category: "delegate", SessionID: s.id, DelegateID: s.owningDelegateID}}
