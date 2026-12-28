@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // countRemoteSubscribes counts the subscribed thread/read requests the source has
@@ -193,11 +194,7 @@ func TestRemoteHubFailedReplacementHandoffCannotLoseConcurrentRoute(t *testing.T
 		defer close(discarded)
 		source.discardSubscriber(sub, previous)
 	}()
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the failed replacement's hand-off never ran")
-	}
+	testwait.Receive(t, "the failed replacement's hand-off", entered)
 
 	// The table has been swapped back to previous and the hand-off is still to
 	// run, so a route cannot be between its capture and its send.
