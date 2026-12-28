@@ -153,7 +153,7 @@ func loadPluginDirs(t *testing.T, dirs []string) []plugin.Instance {
 // TestPluginLoadedData_PopulatedByInitPlugins verifies that the PLUGIN_LOADED
 // event emitted by initPlugins correctly reflects the actual plugin content —
 // name, dir, skill count, agent count, and manifest flavor. This exercises the
-// production mapping in session_init.go, not just struct field reads.
+// production mapping in session_plugins.go, not just struct field reads.
 func TestPluginLoadedData_PopulatedByInitPlugins(t *testing.T) {
 	t.Parallel()
 	dir := makePluginDir(t, "count-plugin")

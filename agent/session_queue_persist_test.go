@@ -41,7 +41,7 @@ func newQueuePersistTestSession(t *testing.T, dir string) *Session {
 
 // restoreQueuePersistTestSession reconstructs the session with id from dir the
 // way a real daemon resume does: load the persisted SessionMeta, then call
-// RestoreSessionFromMetaWithConfig (agent/session_init.go), the exact function
+// RestoreSessionFromMetaWithConfig (agent/session_restore.go), the exact function
 // `evener serve --resume` uses.
 func restoreQueuePersistTestSession(t *testing.T, dir, id string) *Session {
 	t.Helper()

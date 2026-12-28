@@ -734,7 +734,7 @@ func TestRestoredFailureBoundaryDivergenceShiftDecidesSteerProvenance(t *testing
 // boundary's malformed-ask diagnostic: the door derives pending from the
 // transcript exactly as restore does, and an ask round whose questions
 // cannot parse leaves the pending-ask holds inert. Restore warns about
-// that (session_init.go), so the interrupt-rejection path must warn too.
+// that (session_restore.go), so the interrupt-rejection path must warn too.
 func TestRestoredFailureBoundaryWarnsOnUnparseablePendingAsk(t *testing.T) {
 	t.Parallel()
 	sess := newTestSessionForEnvctx(t)

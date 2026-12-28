@@ -182,7 +182,7 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 
 // TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick covers the fourth kick
 // path: a restored active goal. RestoreSessionFromMeta loads an active goal
-// into the store "loaded but idle" (agent/session_init.go:405-407 — restore
+// into the store "loaded but idle" (agent/session_restore.go — restore
 // itself contains no kick call at all, confirmed by inspection: the only
 // production sink for a kick is server.Server.SubmitContinuation, invoked
 // solely through the Session.kickFunc callback wired by bridgeSession AFTER

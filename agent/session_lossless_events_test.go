@@ -265,7 +265,7 @@ func fillEventBuffer(s *Session) {
 //
 // This is not a daemon-shutdown path. Every session NewSession or restore builds
 // owns a cancellable context whether or not a LifetimeContext was supplied
-// (session_init.go), so it covers an ordinary Close: the clear that supersedes a
+// (session_init.go, session_restore.go), so it covers an ordinary Close: the clear that supersedes a
 // session with a send parked on its full buffer, a one-shot run's close, any
 // library close. The session here is therefore a real one, not the struct
 // literal the other tests in this file use -- that one has no session context at
