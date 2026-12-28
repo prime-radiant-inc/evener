@@ -157,7 +157,7 @@ func (p *partSet) requireWhole(t *testing.T, what string) {
 // them in the same mode.
 func TestCIRootLanesRunEveryRootPackageOnce(t *testing.T) {
 	packages := []string{
-		"primeradiant.com/evener", "primeradiant.com/evener/cmd/evener", "primeradiant.com/evener/cmd/evener-hub",
+		"primeradiant.com/evener/test/repo", "primeradiant.com/evener/cmd/evener", "primeradiant.com/evener/cmd/evener-hub",
 		"primeradiant.com/evener/cmd/evener-hub/internal/hubcore", "primeradiant.com/evener/internal/plugins",
 		"primeradiant.com/evener/internal/transcriptindex",
 	}

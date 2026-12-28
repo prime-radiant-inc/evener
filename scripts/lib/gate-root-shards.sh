@@ -26,8 +26,9 @@
 # Any other value is refused: a mistyped toggle must not quietly drop a
 # package or run it twice.
 ROOT_SHARDED=("hub HUB cmd/evener-hub" "cli CLI cmd/evener" "index INDEX internal/transcriptindex")
-ROOT_REPO_PACKAGE=primeradiant.com/evener
-ROOT_INDEX_PACKAGE=primeradiant.com/evener/internal/transcriptindex
+ROOT_MODULE_PATH=primeradiant.com/evener
+ROOT_REPO_PACKAGE=$ROOT_MODULE_PATH/test/repo
+ROOT_INDEX_PACKAGE=$ROOT_MODULE_PATH/internal/transcriptindex
 
 # root_shard_mode PREFIX — print shard, inline or elsewhere for that package.
 root_shard_mode() {
@@ -56,7 +57,7 @@ root_shard_excluded_packages() {
 	for entry in "${ROOT_SHARDED[@]}"; do
 		read -r label prefix dir <<<"$entry"
 		mode=$(root_shard_mode "$prefix") || return $?
-		[ "$mode" = inline ] || printf 'primeradiant.com/evener/%s\n' "$dir"
+		[ "$mode" = inline ] || printf '%s/%s\n' "$ROOT_MODULE_PATH" "$dir"
 	done
 }
 
@@ -92,8 +93,8 @@ root_rest_packages() {
 		0) continue ;;
 		repo) [ "$pkg" = "$ROOT_REPO_PACKAGE" ] || continue ;;
 		index) [ "$pkg" = "$ROOT_INDEX_PACKAGE" ] || continue ;;
-		internal) [[ $pkg == "$ROOT_REPO_PACKAGE"/internal/* && $pkg != "$ROOT_INDEX_PACKAGE" ]] || continue ;;
-		others) [[ $pkg != "$ROOT_REPO_PACKAGE" && $pkg != "$ROOT_REPO_PACKAGE"/internal/* ]] || continue ;;
+		internal) [[ $pkg == "$ROOT_MODULE_PATH"/internal/* && $pkg != "$ROOT_INDEX_PACKAGE" ]] || continue ;;
+		others) [[ $pkg != "$ROOT_REPO_PACKAGE" && $pkg != "$ROOT_MODULE_PATH"/internal/* ]] || continue ;;
 		esac
 		[[ $'\n'"$excluded"$'\n' == *$'\n'"$pkg"$'\n'* ]] || printf '%s\n' "$pkg"
 	done

@@ -17,7 +17,7 @@ func fixtureFiles() map[string]string {
 	return map[string]string{
 		"go.work": "go 1.27.0\n\nuse (\n\t.\n\t./agent\n\t./llm\n)\n",
 		"go.mod":  "module fixture.test/repo\n\ngo 1.27.0\n",
-		"evener_test.go": `package repo_test
+		"test/repo/evener_test.go": `package repo_test
 
 import "os"
 
@@ -458,11 +458,9 @@ func TestGoSourceInsideATypeScriptTreeIsAPackageAndATreeChange(t *testing.T) {
 	}, restPartLanes, goSourceLanes, typeScriptLanes)...)
 }
 
-// "." and ".." are everywhere in Go source (string splits, relative walks
-// from a package directory) and name no package: the root package's own
-// change reaches only the root module.
+// A change to the repository tests reaches their own parts in the root module.
 func TestRootPackageChangeRunsOnlyTheRootModuleLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "evener_test.go"), slices.Concat([]string{
+	requireRuns(t, planFixture(t, "test/repo/evener_test.go"), slices.Concat([]string{
 		"fuzz-parts/agent",
 		"fuzz-parts/others",
 	}, repoPartLanes, goSourceLanes)...)
@@ -534,10 +532,10 @@ var list = exec.Command("git", "ls-files", "-z")
 	}
 }
 
-// A root package test runs at the repository root, so listing files there
-// lists the whole repository with no climb to name it.
+// TestMain runs the repository tests at the root, so listing files there
+// lists the whole repository with no climb in the test itself.
 func TestRootPackageTestListingFilesIsReachedByEveryChange(t *testing.T) {
-	extra := map[string]string{"audit_test.go": `package evener_test
+	extra := map[string]string{"test/repo/audit_test.go": `package repo_test
 
 import "os/exec"
 

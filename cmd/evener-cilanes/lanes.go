@@ -32,7 +32,7 @@ func (l lane) id() string {
 }
 
 const (
-	repoPackage      = "."
+	repoPackage      = "test/repo"
 	indexPackage     = "internal/transcriptindex"
 	hubPackage       = "cmd/evener-hub"
 	cliPackage       = "cmd/evener"

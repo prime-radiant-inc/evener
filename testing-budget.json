@@ -31,7 +31,6 @@
   "TestValidateDeployBinaryAcceptsAGenuineEvenerArtifact": 30
  },
  "packages": {
-  "primeradiant.com/evener": 320.0,
   "primeradiant.com/evener/appwire": 2.0,
   "primeradiant.com/evener/appwire/appwiretest": 2.0,
   "primeradiant.com/evener/buildinfo": 2.0,
@@ -72,6 +71,7 @@
   "primeradiant.com/evener/test/e2e/fake429": 2.0,
   "primeradiant.com/evener/test/e2e/fakellm/cmd": 2.0,
   "primeradiant.com/evener/test/e2e/providers": 2.0,
+  "primeradiant.com/evener/test/repo": 320.0,
   "primeradiant.com/evener/test/scenarios": 2.0,
   "primeradiant.com/evener/tools/tool-fluency/cmd/evener-fluency": 27.24,
   "primeradiant.com/evener/agent": 529.74,
@@ -194,7 +194,6 @@
   "primeradiant.com/evener/tools/commit-provenance": 2.0
  },
  "wallPackages": {
-  "primeradiant.com/evener": 225.28,
   "primeradiant.com/evener/appwire": 2.0,
   "primeradiant.com/evener/appwire/appwiretest": 2.0,
   "primeradiant.com/evener/buildinfo": 2.0,
@@ -236,6 +235,7 @@
   "primeradiant.com/evener/test/e2e/fakellm/cmd": 2.0,
   "primeradiant.com/evener/test/e2e/providers": 2.0,
   "primeradiant.com/evener/test/e2e/providers/cmd": 2.0,
+  "primeradiant.com/evener/test/repo": 225.28,
   "primeradiant.com/evener/test/scenarios": 2.0,
   "primeradiant.com/evener/tools/tool-fluency/cmd/evener-fluency": 21.67,
   "primeradiant.com/evener/agent": 130.64,

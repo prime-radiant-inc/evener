@@ -25,6 +25,11 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	// The suite runs scripts and reads fixtures relative to the repository root.
+	if err := os.Chdir("../.."); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	if timingBinDir != "" {
 		_ = os.RemoveAll(timingBinDir)

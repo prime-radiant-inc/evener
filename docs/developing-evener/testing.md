@@ -680,7 +680,8 @@ timing rows of every part and checks them (see [The Test Timing
 Ratchet](#the-test-timing-ratchet)). `WEB=0` keeps frontend tests from being
 duplicated.
 
-The parts of a lane run each of its tests once. `ci_lane_parts_test.go` runs
+The parts of a lane run each of its tests once.
+[`ci_lane_parts_test.go`](../../test/repo/ci_lane_parts_test.go) runs
 every cell's own CI step against a stand-in for the test runner and checks that
 the selections add up to the whole; the runners' tests, and the frontend's
 `scripts/vitest-shards.test.mjs` for vitest's own shards, check that a selection
@@ -802,7 +803,7 @@ physical spelling of the root.
 To test this, set `TMPDIR` to a writable, executable directory with
 a trailing slash. Force the module runner to use that fallback with
 `GATE_SCRATCH_MIN_KB=1099511627776`, as in
-[the runner tests](../../gatemodulerunner_test.go). Otherwise a usable
+[the runner tests](../../test/repo/gatemodulerunner_test.go). Otherwise a usable
 `/dev/shm` can bypass your test directory. Compare the streams'
 `TMPDIR` values with `cd "$TMPDIR" && pwd -P` from the parent
 shell. Each stream must have its own directory under that physical
@@ -1147,8 +1148,8 @@ Each changed path is one of four kinds:
 A package whose tests read the whole repository is reached by every change,
 because no name says which files they read. The classifier recognizes such a
 test file by two things together: it names the repository root, and it lists
-or walks a directory. A file names the root when it is in the root package (whose
-tests run at the root), when it names a `..` chain that climbs from its
+or walks a directory. A file names the root when its tests run there (as in
+`test/repo`), when it names a `..` chain that climbs from its
 package to the root, or when it asks git for `--show-toplevel`; it lists or
 walks when it names `ls-files` or calls a `Walk` or `WalkDir`. A climb alone
 only says where the paths a test names start, so a test that builds
@@ -1161,7 +1162,7 @@ the merge group's full run catches. A rule about the repository's own text
 belongs in `make lint-repo-audit` rather than in a test that walks the tree
 ([linting.md](linting.md)).
 
-The root package's tests count as whole-tree reads (`TestInstallTarget`
+The tests in `test/repo` count as whole-tree reads (`TestInstallTarget`
 copies every tracked file), and so do the hub's tutorial tests, which name
 the root to build binaries and walk session state. The `repo` and hub parts of
 `race-root` and `tests` therefore run for every change; a change in the
@@ -1564,7 +1565,7 @@ A package whose tests compile Go as a child process (`go build`, `go test -c`,
 compile costs more on a cold build cache, which CI runs on whenever its cache is
 evicted or a toolchain bump changes the key. The slowest legitimate observation
 for such a package is therefore a cold one: its CPU budget is the larger of its
-warm and cold-cache measurements. Those packages are the root package,
+warm and cold-cache measurements. Those packages are `test/repo`,
 `agent`, `cmd/evener`, `cmd/evener-dev`, `cmd/evener-hub` and its `sshconn`,
 `cmd/evener-internalcheck`, the `mcp-server` extension example and
 `tools/tool-fluency/cmd/evener-fluency`. In practice the gap is small: most of
@@ -1996,6 +1997,12 @@ isolate helper; the `test-hygiene-ratchets` check of `make lint-repo-audit`
 holds the target bodies that fork HOME to the number they carry today.
 
 ## Test File Layout
+
+Keep Go tests beside the package they exercise. Put repository-wide tests
+for the installer, build scripts, hooks and CI in [`test/repo`](../../test/repo/).
+Keep the repository root free of `*_test.go` files. Run the suite with
+`go test ./test/repo`. Its `TestMain` switches to the repository root, so
+use root-relative paths such as `scripts/` in those tests.
 
 A test file covers one topic and stays under roughly 2,500 lines. The cap is a
 guide, not a gate: a lint on file length makes every large test addition a
