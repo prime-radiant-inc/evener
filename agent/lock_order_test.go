@@ -500,13 +500,10 @@ func startWatchedShell(t *testing.T, root, owner *Session) func() {
 	}
 	return func() {
 		t.Helper()
-		env.releaseJob()
-		waitForAllJobsSettled(t, jm)
+		releaseHeldJobs(t, env, owner)
 		testwait.Until(t, "the root to receive the watch", func() bool {
-			root.pendingJobNotifsMu.Lock()
-			defer root.pendingJobNotifsMu.Unlock()
-			return slices.ContainsFunc(root.pendingJobNotifs, func(n jobNotification) bool {
-				return n.Kind == jobNotificationKindWatch && n.JobID == job.JobID && n.OriginWatchID == watch.WatchID
+			return slices.ContainsFunc(queuedJobNotifications(t, root), func(n jobNotification) bool {
+				return n.isWatch() && n.JobID == job.JobID && n.OriginWatchID == watch.WatchID
 			})
 		})
 	}
@@ -712,15 +709,15 @@ func TestLockOrderRecorderObservesNestingAcrossParentAndChild(t *testing.T) {
 	t.Parallel()
 	rec := newLockRecorder()
 	parent := newObservedSession(t, rec, "parent")
-	child := &Session{lockTracer: parent.lockTracer, jobManager: &jobManager{}}
-	child.jobManager.nameLocks(child.lockTracer)
+	var childJobs jobManager
+	childJobs.nameLocks(parent.lockTracer)
 	sample := func() {
 		parent.subagents.mu.Lock()
 		defer parent.subagents.mu.Unlock()
-		child.jobManager.runningOwnedShellJobs()
+		childJobs.runningOwnedShellJobs()
 	}
 	sample()
-	child.jobManager.runningOwnedShellJobs()
+	childJobs.runningOwnedShellJobs()
 
 	snap := rec.snapshot()
 	snap.requireClean(t)
