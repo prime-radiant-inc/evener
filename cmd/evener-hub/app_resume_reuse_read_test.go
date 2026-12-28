@@ -234,6 +234,7 @@ func newUnreadableOwnerResumeFixture(t *testing.T, project, readMessage string, 
 	roster.Refresh()
 	// Synthetic PIDs must not depend on whether they exist on this host: the
 	// process must read as alive so a failed probe preserves the stale route.
+	// The daemon stops answering for its session while its process stays alive.
 	prober.failPID.Store(int64(f.oldEntry.PID))
 
 	f.cfg = hubcore.WebConfig{

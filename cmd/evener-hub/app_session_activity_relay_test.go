@@ -387,9 +387,10 @@ func openActivityRelayDescendants(t *testing.T, f *activityRelayFixture) {
 	f.refs = []string{f.rootRef, "local:" + f.childID, "local:" + f.grandID}
 }
 
-// relayOpenAdditiveViews gives one connection a rich root view and an additive
-// lean child view. The lease explicitly keeps existing membership on both
-// reads.
+// relayOpenAdditiveViews sets up the additive views.
+//
+// One connection owns a rich root view and an additive lean child view.
+// The lease explicitly keeps existing membership on both reads.
 func relayOpenAdditiveViews(t *testing.T, f *activityRelayFixture) {
 	t.Helper()
 	f.additive = f.open()
