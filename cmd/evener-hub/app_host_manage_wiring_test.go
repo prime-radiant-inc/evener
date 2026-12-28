@@ -54,6 +54,36 @@ func hostManageWiringConfig(t *testing.T, configPath string, entries []hostreg.H
 	return cfg, reg, manager
 }
 
+// treeRowsFor counts the "web-side" host's presence in the navigation tree
+// inputs: its session metas and its live entries.
+func treeRowsFor(t *testing.T, web *WebServer) (metas, live int) {
+	t.Helper()
+	metasList, liveList, _ := web.navigationTreeInputs(context.Background())
+	for _, meta := range metasList {
+		if meta.ProfileID == "web-side" {
+			metas++
+		}
+	}
+	for _, entry := range liveList {
+		if entry.SourceID == "web-side" {
+			live++
+		}
+	}
+	return metas, live
+}
+
+// sideWalk builds the complete remote-thread walk for the "web-side" host,
+// with the host's per-source snapshot complete too.
+func sideWalk() hubcore.RemoteThreadSnapshot {
+	return hubcore.RemoteThreadSnapshot{
+		Threads:  []appwire.Thread{{ID: "t1", Source: "web-side", CWD: "/srv/ws", Name: "side session"}},
+		Complete: true,
+		Sources: map[string]hubcore.RemoteSourceSnapshot{
+			"web-side": {Threads: []appwire.Thread{{ID: "t1", Source: "web-side", CWD: "/srv/ws", Name: "side session"}}, Complete: true},
+		},
+	}
+}
+
 // TestHostManageConfiguredHostThroughRealServer is the proof the host surface
 // is wired, not a placeholder: it drives the real server construction path
 // (newHubRPCTestServerWithWeb -> NewWebServer over a WebConfig threaded the way
