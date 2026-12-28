@@ -279,6 +279,67 @@ func TestSkillLoadRecoversBodyWithValueEndingInDashes(t *testing.T) {
 	}
 }
 
+func TestSkillLoadRecoversTheBody(t *testing.T) {
+	tests := []struct {
+		name        string
+		data        string
+		description string
+		body        string
+	}{
+		// Recovery must reach the delivered body too: the frontmatter block must not
+		// leak into the instructions, and the digest stays over the exact on-disk
+		// bytes so identity still tracks the file as written.
+		{
+			name:        "missing opening delimiter recovers body",
+			data:        "name: probe\ndescription: recovered fixture\n---\nRECOVERED_BODY_5c31\n",
+			description: "recovered fixture",
+			body:        "RECOVERED_BODY_5c31\n",
+		},
+		// A SKILL.md saved with CRLF line endings, framed or missing its opening
+		// delimiter, keeps its frontmatter, and the delivered body is the text after
+		// it with newline endings.
+		{
+			name:        "framed CRLF normalizes body newlines",
+			data:        "---\r\nname: probe\r\ndescription: crlf fixture\r\n---\r\nCRLF_BODY_4184\r\n",
+			description: "crlf fixture",
+			body:        "CRLF_BODY_4184\n",
+		},
+		{
+			name:        "missing opening delimiter CRLF normalizes body newlines",
+			data:        "name: probe\r\ndescription: crlf fixture\r\n---\r\nCRLF_BODY_4184\r\n",
+			description: "crlf fixture",
+			body:        "CRLF_BODY_4184\n",
+		},
+		// A frontmatter value ending in dashes must not be treated as the closing
+		// delimiter, so the delivered body starts after the real one.
+		{
+			name:        "value ending in dashes keeps the closing delimiter",
+			data:        "name: probe\ndescription: fine\nnote: see---\n---\nBODY_9f31\n",
+			description: "fine",
+			body:        "BODY_9f31\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "SKILL.md")
+			descriptor, diagnostics, err := Parse([]byte(tt.data), path)
+			if err != nil || descriptor.Unavailable || descriptor.Meta.Description != tt.description {
+				t.Fatalf("Parse() = descriptor %+v, diagnostics %+v, error %v", descriptor, diagnostics, err)
+			}
+			writeSkillFile(t, dir, "SKILL.md", tt.data)
+			loaded, loadDiagnostics, err := Load(descriptor)
+			if err != nil || loaded.Body != tt.body {
+				t.Fatalf("Load() body = %q, error = %v, diagnostics = %+v", loaded.Body, err, loadDiagnostics)
+			}
+			wantDigest := sha256.Sum256([]byte(tt.data))
+			if loaded.Digest != hex.EncodeToString(wantDigest[:]) {
+				t.Fatalf("Load() digest = %q, want SHA-256 over exact on-disk bytes %q", loaded.Digest, hex.EncodeToString(wantDigest[:]))
+			}
+		})
+	}
+}
+
 func TestSkillLoadReportsInvalidCurrentControls(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "SKILL.md")
