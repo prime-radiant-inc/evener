@@ -630,11 +630,7 @@ func TestHostMutationCollisionDroppedAdoptsTheHandEdit(t *testing.T) {
 		result, err := m.UpdateResult(context.Background(), req)
 		done <- outcome{result: result, err: err}
 	}()
-	select {
-	case <-parked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the edit never reached its post-commit window")
-	}
+	testwait.Receive(t, "the edit's post-commit window", parked)
 	// The hand edit: the operator rewrites the entry the commit staged.
 	handEdited := []byte("[[hosts]]\nname = \"side\"\nssh = \"hand.example\"\n")
 	if err := os.WriteFile(configPath, handEdited, 0o600); err != nil {
@@ -724,11 +720,7 @@ func TestHostMutationCollisionDroppedHandEditDeletion(t *testing.T) {
 		result, _ := m.UpdateResult(context.Background(), req)
 		done <- result
 	}()
-	select {
-	case <-parked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the edit never reached its post-commit window")
-	}
+	testwait.Receive(t, "the edit's post-commit window", parked)
 	// The hand edit deletes the name (and carries nothing else, so no tombstone
 	// is minted by the hub).
 	deleted := []byte("addr = \"127.0.0.1:9180\"\n")
@@ -1478,11 +1470,7 @@ func TestHostMutationFinalizeKeepsAConcurrentSiblingCommit(t *testing.T) {
 			_, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
 			outer <- err
 		}()
-		select {
-		case <-parked:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the outer mutation never reached its post-commit window")
-		}
+		testwait.Receive(t, "the outer mutation's post-commit window", parked)
 		if _, err := m.Update(context.Background(), updateRequest(t, m, "keep", appwire.HostEntry{Address: "keep2.example"})); err != nil {
 			t.Fatalf("concurrent Update(keep) inside the window: %v", err)
 		}
@@ -1532,11 +1520,7 @@ func TestHostMutationFinalizeKeepsAConcurrentSiblingCommit(t *testing.T) {
 			_, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
 			outer <- err
 		}()
-		select {
-		case <-parked:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the outer mutation never reached its post-commit window")
-		}
+		testwait.Receive(t, "the outer mutation's post-commit window", parked)
 		if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err != nil {
 			t.Fatalf("concurrent Remove(keep) inside the window: %v", err)
 		}
