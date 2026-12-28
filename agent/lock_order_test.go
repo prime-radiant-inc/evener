@@ -47,7 +47,6 @@ type lockOrderPair struct {
 // tests check that every held set is empty once every goroutine has joined.
 type lockRecorder struct {
 	mu         sync.Mutex
-	goroutines map[string]bool                  // every goroutine identity attributed a lock
 	held       map[string]map[*tracedMutex]bool // goroutine -> the locks it holds
 	holder     map[*tracedMutex]string          // lock -> the goroutine that acquired it
 	ordered    []lockOrderPair                  // inner acquired under outer
@@ -71,15 +70,15 @@ type lockRecorderSnapshot struct {
 
 func newLockRecorder() *lockRecorder {
 	return &lockRecorder{
-		goroutines: map[string]bool{},
-		held:       map[string]map[*tracedMutex]bool{},
-		holder:     map[*tracedMutex]string{},
+		held:   map[string]map[*tracedMutex]bool{},
+		holder: map[*tracedMutex]string{},
 	}
 }
 
 // observe installs the recorder as the observer of every lock built against
 // tracer and fails the test when the tracer already holds an observer. An
-// observer is installed once, before any goroutine touches such a lock.
+// observer is installed once, before any monitored activity starts and with
+// no lock held.
 func (r *lockRecorder) observe(t *testing.T, tracer *lockTracer) {
 	t.Helper()
 	var observer lockObserver = r
@@ -90,13 +89,13 @@ func (r *lockRecorder) observe(t *testing.T, tracer *lockTracer) {
 
 // reset drops what the recorder remembers about finished scenarios, so a
 // recorder shared by several scenarios does not grow: the ordered pairs, the
-// violations, the attribution faults, the goroutine set and the held sets.
-// The handoff and imbalance counters keep their counts. Every goroutine of the
+// violations, the attribution faults and the goroutines' held sets, which
+// stay (empty) until this point so distinct acquirers can be counted. The
+// handoff and imbalance counters keep their counts. Every goroutine of the
 // finished scenarios has joined, so the held sets are empty.
 func (r *lockRecorder) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.goroutines = map[string]bool{}
 	r.held = map[string]map[*tracedMutex]bool{}
 	r.holder = map[*tracedMutex]string{}
 	r.ordered = nil
@@ -130,7 +129,6 @@ func (r *lockRecorder) lockAcquired(lock *tracedMutex) {
 	}
 	held[lock] = true
 	r.holder[lock] = goroutine
-	r.goroutines[goroutine] = true
 }
 
 func (r *lockRecorder) lockReleased(lock *tracedMutex) {
@@ -150,9 +148,6 @@ func (r *lockRecorder) lockReleased(lock *tracedMutex) {
 		r.handoffs++
 	}
 	delete(r.held[holder], lock)
-	if len(r.held[holder]) == 0 {
-		delete(r.held, holder)
-	}
 	delete(r.holder, lock)
 }
 
@@ -161,7 +156,7 @@ func (r *lockRecorder) snapshot() lockRecorderSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	snap := lockRecorderSnapshot{
-		goroutines: len(r.goroutines),
+		goroutines: len(r.held),
 		held:       map[string][]*tracedMutex{},
 		ordered:    slices.Clone(r.ordered),
 		violations: slices.Clone(r.violations),
@@ -170,6 +165,9 @@ func (r *lockRecorder) snapshot() lockRecorderSnapshot {
 		faults:     slices.Clone(r.faults),
 	}
 	for goroutine, locks := range r.held {
+		if len(locks) == 0 {
+			continue
+		}
 		for lock := range locks {
 			snap.held[goroutine] = append(snap.held[goroutine], lock)
 		}
@@ -273,13 +271,11 @@ func newObservedSession(t *testing.T, rec *lockRecorder, id string) *Session {
 }
 
 // newNamedChild returns a tracked terminal child whose lock reports to m's
-// tracer, and removes it again when the test ends so the owner's close never
-// sees a child without a session.
-func newNamedChild(t *testing.T, m *subagentManager, id string) *subagent {
-	t.Helper()
+// tracer. The fixtures that use it run no session close, so the child stays
+// tracked for the life of the manager.
+func newNamedChild(m *subagentManager, id string) *subagent {
 	sub := &subagent{id: id, status: SubagentCompleted, resultConsumed: true, mu: m.childLock()}
 	m.track(sub)
-	t.Cleanup(func() { m.remove(id) })
 	return sub
 }
 
@@ -294,7 +290,6 @@ type joinBarrier struct {
 	arrived   chan struct{}
 	release   chan struct{}
 	released  sync.Once
-	watched   sync.Once
 	wg        sync.WaitGroup
 	allExited chan struct{}
 }
@@ -336,8 +331,8 @@ func (b *joinBarrier) waitArrived() {
 // again, from the cleanup after a failing test or after a successful wait,
 // returns at once.
 func (b *joinBarrier) releaseAndWait() {
-	b.released.Do(func() { close(b.release) })
-	b.watched.Do(func() {
+	b.released.Do(func() {
+		close(b.release)
 		go func() {
 			b.wg.Wait()
 			close(b.allExited)
@@ -353,7 +348,7 @@ func (b *joinBarrier) releaseAndWait() {
 func TestLockOrderReserveSlotNestsChildLockUnderManagerLock(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(1)
-	children := []*subagent{newNamedChild(t, m, "older"), newNamedChild(t, m, "newer")}
+	children := []*subagent{newNamedChild(m, "older"), newNamedChild(m, "newer")}
 	rec := newLockRecorder()
 	rec.observe(t, tracer)
 
@@ -374,7 +369,7 @@ func TestLockOrderReserveSlotNestsChildLockUnderManagerLock(t *testing.T) {
 func TestLockOrderInvertedAcquisitionIsReported(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
-	child := newNamedChild(t, m, "child")
+	child := newNamedChild(m, "child")
 	rec := newLockRecorder()
 	rec.observe(t, tracer)
 
@@ -412,7 +407,7 @@ func TestLockOrderInvertedAcquisitionIsReported(t *testing.T) {
 func TestLockOrderRecorderKeepsGoroutinesSeparate(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
-	child := newNamedChild(t, m, "child")
+	child := newNamedChild(m, "child")
 	rec := newLockRecorder()
 	rec.observe(t, tracer)
 
@@ -445,7 +440,7 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 	sessions := []*Session{newObservedSession(t, rec, "first"), newObservedSession(t, rec, "second")}
 	children := make([]*subagent, len(sessions))
 	for i, s := range sessions {
-		children[i] = newNamedChild(t, s.subagents, "terminal")
+		children[i] = newNamedChild(s.subagents, "terminal")
 	}
 
 	barrier := newJoinBarrier(t, len(sessions))
@@ -515,7 +510,7 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
-	children := []*subagent{newNamedChild(t, m, "first"), newNamedChild(t, m, "second")}
+	children := []*subagent{newNamedChild(m, "first"), newNamedChild(m, "second")}
 	rec := newLockRecorder()
 	rec.observe(t, tracer)
 
@@ -557,17 +552,15 @@ func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 func TestLockOrderHandoffReleasesOnAnotherGoroutine(t *testing.T) {
 	t.Parallel()
 	m, tracer := newLockOrderManager(0)
-	child := newNamedChild(t, m, "child")
+	child := newNamedChild(m, "child")
 	rec := newLockRecorder()
 	rec.observe(t, tracer)
 
-	arrived := make(chan struct{})
-	go func() {
-		child.mu.Lock()
-		close(arrived)
-	}()
-	testwait.Receive(t, "the acquiring goroutine to lock the child mutex", arrived)
+	barrier := newJoinBarrier(t, 1)
+	barrier.spawn(child.mu.Lock, nil)
+	barrier.waitArrived()
 	child.mu.Unlock()
+	barrier.releaseAndWait()
 
 	snap := rec.snapshot()
 	if snap.handoffs != 1 {
@@ -612,21 +605,11 @@ func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 	rec := newLockRecorder()
 	rec.observe(t, tracer)
 
-	held := make(chan struct{})
-	release := make(chan struct{})
-	var released sync.Once
-	t.Cleanup(func() { released.Do(func() { close(release) }) })
-	holderDone := make(chan struct{})
-	go func() {
-		defer close(holderDone)
-		m.mu.Lock()
-		close(held)
-		<-release
-		m.mu.Unlock()
-	}()
-	testwait.Receive(t, "the holder goroutine to lock the manager mutex", held)
+	barrier := newJoinBarrier(t, 1)
+	barrier.spawn(m.mu.Lock, m.mu.Unlock)
+	barrier.waitArrived()
 	if m.mu.TryLock() {
-		m.mu.Unlock()
+		// The holder releases the mutex; the test goroutine leaves it alone.
 		t.Fatal("TryLock succeeded on a lock another goroutine holds")
 	}
 	snap := rec.snapshot()
@@ -636,8 +619,7 @@ func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 	if len(snap.ordered) != 0 || snap.handoffs != 0 || snap.imbalances != 0 || len(snap.faults) != 0 {
 		t.Errorf("the failed TryLock reported something: %d ordered, %d handoffs, %d imbalances, %d faults", len(snap.ordered), snap.handoffs, snap.imbalances, len(snap.faults))
 	}
-	released.Do(func() { close(release) })
-	testwait.Receive(t, "the holder goroutine to release the manager mutex and exit", holderDone)
+	barrier.releaseAndWait()
 
 	if !m.mu.TryLock() {
 		t.Fatal("TryLock failed on a free lock")
