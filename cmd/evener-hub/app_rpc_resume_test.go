@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -842,13 +843,9 @@ func TestHubRPCThreadResumeRelaysReturnedSourceThread(t *testing.T) {
 			Delta:    "after resume",
 		}),
 	}
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for resume relay notification")
+	got := testwait.Receive(t, "the resume relay notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("method=%q", got.Method)
 	}
 }
 
@@ -1147,13 +1144,9 @@ func TestHubRPCTurnStartResumesPastThreadAndRelaysNotifications(t *testing.T) {
 		Delta:    "live update",
 	})
 
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for resumed turn notification")
+	got := testwait.Receive(t, "the resumed turn notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("method=%q", got.Method)
 	}
 }
 

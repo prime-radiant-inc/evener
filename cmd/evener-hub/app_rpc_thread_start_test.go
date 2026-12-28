@@ -14,13 +14,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -756,13 +756,9 @@ func TestHubRPCThreadStartRelaysReturnedSourceThread(t *testing.T) {
 			Delta:    "after start",
 		}),
 	}
-	select {
-	case got := <-client.Notifications():
-		if got.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("method=%q", got.Method)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for start relay notification")
+	got := testwait.Receive(t, "the start relay notification", client.Notifications())
+	if got.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("method=%q", got.Method)
 	}
 }
 
@@ -877,13 +873,9 @@ func TestHubRPCThreadStartRecoversLiveUpdatesOnOpenWhenRelayFails(t *testing.T) 
 			s.broadcast(appwire.OverlayDeltaParams{ThreadID: resp.Thread.ID, Ref: s.ref, Delta: "after open"})
 			// Notifications arrive in order, so the live event being first proves
 			// the failed start sent none.
-			select {
-			case got := <-client.Notifications():
-				if got.Method != appwire.NotifyOverlayDelta {
-					t.Fatalf("first notification=%q, want the live event", got.Method)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for the live event")
+			got := testwait.Receive(t, "the live event", client.Notifications())
+			if got.Method != appwire.NotifyOverlayDelta {
+				t.Fatalf("first notification=%q, want the live event", got.Method)
 			}
 		})
 	}

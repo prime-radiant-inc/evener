@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
@@ -20,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/selfupdate"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // syncWriter is an io.Writer that closes a channel the first time a write
@@ -740,13 +740,9 @@ func TestHubUpdateApplyRestartsAfterTheResponseIsWritten(t *testing.T) {
 		t.Fatalf("apply response = %+v, want Restarting", resp)
 	}
 
-	select {
-	case binary := <-execs:
-		if filepath.Base(binary) != "evener" {
-			t.Fatalf("exec'd %q, want the installed evener binary", binary)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the restart never ran after the apply response reached the transport")
+	binary := testwait.Receive(t, "the restart to run after the apply response reached the transport", execs)
+	if filepath.Base(binary) != "evener" {
+		t.Fatalf("exec'd %q, want the installed evener binary", binary)
 	}
 
 	// Join the restart goroutine before cleanup restores execHubBinary and
@@ -755,9 +751,5 @@ func TestHubUpdateApplyRestartsAfterTheResponseIsWritten(t *testing.T) {
 	// Unlock) proves the goroutine is done touching shared state. Without
 	// this the test races the goroutine under -race (cleanup's write to
 	// execHubBinary vs the goroutine's read; next setBuild vs Unlock).
-	select {
-	case <-stderr.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the restart goroutine never finished after exec failed")
-	}
+	testwait.Receive(t, "the restart goroutine to finish after exec failed", stderr.done)
 }

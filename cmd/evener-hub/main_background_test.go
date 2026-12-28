@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -101,13 +102,9 @@ func TestSnapshotWakeSkippedTickStillConfirmsDisappearedRosterRows(t *testing.T)
 		t.Fatal(err)
 	}
 	defer sub.Cancel()
-	select {
-	case initial := <-sub.Updates:
-		if !initial.Initial || len(initial.Events) != 1 || initial.Events[0].Ref != "local:worker" {
-			t.Fatalf("initial roster snapshot = %+v, want one local:worker row", initial)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no initial roster snapshot arrived")
+	initial := testwait.Receive(t, "the initial roster snapshot", sub.Updates)
+	if !initial.Initial || len(initial.Events) != 1 || initial.Events[0].Ref != "local:worker" {
+		t.Fatalf("initial roster snapshot = %+v, want one local:worker row", initial)
 	}
 
 	// The worker's departure is the one change: the poke-shaped wake that
@@ -132,19 +129,15 @@ func TestSnapshotWakeSkippedTickStillConfirmsDisappearedRosterRows(t *testing.T)
 	if f.builds != 2 {
 		t.Fatalf("unchanged wake built %d snapshots, want the departure wake's 2", f.builds)
 	}
-	select {
-	case update := <-sub.Updates:
-		disappeared := false
-		for _, event := range update.Events {
-			if event.Ref == "local:worker" && event.Kind == "disappeared" {
-				disappeared = true
-			}
+	update := testwait.Receive(t, "the replayed wake's confirmation of the worker's disappearance", sub.Updates)
+	disappeared := false
+	for _, event := range update.Events {
+		if event.Ref == "local:worker" && event.Kind == "disappeared" {
+			disappeared = true
 		}
-		if !disappeared {
-			t.Fatalf("replayed wake's republish = %+v, want a local:worker disappeared event", update)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the replayed wake never confirmed the worker's disappearance")
+	}
+	if !disappeared {
+		t.Fatalf("replayed wake's republish = %+v, want a local:worker disappeared event", update)
 	}
 }
 

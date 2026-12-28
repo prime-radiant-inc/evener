@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -84,11 +85,7 @@ func TestRosterGlobalInitialAndDeltas(t *testing.T) {
 	}
 	entries["worker-000"] = appwire.AttentionEntry{ID: "worker-000", Level: "needs_you", NeedsResponse: true, AwaitingAnswer: true}
 	b.Publish(entries, identity)
-	select {
-	case delta = <-sub.Updates:
-	case <-time.After(2 * time.Second):
-		t.Fatal("publishing an awaitingAnswer-only flip sent no delta")
-	}
+	delta = testwait.Receive(t, "the awaitingAnswer-only delta", sub.Updates)
 	if len(delta.Events) != 1 || delta.Events[0].Kind != "needs_you" || !delta.Events[0].AwaitingAnswer {
 		t.Fatalf("awaitingAnswer delta = %+v", delta)
 	}

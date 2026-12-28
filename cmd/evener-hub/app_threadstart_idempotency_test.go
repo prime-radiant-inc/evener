@@ -32,6 +32,7 @@ import (
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
@@ -1660,20 +1661,11 @@ func TestThreadStartIdempotencyRemoteCapablePostSendDropAndRetry(t *testing.T) {
 		_, err := appwiretest.ThreadStart(context.Background(), client, params)
 		errCh <- err
 	}()
-	select {
-	case <-received:
-	case <-time.After(5 * time.Second):
-		t.Fatal("remote never received thread/start")
-	}
+	testwait.Receive(t, "the remote to receive thread/start", received)
 	_ = raw1.Close()
 	close(dropDone)
 
-	var firstErr error
-	select {
-	case firstErr = <-errCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("controller thread/start did not return after transport drop")
-	}
+	firstErr := testwait.Receive(t, "the controller thread/start to return after the transport drop", errCh)
 	wire, data := wireErrorData(t, firstErr)
 	if wire.Code != appwire.CodeInternalError ||
 		data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown ||
