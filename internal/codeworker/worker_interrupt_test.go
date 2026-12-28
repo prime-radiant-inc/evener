@@ -2,9 +2,9 @@ package codeworker_test
 
 import (
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestWorker_ShutdownFrameInterruptsNonTerminatingLoopAndExitsWorker checks that
@@ -18,12 +18,8 @@ func TestWorker_ShutdownFrameInterruptsNonTerminatingLoopAndExitsWorker(t *testi
 		Code: `while (true) {}`,
 	})
 	h.send(codemodewire.FrameShutdown, 0, "shut-1", codemodewire.ShutdownPayload{Reason: "test_shutdown"})
-	select {
-	case <-h.doneCh:
-	// TRIPWIRE: FrameShutdown interrupts the active QuickJS loop immediately; 3s only fires on hang.
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker hung in infinite loop after FrameShutdown")
-	}
+	// TRIPWIRE: FrameShutdown interrupts the active QuickJS loop immediately; the wait budget only fires on hang.
+	testwait.Receive(t, "the worker to exit after FrameShutdown", h.doneCh)
 }
 
 // TestWorker_StdinEOFInterruptsNonTerminatingLoopAndExitsWorker checks that
@@ -37,10 +33,6 @@ func TestWorker_StdinEOFInterruptsNonTerminatingLoopAndExitsWorker(t *testing.T)
 		Code: `while (true) {}`,
 	})
 	_ = h.inW.Close()
-	select {
-	case <-h.doneCh:
-	// TRIPWIRE: stdin EOF interrupts the active QuickJS loop immediately; 3s only fires on hang.
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker hung in infinite loop after stdin EOF")
-	}
+	// TRIPWIRE: stdin EOF interrupts the active QuickJS loop immediately; the wait budget only fires on hang.
+	testwait.Receive(t, "the worker to exit after stdin EOF", h.doneCh)
 }
