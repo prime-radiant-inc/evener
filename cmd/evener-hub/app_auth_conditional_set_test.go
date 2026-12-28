@@ -413,14 +413,16 @@ type conditionalSetRow struct {
 }
 
 type conditionalSetOutcome struct {
-	dir     string
-	before  appwire.AuthStatusResponse
-	inst    registry.Instance
-	hasInst bool
-	resp    appwire.ApiKeyConditionalSetResponse
+	dir  string
+	resp appwire.ApiKeyConditionalSetResponse
 }
 
-func runConditionalSetRows(t *testing.T, rows []conditionalSetRow, check func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome)) {
+type conditionalSetPremise struct {
+	beforeStatus func(t *testing.T, tc conditionalSetRow, inst registry.Instance, hasInst bool)
+	beforeSet    func(t *testing.T, tc conditionalSetRow, before appwire.AuthStatusResponse)
+}
+
+func runConditionalSetRows(t *testing.T, rows []conditionalSetRow, premise conditionalSetPremise, check func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome)) {
 	t.Helper()
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
@@ -433,9 +435,15 @@ func runConditionalSetRows(t *testing.T, rows []conditionalSetRow, check func(t 
 				}
 			}
 			inst, hasInst := ctrl.registry().Instance(tc.instance)
+			if premise.beforeStatus != nil {
+				premise.beforeStatus(t, tc, inst, hasInst)
+			}
 			before, err := ctrl.Status(appwire.AuthStatusParams{Provider: tc.instance})
 			if err != nil {
 				t.Fatalf("Status(%s): %v", tc.instance, err)
+			}
+			if premise.beforeSet != nil {
+				premise.beforeSet(t, tc, before)
 			}
 			resp, err := ctrl.ApiKeyConditionalSet(appwire.ApiKeyConditionalSetParams{
 				Provider:       tc.instance,
@@ -445,9 +453,7 @@ func runConditionalSetRows(t *testing.T, rows []conditionalSetRow, check func(t 
 			if err != nil {
 				t.Fatalf("ApiKeyConditionalSet(%s): %v", tc.instance, err)
 			}
-			check(t, tc, conditionalSetOutcome{
-				dir: dir, before: before, inst: inst, hasInst: hasInst, resp: resp,
-			})
+			check(t, tc, conditionalSetOutcome{dir: dir, resp: resp})
 		})
 	}
 }
@@ -469,12 +475,15 @@ var authoredUnresolvedLayers = []conditionalSetRow{
 // consulting the file store or the environment) while a stored key is never
 // read. Reported as "added" it is a live credential that is dead.
 func TestAuth_ApiKeyConditionalSet_SkipsAnAuthoredCredentialThatResolvesToNothing(t *testing.T) {
-	runConditionalSetRows(t, authoredUnresolvedLayers, func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome) {
-		// The premise, from the client's own read: nothing resolves here, so
-		// "none" is what the push echoes back as ExpectedSource.
-		if got.before.ActiveSource != "none" {
-			t.Fatalf("ActiveSource = %q, want none", got.before.ActiveSource)
-		}
+	runConditionalSetRows(t, authoredUnresolvedLayers, conditionalSetPremise{
+		beforeSet: func(t *testing.T, tc conditionalSetRow, before appwire.AuthStatusResponse) {
+			// The premise, from the client's own read: nothing resolves here, so
+			// "none" is what the push echoes back as ExpectedSource.
+			if before.ActiveSource != "none" {
+				t.Fatalf("ActiveSource = %q, want none", before.ActiveSource)
+			}
+		},
+	}, func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome) {
 		if got.resp.Action != appwire.ApiKeyConditionalSetActionSkipped {
 			t.Fatalf("Action = %q, want skipped: providers.toml authors this instance's %s and outranks the store", got.resp.Action, tc.layer)
 		}
@@ -941,10 +950,13 @@ func TestAuth_ApiKeyConditionalSet_ClassifiesNonWritableSchemes(t *testing.T) {
 			wantReason: "gateway-hdr resolves its credential from providers.toml (credential_headers), which outranks the file layer",
 		},
 		{name: "environment", toml: bearerInstanceToml, instance: "work-ant", env: map[string]string{"WORK_ANT_KEY": "sk-env"}},
+	}, conditionalSetPremise{
+		beforeSet: func(t *testing.T, tc conditionalSetRow, before appwire.AuthStatusResponse) {
+			if tc.wantSource != "" && before.ActiveSource != tc.wantSource {
+				t.Fatalf("Status(%s).ActiveSource = %q, want %q: the fixture does not resolve from the source this case is about", tc.instance, before.ActiveSource, tc.wantSource)
+			}
+		},
 	}, func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome) {
-		if tc.wantSource != "" && got.before.ActiveSource != tc.wantSource {
-			t.Fatalf("Status(%s).ActiveSource = %q, want %q: the fixture does not resolve from the source this case is about", tc.instance, got.before.ActiveSource, tc.wantSource)
-		}
 		if got.resp.Action != appwire.ApiKeyConditionalSetActionSkipped {
 			t.Fatalf("Action = %q, want skipped", got.resp.Action)
 		}
@@ -991,16 +1003,19 @@ func TestAuth_ApiKeyConditionalSet_SkipsWhenTheAuthoredHeaderShadowsTheKey(t *te
 			name: "control-header-without-authored-header", toml: headerWithoutAuthoredHeaderInstanceToml, instance: "gateway-key",
 			wantScheme: registry.AuthHeader, wantSource: "none", wantAction: appwire.ApiKeyConditionalSetActionAdded,
 		},
+	}, conditionalSetPremise{
+		beforeStatus: func(t *testing.T, tc conditionalSetRow, inst registry.Instance, hasInst bool) {
+			if !hasInst {
+				t.Fatalf("%s does not resolve on this fixture", tc.instance)
+			}
+			if inst.Auth != tc.wantScheme {
+				t.Fatalf("%s resolves auth = %q, want %q: the fixture does not exercise the scheme this case is about", tc.instance, inst.Auth, tc.wantScheme)
+			}
+			if inst.CredentialSource != tc.wantSource {
+				t.Fatalf("%s resolves its credential source = %q, want %q", tc.instance, inst.CredentialSource, tc.wantSource)
+			}
+		},
 	}, func(t *testing.T, tc conditionalSetRow, got conditionalSetOutcome) {
-		if !got.hasInst {
-			t.Fatalf("%s does not resolve on this fixture", tc.instance)
-		}
-		if got.inst.Auth != tc.wantScheme {
-			t.Fatalf("%s resolves auth = %q, want %q: the fixture does not exercise the scheme this case is about", tc.instance, got.inst.Auth, tc.wantScheme)
-		}
-		if got.inst.CredentialSource != tc.wantSource {
-			t.Fatalf("%s resolves its credential source = %q, want %q", tc.instance, got.inst.CredentialSource, tc.wantSource)
-		}
 		if got.resp.Action != tc.wantAction {
 			t.Fatalf("Action = %q, want %q (reason %q)", got.resp.Action, tc.wantAction, got.resp.Reason)
 		}
