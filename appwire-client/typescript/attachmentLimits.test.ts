@@ -288,37 +288,3 @@ describe("fitImageDimensions caps the long edge and clamps to whole pixels", () 
     expect(fitImageDimensions(width, height)).toEqual(expected);
   });
 });
-
-test("fits a landscape image's long edge to the shared cap", () => {
-  expect(fitImageDimensions(4032, 3024)).toEqual({ width: 2048, height: 1536 });
-});
-
-test("fits a portrait image's long edge to the shared cap", () => {
-  expect(fitImageDimensions(3024, 4032)).toEqual({ width: 1536, height: 2048 });
-});
-
-test("fits a square image to the shared cap on both edges", () => {
-  expect(fitImageDimensions(4096, 4096)).toEqual({ width: 2048, height: 2048 });
-});
-
-test("leaves an image that already fits its dimensions", () => {
-  expect(fitImageDimensions(800, 600)).toEqual({ width: 800, height: 600 });
-  expect(fitImageDimensions(2048, 1536)).toEqual({ width: 2048, height: 1536 });
-});
-
-test("clamps a zero-sized image to one pixel on both edges", () => {
-  expect(fitImageDimensions(0, 0)).toEqual({ width: 1, height: 1 });
-});
-
-test("clamps a non-positive edge to one pixel and keeps the other edge", () => {
-  expect(fitImageDimensions(-5, 100)).toEqual({ width: 1, height: 100 });
-});
-
-test("rounds fractional dimensions to whole pixels", () => {
-  expect(fitImageDimensions(800.4, 600.6)).toEqual({ width: 800, height: 601 });
-});
-
-test("never scales an edge below one pixel", () => {
-  expect(fitImageDimensions(10000, 1)).toEqual({ width: 2048, height: 1 });
-  expect(fitImageDimensions(1, 10000)).toEqual({ width: 1, height: 2048 });
-});
