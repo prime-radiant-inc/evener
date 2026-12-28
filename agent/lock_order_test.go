@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
 
@@ -384,25 +385,122 @@ func (b *joinBarrier) releaseAndWait() {
 	testwait.Receive(b.t, "the lock-order workers to exit", b.allExited)
 }
 
-func TestLockOrderSessionLocksReportToRoot(t *testing.T) {
+func (s lockRecorderSnapshot) requireScenario(t *testing.T, names ...string) {
+	t.Helper()
+	s.requireClean(t)
+	for _, name := range names {
+		if s.acquired[name] == 0 {
+			t.Errorf("no acquisition of %s", name)
+		}
+	}
+	// The next step completes classification from these paths. Until then
+	// the report receives each unclassified edge through this test's channel.
+	unclassified := make(chan lockObservation, len(s.observed))
+	for edge := range s.observed {
+		if !matchesLockOrderRule(edge.outer, edge.inner) {
+			unclassified <- edge
+			continue
+		}
+		t.Logf("%s ordered %s -> %s: %v", t.Name(), edge.outer, edge.inner, edge.frames)
+	}
+	close(unclassified)
+	for edge := range unclassified {
+		t.Logf("%s no rule names %s -> %s: %v", t.Name(), edge.outer, edge.inner, edge.frames)
+	}
+}
+
+func TestLockOrderSessionClose(t *testing.T) {
 	t.Parallel()
 	root := newOwnTimerFixture(t).root
 	rec := newLockRecorder()
 	rec.observe(t, root.lockTracer)
-	for name, lock := range map[string]sync.Locker{
-		"jobManager.mu":              &root.jobManager.mu,
-		"jobManager.watchNotifyMu":   &root.jobManager.watchNotifyMu,
-		"Session.pendingJobNotifsMu": &root.pendingJobNotifsMu,
-		"delegateTreeController.mu":  &root.delegateController.mu,
-	} {
-		lock.Lock()
-		held := rec.snapshot().heldLocks()
-		lock.Unlock()
-		if len(held) != 1 || held[0].rule != name {
-			t.Errorf("acquired %s, recorder saw %v", name, held)
-		}
+	root.Close()
+	rec.snapshot().requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu")
+}
+
+func TestLockOrderRootJobWatch(t *testing.T) {
+	t.Parallel()
+	root := newOwnTimerFixture(t).root
+	rec := newLockRecorder()
+	rec.observe(t, root.lockTracer)
+	finish := startWatchedShell(t, root, root)
+	finish()
+	requireWatchDelivered(t, root)
+	rec.snapshot().requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu")
+}
+
+func TestLockOrderChildJobWatch(t *testing.T) {
+	t.Parallel()
+	fixture := newOwnTimerFixture(t)
+	root := fixture.root
+	// DrainJobTree owns the root wake instead of the fixture's serve loop.
+	root.SetNotifyFunc(nil)
+	rec := newLockRecorder()
+	rec.observe(t, root.lockTracer)
+	endTurn := fixture.adapter.holdTurns(t)
+	d := fixture.start(t, "")
+	testwait.Until(t, "the child turn", func() bool { return fixture.adapter.requestCount() > 0 })
+	child := root.subagents.get(d.ChildSessionID).sess
+	finish := startWatchedShell(t, root, child)
+	endTurn()
+	testwait.Until(t, "the child drain to park on the shell", child.drainHeld.Load)
+	if busy, err := root.treeHasOutstandingWork(); err != nil || !busy {
+		t.Fatalf("root drain over live child: busy=%t, err=%v", busy, err)
 	}
-	rec.snapshot().requireClean(t)
+	finish()
+	fixture.awaitRest(t, d)
+	requireWatchDelivered(t, root)
+	rec.snapshot().requireScenario(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu", "delegateTreeController.mu")
+}
+
+// startWatchedShell keeps the job live until the root holds its watch. The
+// returned function waits for that watch's notice, not just the shell's exit.
+func startWatchedShell(t *testing.T, root, owner *Session) func() {
+	t.Helper()
+	env := newHeldJobEnvironment(t.TempDir())
+	t.Cleanup(env.releaseJob)
+	jm := owner.jobManager
+	job := runShell(t.Context(), jm, env, shellArgs{Command: "watched shell", Background: true})
+	if !job.RunningInBackground {
+		t.Fatalf("shell did not start: %+v", job)
+	}
+	if owner != root && !shellReceiptHeld(jm, job.JobID) {
+		t.Fatal("the controller holds no child shell receipt")
+	}
+	out, err := jobWatchTool(root, map[string]any{
+		"operation":    "create",
+		"source":       job.JobID,
+		"output_match": ".",
+	}, 20000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := out.(tooldefs.StateResult).State.(jobWatchToolResult)
+	if !watch.Watching || watch.Source != job.JobID || watch.WatchID == "" {
+		t.Fatalf("watch for %s: %+v", job.JobID, watch)
+	}
+	return func() {
+		t.Helper()
+		env.releaseJob()
+		waitForAllJobsSettled(t, jm)
+		testwait.Until(t, "the root to receive the watch", func() bool {
+			root.pendingJobNotifsMu.Lock()
+			defer root.pendingJobNotifsMu.Unlock()
+			return slices.ContainsFunc(root.pendingJobNotifs, func(n jobNotification) bool {
+				return n.Kind == jobNotificationKindWatch && n.JobID == job.JobID && n.OriginWatchID == watch.WatchID
+			})
+		})
+	}
+}
+
+func requireWatchDelivered(t *testing.T, root *Session) {
+	t.Helper()
+	if _, err := root.DrainJobTree(tripwireCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if root.jobNotificationsDelivered() == 0 || root.peekNotifications() != 0 {
+		t.Fatal("root did not deliver its queued job notifications")
+	}
 }
 
 // TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock drives
@@ -442,6 +540,8 @@ func TestLockOrderRetirementCheckNestsRestoredChildLockUnderManagerLock(t *testi
 	root.retirementDelegateBlockers()
 
 	requireChildLockedUnderManager(t, rec, &root.subagents.mu, &sub.mu, "restored")
+	root.Close()
+	rec.snapshot().requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu", "jobManager.watchNotifyMu")
 }
 
 // TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock drives
@@ -467,6 +567,7 @@ func TestLockOrderRetirementCheckNestsSpawnedChildLockUnderManagerLock(t *testin
 	fixture.root.retirementDelegateBlockers()
 
 	requireChildLockedUnderManager(t, rec, &fixture.root.subagents.mu, &sub.mu, "spawned")
+	rec.snapshot().requireScenario(t, "delegateTreeController.mu", "jobManager.mu", "Session.pendingJobNotifsMu")
 }
 
 // requireChildLockedUnderManager fails the test unless the recorder observed
