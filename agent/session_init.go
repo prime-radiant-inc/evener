@@ -1228,44 +1228,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, err
 	}
 	s.restoreGoalState(meta)
-	s.pinnedNoteText = meta.PinnedNote
-	// Legacy values predate the write-path control strip: a note or URL label
-	// persisted then can still drive a terminal through the details drawer, the
-	// model copy or the tool output. Normalizing at the load boundary closes
-	// that for resumed sessions, and the next metadata save persists the cleaned
-	// values.
-	// Strip rather than normalize: the persisted value already carries the write
-	// path's collapse and clamp, and re-normalizing could reshape it (a clamped
-	// note can end in a space that a second collapse would drop).
-	s.agentNote = stripTextControls(meta.AgentNote)
-	s.sessionURLs = sanitizeRestoredURLs(meta.SessionURLs)
-	// Seed the notes-projection record from the raw form captured above, so the
-	// change-gated projection (maybeAppendNotesContext) does not re-emit a
-	// snapshot the model already saw: the last NOTES_CONTEXT turn in the resumed
-	// history is the model's latest truth. Any NOTES_CONTEXT turn at all marks
-	// the store as having been projected (the transition-to-empty rule), even
-	// when the current store is empty — in that case the next projection after
-	// new content still emits, and a still-empty store stays silent.
-	s.notesLastProjected = restoredNotesBlock
-	s.notesEverProjected = notesEverProjected
-	s.restoreMemoryProjection(s.history)
-	if meta.Skills != nil {
-		s.skillLifecycle = meta.Skills.Clone()
-		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
-		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
-			// Retrying a pending delivery would announce the unavailable guide.
-			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
-				return obligation.Identity.Name == appsSkillName
-			})
-		}
-	}
-	// Resume a persisted compaction operation: an unpublished forced operation
-	// re-arms its round-tail trigger; automatic state restores its elicitation
-	// latch through the persisted record itself; a published operation is
-	// delivery-only. Restart is not cancellation, and a legacy session without
-	// lifecycle metadata resumes with fresh state (no history backfill).
-	if err := s.resumeSkillCompaction(context.Background()); err != nil {
-		return nil, fmt.Errorf("resume skill compaction: %w", err)
+	s.restoreSessionNotes(meta, restoredNotesBlock, notesEverProjected)
+	if err := s.restoreSessionSkills(meta, env); err != nil {
+		return nil, err
 	}
 	// Preserve the saved launch origin across resume; new sessions leave it empty.
 	s.origin = meta.Origin
@@ -2115,6 +2080,52 @@ func (s *Session) restoreGoalState(meta schema.SessionMeta) {
 			UpdatedAt:         g.UpdatedAt,
 		})
 	}
+}
+
+func (s *Session) restoreSessionNotes(meta schema.SessionMeta, restoredNotesBlock string, notesEverProjected bool) {
+	s.pinnedNoteText = meta.PinnedNote
+	// Legacy values predate the write-path control strip: a note or URL label
+	// persisted then can still drive a terminal through the details drawer, the
+	// model copy or the tool output. Normalizing at the load boundary closes
+	// that for resumed sessions, and the next metadata save persists the cleaned
+	// values.
+	// Strip rather than normalize: the persisted value already carries the write
+	// path's collapse and clamp, and re-normalizing could reshape it (a clamped
+	// note can end in a space that a second collapse would drop).
+	s.agentNote = stripTextControls(meta.AgentNote)
+	s.sessionURLs = sanitizeRestoredURLs(meta.SessionURLs)
+	// Seed the notes-projection record from the raw form captured above, so the
+	// change-gated projection (maybeAppendNotesContext) does not re-emit a
+	// snapshot the model already saw: the last NOTES_CONTEXT turn in the resumed
+	// history is the model's latest truth. Any NOTES_CONTEXT turn at all marks
+	// the store as having been projected (the transition-to-empty rule), even
+	// when the current store is empty — in that case the next projection after
+	// new content still emits, and a still-empty store stays silent.
+	s.notesLastProjected = restoredNotesBlock
+	s.notesEverProjected = notesEverProjected
+	s.restoreMemoryProjection(s.history)
+}
+
+func (s *Session) restoreSessionSkills(meta schema.SessionMeta, env execenv.ExecutionEnvironment) error {
+	if meta.Skills != nil {
+		s.skillLifecycle = meta.Skills.Clone()
+		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
+		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
+			// Retrying a pending delivery would announce the unavailable guide.
+			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
+				return obligation.Identity.Name == appsSkillName
+			})
+		}
+	}
+	// Resume a persisted compaction operation: an unpublished forced operation
+	// re-arms its round-tail trigger; automatic state restores its elicitation
+	// latch through the persisted record itself; a published operation is
+	// delivery-only. Restart is not cancellation, and a legacy session without
+	// lifecycle metadata resumes with fresh state (no history backfill).
+	if err := s.resumeSkillCompaction(context.Background()); err != nil {
+		return fmt.Errorf("resume skill compaction: %w", err)
+	}
+	return nil
 }
 
 // cacheReadPtr converts a persisted CumulativeUsage cache-read count back to
