@@ -102,7 +102,7 @@ func TestSessionCloseReleasesBlockedAuthoritativeEmitters(t *testing.T) {
 	shortenCloseCascadeBudget(t, 20*time.Millisecond)
 
 	s := losslessTestSession("close-wedged")
-	s.subagents = newSubagentManager(0)
+	s.subagents = newSubagentManager(0, nil)
 	s.authoritativeConsumer = true
 	emitN(s, testEventBuffer)
 	blocked := make(chan struct{})

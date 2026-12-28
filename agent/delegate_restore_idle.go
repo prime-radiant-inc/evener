@@ -238,6 +238,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	now := s.sclock().Now()
 	stableDescriptor := cloneDelegateStartDescriptor(descriptor)
 	sub := &subagent{
+		mu:               s.subagents.childLock(),
 		id:               descriptor.ChildSessionID,
 		sess:             child,
 		status:           SubagentCompleted,

@@ -98,7 +98,7 @@ var sessionFieldOwners = map[string]string{
 	"turnBoundaries": "conversation", "turnBaselineCaptured": "conversation", "turnInputCarriesImages": "conversation", "history": "conversation",
 	"historyRevision": "conversation", "persistedPairLog": "transcript", "persistedPairLogBase": "transcript", "owedResults": "transcript", "newestPublishedFoldRevision": "transcript",
 	"responsesContinuationDisabled": "models", "hydration": "transcript", "requestMeasurement": "execution", "currentRoundRecorder": "execution",
-	"salvagedTurnRound": "execution", "fork": "identity", "reg": "tools", "closeDrainWarnings": "events",
+	"salvagedTurnRound": "execution", "fork": "identity", "reg": "tools", "closeDrainWarnings": "events", "lockTracer": "identity",
 	"closeDrainHooksWG": "events", "steeringQueue": "steering", "steeringInFlight": "steering", "steeringParked": "steering",
 	"visionTurnOwners": "steering", "activeProvenance": "conversation", "completedInputProvenance": "conversation", "unrenewedSessionMessageIDs": "conversation",
 	"inputQueue": "steering", "queueEventsMu": "steering", "publishedQueueRevision": "steering", "queuePersistMu": "steering",

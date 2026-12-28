@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 )
 
@@ -19,7 +18,7 @@ import (
 // manager mutex is never held while calling into a child's *Session (e.g.
 // teardownChildSession), which would deadlock against the child's own locking.
 type subagentManager struct {
-	mu             sync.Mutex
+	mu             tracedMutex
 	subs           map[string]*subagent
 	reconstructing map[string]*subagentReconstruction
 	closing        bool
@@ -36,18 +35,34 @@ type subagentManager struct {
 // defaultMaxRetainedTerminal is the default cap on retained terminal child records.
 const defaultMaxRetainedTerminal = 2048
 
+// Lock rule names for the lock-order monitor: the manager mutex is the outer
+// lock and each child's mutex is the inner lock.
+const (
+	subagentManagerLockRule = "subagentManager.mu"
+	subagentLockRule        = "subagent.mu"
+)
+
 var errSubagentManagerClosing = errors.New("session is closed")
 
-// newSubagentManager creates a manager. limit bounds retained terminal records; limit <= 0 selects the default (defaultMaxRetainedTerminal).
-func newSubagentManager(limit int) *subagentManager {
+// newSubagentManager creates a manager whose mutex reports to tracer, which
+// may be nil for a manager that is not observed. limit bounds retained
+// terminal records; limit <= 0 selects the default (defaultMaxRetainedTerminal).
+func newSubagentManager(limit int, tracer *lockTracer) *subagentManager {
 	if limit <= 0 {
 		limit = defaultMaxRetainedTerminal
 	}
 	return &subagentManager{
+		mu:                  tracedMutex{rule: subagentManagerLockRule, tracer: tracer},
 		subs:                map[string]*subagent{},
 		reconstructing:      map[string]*subagentReconstruction{},
 		maxRetainedTerminal: limit,
 	}
+}
+
+// childLock returns the lock a child of this manager holds: named as the inner
+// lock of the manager mutex and reporting to the manager's tracer.
+func (m *subagentManager) childLock() tracedMutex {
+	return tracedMutex{rule: subagentLockRule, tracer: m.mu.tracer}
 }
 
 type subagentReconstruction struct {

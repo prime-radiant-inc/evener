@@ -1103,6 +1103,7 @@ type Session struct {
 	treeCounter                      *treeCounter      // tree-wide running delegate-turn counter (spec §4)
 	driveCounter                     *treeCounter      // tree-wide drive-down turn counter, budgeted separately from spawns
 	subagents                        *subagentManager
+	lockTracer                       lockTracer // observer hook for the lock-order monitor; every ordered lock the session owns reports to it
 	delegateRestoreBeforeSideEffects func(*Session)
 	// delegateRestoreAfterCommit observes a cold attention restore after its
 	// commit and before the owner chain is restored. Test-only.

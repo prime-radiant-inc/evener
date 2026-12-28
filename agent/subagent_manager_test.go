@@ -27,7 +27,7 @@ func (e *cleanupCountingEnv) count() int32 { return e.cleanups.Load() }
 
 func TestSubagentManager_TrackGetRemove(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 
 	if got := m.get("missing"); got != nil {
 		t.Fatalf("get on empty manager: got %v, want nil", got)
@@ -56,7 +56,7 @@ func TestSubagentManager_TrackGetRemove(t *testing.T) {
 
 func TestSubagentManager_BeginReconstructionWaitsForPendingBeforePublishedChild(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	childID := "child"
 	published := &subagent{id: childID}
 	pending := &subagentReconstruction{done: make(chan struct{})}
@@ -80,7 +80,7 @@ func TestSubagentManager_BeginReconstructionWaitsForPendingBeforePublishedChild(
 
 func TestSubagentManager_DrainForCloseReturnsAllAndClears(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 
 	want := map[string]*subagent{
 		"a": {id: "a"},
@@ -209,11 +209,11 @@ func TestParentClose_DrainsAll(t *testing.T) {
 // 2048 and the explicit-override path of the constructor.
 func TestNewSubagentManagerCapPinsDefault2048(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	if m.maxRetainedTerminal != 2048 {
 		t.Fatalf("default cap = %d, want 2048", m.maxRetainedTerminal)
 	}
-	m = newSubagentManager(7)
+	m = newSubagentManager(7, nil)
 	if m.maxRetainedTerminal != 7 {
 		t.Fatalf("explicit cap = %d, want 7", m.maxRetainedTerminal)
 	}

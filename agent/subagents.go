@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -90,7 +89,7 @@ type subagent struct {
 	id   string
 	sess *Session
 
-	mu                    sync.Mutex
+	mu                    tracedMutex
 	running               bool
 	status                SubagentStatus
 	turnsUsed             int
@@ -1704,6 +1703,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		nudgeEnabled = frozen.Config.AgentName == "subagent"
 	}
 	sub := &subagent{
+		mu:           s.subagents.childLock(),
 		id:           subSess.id,
 		sess:         subSess,
 		running:      true,

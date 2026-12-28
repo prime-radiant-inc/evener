@@ -8,7 +8,7 @@ import (
 // TestNewSubagentManager_DefaultLimit covers the default limit (lines 52-53).
 func TestNewSubagentManager_DefaultLimit(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	if m.maxRetainedTerminal != defaultMaxRetainedTerminal {
 		t.Fatalf("limit = %d, want %d", m.maxRetainedTerminal, defaultMaxRetainedTerminal)
 	}
@@ -17,7 +17,7 @@ func TestNewSubagentManager_DefaultLimit(t *testing.T) {
 // TestNewSubagentManager_CustomLimit covers the custom limit.
 func TestNewSubagentManager_CustomLimit(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(100)
+	m := newSubagentManager(100, nil)
 	if m.maxRetainedTerminal != 100 {
 		t.Fatalf("limit = %d, want 100", m.maxRetainedTerminal)
 	}
@@ -26,7 +26,7 @@ func TestNewSubagentManager_CustomLimit(t *testing.T) {
 // TestSubagentManager_Get covers get for existing and missing subagents.
 func TestSubagentManager_Get(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	if got := m.get("nonexistent"); got != nil {
 		t.Fatal("expected nil for nonexistent subagent")
 	}
@@ -40,7 +40,7 @@ func TestSubagentManager_Get(t *testing.T) {
 // busy even with no records at all.
 func TestSubagentManager_HasRunningChildren(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	if m.hasRunningChildren() {
 		t.Fatal("empty manager reported busy")
 	}
@@ -92,7 +92,7 @@ func TestSubagentManager_HasRunningChildren(t *testing.T) {
 // path (line 86-87).
 func TestSubagentManager_BeginReconstruction_Closing(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	m.closing = true
 	_, _, _, err := m.beginReconstruction("child1")
 	if !errors.Is(err, errSubagentManagerClosing) {
@@ -104,7 +104,7 @@ func TestSubagentManager_BeginReconstruction_Closing(t *testing.T) {
 // (line 117-118).
 func TestSubagentManager_TrackIfAbsent_Closing(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	m.closing = true
 	sub := &subagent{id: "test"}
 	_, _, err := m.trackIfAbsent(sub)
@@ -117,7 +117,7 @@ func TestSubagentManager_TrackIfAbsent_Closing(t *testing.T) {
 // path (line 133-134).
 func TestSubagentManager_AdmitReconstructed_Closing(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	m.closing = true
 	_, _, err := m.admitReconstructed(nil, func(s *subagent) error { return nil })
 	if !errors.Is(err, errSubagentManagerClosing) {
@@ -129,7 +129,7 @@ func TestSubagentManager_AdmitReconstructed_Closing(t *testing.T) {
 // path (line 136-137).
 func TestSubagentManager_AdmitReconstructed_NilSub(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	_, _, err := m.admitReconstructed(nil, func(s *subagent) error { return nil })
 	if err == nil {
 		t.Fatal("expected error for nil sub")
@@ -139,7 +139,7 @@ func TestSubagentManager_AdmitReconstructed_NilSub(t *testing.T) {
 // TestSubagentManager_Sessions covers the sessions accessor.
 func TestSubagentManager_Sessions_Empty(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0)
+	m := newSubagentManager(0, nil)
 	sessions := m.sessions()
 	if len(sessions) != 0 {
 		t.Fatalf("expected 0 sessions, got %d", len(sessions))
