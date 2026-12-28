@@ -183,6 +183,7 @@ func (f scriptedCommandFactory) Argv(string, ...string) commandRuntime {
 }
 
 type scriptedCommandRuntime struct {
+	inertCommandRuntime
 	args           []string
 	stdout         string
 	stderr         string
@@ -217,8 +218,6 @@ func (c *scriptedCommandRuntime) Wait() error {
 }
 
 func (c *scriptedCommandRuntime) PID() int { return c.pid }
-
-func (c *scriptedCommandRuntime) ExitCode(error) (int, bool) { return 0, false }
 
 func (c *scriptedCommandRuntime) Terminate() { c.terminateCalls++ }
 
