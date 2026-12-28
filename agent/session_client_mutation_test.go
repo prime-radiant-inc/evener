@@ -1496,15 +1496,6 @@ func countClientMutationTranscriptTurns(t *testing.T, sess *Session, clientMutat
 	return count
 }
 
-func newTestClientMutationStore(t *testing.T, faults mutationstore.Faults) *mutationstore.Store {
-	t.Helper()
-	store, err := mutationstore.New(afero.NewMemMapFs(), "/state", "session-1", faults)
-	if err != nil {
-		t.Fatalf("new mutation store: %v", err)
-	}
-	return store
-}
-
 func testClientMutationRequest(t *testing.T, method, id string, payload any) mutationstore.Request {
 	t.Helper()
 	request, err := mutationstore.NewRequest(method, id, payload)

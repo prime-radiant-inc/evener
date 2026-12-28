@@ -185,20 +185,6 @@ func TestClientMutationPersist_RestoreRejectsMalformedSnapshot(t *testing.T) {
 	}
 }
 
-//go:fix inline
-func uint64Pointer(value uint64) *uint64 {
-	return new(value)
-}
-
-func requestInput(t *testing.T, raw json.RawMessage) []appwire.InputItem {
-	t.Helper()
-	var params appwire.TurnQueueParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		t.Fatalf("decode request input: %v", err)
-	}
-	return params.Input
-}
-
 // TestClientMutationFileJournalKeepsCanonicalPayloadOnly pins the durability
 // contract for file attachments: the journal describes the bytes by hash and
 // never stores them, an identical retry replays, a retry with different bytes
