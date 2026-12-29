@@ -80,7 +80,7 @@ func budgetHistory(sess *Session) []schema.Turn {
 	sess.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so the budget
 	// assertions read the history hydrated.
-	return sess.hydrateCapturedTurnsBestEffort(turns)
+	return sess.hydration.HydrateTurnsBestEffort(sess.TranscriptPath(), sess.stateDir, turns)
 }
 
 func countBudgetSteering(history []schema.Turn, text string) int {

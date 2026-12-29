@@ -323,7 +323,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
 	s.attentionMu.Unlock()
-	hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+	hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, historyTurns, true)
 	if hydrateErr != nil {
 		return preparedModelCall{}, hydrateErr
 	}
@@ -406,7 +406,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			projection = s.delegateModelHistorySnapshotWithCoverage()
 		}
 		snapshot := projection.turns
-		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, snapshot)
+		hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, snapshot, true)
 		if hydrateErr != nil {
 			_ = s.delegateController.AbortModelRequest(claim)
 			return preparedModelCall{}, hydrateErr
@@ -571,7 +571,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		if len(appended) == 0 {
 			return false, nil
 		}
-		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+		hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, historyTurns, true)
 		if hydrateErr != nil {
 			return true, hydrateErr
 		}
@@ -736,7 +736,7 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 			// before it is folded. A failed read abandons this fold: the round's own
 			// request hydration reports the damaged transcript with its error.
-			hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+			hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, historyTurns, true)
 			if hydrateErr != nil {
 				s.emit(bareWarningDataFromError("hydrate history for compaction", hydrateErr))
 				return false

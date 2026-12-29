@@ -128,7 +128,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "shellEvidenceMemo", "mu"}:           lockUnclassified,
 	{"primeradiant.com/evener/agent", "startOnlyContext", "mu"}:            lockUnclassified,
-	{"primeradiant.com/evener/agent", "transcriptHydration", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "treeCounter", "freedMu"}:            lockUnclassified,
 	// primeradiant.com/evener/agent/acpdelegate
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "closeMu"}: lockUnclassified,
@@ -196,6 +195,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/transcript", "appendTail", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent/transcript", "openTails", "mu"}:          lockUnclassified,
 	{"primeradiant.com/evener/agent/transcript", "resumeDecodeBudget", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/transcriptview
+	{"primeradiant.com/evener/agent/internal/transcriptview", "Hydration", "mu"}: lockUnclassified,
 }
 
 // TestLockFieldsAreInventoriedAndClassified pins every plain and traced

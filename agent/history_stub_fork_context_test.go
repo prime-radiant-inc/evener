@@ -106,7 +106,7 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 		if want.turn.BodyStub == nil {
 			t.Fatalf("unchanged inherited %s turn was not stubbed by the sweep", want.marker)
 		}
-		hydrated, err := child.decodeTurn(context.Background(), *want.turn)
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, *want.turn, false)
 		if err != nil {
 			t.Fatalf("recover inherited %s turn from its seed range: %v", want.marker, err)
 		}
@@ -162,7 +162,7 @@ func TestForkContext_SweepThenHydrateIsDeepEqual(t *testing.T) {
 		if after[i].BodyStub == nil {
 			t.Fatalf("inherited turn %d was not stubbed", i)
 		}
-		hydrated, err := child.hydrateTurn(context.Background(), after[i])
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, after[i], true)
 		if err != nil {
 			t.Fatalf("hydrate stub %d: %v", i, err)
 		}
@@ -240,7 +240,7 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 		{"checkpoint", checkpoint, checkpointText},
 		{"fold copy", retainedCopy, originalText},
 	} {
-		hydrated, err := child.hydrateTurn(context.Background(), *want.turn)
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, *want.turn, true)
 		if err != nil {
 			t.Fatalf("hydrate %s: %v", want.name, err)
 		}

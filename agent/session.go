@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -554,7 +555,7 @@ type Session struct {
 	// first request decodes each stub once, later rounds in the turn serve from
 	// the memo, and the sweep at a processed boundary resets it. Guarded by its
 	// own mu.
-	hydration transcriptHydration
+	hydration transcriptview.Hydration
 
 	// requestMeasurement is the history prefix and request shape the round's
 	// model request was prepared from. recordResponseUsage records the

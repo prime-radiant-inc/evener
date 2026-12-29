@@ -56,7 +56,7 @@ func TestRestore_StampsStoredOnRetainedTurns(t *testing.T) {
 		if turn.Stored == nil {
 			t.Fatalf("restored turn %q carries no range", want)
 		}
-		hydrated, err := restored.hydrateTurn(context.Background(), turn)
+		hydrated, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, turn, true)
 		if err != nil {
 			t.Fatalf("hydrate %q: %v", want, err)
 		}
@@ -91,7 +91,7 @@ func TestResume_SweepThenHydrateIsDeepEqual(t *testing.T) {
 			continue
 		}
 		stubbed++
-		hydrated, err := restored.hydrateTurn(context.Background(), after[i])
+		hydrated, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, after[i], true)
 		if err != nil {
 			t.Fatalf("hydrate restored turn %d: %v", i, err)
 		}
@@ -124,7 +124,7 @@ func TestHydrate_ReportsATornEntry(t *testing.T) {
 	if err := os.Truncate(path, target.Stored.Offset+target.Stored.Length/2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restored.hydrateTurn(context.Background(), target); err == nil {
+	if _, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, target, true); err == nil {
 		t.Fatal("hydrate succeeded against a torn range, want an error")
 	}
 }
@@ -199,7 +199,7 @@ func TestRestore_CompactedHistoryHydratesFromItsOwnLine(t *testing.T) {
 		t.Fatalf("retained fold copy carries no range: %+v", retainedCopy)
 	}
 	for _, turn := range []*schema.Turn{checkpoint, retainedCopy} {
-		hydrated, err := restored.hydrateTurn(context.Background(), *turn)
+		hydrated, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, *turn, true)
 		if err != nil {
 			t.Fatalf("hydrate %s: %v", turn.Kind, err)
 		}

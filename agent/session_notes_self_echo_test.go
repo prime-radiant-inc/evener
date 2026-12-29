@@ -188,7 +188,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 	s.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so the
 	// projection below reads the history hydrated.
-	histCopy = s.hydrateCapturedTurnsBestEffort(histCopy)
+	histCopy = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, histCopy)
 	reg := apptranscript.NewToolCallRegistry()
 	notesTurnsInHistory := 0
 	for i, turn := range histCopy {
