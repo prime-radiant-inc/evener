@@ -315,7 +315,7 @@ function reloadWithQuotaWait(resumesInMs: number, nowMs: number): void {
 // instant, and the chip's metadata. Overrides carry only what a case varies;
 // the delay defaults to a six-hour reset's runway.
 function quotaRetryFrame(
-  waitStartedAt: number,
+  waitStartedAt: number | undefined,
   overrides: { resumesAt?: number; delayMs?: number; model?: string; groupElapsedMs?: number; turnId?: string } = {},
 ) {
   return {
@@ -330,7 +330,7 @@ function quotaRetryFrame(
       errorClass: "quota_exceeded" as const,
       groupElapsedMs: overrides.groupElapsedMs ?? 5_000,
       attemptCap: 0,
-      waitStartedAt,
+      ...(waitStartedAt !== undefined ? { waitStartedAt } : {}),
       ...(overrides.resumesAt !== undefined ? { resumesAt: overrides.resumesAt } : {}),
       ...(overrides.model !== undefined ? { model: overrides.model } : {}),
     },
@@ -366,20 +366,7 @@ test("an unstamped announcement shows no quota wait in the pane", () => {
   const sixHours = 6 * 60 * 60_000;
   const live = applyNotification(
     clean,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_1",
-        ref: "s1",
-        turnId: "turn_0",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: sixHours,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-      },
-    },
+    quotaRetryFrame(undefined, { delayMs: sixHours, groupElapsedMs: 5_000 }),
     now - 5_000,
   );
   expect(live.quotaResumesAt).toBeUndefined();
@@ -702,24 +689,7 @@ test("an unstamped announcement renders no quota line at all", () => {
   const now = 1_000_000;
   const sixHours = 6 * 60 * 60_000;
   let model = hydrateThread({ thread: testThread({ status: { type: "active" } }) }, "s1", now - 30_000);
-  model = applyNotification(
-    model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_1",
-        ref: "s1",
-        turnId: "turn_0",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: sixHours,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 0,
-        attemptCap: 0,
-      },
-    },
-    now - 30_000,
-  );
+  model = applyNotification(model, quotaRetryFrame(undefined, { delayMs: sixHours, groupElapsedMs: 0 }), now - 30_000);
   expect(model.quotaWaitStartedAt).toBeUndefined();
   threadsStore.setState({ threads: new Map([["s1", model]]) });
 
@@ -803,20 +773,7 @@ test("a late unstamped announcement cannot leap a passed stamped deadline back t
   // exists to choose between — so the model keeps the read's basis alone.
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_1",
-        ref: "s1",
-        turnId: "turn_0",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: 6 * 60 * 60_000,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-      },
-    },
+    quotaRetryFrame(undefined, { delayMs: 6 * 60 * 60_000, groupElapsedMs: 5_000 }),
     past,
   );
   expect(model.modelRetry).toBeUndefined();
