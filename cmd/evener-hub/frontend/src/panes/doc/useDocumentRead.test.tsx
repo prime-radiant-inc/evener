@@ -717,13 +717,20 @@ test("a visible watched document rechecks changed bytes and stops when hidden", 
   });
   await readSettled(1);
   expect(view.result.current.content?.text).toBe("healthy bytes");
-  recover();
+  fail(404);
   await act(async () => vi.advanceTimersByTimeAsync(3000));
   await readSettled(2);
+  expect(view.result.current.errorKind).toBe("not-found");
+  expect(view.result.current.content?.text).toBe("healthy bytes");
+  recover();
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(requests).toHaveLength(3);
+  await readSettled(3);
+  expect(view.result.current.notice).toBeUndefined();
   expect(view.result.current.content?.text).toBe("recovered bytes");
   view.rerender(false);
   await act(async () => vi.advanceTimersByTimeAsync(30000));
-  expect(requests).toHaveLength(2);
+  expect(requests).toHaveLength(3);
   view.unmount();
 });
 

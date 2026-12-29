@@ -213,8 +213,7 @@
   position: absolute;
   z-index: var(--z-raised);
   inset-inline: var(--space-3);
-  /* Anchor to the resting composer position while the question scrolls. */
-  bottom: 84px;
+  bottom: calc(var(--floating-composer-reserve, 0px) + var(--space-3));
   display: flex;
   justify-content: center;
   pointer-events: none;

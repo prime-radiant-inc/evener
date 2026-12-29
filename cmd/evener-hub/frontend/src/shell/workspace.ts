@@ -902,7 +902,7 @@ export const workspaceStore = createStore<WorkspaceStoreState>((set, get) => ({
     }
 
     const ref = isConversationPaneType(type) ? refParam(params) : null;
-    if (main?.type === "session" && type === "session" && !isMobileViewport()) {
+    if (main?.type === "session" && (type === "session" || type === "settings") && !isMobileViewport()) {
       const departing = refParam(main.params);
       if (departing && departing !== ref) {
         rememberReview(main, departing, state);

@@ -12,7 +12,7 @@ import {
 } from "./attentionHistory";
 import { conversationPaneLifetime } from "./paneLifetime";
 import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
-import { navigate, openSessionRoute } from "./routing";
+import { navigate, OVERVIEW_HISTORY_KEY, openSessionRoute } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 import { type OpenPaneRecord, presentedPanes, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -50,6 +50,28 @@ function openedRef(ref: string): OpenPaneRecord | undefined {
 function expectPop(): Promise<PopStateEvent> {
   return new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
 }
+
+test("an agent replacing Overview keeps the original reader in shortcut history", async () => {
+  history.replaceState(null, "", "/s/local%3Aroot");
+  history.pushState({ [OVERVIEW_HISTORY_KEY]: "sheet" }, "");
+  openSessionRoute("local:agent");
+  const go = vi.spyOn(history, "go");
+  try {
+    stepSessionHistory("next");
+    expect(go).not.toHaveBeenCalled();
+    const back = expectPop();
+    stepSessionHistory("previous");
+    expect(go).toHaveBeenCalledWith(-1);
+    await back;
+    expect(location.pathname).toBe("/s/local%3Aroot");
+    const forward = expectPop();
+    stepSessionHistory("next");
+    await forward;
+    expect(location.pathname).toBe("/s/local%3Aagent");
+  } finally {
+    go.mockRestore();
+  }
+});
 
 test("session shortcuts return to the first deep link and stop there", async () => {
   history.replaceState(null, "", "/s/local%3Ainitial");

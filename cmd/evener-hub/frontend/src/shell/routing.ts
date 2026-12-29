@@ -325,7 +325,9 @@ export function navigate(
   if (replace) window.history.replaceState(state, "", target);
   else window.history.pushState(state, "", target);
   for (const observer of routeHistoryObservers) {
-    observer(priorState, state, current, target, replace ? "replace" : "push");
+    // Overview pushed a same-URL entry outside the router. Replacing that
+    // overlay adds a destination above the reader in our tracked history.
+    observer(priorState, state, current, target, replace && !priorState[OVERVIEW_HISTORY_KEY] ? "replace" : "push");
   }
   // Mirror the settings selection onto the route the app just chose, before any
   // listener runs: an app-built navigation drops a remote selection it leaves

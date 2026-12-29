@@ -724,7 +724,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     });
     const cycleOrReturn = (direction: "previous" | "next") => {
       const count = presentedPanes(workspaceStore.getState().panes).filter((p) => p.type === "session").length;
-      if (count === 1) stepSessionHistory(direction);
+      if (isMobileViewport() || count === 1) stepSessionHistory(direction);
       else cycleSessionPane(direction);
     };
     const unregister = [

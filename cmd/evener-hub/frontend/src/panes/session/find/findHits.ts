@@ -266,9 +266,10 @@ function intentText(entry: Extract<ProjectedEntry, { kind: "intent" }>): string 
 function toolCall(
   entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>,
   cwd: string | undefined,
+  config: TranscriptDisplayConfigV1 | undefined,
   turn?: TurnModel,
 ) {
-  return toolCallTexts(entry.item, { intent: displayedIntentOf(entry.item), cwd, turn });
+  return toolCallTexts(entry.item, { config, intent: displayedIntentOf(entry.item), cwd, turn });
 }
 
 /** Where a tool call holds the needle, and what hides that text - or null
@@ -281,7 +282,7 @@ function toolCallOpens(
   view: FindView,
   turn?: TurnModel,
 ): readonly string[] | null {
-  const texts = toolCall(entry, view.cwd, turn);
+  const texts = toolCall(entry, view.cwd, view.config, turn);
   if (texts === null) return null;
   if (holdsNeedle(texts.intent, needle)) return [];
   if (holdsNeedle(texts.summary, needle)) return [`summary:${entry.item.id}`];
@@ -316,7 +317,7 @@ function shownTexts(
     return config === undefined ? [] : systemMessageTexts(entry.item, turn, version);
   }
   if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
-    const texts = toolCall(entry, cwd, turn);
+    const texts = toolCall(entry, cwd, config, turn);
     return texts === null ? [] : [texts.intent, texts.summary, ...texts.body].filter((text) => text !== "");
   }
   if (entry.item.type === "reasoning") {

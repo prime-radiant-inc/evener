@@ -592,7 +592,9 @@ for the background queue.
   serves a capped preview or whole download at `/doc/file` and inline images
   at `/doc/image`. The pane renders Markdown or text locally. Reopening or
   reloading can issue another read. A visible mutable text file is checked
-  every three seconds while its pane and owning window are visible. Moving
+  every three seconds while its pane and owning window are visible. If a
+  previously readable file briefly disappears, the pane keeps its last copy
+  and checks again on the same schedule until the file returns. Moving
   it to a separate window transfers visibility tracking to that window.
   Superseded results cannot replace the current file.
   [Transcript images](../../cmd/evener-hub/web_workspace.go) use a separate

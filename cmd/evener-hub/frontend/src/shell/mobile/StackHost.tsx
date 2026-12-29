@@ -79,6 +79,7 @@ import {
   usePrefsStore,
 } from "../../stores/prefs";
 import { useSessionActivitySelector } from "../../stores/sessionActivity";
+import { useThreadsStore } from "../../stores/threads";
 import { useTopNotesExpanded } from "../../stores/topNotes";
 import { Chevron, IconButton } from "../../widgets";
 import { ActivitySidebar } from "../activitybar/ActivitySidebar";
@@ -1186,8 +1187,15 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       attentionEntryOwnsPane(focusedPane) ||
       backStackRef.current.some((id) => id !== focusedPane.id && livePaneIds.has(id)));
   const generation = useNavigationStore((state) => state.clientGenerationID);
+  // Let the first transcript read claim the subscription while it checks the outline cache.
+  const hydrated = useThreadsStore(
+    (state) =>
+      focusedSessionRef !== undefined &&
+      state.threads.has(focusedSessionRef) &&
+      !state.deletedRefs.has(focusedSessionRef),
+  );
   const { snapshot: inspected } = useSessionActivitySelector(
-    !tabletSplit && !singlePane ? (focusedSessionRef ?? null) : null,
+    !tabletSplit && !singlePane && hydrated ? (focusedSessionRef ?? null) : null,
     "session",
     (snapshot) => snapshot?.context,
   );

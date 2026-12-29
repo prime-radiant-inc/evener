@@ -545,7 +545,17 @@ test("a tool call is searched where its row shows each text, and its hit opens w
     ]),
   ];
   const hit = (query: string) => findHits(rows, query, { config: TOOLS }).map((found) => [found.itemId, found.opens]);
-  // The intent line is on screen at every level.
+  const config = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: false,
+    toolCalls: true,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: false,
+  });
+  expect(findHits(rows, "list the sources", { config })).toEqual([]);
+  expect(findHits(rows, "ls src", { config })).toHaveLength(1);
+  expect(findHits(rows, "frobnitz.txt", { config })).toHaveLength(1);
   expect(hit("list the sources")).toEqual([["c1", undefined]]);
   // The summary line quotes the command; landing opens that line.
   expect(hit("ls src")).toEqual([["c1", ["summary:c1"]]]);

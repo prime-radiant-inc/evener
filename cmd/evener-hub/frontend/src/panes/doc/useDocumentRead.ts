@@ -67,6 +67,7 @@ export function useDocumentRead(
     // Shell commands and other editors can change a file without producing
     // an edit notification. Recheck visible mutable text after a successful
     // read, never superseding a slow read or the demand owner's retry loop.
+    let watchedIdentity: string | undefined;
     let recheck: ReturnType<typeof setTimeout> | undefined;
     const owner = createDocumentReadDemand(async (attempt) => {
       clearTimeout(recheck);
@@ -79,6 +80,11 @@ export function useDocumentRead(
           identity: captured.identity,
           ...next,
         }));
+      };
+      const scheduleRecheck = () => {
+        recheck = setTimeout(() => {
+          if (canPublish()) owner.refresh();
+        }, 3000);
       };
       const readRawFile = async (): Promise<RawRead> => {
         try {
@@ -94,14 +100,17 @@ export function useDocumentRead(
             captured.reference.expectedSha === undefined &&
             captured.reference.root !== "attached"
           ) {
-            recheck = setTimeout(() => {
-              if (canPublish()) owner.refresh();
-            }, 3000);
+            watchedIdentity = captured.identity;
+            scheduleRecheck();
+          } else {
+            watchedIdentity = undefined;
           }
           return { outcome: "success", content };
         } catch (error) {
           const errorKind = error instanceof DocFileError ? error.kind : "error";
           publish({ errorKind, notice: error instanceof Error ? error.message : String(error) }, true);
+          // Regeneration can briefly remove a previously readable file.
+          if (errorKind === "not-found" && watchedIdentity === captured.identity && canPublish()) scheduleRecheck();
           return { outcome: errorKind === "error" ? "transient" : "terminal" };
         }
       };

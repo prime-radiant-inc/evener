@@ -35,6 +35,7 @@ import {
   displayedSummaryOf,
   excerptAround,
   FIND_EXCERPT_MAX_CHARS,
+  hidesToolIntent,
   holdsNeedle,
   toolCallTexts,
 } from "../find/toolCallHits";
@@ -409,8 +410,7 @@ const ToolCallContent = memo(function ToolCallContent({
   const hasSummaryText = rowSummaryText.trim() !== "";
   // Summary-only calls still need a disclosure. Keep the sole identifying
   // line for cards such as delegates that have no separate summary.
-  const { content } = config;
-  const callsOnly = hasSummaryText && content.kind === "custom" && content.toolCalls && !content.toolIntent;
+  const callsOnly = hidesToolIntent(rowSummaryText, config);
   const intent = callsOnly ? undefined : displayedIntentOf(item, projectedSummary);
   const statedIntent = callsOnly ? undefined : statedIntentOf(item);
 

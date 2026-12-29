@@ -12,9 +12,21 @@
 //     long text can name the mounted subset with bodyPreviewTexts; the full
 //     text stays searchable, and a hit outside the preview keeps its excerpt.
 
-import { type ItemModel, parseAnsiLines, type TurnModel, textMatchesFind } from "@evener/appwire-client";
+import {
+  type ItemModel,
+  parseAnsiLines,
+  type TranscriptDisplayConfigV1,
+  type TurnModel,
+  textMatchesFind,
+} from "@evener/appwire-client";
 import { fileCallOutcome } from "../transcript/fileCallOutcome";
 import { defaultToolBody, defaultToolBodyTexts, toolRendererFor } from "../transcript/toolRenderers";
+
+// Even with intent off, a call without a separate summary needs its identifying line.
+export function hidesToolIntent(summary: string, config?: TranscriptDisplayConfigV1): boolean {
+  const content = config?.content;
+  return summary.trim() !== "" && content?.kind === "custom" && content.toolCalls && !content.toolIntent;
+}
 
 export interface ToolCallTexts {
   /** The row's intent line: always on screen, empty where it shows none. */
@@ -33,6 +45,7 @@ export interface ToolCallContext {
   /** The intent line ToolCallItem paints (displayedIntentOf), read by that
    * renderer's own rule - a delegate's clipped brief included. */
   readonly intent?: string;
+  readonly config?: TranscriptDisplayConfigV1;
   readonly turn?: TurnModel;
   /** The session's working directory: a shell summary reads at it. */
   readonly cwd?: string;
@@ -89,7 +102,7 @@ export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): T
     fileCallOutcome(item, context.turn, context.cwd)?.summary ??
     displayedSummaryOf(item, descriptor.summary(item, { cwd: context.cwd }));
   return {
-    intent: context.intent ?? "",
+    intent: hidesToolIntent(summary, context.config) ? "" : (context.intent ?? ""),
     summary,
     body,
     ...(descriptor.bodyPreviewTexts === undefined ? {} : { visibleBody }),

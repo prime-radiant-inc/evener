@@ -744,6 +744,7 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
     });
   const ref = "remote:header";
   const client = activityClient();
+  client.scriptHandshake({ features: { historyOutlineV1: true } } as never);
   client.on("thread/read", ({ ref }) => {
     const result = activityDetailsThread(ref, {
       turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
@@ -761,6 +762,11 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
       </ClientProvider>,
     );
     await waitFor(() => expect(header()).toMatchObject({ id: pane, leading: "sessions", height: 61, needsYou: 3 }));
+    await waitFor(() =>
+      expect(client.calls.filter((c) => c.method === "thread/read").map((c) => c.params)).toEqual([
+        expect.objectContaining({ ref, subscribe: true, includeTurns: true }),
+      ]),
+    );
     const bar = screen.getByTestId("topbar");
     expect(bar.hasAttribute("inert")).toBe(true);
     const scroller = document.querySelector("[data-reading-scroll-host] > *");

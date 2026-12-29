@@ -1726,46 +1726,50 @@ test("a legacy transcript round trip keeps the pane's seat", () => {
   expect(returned?.composerSeatId).toBe(seat);
 });
 
-test("a returning root recovers its selected ancestor and full agent path until dismissed", () => {
-  const ref = "local:034MXwo6BpPH0QQCgdICSf";
-  const child = "local:02wMz5TxvEMoJEDTDGOTil";
-  const leaf = "local:01ZoomFixtureAAAAAAAAAAA";
-  const workspace = workspaceStore.getState();
-  const paneId = workspace.replacePrimary("session", { ref });
-  const zoom = workspace.openPane(
-    "sessionZoom",
-    {
-      ref: leaf,
-      source: { type: "session", params: { ref } },
-      edges: [
-        { ownerRef: ref, childRef: child, delegateId: "d1" },
-        { ownerRef: child, childRef: leaf, delegateId: "d2" },
-      ],
-      inspection: { origin: { paneId, type: "session", ref } },
-    },
-    { slot: "secondary" },
-  );
-  selectAgentColumn(zoom, child);
-  workspace.replacePrimary("session", { ref: "local:other" });
-  expect(workspaceStore.getState().panes).toHaveLength(1);
-  const returned = workspace.replacePrimary("session", { ref });
-  // A route reconciliation subscribes to pane changes. Reapplying this
-  // root with a resumed agent must not schedule another reconciliation.
-  const resumed = workspaceStore.getState();
-  expect(resumed.focusedPaneId).not.toBe(returned);
-  workspace.replacePrimary("session", { ref });
-  focusRoutedSession(ref);
-  expect(workspaceStore.getState()).toBe(resumed);
-  const state = workspaceStore.getState();
-  expect(currentSessionRef(state)).toBe(child);
-  const restored = state.panes.find((pane) => pane.type === "sessionZoom");
-  if (!restored) throw new Error("Missing agent");
-  expect(restored.params).toMatchObject({ ref: leaf, inspection: { origin: { paneId: returned } } });
-  workspace.closePane(restored.id);
-  workspace.replacePrimary("session", { ref: "local:other" });
-  workspace.replacePrimary("session", { ref });
-  expect(workspaceStore.getState().panes).toHaveLength(1);
-});
+test.each(["session", "settings"] as const)(
+  "a returning root recovers its agent path after visiting %s",
+  (destination) => {
+    const ref = "local:034MXwo6BpPH0QQCgdICSf";
+    const child = "local:02wMz5TxvEMoJEDTDGOTil";
+    const leaf = "local:01ZoomFixtureAAAAAAAAAAA";
+    const workspace = workspaceStore.getState();
+    const paneId = workspace.replacePrimary("session", { ref });
+    const zoom = workspace.openPane(
+      "sessionZoom",
+      {
+        ref: leaf,
+        source: { type: "session", params: { ref } },
+        edges: [
+          { ownerRef: ref, childRef: child, delegateId: "d1" },
+          { ownerRef: child, childRef: leaf, delegateId: "d2" },
+        ],
+        inspection: { origin: { paneId, type: "session", ref } },
+      },
+      { slot: "secondary" },
+    );
+    selectAgentColumn(zoom, child);
+    if (destination === "settings") workspace.replacePrimary("settings", {});
+    else workspace.replacePrimary("session", { ref: "local:other" });
+    expect(workspaceStore.getState().panes).toHaveLength(1);
+    const returned = workspace.replacePrimary("session", { ref });
+    // A route reconciliation subscribes to pane changes. Reapplying this
+    // root with a resumed agent must not schedule another reconciliation.
+    const resumed = workspaceStore.getState();
+    expect(resumed.focusedPaneId).not.toBe(returned);
+    workspace.replacePrimary("session", { ref });
+    focusRoutedSession(ref);
+    expect(workspaceStore.getState()).toBe(resumed);
+    const state = workspaceStore.getState();
+    expect(currentSessionRef(state)).toBe(child);
+    const restored = state.panes.find((pane) => pane.type === "sessionZoom");
+    if (!restored) throw new Error("Missing agent");
+    expect(restored.params).toMatchObject({ ref: leaf, inspection: { origin: { paneId: returned } } });
+    workspace.closePane(restored.id);
+    workspace.replacePrimary("session", { ref: "local:other" });
+    workspace.replacePrimary("session", { ref });
+    expect(workspaceStore.getState().panes).toHaveLength(1);
+  },
+);
 
 test("an explicit session row focuses the root while keeping the previous agent available", () => {
   const ref = "local:034MXwo6BpPH0QQCgdICSf";
