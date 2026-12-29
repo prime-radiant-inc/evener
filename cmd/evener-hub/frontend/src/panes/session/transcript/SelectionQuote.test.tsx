@@ -8,10 +8,10 @@ import type { SelectionFormats } from "./selectionClipboard";
 // geometry (SelectionQuote.tsx's own header comment), so every test here
 // installs a fake Selection - just enough of the interface this component
 // actually reads (isCollapsed/rangeCount/toString/getRangeAt) - rather than
-// depending on jsdom's real (very thin) selection APIs. getBoundingClientRect
-// is stubbed on both the fake range and every rendered element for the same
-// reason: jsdom performs no layout, so every real call returns an all-zero
-// rect.
+// depending on jsdom's real (very thin) selection APIs. The range itself is a
+// native Range over the anchor text with only getBoundingClientRect stubbed,
+// as the rendered-format test below does: jsdom performs no layout, so every
+// real call returns an all-zero rect.
 function fakeRect(overrides: Partial<DOMRect> = {}): DOMRect {
   return {
     x: 0,
@@ -27,18 +27,23 @@ function fakeRect(overrides: Partial<DOMRect> = {}): DOMRect {
   } as DOMRect;
 }
 
-function installFakeSelection(options: { text: string; anchorNode: Node; rect?: DOMRect } | null) {
-  const selection = options
-    ? ({
-        isCollapsed: false,
-        rangeCount: 1,
-        toString: () => options.text,
-        getRangeAt: () => ({
-          commonAncestorContainer: options.anchorNode,
-          getBoundingClientRect: () => options.rect ?? fakeRect(),
-        }),
-      } as unknown as Selection)
-    : ({ isCollapsed: true, rangeCount: 0, toString: () => "" } as unknown as Selection);
+function installFakeSelection(options: { anchorNode: Text; rect?: DOMRect } | null) {
+  let selection: Selection;
+  if (options) {
+    const { anchorNode, rect } = options;
+    const range = document.createRange();
+    range.setStart(anchorNode, 0);
+    range.setEnd(anchorNode, anchorNode.textContent?.length ?? 0);
+    Object.defineProperty(range, "getBoundingClientRect", { value: () => rect ?? fakeRect() });
+    selection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => range.toString(),
+      getRangeAt: () => range,
+    } as unknown as Selection;
+  } else {
+    selection = { isCollapsed: true, rangeCount: 0, toString: () => "" } as unknown as Selection;
+  }
   vi.spyOn(window, "getSelection").mockReturnValue(selection);
 }
 
@@ -53,7 +58,7 @@ function renderHarness(onInvoke: (selection: SelectionFormats) => void) {
   render(
     <div ref={containerRef} data-testid="transcript-container">
       <div data-view-anchor-message="true" data-testid="message-node">
-        selectable message prose
+        quoted prose
       </div>
       <div data-view-anchor-message="false" data-testid="chrome-node">
         turn separator chrome
@@ -91,13 +96,13 @@ test("stays hidden when no actions are available", () => {
   render(
     <div ref={containerRef} data-testid="transcript-container">
       <div data-view-anchor-message="true" data-testid="message-node">
-        selectable message prose
+        quoted prose
       </div>
       <SelectionQuote containerRef={containerRef} actions={[]} />
     </div>,
   );
   const messageNode = screen.getByTestId("message-node").firstChild as Text;
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -106,7 +111,7 @@ test("stays hidden when no actions are available", () => {
 
 test("shows the bar with its action once a selection lands inside marked message content", () => {
   const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -116,7 +121,7 @@ test("shows the bar with its action once a selection lands inside marked message
 
 test("stays hidden for a selection outside marked message content (transcript chrome)", () => {
   const { chromeNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "chrome text", anchorNode: chromeNode });
+  installFakeSelection({ anchorNode: chromeNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -135,7 +140,7 @@ test("stays hidden for a collapsed (empty) selection", () => {
 test("clicking the action invokes it with the captured selected text, then clears the bar", () => {
   const onInvoke = vi.fn();
   const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -155,7 +160,7 @@ test("each action in the bar can be clicked independently", () => {
   render(
     <div ref={containerRef} data-testid="transcript-container">
       <div data-view-anchor-message="true" data-testid="message-node">
-        selectable message prose
+        quoted prose
       </div>
       <SelectionQuote
         containerRef={containerRef}
@@ -167,7 +172,7 @@ test("each action in the bar can be clicked independently", () => {
     </div>,
   );
   const messageNode = screen.getByTestId("message-node").firstChild as Text;
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -218,7 +223,7 @@ test("captures rendered markdown formats for the selected range", () => {
 
 test("pressing Escape dismisses the bar", () => {
   const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -235,7 +240,7 @@ test("dismissing the bar claims the Escape, so later listeners (the activity sid
   // level listener reads defaultPrevented and stands. Without the claim one
   // Esc dismisses both surfaces.
   const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -251,7 +256,7 @@ test("with nothing captured, Escape is not claimed", () => {
 
 test("scrolling dismisses a visible bar - it is position:fixed and does not track the selection", () => {
   const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -267,7 +272,7 @@ test("scrolling dismisses a visible bar - it is position:fixed and does not trac
 test("Mod+' invokes the first action directly with the captured selection, then clears the bar", () => {
   const onInvoke = vi.fn();
   const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -284,7 +289,7 @@ test("Mod+' invokes the first action directly with the captured selection, then 
 test("Mod+' with ctrlKey also invokes the first action", () => {
   const onInvoke = vi.fn();
   const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -309,7 +314,7 @@ test("Mod+' does nothing when there is no captured selection", () => {
 test("Mod+' with altKey set is ignored (AltGr types a literal ' on some layouts)", () => {
   const onInvoke = vi.fn();
   const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -324,7 +329,7 @@ test("Mod+' with altKey set is ignored (AltGr types a literal ' on some layouts)
 test("Mod+' is ignored once another handler has already called preventDefault on the keydown", () => {
   const onInvoke = vi.fn();
   const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -353,7 +358,7 @@ test("Mod+' invokes the action exactly once under React.StrictMode (no impure do
     <StrictMode>
       <div ref={containerRef} data-testid="transcript-container">
         <div data-view-anchor-message="true" data-testid="message-node">
-          selectable message prose
+          quoted prose
         </div>
         <SelectionQuote
           containerRef={containerRef}
@@ -363,7 +368,7 @@ test("Mod+' invokes the action exactly once under React.StrictMode (no impure do
     </StrictMode>,
   );
   const messageNode = screen.getByTestId("message-node").firstChild as Text;
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -379,7 +384,7 @@ test("Mod+' invokes the action exactly once under React.StrictMode (no impure do
 test('plain "\'" with no modifier is not treated as the quote chord', () => {
   const onInvoke = vi.fn();
   const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -392,7 +397,7 @@ test('plain "\'" with no modifier is not treated as the quote chord', () => {
 
 test("mousedown on the bar is prevented, so clicking its action never collapses the live text selection first", () => {
   const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -412,7 +417,7 @@ function renderInstance(label: string, onInvoke: (selection: SelectionFormats) =
   const rendered = render(
     <div ref={containerRef} data-testid={`${label}-container`}>
       <div data-view-anchor-message="true" data-testid={`${label}-message`}>
-        selectable message prose
+        quoted prose
       </div>
       <SelectionQuote
         containerRef={containerRef}
@@ -432,7 +437,7 @@ test("two mounted instances: the one holding the selection handles Mod+', not th
   const onInvokeB = vi.fn();
   const a = renderInstance("a", onInvokeA);
   renderInstance("b", onInvokeB);
-  installFakeSelection({ text: "quoted prose", anchorNode: a.messageNode });
+  installFakeSelection({ anchorNode: a.messageNode });
   act(() => {
     a.containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -451,7 +456,7 @@ test("unmounting the last-registered instance does not deaden Mod+' for the rema
   const a = renderInstance("a", onInvokeA);
   const b = renderInstance("b", onInvokeB);
   b.unmount();
-  installFakeSelection({ text: "quoted prose", anchorNode: a.messageNode });
+  installFakeSelection({ anchorNode: a.messageNode });
   act(() => {
     a.containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });
@@ -469,13 +474,13 @@ test("Mod+' does nothing when no action claims the keyboard shortcut", () => {
   render(
     <div ref={containerRef} data-testid="transcript-container">
       <div data-view-anchor-message="true" data-testid="message-node">
-        selectable message prose
+        quoted prose
       </div>
       <SelectionQuote containerRef={containerRef} actions={[{ label: "Copy", onInvoke }]} />
     </div>,
   );
   const messageNode = screen.getByTestId("message-node").firstChild as Text;
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  installFakeSelection({ anchorNode: messageNode });
   act(() => {
     containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
   });

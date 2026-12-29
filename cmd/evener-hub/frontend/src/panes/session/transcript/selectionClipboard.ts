@@ -76,7 +76,7 @@ function escapeHtml(value: string): string {
 
 function escapeMarkdownText(value: string): string {
   return value
-    .replace(/([\\`*_{}[\]<>#~])/g, "\\$1")
+    .replace(/([\\`*_{}[\]<>#~!])/g, "\\$1")
     .replace(/&(?=#?\w+;)/g, "\\&")
     .replace(/^(\s*\d+)([.)])(?=\s|$)/, "$1\\$2")
     .replace(/^(\s*)(-)(?=(?:\s*-){2,}\s*$)/, "$1\\$2")
@@ -116,15 +116,13 @@ function listStartNumber(element: Element): number {
   return start === null ? 1 : Number.parseInt(start, 10);
 }
 
-function wrapSelection(fragment: DocumentFragment, range: Range, messageRoot: Element | null): Node {
+function wrapSelection(fragment: DocumentFragment, range: Range, messageRoot: Element): Node {
   const common = range.commonAncestorContainer;
   const commonElement = isElement(common) ? common : common.parentElement;
-  const stop =
-    messageRoot ?? commonElement?.closest("[data-message-body]") ?? commonElement?.ownerDocument.body ?? null;
-  if (!commonElement || !stop) return fragment;
+  if (!commonElement) return fragment;
   let current: Node = fragment;
   let element: Element | null = commonElement;
-  while (element && element !== stop) {
+  while (element && element !== messageRoot) {
     const clone = element.cloneNode(false) as Element;
     clone.appendChild(current);
     current = clone;
@@ -133,8 +131,7 @@ function wrapSelection(fragment: DocumentFragment, range: Range, messageRoot: El
   return current;
 }
 
-function applySelectedListStarts(container: Element, range: Range, messageRoot: Element | null): void {
-  if (!messageRoot) return;
+function applySelectedListStarts(container: Element, range: Range, messageRoot: Element): void {
   const originalLists = Array.from(messageRoot.querySelectorAll("ol"))
     .map((list) => ({
       list,
@@ -268,11 +265,13 @@ function inlineCode(content: string): string {
 
 function markdownLink(label: string, href: string | null, title: string | null): string {
   if (!href) return label;
-  const text = label.trim();
+  const leading = label.match(/^\s*/)?.[0] ?? "";
+  const trailing = label.match(/\s*$/)?.[0] ?? "";
+  const text = label.slice(leading.length, label.length - trailing.length);
   if (text === "") return label;
   const destination = /[\s()<>]/.test(href) ? `<${href.replace(/</g, "%3C").replace(/>/g, "%3E")}>` : href;
   const titlePart = title ? ` "${title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : "";
-  return `[${text}](${destination}${titlePart})`;
+  return `${leading}[${text}](${destination}${titlePart})${trailing}`;
 }
 
 function markdownCodeBlock(element: Element, languageOverride?: string): string {
@@ -336,8 +335,7 @@ const BOUNDARY_WRAPPER_SELECTORS = [
   "ul",
 ];
 
-function dropBoundaryWrapperElements(container: Element, range: Range, messageRoot: Element | null): void {
-  if (!messageRoot) return;
+function dropBoundaryWrapperElements(container: Element, range: Range, messageRoot: Element): void {
   for (const selector of BOUNDARY_WRAPPER_SELECTORS) {
     const originals = Array.from(messageRoot.querySelectorAll(selector)).filter((element) =>
       range.intersectsNode(element),
@@ -352,8 +350,7 @@ function dropBoundaryWrapperElements(container: Element, range: Range, messageRo
   }
 }
 
-function alignSelectedTableColumns(container: Element, range: Range, messageRoot: Element | null): void {
-  if (!messageRoot) return;
+function alignSelectedTableColumns(container: Element, range: Range, messageRoot: Element): void {
   const originalTables = Array.from(messageRoot.querySelectorAll("table")).filter((table) =>
     range.intersectsNode(table),
   );
@@ -470,7 +467,7 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
   flushInline();
   if (!hasInline) {
     const nested = chunks.join("\n").replace(/^\n+|\n+$/g, "");
-    if (nested === "") return [];
+    if (nested === "") return [`${indent}${marker.trimEnd()}`];
     const nestedLines = nested.split("\n");
     if (!hasSiblings) return nestedLines;
     const lines = [`${indent}${marker.trimEnd()}`];
@@ -587,14 +584,9 @@ function tidyMarkdown(value: string): string {
 /** Reads a live selection range into plain, rich HTML, and Markdown forms.
  * `messageRoot` bounds the cloned ancestor chain to the selected message;
  * `selectedText` lets callers keep the browser's own plain-text selection. */
-export function selectionFormats(
-  range: Range,
-  messageRoot: Element | null = null,
-  selectedText?: string,
-): SelectionFormats {
+export function selectionFormats(range: Range, messageRoot: Element, selectedText?: string): SelectionFormats {
   const text = selectedText ?? range.toString();
   const fallback: SelectionFormats = { text, html: escapeHtml(text), markdown: text };
-  if (typeof range.cloneContents !== "function") return fallback;
   try {
     const doc = range.startContainer.ownerDocument ?? document;
     const fragment = range.cloneContents();

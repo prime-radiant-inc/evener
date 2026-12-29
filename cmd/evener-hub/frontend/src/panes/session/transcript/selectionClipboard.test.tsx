@@ -144,15 +144,6 @@ test("skips action buttons, hidden glyphs, and code-block chrome", () => {
   );
 });
 
-test("falls back to the selected text when the range has no DOM fragment", () => {
-  const sparseRange = {
-    commonAncestorContainer: document.body,
-    toString: () => "a < b",
-  } as unknown as Range;
-  const formats = selectionFormats(sparseRange, null, "a < b");
-  expect(formats).toEqual({ text: "a < b", html: "a &lt; b", markdown: "a < b" });
-});
-
 test("keeps the original number of a partially selected ordered list", () => {
   withFixture("<ol><li>one</li><li>two</li><li>three</li></ol>", (root, messageRoot) => {
     const second = root.querySelectorAll("li")[1]?.firstChild;
@@ -545,5 +536,38 @@ test("keeps an indented blockquote on its own line inside a list item", () => {
     expect(formats.markdown).toBe("- Intro\n  > quote");
     const { container } = render(<Markdown source={formats.markdown} />);
     expect(container.querySelector("li > blockquote")?.textContent?.trim()).toBe("quote");
+  });
+});
+
+test("escapes a literal exclamation mark before a link", () => {
+  withFixture('<p>!<a href="https://example.com">docs</a></p>', (root, messageRoot) => {
+    const paragraph = root.querySelector("p");
+    if (!paragraph) throw new Error("fixture has no paragraph");
+    const formats = selectionFormats(selectRange(paragraph, 0, paragraph, paragraph.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("\\![docs](https://example.com)");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("a")?.textContent).toBe("docs");
+  });
+});
+
+test("emits a bare marker for an empty ordered-list item", () => {
+  withFixture("<ol><li>one</li><li></li><li>three</li></ol>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("1. one\n2.\n3. three");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelectorAll("ol > li")).toHaveLength(3);
+    expect(container.querySelectorAll("ol > li")[1]?.textContent).toBe("");
+  });
+});
+
+test("moves link label whitespace outside the generated link", () => {
+  withFixture('<p>See <a href="https://example.com">the docs </a>for details</p>', (root, messageRoot) => {
+    const paragraph = root.querySelector("p");
+    if (!paragraph) throw new Error("fixture has no paragraph");
+    const formats = selectionFormats(selectRange(paragraph, 0, paragraph, paragraph.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("See [the docs](https://example.com) for details");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("p")?.textContent).toBe("See the docs for details");
   });
 });
