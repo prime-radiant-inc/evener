@@ -1,6 +1,6 @@
 //go:build unix
 
-package agent
+package workspace
 
 import (
 	"bytes"
@@ -67,7 +67,7 @@ func TestScanWorkspaceTreatsSpecialBuildHintFilesAsAbsent(t *testing.T) {
 				}
 				makeSpecial(t, filepath.Join(root, specialName))
 
-				buildInfo := ScanWorkspace(root).BuildInfo
+				buildInfo := Scan(root).BuildInfo
 
 				for name, hint := range healthyHint {
 					present := strings.Contains(buildInfo, hint)
@@ -104,7 +104,7 @@ func TestScanWorkspaceDoesNotReadBuildHintsThroughLinksOutsideWorkspace(t *testi
 		t.Fatal(err)
 	}
 
-	buildInfo := ScanWorkspace(root).BuildInfo
+	buildInfo := Scan(root).BuildInfo
 
 	for _, outside := range []string{"example.com/outside", "outside-script"} {
 		if strings.Contains(buildInfo, outside) {
@@ -154,7 +154,7 @@ func TestScanWorkspaceReadsLargeRealShapedBuildHints(t *testing.T) {
 	makefile.WriteString("release-all:\n\t@echo release\n")
 	writeWorkspaceFile(t, root, "Makefile", makefile.Bytes())
 
-	buildInfo := ScanWorkspace(root).BuildInfo
+	buildInfo := Scan(root).BuildInfo
 
 	for _, want := range []string{"build:pkg-00000", "example.com/monorepo", "release-all"} {
 		if !strings.Contains(buildInfo, want) {
@@ -178,7 +178,7 @@ func TestScanWorkspaceSkipsOversizedBuildHintWithDiagnostic(t *testing.T) {
 	writeWorkspaceFile(t, root, "package.json", largePackageJSON(maxWorkspaceMetaFileBytes+1))
 	writeWorkspaceFile(t, root, "go.mod", []byte("module example.com/healthy\n"))
 
-	buildInfo := ScanWorkspace(root).BuildInfo
+	buildInfo := Scan(root).BuildInfo
 
 	if strings.Contains(buildInfo, "build:pkg-00000") {
 		t.Errorf("oversized package.json was read: %.200q", buildInfo)

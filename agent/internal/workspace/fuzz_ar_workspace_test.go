@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package workspace
 
 import (
 	"os"
@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// This file fuzzes the build-system extractors in workspace_info.go:
+// This file fuzzes the build-system extractors in scan.go:
 //
 //   - parseMakefileTargets: scans a Makefile and returns its named targets.
 //   - parsePackageJsonScripts: decodes a package.json and returns its script names.
