@@ -830,6 +830,9 @@ drained:
 	select {
 	case <-fired:
 		t.Fatal("progress timer fired after close")
+	// Negative wait: asserts the stopped timer does NOT fire
+	// again. There is no completion signal to await instead; kept short by
+	// design since lengthening it only slows the suite without proving more.
 	case <-time.After(50 * time.Millisecond):
 	}
 }

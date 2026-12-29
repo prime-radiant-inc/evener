@@ -1089,6 +1089,11 @@ func TestStartOnlyContextIgnoresCancellationAfterDetach(t *testing.T) {
 	select {
 	case <-startCtx.Done():
 		t.Fatal("start-only context cancelled after detach")
+	// Negative wait: asserts detach severed propagation, so Done()
+	// must NOT fire in this window. There is no completion signal to await
+	// instead; kept short by design since lengthening it only slows the suite
+	// without proving more (the assertion above already catches a late fire
+	// were the window longer).
 	case <-time.After(100 * time.Millisecond):
 	}
 	if startCtx.Err() != nil {
