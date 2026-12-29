@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { useEffect, useSyncExternalStore } from "react";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { openAttentionSession, restoreCurrentAttentionEntry } from "../../shell/attentionHistory";
 import { ClientProvider } from "../../shell/clientContext";
@@ -56,7 +56,6 @@ import { holdReaderFrames, installTranscriptGeometry } from "./transcript/transc
 import { retainedTranscriptReadView } from "./transcript/transcriptReadView";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import { NOW_TICK_MS } from "./liveness";
 import {
@@ -87,10 +86,6 @@ let mutationStorage: MutationOutboxIndexedDB;
 // shape - so a pane rendered here pages on its own, the way a real browser's
 // short first page does. LoadOlderRow's own suite drives the geometry and the
 // resize re-check explicitly.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   stubSessionSlots();

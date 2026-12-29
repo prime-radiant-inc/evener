@@ -9,7 +9,6 @@ import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
 import { paletteStore } from "../../../shell/palette/paletteController";
 import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import type { MutationRecoveryRecord } from "../../../stores/mutationOutbox";
@@ -51,7 +50,6 @@ import { defaultCompositionOwner } from "./sourceState";
 import { resetStoplessComposerSightingsForTests } from "./stoplessComposer";
 
 beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
   await import("../index");
 });
 

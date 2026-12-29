@@ -5,7 +5,6 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
@@ -27,7 +26,6 @@ import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
 beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
   await import("../index");
 });
 

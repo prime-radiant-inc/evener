@@ -11,9 +11,8 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetPrefsStoreForTests } from "../../../stores/prefs";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
@@ -78,10 +77,6 @@ function idleThread(): Thread {
     evener: { ref: REF, capabilities: CAPABILITIES, queue: { revision: 0 } },
   };
 }
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
