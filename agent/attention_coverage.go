@@ -211,7 +211,7 @@ func deltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
 // and never looks its cause up in the registry again, whether or not the
 // latch held a cause.
 func (c *attentionCoverage) promote() attentionCredit {
-	staged, inline, _ := c.staged, c.stagedInline, c.stagedDeltaInline
+	staged, inline := c.staged, c.stagedInline
 	c.staged, c.stagedInline, c.stagedDeltaInline = nil, nil, nil
 	if len(staged) == 0 && len(inline) == 0 {
 		return attentionCredit{}
@@ -440,12 +440,9 @@ func (s foldedCoveredSettlement) owed(id string) bool {
 // turns that were neither suppressed nor arrived before it. resident is the
 // resident attention history.
 func (s foldedCoveredSettlement) restoresBehind(resident []schema.Turn) []foldedCoveredAttentionTurn {
-	var earlierIDs map[string]struct{}
+	earlierIDs := make(map[string]struct{})
 	var restores []foldedCoveredAttentionTurn
 	for i, item := range s.folded {
-		if earlierIDs == nil {
-			earlierIDs = make(map[string]struct{})
-		}
 		for _, id := range item.earlier {
 			earlierIDs[id] = struct{}{}
 		}
