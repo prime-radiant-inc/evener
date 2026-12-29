@@ -132,60 +132,47 @@ test("a whitespace-only prompt with an attachment sends an image-only input (no 
 // haiku read one as a file path and called read_file("[image 1]") instead of
 // looking at the vision block it was sitting next to. The composer keeps the
 // marker as its tile anchor; the wire gets prose.
-test("translates the prompt's [image N] markers to prose at send (kata 6nmz)", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/start", () => startResponse("local:r"));
-
-  await startThread(fake, {
-    cwd: "/tmp/p",
+test.each([
+  {
+    name: "translates the prompt's [image N] markers to prose at send",
     prompt: "[image 1]Describe the attached image",
     attachments: [{ marker: 1, mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" }],
-  });
-
-  expect(fake.calls[0]?.params).toEqual({
-    cwd: "/tmp/p",
     input: [
       { type: "text", text: "(attached image 1: shot.png)Describe the attached image" },
       { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } },
     ],
-  });
-});
-
-test("an unnamed attachment's marker translates without a dangling name separator (kata 6nmz)", async () => {
-  const fake = new FakeClient("ready");
-  fake.on("thread/start", () => startResponse("local:r"));
-
-  await startThread(fake, {
-    cwd: "/tmp/p",
+  },
+  {
+    name: "an unnamed attachment's marker translates without a dangling name separator",
     prompt: "look: [image 1]",
     attachments: [{ marker: 1, mediaType: "image/png", data: "QkFTRTY0" }],
-  });
-
-  expect(fake.calls[0]?.params).toEqual({
-    cwd: "/tmp/p",
     input: [
       { type: "text", text: "look: (attached image 1)" },
       { type: "image", mediaType: "image/png", data: "QkFTRTY0", metadata: { marker: "1" } },
     ],
-  });
-});
-
-test("a marker-less prompt reaches the wire byte-identical, untrimmed (kata 6nmz / floor §1.12)", async () => {
+  },
+  {
+    name: "a marker-less prompt reaches the wire byte-identical, untrimmed",
+    prompt: "  keep\n  every\n  byte  ",
+    attachments: [{ marker: 1, mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" }],
+    input: [
+      { type: "text", text: "  keep\n  every\n  byte  " },
+      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } },
+    ],
+  },
+])("$name", async ({ prompt, attachments, input }) => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:r"));
 
   await startThread(fake, {
     cwd: "/tmp/p",
-    prompt: "  keep\n  every\n  byte  ",
-    attachments: [{ marker: 1, mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" }],
+    prompt,
+    attachments,
   });
 
   expect(fake.calls[0]?.params).toEqual({
     cwd: "/tmp/p",
-    input: [
-      { type: "text", text: "  keep\n  every\n  byte  " },
-      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } },
-    ],
+    input,
   });
 });
 
