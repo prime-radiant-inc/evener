@@ -134,7 +134,7 @@ It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-intera
 
 `--session-spawning` allows a fresh native root session to [start independent sessions](automation.md#sessions-that-start-sessions). It is saved with the session and is not reapplied on resume. The [host default](configuration.md#session-spawning) is off.
 
-`--peer-messaging` lets ordinary top-level sessions in native Evener and full-mode ACP list and message other sessions on the same hub. The hub passes its `peer_messaging` setting when it starts the session.
+`--peer-messaging` lets ordinary top-level sessions in native Evener and full-mode ACP list and message eligible sessions on their own hub and directly connected hubs. The hub passes its `peer_messaging` setting when it starts the session.
 
 On SIGTERM, a turn in progress is kept and resumes at the next start. An explicit Stop ends it as interrupted. To connect a client, see [Integrations](integrations.md).
 
