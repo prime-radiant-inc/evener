@@ -921,7 +921,7 @@ describe("resource-backed Rail", () => {
       pinCatalogResource([{ id: "notes", name, count: 1 }]),
       pinSectionResource("notes", [summary({ ref: "local:pinned" })]),
     ]);
-    render(<Rail />);
+    render(<Rail width={220} />);
     for (const label of ["Live", "Projects", "Archived sessions"]) {
       const disclosure = within(screen.getByRole("heading", { name: new RegExp(label) })).getByRole("button");
       expect(disclosure).toBeTruthy();

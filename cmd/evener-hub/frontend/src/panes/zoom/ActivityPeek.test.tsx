@@ -575,6 +575,27 @@ test("desktop never exposes ancestor content or controls above a hidden origin",
   expect(screen.queryByText("root real content")).toBeNull();
 });
 
+test("an older sibling can load the rest of the delegate collection", async () => {
+  const f = fixture();
+  f.client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
+    const page = f.delegatesPage(ref, scope);
+    if (ref !== "child") return page;
+    return {
+      ...page,
+      delegates: cursor
+        ? [activityDelegate({ ownerRef: ref, childRef: "grandchild", delegateId: "edge-grandchild" })]
+        : page.delegates,
+      page: { complete: !!cursor, issues: [], ...(!cursor ? { nextCursor: "older" } : {}) },
+    };
+  });
+  f.mount();
+  await conversationMounted("grandchild");
+  const controls = scope("grandchild");
+  await userEvent.setup().click(await controls.findByRole("button", { name: "Load more siblings" }));
+  expect(await controls.findByRole("button", { name: /Next sibling/ })).toBeTruthy();
+  expect(controls.queryByRole("button", { name: "Load more siblings" })).toBeNull();
+});
+
 test("sibling navigation leaves configured brackets to the dispatcher", async () => {
   const f = fixture();
   f.client.on("evener/thread/delegates/list", ({ ref, scope }) => {

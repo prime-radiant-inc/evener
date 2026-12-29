@@ -12,6 +12,7 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../s
 import { ClientProvider } from "../../shell/clientContext";
 import { StackHost } from "../../shell/mobile/StackHost";
 import { NeedsYouProvider } from "../../shell/NeedsYouProvider";
+import * as StatusBarModule from "../../shell/statusbar/StatusBar";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { resetConnectionStoreForTests } from "../../stores/connection";
@@ -765,6 +766,35 @@ test("mobile: a navigation armed before suppression does not land once suppressi
     view.unmount();
     releaseNavigation();
   }
+});
+
+test("a direct leaf session counts the whole agent tree in its footer", async ({ onTestFinished }) => {
+  vi.mocked(StatusBarModule.StatusBar).mockRestore();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    stubSessionSlots();
+  });
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => attentionRead("ref_a"));
+  fake.on("evener/thread/activity/read", ({ ref, scope }) => {
+    const data = activitySummary(ref, scope);
+    return {
+      ...data,
+      context: ref === "ref_a" ? { ...data.context, parentRef: "parent", rootRef: "root" } : data.context,
+      delegates: {
+        known: true,
+        total: ref === "root" ? 4 : 0,
+        active: 0,
+        failed: 0,
+        completed: ref === "root" ? 4 : 0,
+      },
+    };
+  });
+  const pane = attentionSession("tree-pane");
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  renderAttentionSession(fake, pane);
+  await screen.findByText("attention content");
+  await waitFor(() => expect(screen.getByTitle(/All agents/).title).toContain("4"));
 });
 
 test("pressing a different transcript retargets the dismissed Overview without opening it", async () => {

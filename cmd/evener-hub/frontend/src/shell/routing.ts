@@ -258,6 +258,19 @@ function withSettingsHost(target: string): string {
   return `${path}?${params.toString()}${hash}`;
 }
 
+// The address bar can name the main reader while a peer has focus.
+// AppShell supplies the reader without making URL helpers import the workspace.
+let settingsSession: (() => string | null) | undefined;
+export function setSettingsSessionReader(read: () => string | null) {
+  settingsSession = read;
+}
+function settingsOpener(current: string) {
+  const ref = settingsSession?.();
+  const route = urlToPane(splitURL(current).path);
+  if (ref && !(route?.type === "session" && refParam(route.params) === ref)) return paneToURL("session", { ref });
+  return returnableRoute(current);
+}
+
 // Bind the opener to this settings visit, including section switches and
 // host changes. A directly opened settings URL has no return destination.
 function returnableRoute(value: unknown): string | null {
@@ -316,7 +329,7 @@ export function navigate(
   const settingsReturn = isSettingsPath(splitURL(target).path)
     ? isSettingsPath(window.location.pathname)
       ? settingsReturnURL()
-      : returnableRoute(current)
+      : settingsOpener(current)
     : null;
   const state = {
     ...(settingsReturn && { __evenerSettingsReturn: settingsReturn }),

@@ -196,7 +196,14 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
     scaffoldMarker: `session:${ref}`,
     projectName: footerCwd?.split("/").filter(Boolean).at(-1),
     title,
-    edgeFooter: isMobile ? undefined : <StatusBar sessionRef={ref} paneId={paneId} leading={location} />,
+    edgeFooter: isMobile ? undefined : (
+      <StatusBar
+        sessionRef={ref}
+        agentTreeRef={agentContext?.parentRef && agentContext.rootRef !== agentContext.ref ? agentContext.rootRef : ref}
+        paneId={paneId}
+        leading={location}
+      />
+    ),
   };
 
   return (

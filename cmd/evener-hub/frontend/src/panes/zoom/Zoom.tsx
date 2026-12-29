@@ -368,7 +368,7 @@ export default function Zoom({ paneId, focused }: PaneProps<SessionZoomParams>) 
         mobile ? undefined : (
           <StatusBar
             sessionRef={selectedRef}
-            agentTreeRef={originRef ?? params.source.params.ref}
+            agentTreeRef={snapshot?.context?.rootRef || originRef || params.source.params.ref}
             paneId={paneId}
             leading={
               (detached || compact) && scopes.length > 1 ? (

@@ -84,6 +84,7 @@ import {
   openSessionRoute,
   refParam,
   sameParams,
+  setSettingsSessionReader,
   urlToPane,
 } from "./routing";
 import { cycleSessionPane } from "./sessionCycle";
@@ -131,6 +132,11 @@ import { initPrefs, prefsStore, useResolvedScheme } from "../stores/prefs";
 // documented wiring line, pre-proven against the full suite by its review.)
 initPrefs();
 initTranscriptDisplay();
+setSettingsSessionReader(() => {
+  const { panes, focusedPaneId } = workspaceStore.getState();
+  const pane = panes.find((p) => p.id === focusedPaneId);
+  return pane?.type === "session" ? refParam(pane.params) : null;
+});
 
 // Workspace-only notification election and attention chrome start at module
 // evaluation.
