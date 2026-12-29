@@ -1,11 +1,9 @@
 package hub
 
 // Tests for the /doc/file document-pane route. The route resolves a LOCAL
-// session's cwd and serves a read-only view of a file inside that cwd:
-// markdown is rendered, other text is escaped into <pre>, binary gets a
-// notice. The load-bearing requirement is path-traversal containment — a
-// request whose resolved path escapes the session cwd must be rejected,
-// never served.
+// session's cwd and serves a read-only view of a file inside that cwd. The
+// load-bearing requirement is path-traversal containment — a request whose
+// resolved path escapes the session cwd must be rejected, never served.
 
 import (
 	"bytes"
@@ -646,8 +644,7 @@ func TestDocFile_Raw_OverCapEmitsTruncationHeaders(t *testing.T) {
 }
 
 // A file of exactly the cap size is served in full and is NOT truncated: the
-// whole file fits, so no truncation signal is emitted (the false-positive the
-// old body>=cap derivation produced at exactly this boundary).
+// whole file fits, so no truncation signal is emitted.
 func TestDocFile_Raw_ExactlyCapIsNotTruncated(t *testing.T) {
 	web, cwd, session := docServeTestServer(t)
 	if err := os.WriteFile(filepath.Join(cwd, "exact.log"), bytes.Repeat([]byte("a"), docFileMaxBytes), 0o644); err != nil {
