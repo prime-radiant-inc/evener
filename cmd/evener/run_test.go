@@ -527,11 +527,91 @@ func TestRunResumeWithNonLockReservationFailureRemovesChild(t *testing.T) {
 	}
 }
 
-// A failed resume-with launch must roll back only an unused child. If another
-// owner already recorded and synced a turn after the child was published, the
-// transcript and the artifacts beside it belong to that owner and must
-// remain. An owner that reserved the child without recording a turn leaves it
-// unused, so rollback still removes it.
+// If aside creation fails after the child's API-log reservation, rollback must
+// remove the reserved API log without touching the source session.
+func TestRunResumeWithAsideCreationFailureCleansReservation(t *testing.T) {
+	installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+	oldAttach := runAttachAPILogger
+	oldEnsure := runEnsureUserConfigDirs
+	oldResolve := runResolvePlugins
+	oldRestore := runRestoreSession
+	t.Cleanup(func() {
+		runAttachAPILogger = oldAttach
+		runEnsureUserConfigDirs = oldEnsure
+		runResolvePlugins = oldResolve
+		runRestoreSession = oldRestore
+	})
+	runEnsureUserConfigDirs = func() error { return nil }
+	runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
+		return plugins.LaunchPluginResolution{}, nil
+	}
+	runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
+		t.Fatal("restore called after aside creation failure")
+		return nil, nil
+	}
+
+	stateDir := t.TempDir()
+	var childID string
+	runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+		reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(id string) error {
+			childID = id
+			if err := reserveCreator(id); err != nil {
+				return err
+			}
+			if _, err := os.Stat(schema.SessionAPILogPath(gotStateDir, id)); err != nil {
+				return fmt.Errorf("reservation did not create child API log: %w", err)
+			}
+			return nil
+		}, closeCreator, nil
+	}
+
+	const sourceID = "02wMz5Txv1C3Hut0M8GCeF"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sourceID, ProfileID: "openai", Model: "gpt-test"}); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+	sourceMetaPath := schema.SessionMetaPath(stateDir, sourceID)
+	sourceMeta, err := os.ReadFile(sourceMetaPath)
+	if err != nil {
+		t.Fatalf("read source metadata: %v", err)
+	}
+
+	err = run(context.Background(), runConfig{
+		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+	})
+	if err == nil {
+		t.Fatal("run error = nil, want aside creation failure")
+	}
+	if childID == "" {
+		t.Fatal("resume-with child was never reserved")
+	}
+	for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".api.jsonl", ".log.jsonl"} {
+		if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); !os.IsNotExist(err) {
+			t.Fatalf("aside creation failure left child artifact %q: %v", suffix, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID)); !os.IsNotExist(err) {
+		t.Fatalf("aside creation failure left child jobs directory: %v", err)
+	}
+	gotSourceMeta, err := os.ReadFile(sourceMetaPath)
+	if err != nil {
+		t.Fatalf("source metadata removed with failed child: %v", err)
+	}
+	if !bytes.Equal(gotSourceMeta, sourceMeta) {
+		t.Fatal("source metadata changed during failed resume-with child creation")
+	}
+}
+
+// A competing owner can record work only for a child published before its
+// API-log reservation. While that early-publication path is reachable, a
+// recorded turn must survive rollback and an owner that reserved without
+// recording leaves the child unused. When reservation precedes publication no
+// competing owner can claim the child, and a failed launch removes the unused
+// child.
 func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -544,9 +624,6 @@ func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
 		{name: "competing writer recorded a turn before restore failure", recordTurn: true, failsAtRestore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.sealAPILog {
-				requireReadOnlyFileWriteDenied(t)
-			}
 			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
 			oldAttach := runAttachAPILogger
 			oldEnsure := runEnsureUserConfigDirs
@@ -562,19 +639,13 @@ func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
 			runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
 				return plugins.LaunchPluginResolution{}, nil
 			}
-			if tc.failsAtRestore {
-				runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
-					return nil, errStopAfterResumeWithRestore
-				}
-			} else {
-				runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
-					t.Fatal("restore called after reservation failure")
-					return nil, nil
-				}
+			runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
+				return nil, errStopAfterResumeWithRestore
 			}
 
 			stateDir := t.TempDir()
 			var childID string
+			publishedEarly := false
 			var capturedTranscript, capturedMeta []byte
 			runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
 				reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
@@ -583,6 +654,16 @@ func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
 				}
 				return func(id string) error {
 					childID = id
+					metaPath := schema.SessionMetaPath(gotStateDir, id)
+					if _, statErr := os.Stat(metaPath); os.IsNotExist(statErr) {
+						return reserveCreator(id)
+					} else if statErr != nil {
+						return fmt.Errorf("inspect child publication: %w", statErr)
+					}
+					publishedEarly = true
+					if tc.sealAPILog {
+						requireReadOnlyFileWriteDenied(t)
+					}
 					owner, err := llm.NewSessionOwnershipAPILogger(gotStateDir)
 					if err != nil {
 						return fmt.Errorf("create competing owner: %w", err)
@@ -614,7 +695,7 @@ func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
 						_ = owner.Close()
 						return fmt.Errorf("capture child transcript: %w", err)
 					}
-					capturedMeta, err = os.ReadFile(schema.SessionMetaPath(gotStateDir, id))
+					capturedMeta, err = os.ReadFile(metaPath)
 					if err != nil {
 						_ = owner.Close()
 						return fmt.Errorf("capture child metadata: %w", err)
@@ -640,7 +721,7 @@ func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
 				resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
 				noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
 			})
-			if tc.failsAtRestore {
+			if !publishedEarly || tc.failsAtRestore {
 				if !errors.Is(err, errStopAfterResumeWithRestore) {
 					t.Fatalf("run error = %v, want %v", err, errStopAfterResumeWithRestore)
 				}
@@ -661,7 +742,7 @@ func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
 			transcriptPath := schema.SessionTranscriptPath(stateDir, childID)
 			metaPath := schema.SessionMetaPath(stateDir, childID)
 			apiLogPath := schema.SessionAPILogPath(stateDir, childID)
-			if tc.recordTurn {
+			if publishedEarly && tc.recordTurn {
 				gotTranscript, err := os.ReadFile(transcriptPath)
 				if err != nil {
 					t.Fatalf("competing owner transcript was removed: %v", err)
