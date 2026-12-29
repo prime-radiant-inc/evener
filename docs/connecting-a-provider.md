@@ -111,10 +111,10 @@ Use your gateway's URL, and set `WORK_API_KEY` through your secret manager. A co
 
 **Save and test**, **Test again**, and **Test credentials** (in a connection's settings) ask the provider for its model list. Nothing is generated. A pass shows the endpoint accepted the request. It doesn't show that your account can generate, that your quota or billing is in order, or that a model can use tools.
 
-If Copilot accepts your credentials but no models are available, guided setup stays open. Check which models your account can access, then open **Models** in the connection's settings.
+If Copilot accepts your credentials but no models are available, guided setup stays open. Open your connection under **Settings → Providers & credentials** and check **Models**.
 
-- If you see a supported model you can use, turn it on.
-- If you turned off every model and the list is now empty, open the hub host's `providers.toml` (normally `~/.config/evener/providers.toml`). Under one supported model's `[providers.<name>.models."<model-id>"]` heading, remove only `disabled = true`. Save the file, let the hub reload it, then select **Refresh live models**.
+- If you turned off every model, turn one back on. Supported models your account offers stay visible after a refresh.
+- If the list is empty, check which models your Copilot account can access, then select **Refresh live models**.
 
 Test the connection again. **Continue without verification** is for providers that can't run a check. Copilot has no such option.
 

@@ -1246,11 +1246,18 @@ the Chat Completions default; a row whose endpoints Evener cannot speak is
 dropped. A user-authored protocol or transport override on the row still
 wins.
 
-An authoritative roster replaces the bundled catalog: a model the roster
-omits is not offered and a session refuses to start on it, and an empty,
-all-unsupported, or all-disabled roster lists no models. A successful model
-list proves that listing request only. It does not prove generation access,
-quota, billing state, or that every request to a listed model succeeds.
+An authoritative roster replaces the bundled catalog. Evener neither offers
+nor starts a session on a model the account omits. An empty roster or one
+with no supported rows leaves the model list empty.
+
+Settings keeps supported account models visible after a refresh even when
+the user turns them all off. Their switches stay off until the user enables
+them. Disabled models stay out of the picker and default selection. With all
+models off, the credential check returns `no_usable_models`.
+
+A successful model list proves that listing request only. It does not prove
+generation access, quota, billing state, or that every request to a listed
+model succeeds.
 
 Images are enabled only for the exact model `claude-haiku-5.5`, and only when
 the account advertises vision for it. Every other row is text-only even when
