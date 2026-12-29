@@ -141,7 +141,7 @@ func (s *Session) acquireDelegateLaneOp(op, action, id string, busyWrap error) (
 	if lanePath == "" || lanePath == "." {
 		return delegateLaneAdmission{}, nil, fmt.Errorf("manage_worktree %s: %s has no recorded lane path", op, id)
 	}
-	metaDir, record, recordErr := s.laneRecord(id, lanePath)
+	metaDir, record, recordErr := worktree.LaneRecord(s.currentStateDir(), id, lanePath)
 	return delegateLaneAdmission{id: id, state: state, lanePath: lanePath, metaDir: metaDir, record: record, recordErr: recordErr},
 		func() {
 			s.delegateController.endSubtreeLaneHandoff(id)
@@ -159,7 +159,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	alreadyDisposed := resumabilityClosed && state.notResumableReason == stableWorktreeDisposalReason
 	sc, scErr := lane.record, lane.recordErr
 	if scErr != nil && resumabilityClosed {
-		if laneWorktreePresent(lanePath) {
+		if worktree.CheckoutPresent(lanePath) {
 			return WorktreeDisposeResult{
 				DelegateID:      id,
 				LanePath:        lanePath,
@@ -194,7 +194,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	defer doneRemoval()
 	laneRun, doneRead := s.worktreeLaneReadRunner(budgetCtx, run, controlEnv, metaDir, lanePath, sc)
 	defer doneRead()
-	laneDirPresent := laneWorktreePresent(lanePath)
+	laneDirPresent := worktree.CheckoutPresent(lanePath)
 	// Before resumability is closed, which cannot be undone.
 	if err := requireRemovableLane(run, removalControl, lanePath); err != nil {
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
@@ -205,7 +205,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w (pass force_dirty to dispose of it anyway)", id, err)
 		}
 	}
-	if err := requireLaneNotMoved(run, sc, lanePath); err != nil {
+	if err := worktree.RequireLaneNotMoved(run, sc, lanePath); err != nil {
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
 	}
 	if laneDirPresent {
@@ -290,7 +290,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	gateConsumed = true
 	result, err := s.disposeStableExecute(budgetCtx, laneRun, removalControl, state, lanePath, metaDir, sc.BranchOrName(), sub, laneDirPresent, st, opts, alreadyDisposed)
 	// A lane retained after all has discarded nothing.
-	if err == nil && !laneWorktreePresent(lanePath) {
+	if err == nil && !worktree.CheckoutPresent(lanePath) {
 		result.Warning = strings.TrimSpace(result.Warning + " " + warning)
 	}
 	return result, err
@@ -548,14 +548,6 @@ func (s *Session) delegateLaneLiveWork(op, action, id string, state delegateWork
 		return nil, fmt.Errorf("manage_worktree %s: %s has live background shell(s) rooted in its lane: %s", op, id, strings.Join(shells, ", "))
 	}
 	return sub, nil
-}
-
-// laneWorktreePresent reports whether the lane directory still exists as a
-// linked worktree (its .git file present). A missing lane routes dispose to the
-// half-removed residue arm.
-func laneWorktreePresent(lanePath string) bool {
-	_, err := os.Stat(filepath.Join(lanePath, ".git"))
-	return err == nil
 }
 
 // subtreeWatchesTargeting reports whether any watch anywhere in s's subtree

@@ -126,14 +126,14 @@ func (s *Session) runLaneResidueSweep(ctx context.Context) (budgetHit bool) {
 		return false
 	}
 	defer done()
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	metaDir := owned.metaDir
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	metaDir := owned.MetaDir
 
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		return false
 	}
-	managed := owned.entries(worktree.ParsePorcelain(out))
+	managed := owned.Entries(worktree.ParsePorcelain(out))
 
 	policy := s.residueSweepPolicy()
 	// Skip-and-continue policy: the sweeps never return an error, so a per-lane
@@ -148,7 +148,7 @@ func (s *Session) runLaneResidueSweep(ctx context.Context) (budgetHit bool) {
 	if err != nil {
 		return false
 	}
-	managed = owned.entries(worktree.ParsePorcelain(out))
+	managed = owned.Entries(worktree.ParsePorcelain(out))
 	_, _, _ = s.reconcileOrphanSidecars(ctx, run, managed, metaDir, policy)
 	return false
 }

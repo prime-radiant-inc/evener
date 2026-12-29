@@ -89,14 +89,14 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	if err != nil {
 		return worktreeCreateCoreResult{}, err
 	}
-	if _, err := worktreeCreationDir(recordsRoot, project, s.cfg.WorktreeDir); err != nil {
+	if _, err := worktree.CreationDir(recordsRoot, project, s.cfg.WorktreeDir); err != nil {
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
-	owned := s.managedWorktreesFor(run, recordsRoot, project)
-	worktreePath := filepath.Join(owned.createDir, filepath.FromSlash(name))
-	metaDir := owned.metaDir
-	if s.cfg.WorktreeDir != "" && !owned.inCheckout {
-		if err := owned.requireCreateDirInReach(); err != nil {
+	owned := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir)
+	worktreePath := filepath.Join(owned.CreateDir, filepath.FromSlash(name))
+	metaDir := owned.MetaDir
+	if s.cfg.WorktreeDir != "" && !owned.InCheckout {
+		if err := owned.RequireCreateDirInReach(); err != nil {
 			return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 		}
 	}
@@ -123,7 +123,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 
 	if worktree.BranchExists(run, branch) {
 		msg := fmt.Sprintf("%s: branch %q already exists", errPrefix, branch)
-		if managedWorktreeExists(owned.pathFor(name)) {
+		if path, _ := owned.ByName(name); managedWorktreeExists(path) {
 			msg += "; use manage_worktree switch to enter its worktree"
 		}
 		return worktreeCreateCoreResult{}, errors.New(msg)
@@ -197,7 +197,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: write sidecar: %w", errPrefix, werr)
 	}
 
-	if s.cfg.WorktreeDir != "" && owned.inCheckout {
+	if s.cfg.WorktreeDir != "" && owned.InCheckout {
 		if err := prepareCheckoutDir(controlEnv, owned, mr, worktreePath); err != nil {
 			_ = s.deleteWorktreeSidecar(metaDir, name)
 			return worktreeCreateCoreResult{}, fmt.Errorf("%s: prepare worktree_dir: %w", errPrefix, err)
@@ -418,7 +418,7 @@ func (s *Session) rollbackFreshDelegateWorktree(delegateID, branch, lanePath str
 	defer done()
 	// Swallowed here, not at the core: this rollback runs on a delegate-create
 	// path whose own failure is the one worth reporting.
-	_ = s.rollbackFreshWorktree(run, control, lanePath, branch, metaDirForProject(filepath.Join(recordsRoot, project.ID)), delegateID)
+	_ = s.rollbackFreshWorktree(run, control, lanePath, branch, worktree.MetaDir(filepath.Join(recordsRoot, project.ID)), delegateID)
 }
 
 // rollbackFreshWorktree takes back a just-created, still-empty managed

@@ -272,7 +272,7 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		}
 		r.addUnmanagedWorktreeAt(t, external, "ext-branch")
 		st := r.s.worktreeStateSnapshot()
-		metaDir := metaDirForProject(filepath.Join(st.recordsRoot, st.project.ID))
+		metaDir := worktree.MetaDir(filepath.Join(st.recordsRoot, st.project.ID))
 		if err := os.MkdirAll(metaDir, 0o755); err != nil {
 			t.Fatalf("mkdir meta: %v", err)
 		}
@@ -346,7 +346,7 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		r.s.cfg.WorktreeDir = filepath.Join(".evener", "worktrees")
 		lane := r.createAndLeave(t, "inside")
 		st := r.s.worktreeStateSnapshot()
-		metaDir := metaDirForProject(filepath.Join(st.recordsRoot, st.project.ID))
+		metaDir := worktree.MetaDir(filepath.Join(st.recordsRoot, st.project.ID))
 		sc, err := worktree.ReadSidecar(metaDir, "inside")
 		if err != nil {
 			t.Fatalf("ReadSidecar: %v", err)

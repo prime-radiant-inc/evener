@@ -38,7 +38,7 @@ func TestDelegateWorktree_RootCloseCleansEligibleScratch(t *testing.T) {
 
 	r.s.Close()
 
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Fatalf("root close retained eligible stable isolation lane %s", lanePath)
 	}
 	aggregate := delegateAggregateSnapshot(t, r.s.delegateController, id)
@@ -113,7 +113,7 @@ func TestDelegateWorktree_ExplicitDisposalPreservesDirtyAndD0Checks(t *testing.T
 			t.Fatal("dirty stable disposal succeeded, want dirty refusal")
 		}
 		assertStableWorktreeResumable(t, r.s.delegateController, id, true)
-		if !laneWorktreePresent(lanePath) {
+		if !worktree.CheckoutPresent(lanePath) {
 			t.Fatal("dirty refusal destroyed stable lane")
 		}
 		// The uncommitted file is still there and still uncommitted: the
@@ -136,7 +136,7 @@ func TestDelegateWorktree_ExplicitDisposalPreservesDirtyAndD0Checks(t *testing.T
 			t.Fatal("unmerged stable disposal succeeded, want D0 refusal")
 		}
 		assertStableWorktreeResumable(t, r.s.delegateController, id, true)
-		if !laneWorktreePresent(lanePath) {
+		if !worktree.CheckoutPresent(lanePath) {
 			t.Fatal("D0 refusal destroyed stable lane")
 		}
 		// The D0 refusal is about the unmerged tip: the commit must survive at
@@ -158,7 +158,7 @@ func TestDelegateWorktree_ForcePreservesLockProvenanceAndEvidence(t *testing.T) 
 			t.Fatal("forced foreign-lock disposal succeeded, want provenance refusal")
 		}
 		assertStableWorktreeResumable(t, r.s.delegateController, id, true)
-		if !laneWorktreePresent(lanePath) {
+		if !worktree.CheckoutPresent(lanePath) {
 			t.Fatal("force bypassed foreign lock provenance")
 		}
 		// Force must not release a lock it does not own: this lane is still
@@ -184,7 +184,7 @@ func TestDelegateWorktree_ForcePreservesLockProvenanceAndEvidence(t *testing.T) 
 		if result.DelegateID != id || result.LanePath != lanePath || result.Branch != id {
 			t.Fatalf("forced stable disposal evidence = %#v", result)
 		}
-		if laneWorktreePresent(lanePath) {
+		if worktree.CheckoutPresent(lanePath) {
 			t.Fatal("forced owned stable lane was not removed")
 		}
 		assertStableWorktreeResumable(t, r.s.delegateController, id, false)
@@ -213,7 +213,7 @@ func TestDelegateWorktree_ResumabilityClosureFsyncPrecedesDestruction(t *testing
 	if !closureVisible {
 		t.Fatal("worktree destruction began before the resumability closure was durably readable")
 	}
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Fatal("stable disposal left collectible lane")
 	}
 }
@@ -233,7 +233,7 @@ func TestDelegateWorktree_ClosureAppendFailureDestroysNothing(t *testing.T) {
 		t.Fatalf("append failure changed worktree registry:\n before %q\n after  %q", before, after)
 	}
 	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
-	if !laneWorktreePresent(lanePath) || !r.branchExists(t, id) {
+	if !worktree.CheckoutPresent(lanePath) || !r.branchExists(t, id) {
 		t.Fatal("append failure destroyed the lane or branch")
 	}
 }
@@ -263,7 +263,7 @@ func TestDelegateWorktree_ClosureRejectsDurableRunningDescendantWithoutRuntimeCl
 		t.Fatalf("parent closure appended %d event(s) while descendant ran", len(after)-len(before))
 	}
 	assertStableWorktreeResumable(t, r.s.delegateController, parentID, true)
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		t.Fatal("parent lane was destroyed while its durable descendant ran")
 	}
 }
@@ -281,7 +281,7 @@ func TestDelegateWorktree_DisposeAlreadyClosedLanePreservesReason(t *testing.T) 
 	if result.AlreadyDisposed {
 		t.Fatalf("first physical disposal reported already disposed: %#v", result)
 	}
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Fatal("clean permanently closed lane was not removed")
 	}
 	aggregate := delegateAggregateSnapshot(t, r.s.delegateController, id)
@@ -312,7 +312,7 @@ func TestDelegateWorktree_AlreadyClosedHalfRemovedCleanupRejectsDurableRunningDe
 	closeStableWorktreeForTest(t, r.s, parentID, stableWorktreeDisposalReason)
 	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
 	wtGit(t, r.mainRoot, "worktree", "remove", lanePath)
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Fatal("half-removed fixture retained its worktree")
 	}
 	childID := "dlg_half_removed_running_descendant"
@@ -357,7 +357,7 @@ func TestDelegateWorktree_AlreadyClosedLaneRevalidatesLateDurableRunningDescenda
 	if err == nil {
 		t.Errorf("already-closed cleanup after late durable admission = %#v, want refusal", result)
 	}
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		t.Error("already-closed cleanup destroyed the lane after late durable admission")
 	}
 	if !r.branchExists(t, parentID) {
@@ -381,7 +381,7 @@ func TestDelegateWorktree_CleanupFailureReportsRetainedResidueWithoutReopen(t *t
 	if !strings.Contains(result.Message, "retained residue") {
 		t.Fatalf("cleanup failure result = %#v, want retained-residue evidence", result)
 	}
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		t.Fatal("late dirty residue was destroyed")
 	}
 	aggregate := delegateAggregateSnapshot(t, r.s.delegateController, id)
@@ -398,7 +398,7 @@ func TestDelegateWorktree_CleanupFailureReportsRetainedResidueWithoutReopen(t *t
 	if !retry.AlreadyDisposed || !strings.Contains(retry.Message, "retained residue") {
 		t.Fatalf("retry after sidecar loss = %#v, want honest retained-residue evidence", retry)
 	}
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		t.Fatal("retry after sidecar loss destroyed retained residue")
 	}
 }

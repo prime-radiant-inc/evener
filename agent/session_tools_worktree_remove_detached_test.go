@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/worktree"
 )
 
 // Commits made on a detached HEAD have no ref, so removing the lane folder
@@ -38,13 +40,13 @@ func TestWorktreeRemove_DetachedHeadCommitsNeedForce(t *testing.T) {
 			_, err := r.removeOp(t, tc.args)
 
 			if tc.removed {
-				if err != nil || laneWorktreePresent(lanePath) {
-					t.Fatalf("remove: err=%v, lane present=%t, want removed", err, laneWorktreePresent(lanePath))
+				if err != nil || worktree.CheckoutPresent(lanePath) {
+					t.Fatalf("remove: err=%v, lane present=%t, want removed", err, worktree.CheckoutPresent(lanePath))
 				}
 				return
 			}
-			if err == nil || !laneWorktreePresent(lanePath) {
-				t.Fatalf("remove: err=%v, lane present=%t, want a refusal", err, laneWorktreePresent(lanePath))
+			if err == nil || !worktree.CheckoutPresent(lanePath) {
+				t.Fatalf("remove: err=%v, lane present=%t, want a refusal", err, worktree.CheckoutPresent(lanePath))
 			}
 			if got := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD")); got != tip {
 				t.Errorf("lane HEAD = %s, want %s", got, tip)

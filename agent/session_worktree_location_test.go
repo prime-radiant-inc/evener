@@ -667,7 +667,7 @@ func TestDelegateLaneWithoutARecordInTheStateDirIsLeftAlone(t *testing.T) {
 				if entry := r.porcelainEntry(t, lane); !entry.Locked {
 					t.Error("the lane was unlocked")
 				}
-				if !laneWorktreePresent(lane) || !r.branchExists(t, id) {
+				if !worktree.CheckoutPresent(lane) || !r.branchExists(t, id) {
 					t.Error("the lane or its branch was deleted")
 				}
 			})
@@ -721,7 +721,7 @@ func TestNoLaneRecordWithoutAStateDir(t *testing.T) {
 	t.Chdir(cwd)
 	s := newSession(t, withDir(cwd))
 	s.stateDir = ""
-	if _, sc, err := s.laneRecord("lane", lane); !os.IsNotExist(err) {
+	if _, sc, err := worktree.LaneRecord(s.currentStateDir(), "lane", lane); !os.IsNotExist(err) {
 		t.Fatalf("laneRecord = %+v, %v, want no record", sc, err)
 	}
 }
@@ -1056,7 +1056,7 @@ func TestRemovedDelegateLanesRecordDoesNotClaimItsPath(t *testing.T) {
 			if r.porcelainEntry(t, lane).Locked {
 				t.Error("the worktree was locked")
 			}
-			if !laneWorktreePresent(lane) || !r.branchExists(t, id) {
+			if !worktree.CheckoutPresent(lane) || !r.branchExists(t, id) {
 				t.Error("the worktree or its branch was deleted")
 			}
 		})

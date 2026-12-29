@@ -32,7 +32,7 @@ func TestDisposeKeepBranch_UnmergedLaneKeepsItsCommits(t *testing.T) {
 	if !res.BranchKept || res.Branch != canaryLaneBranch {
 		t.Errorf("result = %+v, want kept branch %s", res, canaryLaneBranch)
 	}
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Error("lane folder survived")
 	}
 	if got := laneTip(t, r, canaryLaneBranch); got != tip {
@@ -71,7 +71,7 @@ func TestDisposeKeepBranch_UncommittedChangesNeedForceDirty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("force_dirty: %v", err)
 	}
-	if laneWorktreePresent(lanePath) || !r.branchExists(t, res.Branch) {
+	if worktree.CheckoutPresent(lanePath) || !r.branchExists(t, res.Branch) {
 		t.Errorf("want folder gone and branch %s kept", res.Branch)
 	}
 }
@@ -91,7 +91,7 @@ func TestDisposeKeepBranch_RefusesCommitsTheBranchDoesNotHold(t *testing.T) {
 			t.Fatalf("force_dirty=%t disposed a lane whose HEAD commits are not on its branch", forceDirty)
 		}
 	}
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		t.Fatal("refusal removed the lane")
 	}
 	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
@@ -111,7 +111,7 @@ func TestDisposeKeepBranch_BranchCommitsWithHeadAtBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
-	if !res.BranchKept || laneWorktreePresent(lanePath) || laneTip(t, r, canaryLaneBranch) != tip {
+	if !res.BranchKept || worktree.CheckoutPresent(lanePath) || laneTip(t, r, canaryLaneBranch) != tip {
 		t.Errorf("result = %+v, want the folder gone and the branch kept at %s", res, tip)
 	}
 }
@@ -132,7 +132,7 @@ func TestDisposeKeepBranch_CommitsAnotherRefHolds(t *testing.T) {
 			if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
 				t.Fatalf("dispose keep_branch: %v", err)
 			}
-			if laneWorktreePresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
+			if worktree.CheckoutPresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
 				t.Error("want the folder gone and the branch kept")
 			}
 		})
@@ -159,7 +159,7 @@ func TestDisposeForce_NamesDiscardedHead(t *testing.T) {
 			if warning, _ := out["warning"].(string); !strings.Contains(warning, head) {
 				t.Errorf("warning %q does not name %s", warning, head)
 			}
-			if laneWorktreePresent(lanePath) {
+			if worktree.CheckoutPresent(lanePath) {
 				t.Error("lane folder survived")
 			}
 		})
@@ -229,7 +229,7 @@ func TestDisposeKeepBranch_ToolArgumentAndResult(t *testing.T) {
 	if out["branch"] != canaryLaneBranch || out["branch_kept"] != true {
 		t.Errorf("tool result = %v, want branch %s kept", out, canaryLaneBranch)
 	}
-	if laneWorktreePresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
+	if worktree.CheckoutPresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
 		t.Error("want the folder gone and the branch kept")
 	}
 }

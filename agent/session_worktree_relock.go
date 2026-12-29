@@ -97,7 +97,7 @@ func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironme
 	st := entry.LockState(s.id, lane.delegateID)
 	switch worktree.Decide(worktree.EvDelegateRevive, st) {
 	case worktree.ActLock:
-		_, _, err := s.laneRecord(filepath.Base(lanePath), lanePath)
+		_, _, err := worktree.LaneRecord(s.currentStateDir(), filepath.Base(lanePath), lanePath)
 		switch {
 		case err == nil:
 			return delegateLaneUnlocked, nil

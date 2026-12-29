@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/worktree"
 )
 
 // A delegate's worktree report says "unchanged" only when disposing the lane
@@ -59,7 +61,7 @@ func TestDelegateWorktreeReport_Unchanged(t *testing.T) {
 			if report.Unchanged != tc.want {
 				t.Errorf("Unchanged = %t, want %t (report %+v)", report.Unchanged, tc.want, report)
 			}
-			if !laneWorktreePresent(lanePath) {
+			if !worktree.CheckoutPresent(lanePath) {
 				t.Error("reporting removed the lane")
 			}
 		})

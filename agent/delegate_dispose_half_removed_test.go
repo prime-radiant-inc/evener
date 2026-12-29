@@ -153,7 +153,7 @@ func TestDispose_AgainKeepsAWorktreeAddedForTheKeptBranch(t *testing.T) {
 
 	for _, opts := range []worktree.DisposeOptions{{}, {KeepBranch: true}, {Force: true, ForceDirty: true}} {
 		_, _ = r.s.worktreeDispose(context.Background(), id, opts)
-		if !laneWorktreePresent(lanePath) || !hasWorktreeRecord(t, r, lanePath) || !r.branchExists(t, canaryLaneBranch) {
+		if !worktree.CheckoutPresent(lanePath) || !hasWorktreeRecord(t, r, lanePath) || !r.branchExists(t, canaryLaneBranch) {
 			t.Fatalf("dispose %+v took a worktree that is not the delegate's", opts)
 		}
 	}

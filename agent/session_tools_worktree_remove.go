@@ -18,7 +18,7 @@ import (
 type removeTarget struct {
 	st     worktreeState
 	name   string
-	owned  managedWorktrees
+	owned  worktree.Index
 	record worktree.Sidecar
 	path   string // as git reports it
 }
@@ -47,9 +47,9 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 		return WorktreeRemoveResult{}, err
 	}
 	target := rt.path
-	removalControl, doneRemoval := s.worktreeRemovalControl(control, rt.owned.metaDir, target, rt.record)
+	removalControl, doneRemoval := s.worktreeRemovalControl(control, rt.owned.MetaDir, target, rt.record)
 	defer doneRemoval()
-	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, control, rt.owned.metaDir, target, rt.record)
+	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, control, rt.owned.MetaDir, target, rt.record)
 	defer doneRead()
 	// Before anything is unlocked, exited or cascaded.
 	if err := requireRemovableLane(run, removalControl, target); err != nil {
@@ -62,7 +62,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	// create/switch, is still recognized as inside. Step 7's "no safe restore
 	// env" refusal exists precisely for the launched-inside case (spec §5 remove
 	// step 7's own example).
-	activeLane, _ := rt.owned.laneHolding(st.env.WorkingDirectory())
+	activeLane, _ := rt.owned.LaneHolding(st.env.WorkingDirectory())
 	currentlyInside := activeLane == worktree.CanonicalOrClean(target)
 
 	porcelain, err := worktree.ReadPorcelain(run)
@@ -119,7 +119,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := deleteRemovedBranch(run, &result, branch, rt.record, force, deleteBranch); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	if err := s.recordRemovedLane(run, rt.owned.metaDir, name, branch, result.BranchDeleted); err != nil {
+	if err := s.recordRemovedLane(run, rt.owned.MetaDir, name, branch, result.BranchDeleted); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
 
@@ -133,20 +133,21 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 // from name and confines it to the project's managed directory.
 func (s *Session) resolveRemoveTarget(st worktreeState, run worktree.GitRunner, name string) (removeTarget, error) {
 	// Step 1: resolve the worktree path from name.
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	target := filepath.Clean(owned.pathFor(name))
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	path, _ := owned.ByName(name)
+	target := filepath.Clean(path)
 
 	// Step 2: the target must be a worktree the name's record claims, and a link
 	// in its place is not. Nothing else is removed by name, whatever directory it
 	// sits in.
-	_, record, _ := owned.lookup(target)
+	_, record, _ := owned.Lookup(target)
 	if record == nil || record.Name != name {
-		if _, err := worktree.ReadSidecar(owned.metaDir, name); err != nil && !os.IsNotExist(err) {
+		if _, err := worktree.ReadSidecar(owned.MetaDir, name); err != nil && !os.IsNotExist(err) {
 			return removeTarget{}, fmt.Errorf("manage_worktree remove: reading metadata: %w", err)
 		}
 		return removeTarget{}, fmt.Errorf("manage_worktree remove: %s is not a managed worktree", name)
 	}
-	if err := requireLaneNotMoved(run, *record, target); err != nil {
+	if err := worktree.RequireLaneNotMoved(run, *record, target); err != nil {
 		return removeTarget{}, fmt.Errorf("manage_worktree remove: %w", err)
 	}
 	return removeTarget{st: st, name: name, owned: owned, record: *record, path: target}, nil

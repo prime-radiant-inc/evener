@@ -31,14 +31,14 @@ func (s *Session) worktreeSweep(ctx context.Context, orphanedDelegateDays float6
 	}
 	defer done()
 
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	metaDir := owned.metaDir
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	metaDir := owned.MetaDir
 
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		return WorktreeSweepResult{}, fmt.Errorf("manage_worktree sweep: listing worktrees: %w", err)
 	}
-	managed := owned.entries(worktree.ParsePorcelain(out))
+	managed := owned.Entries(worktree.ParsePorcelain(out))
 
 	sweep1Policy := sweepPolicy()
 	sweep1Policy.reclaimOrphanedDelegates = time.Duration(orphanedDelegateDays * float64(24*time.Hour))
@@ -140,7 +140,7 @@ func sweepPolicy() laneSweepPolicy {
 // does not keep the others. The sweep stops early once ctx is cancelled: the P3
 // close pass's shared budget, or the sweep request. It writes registry and lane
 // files through control, the env run's git runs in, under the control policy.
-func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, managed []managedEntry, metaDir string, policy laneSweepPolicy) (removed, skipped, unlocked []WorktreeSweepEntry) {
+func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, managed []worktree.ManagedEntry, metaDir string, policy laneSweepPolicy) (removed, skipped, unlocked []WorktreeSweepEntry) {
 	// One clock per pass: every lane's staleness is judged against the same
 	// instant. The orphan memo holds one folded store state per parent
 	// session, so a pass over many lanes of one parent folds that parent's
@@ -602,7 +602,7 @@ func (s *Session) collectLane(run worktree.GitRunner, control *execenv.LocalExec
 // current state (gone → stale, adopted → sidecar dropped, disposable →
 // branch+sidecar deleted, checked out elsewhere → skipped, unmerged →
 // kept as residue).
-func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitRunner, managed []managedEntry, metaDir string, policy laneSweepPolicy) (removed, skipped []WorktreeSweepEntry, err error) {
+func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitRunner, managed []worktree.ManagedEntry, metaDir string, policy laneSweepPolicy) (removed, skipped []WorktreeSweepEntry, err error) {
 	// A record-less worktree can share its name with a record elsewhere, so
 	// only a recorded one stands for that record.
 	registered, unrecorded := make(map[string]bool), make(map[string]bool)
@@ -674,7 +674,7 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 			lanePath := sc.LanePath(filepath.Dir(metaDir))
 			err := laneOutOfReach(sc, lanePath)
 			if err == nil {
-				err = requireLaneNotMoved(run, sc, lanePath)
+				err = worktree.RequireLaneNotMoved(run, sc, lanePath)
 			}
 			if err != nil {
 				skipped = append(skipped, WorktreeSweepEntry{Name: sc.Name, Reason: err.Error()})
@@ -776,7 +776,7 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 // still on disk, where only its .git file is missing or damaged, or out of reach,
 // or a prunable entry's detached HEAD holds commits nothing else does. A sandboxed
 // session removes each prunable entry itself, for removeLane's reason.
-func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, owned managedWorktrees) (ran bool, skipReason string, err error) {
+func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, owned worktree.Index) (ran bool, skipReason string, err error) {
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		// Named for this pass: the sweep op reads the listing twice (pass 1 and
@@ -792,8 +792,8 @@ func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.Loca
 		prunable = append(prunable, e.Path)
 		// A worktree beside the records can be deleted together with its record.
 		// It is not out of reach then: the state directory is the session's own.
-		_, record, _ := owned.lookup(e.Path)
-		if record == nil && !isUnderManagedDir(worktree.CanonicalOrClean(e.Path), owned.recordsDir) {
+		_, record, _ := owned.Lookup(e.Path)
+		if record == nil && !worktree.UnderManagedDir(worktree.CanonicalOrClean(e.Path), owned.RecordsDir) {
 			return false, fmt.Sprintf("non-managed prunable entry: %s (%s)", e.Path, e.PrunableReason), nil
 		}
 		if _, err := os.Lstat(e.Path); !os.IsNotExist(err) {
@@ -821,10 +821,10 @@ func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.Loca
 				removalControl *execenv.LocalExecutionEnvironment
 				doneRemoval    func()
 			)
-			if _, record, _ := owned.lookup(path); record != nil {
-				removalControl, doneRemoval = s.worktreeRemovalControl(control, owned.metaDir, path, *record)
-			} else if isUnderManagedDir(worktree.CanonicalOrClean(path), owned.recordsDir) {
-				removalControl, doneRemoval = s.worktreeRemovalControlForHolder(control, path, owned.recordsDir)
+			if _, record, _ := owned.Lookup(path); record != nil {
+				removalControl, doneRemoval = s.worktreeRemovalControl(control, owned.MetaDir, path, *record)
+			} else if worktree.UnderManagedDir(worktree.CanonicalOrClean(path), owned.RecordsDir) {
+				removalControl, doneRemoval = s.worktreeRemovalControlForHolder(control, path, owned.RecordsDir)
 			} else {
 				removalControl, doneRemoval = control, func() {}
 			}

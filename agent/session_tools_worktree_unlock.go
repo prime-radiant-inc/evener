@@ -62,7 +62,7 @@ func (s *Session) worktreeUnlock(ctx context.Context, id string) (WorktreeUnlock
 // control-env and quiescence handling without the disposal ladder.
 func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmission) (WorktreeUnlockResult, error) {
 	id, state, lanePath, metaDir := lane.id, lane.state, lane.lanePath, lane.metaDir
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not present", id, lanePath)
 	}
 

@@ -93,10 +93,10 @@ func (s *Session) trustedWorktreeHolder(holder, recordsRoot, recordsDir string, 
 		return "", false
 	}
 	holderKey := filepath.Join(worktree.CanonicalOrClean(filepath.Dir(holder)), filepath.Base(holder))
-	defaultDir, _ := worktreeCreationDir(recordsRoot, project, "")
+	defaultDir, _ := worktree.CreationDir(recordsRoot, project, "")
 	candidates := []string{defaultDir, recordsDir}
 	if s.cfg.WorktreeDir != "" {
-		if configuredDir, err := worktreeCreationDir(recordsRoot, project, s.cfg.WorktreeDir); err == nil &&
+		if configuredDir, err := worktree.CreationDir(recordsRoot, project, s.cfg.WorktreeDir); err == nil &&
 			!identifier.PathUnder(configuredDir, project.CanonicalPath) {
 			candidates = append(candidates, configuredDir)
 		}
@@ -219,7 +219,7 @@ func requireRemovableLane(run worktree.GitRunner, control *execenv.LocalExecutio
 // requireLaneNamesItsEntry refuses a lane whose .git file does not name the entry
 // that git's registry has for it: git does not remove such a worktree.
 func requireLaneNamesItsEntry(mainRoot, lanePath string) error {
-	entry, registered := worktreeRegistryEntry(mainRoot, lanePath)
+	entry, registered := worktree.RegistryEntry(mainRoot, lanePath)
 	if _, err := os.Lstat(lanePath); os.IsNotExist(err) || !registered {
 		return nil
 	}
@@ -260,7 +260,7 @@ func laneOutOfReach(sc worktree.Sidecar, lanePath string) error {
 	if _, err := os.Lstat(lanePath); !os.IsNotExist(err) {
 		return nil
 	}
-	if isUnderManagedDir(lanePath, sc.OriginalRoot) && directoryExists(sc.OriginalRoot) {
+	if worktree.UnderManagedDir(lanePath, sc.OriginalRoot) && directoryExists(sc.OriginalRoot) {
 		return nil
 	}
 	holder, ok := strings.CutSuffix(lanePath, string(filepath.Separator)+filepath.FromSlash(sc.Name))

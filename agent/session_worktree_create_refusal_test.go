@@ -66,7 +66,7 @@ func createLaneExpectations(t *testing.T, r *wtRepo, name string) (path, sidecar
 		t.Fatalf("worktree state: %v", err)
 	}
 	projectDir := filepath.Join(st.recordsRoot, st.project.ID)
-	return filepath.Join(projectDir, filepath.FromSlash(name)), filepath.Join(metaDirForProject(projectDir), worktree.EncodeSidecarName(name)+".json")
+	return filepath.Join(projectDir, filepath.FromSlash(name)), filepath.Join(worktree.MetaDir(projectDir), worktree.EncodeSidecarName(name)+".json")
 }
 
 // assertLaneRolledBack checks that nothing of a create of name remains: no

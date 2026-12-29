@@ -57,7 +57,7 @@ func TestLaneBranchCommitsSurviveCollectorsWhenHeadIsAtBase(t *testing.T) {
 			if got := strings.TrimSpace(wtGit(t, r.mainRoot, "rev-parse", canaryLaneBranch)); got != tip {
 				t.Errorf("branch tip = %s, want %s", got, tip)
 			}
-			if !laneWorktreePresent(lanePath) {
+			if !worktree.CheckoutPresent(lanePath) {
 				t.Error("the lane was removed")
 			}
 		})

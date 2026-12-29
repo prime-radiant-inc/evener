@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -160,7 +161,7 @@ func TestDelegateFailedStart_RetrySettlementDiscardsWhatStartKept(t *testing.T) 
 		}
 		heal := refuseDelegateFinishes(root)
 		runtime.failCommittedStart(started, isolation, nil, false, syscall.ENOSPC, "construction_failed")
-		if !laneWorktreePresent(isolation.worktreePath) {
+		if !worktree.CheckoutPresent(isolation.worktreePath) {
 			t.Fatal("the lane was removed before its failure was settled")
 		}
 		heal()
@@ -168,7 +169,7 @@ func TestDelegateFailedStart_RetrySettlementDiscardsWhatStartKept(t *testing.T) 
 		if delegateAggregateSnapshot(t, root.delegateController, started.lease.delegateID).CurrentRunOpen {
 			t.Fatal("the failed start was not settled")
 		}
-		if laneWorktreePresent(isolation.worktreePath) {
+		if worktree.CheckoutPresent(isolation.worktreePath) {
 			t.Fatalf("the lane %s outlived its failed start", isolation.worktreePath)
 		}
 	})
@@ -235,14 +236,14 @@ func TestDelegateFailedStart_StopDiscardsWhatStartKept(t *testing.T) {
 		c.mu.Lock()
 		c.appendFault = func(events []delegatestore.Event) error {
 			if slices.ContainsFunc(events, func(e delegatestore.Event) bool { return e.Kind == delegatestore.EventDelegateSubtreeStopCompleted }) {
-				laneAtCompletion = laneWorktreePresent(isolation.worktreePath)
+				laneAtCompletion = worktree.CheckoutPresent(isolation.worktreePath)
 			}
 			return nil
 		}
 		c.mu.Unlock()
 		stop(t, c, started.lease.delegateID)
-		if laneAtCompletion || laneWorktreePresent(isolation.worktreePath) {
-			t.Fatalf("lane when the stop completed = %t, now = %t; want it removed before", laneAtCompletion, laneWorktreePresent(isolation.worktreePath))
+		if laneAtCompletion || worktree.CheckoutPresent(isolation.worktreePath) {
+			t.Fatalf("lane when the stop completed = %t, now = %t; want it removed before", laneAtCompletion, worktree.CheckoutPresent(isolation.worktreePath))
 		}
 	})
 }

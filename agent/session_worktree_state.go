@@ -147,41 +147,6 @@ func (s *Session) worktreeCleanupRun(mainRepoRoot string) (worktree.GitRunner, *
 	return run, control, func() { cancel(); dispose() }, nil
 }
 
-// relPathUnderManagedDir canonicalizes projectDir (spec §5: "canonicalize
-// both sides") and, if canonicalPath lives strictly under it, returns its
-// path relative to projectDir. ok is false for canonicalPath == projectDir
-// itself, anything outside it, or an unresolvable relation — a projectDir
-// that does not exist yet canonicalizes to itself, under which nothing can
-// resolve, so this correctly reports ok=false rather than panicking or
-// guessing. Shared by isUnderManagedDir (spec §4 switch by-path step 2) and
-// the list/sweep managed-entry enumeration (spec §5 list step 2's "not bare
-// HasPrefix" rule — a bare string-prefix compare collides when one Project.ID
-// string prefixes another).
-func relPathUnderManagedDir(canonicalPath, projectDir string) (rel string, ok bool) {
-	canonicalProjectDir := worktree.CanonicalOrClean(projectDir)
-	r, err := filepath.Rel(canonicalProjectDir, canonicalPath)
-	if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return r, true
-}
-
-// isUnderManagedDir reports whether canonicalPath lives strictly under the
-// managed worktree directory projectDir (spec §4 switch by-path step 2; spec
-// §5 `list` step 2).
-func isUnderManagedDir(canonicalPath, projectDir string) bool {
-	_, ok := relPathUnderManagedDir(canonicalPath, projectDir)
-	return ok
-}
-
-// managedEntry pairs a porcelain worktree entry with its name (slash-separated
-// — names may contain "/") and its record, nil when it has none.
-type managedEntry struct {
-	worktree.PorcelainEntry
-	Name   string
-	Record *worktree.Sidecar
-}
-
 // shortSHA trims a commit SHA to its first 12 chars for legible messages,
 // leaving shorter strings untouched.
 func shortSHA(sha string) string {
@@ -277,11 +242,11 @@ func worktreeGitArgs(mainRoot string, args []string) ([]string, error) {
 			if root == mainRoot {
 				return args, nil
 			}
-			if entry, ok := worktreeRegistryEntry(mainRoot, root); ok {
+			if entry, ok := worktree.RegistryEntry(mainRoot, root); ok {
 				return append([]string{"--git-dir=" + entry, "--work-tree=" + root}, args[2:]...), nil
 			}
 			parent := filepath.Dir(root)
-			if parent == root || worktreeGitEntryExists(filepath.Join(root, ".git")) {
+			if parent == root || worktree.CheckoutPresent(root) {
 				break
 			}
 			root = parent
@@ -293,60 +258,6 @@ func worktreeGitArgs(mainRoot string, args []string) ([]string, error) {
 // errNotInAWorktree is worktreeGitArgs's answer for a directory that git's registry
 // has no worktree for.
 var errNotInAWorktree = errors.New("not in a worktree of the repository")
-
-// worktreeRegistryEntry returns the directory where the repository at mainRoot
-// keeps its state of the linked worktree at path. The entry may name the worktree
-// by a path that has become a link to it, but only while no other entry does: a
-// link in the place of another worktree is no evidence.
-func worktreeRegistryEntry(mainRoot, path string) (entry string, ok bool) {
-	commonDir := filepath.Join(mainRoot, ".git")
-	if pointer, err := identifier.ReadGitPointerFile(commonDir); err == nil {
-		// The main checkout of a submodule.
-		if target, found := identifier.PointerTarget(string(pointer), mainRoot); found {
-			commonDir = target
-		}
-	}
-	commonDir = identifier.ResolveClean(commonDir)
-	names := func(id, file string) string {
-		content, err := identifier.ReadGitPointerFile(filepath.Join(commonDir, "worktrees", id, file))
-		if err != nil {
-			return ""
-		}
-		target := strings.TrimSpace(string(content))
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(commonDir, "worktrees", id, target)
-		}
-		return filepath.Clean(target)
-	}
-	// laneOf is the worktree the entry id is for, as git spells it.
-	laneOf := func(id string) string {
-		lane, isDotGit := strings.CutSuffix(names(id, "gitdir"), string(filepath.Separator)+".git")
-		if !isDotGit || identifier.ResolveClean(names(id, "commondir")) != commonDir {
-			return ""
-		}
-		return lane
-	}
-	// git names an entry after the worktree's directory, with a number when that
-	// name is taken.
-	if id := filepath.Base(path); laneOf(id) == path {
-		return filepath.Join(commonDir, "worktrees", id), true
-	}
-	entries, _ := os.ReadDir(filepath.Join(commonDir, "worktrees"))
-	var linked []string
-	for _, e := range entries {
-		switch lane := laneOf(e.Name()); {
-		case lane == "":
-		case lane == path:
-			return filepath.Join(commonDir, "worktrees", e.Name()), true
-		case worktree.CanonicalOrClean(lane) == path:
-			linked = append(linked, e.Name())
-		}
-	}
-	if len(linked) != 1 {
-		return "", false
-	}
-	return filepath.Join(commonDir, "worktrees", linked[0]), true
-}
 
 // gitWorktreeMutations are the `git worktree` subcommands that change state;
 // their stdout is progress diagnostic, not records.
@@ -417,7 +328,7 @@ func resolveLaneMainRoot(local *execenv.LocalExecutionEnvironment, lanePath stri
 // part of a repository. A control policy the host cannot satisfy fails the clone's
 // commands.
 func (s *Session) laneControlEnv(local *execenv.LocalExecutionEnvironment, lanePath string) (controlEnv *execenv.LocalExecutionEnvironment, mainRoot string, done func(), ok bool) {
-	if _, sc, err := s.laneRecord(filepath.Base(lanePath), lanePath); err == nil && directoryExists(sc.OriginalRoot) {
+	if _, sc, err := worktree.LaneRecord(s.currentStateDir(), filepath.Base(lanePath), lanePath); err == nil && directoryExists(sc.OriginalRoot) {
 		mainRoot = sc.OriginalRoot
 	}
 	if mainRoot == "" {
@@ -1053,7 +964,3 @@ func (s *Session) disposeHintForRetainedIdle(target string, handles []string) st
 	return "All blockers are retained, idle children holding no live work; " + strings.Join(hints, "; or ") +
 		"; force also lets delete_branch delete a branch with unmerged commits, so keep delete_branch off unless those commits landed or the user chose to discard them"
 }
-
-// metaDirForProject returns the sidecar directory for a project's managed
-// worktree tree: <projectDir>/.meta.
-func metaDirForProject(projectDir string) string { return filepath.Join(projectDir, ".meta") }

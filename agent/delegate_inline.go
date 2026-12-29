@@ -1186,14 +1186,14 @@ func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID, 
 		return ""
 	}
 	res, err := s.worktreeDispose(ctx, delegateID, worktree.DisposeOptions{})
-	if err == nil && !laneWorktreePresent(res.LanePath) {
+	if err == nil && !worktree.CheckoutPresent(res.LanePath) {
 		return ""
 	}
 	path := res.LanePath
 	if path == "" {
 		path = fallbackPath
 	}
-	if path != "" && laneWorktreePresent(path) {
+	if path != "" && worktree.CheckoutPresent(path) {
 		return path
 	}
 	return ""

@@ -126,15 +126,14 @@ func (s *Session) worktreeSwitchByName(ctx context.Context, name string) (Worktr
 		return WorktreeSwitchResult{}, err
 	}
 	defer done()
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	target := owned.pathFor(name)
-	record, recorded := owned.byName[name]
-	if !recorded {
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	target, record := owned.ByName(name)
+	if record == nil {
 		// A worktree no record names is not evener's to lock.
 		if _, err := os.Stat(target); err == nil {
 			return s.worktreeSwitchByPath(ctx, target)
 		}
-	} else if err := requireLaneNotMoved(run, record, target); err != nil {
+	} else if err := worktree.RequireLaneNotMoved(run, *record, target); err != nil {
 		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: %w", err)
 	}
 	return s.worktreeEnterManaged(st, run, target)
@@ -186,8 +185,8 @@ func (s *Session) worktreeSwitchByPath(ctx context.Context, rawPath string) (Wor
 
 	// Step 2: reroute through the by-name choreography when a record names the
 	// target (full lock guard + choreography).
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	if owned.records(canonicalArg) {
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	if owned.Records(canonicalArg) {
 		return s.worktreeEnterManagedWithPorcelain(st, run, matchedPath, porcelain)
 	}
 
@@ -285,15 +284,15 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	// registered worktree elsewhere stays switchable and exitable but never
 	// evener's to remove or sweep (spec §4 switch by-path step 4, "remove stays
 	// managed-only"), and adoption is precisely what would change that.
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	name, record, creationDir := owned.lookup(canonicalArg)
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	name, record, creationDir := owned.Lookup(canonicalArg)
 	if record != nil {
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s is %w as %q; adopt only takes over unmanaged worktrees", entry.Path, errWorktreeAlreadyManaged, name)
 	}
 	if !creationDir {
 		return WorktreeAdoptResult{}, fmt.Errorf(
 			"manage_worktree adopt: %s is %w %s; only worktrees under it can be adopted (you can still switch to it by path)",
-			entry.Path, errWorktreeOutsideManagedRoot, owned.createDir)
+			entry.Path, errWorktreeOutsideManagedRoot, owned.CreateDir)
 	}
 	if verr := worktree.ValidateName(name); verr != nil {
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s cannot be adopted: %w", entry.Path, verr)
@@ -329,7 +328,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 		}
 	}
 
-	metaDir := owned.metaDir
+	metaDir := owned.MetaDir
 	existing, scErr := worktree.ReadSidecar(metaDir, name)
 	replacing := scErr == nil
 	switch {
@@ -452,7 +451,7 @@ func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) 
 	// was launched inside one before entering others), apply the idempotent
 	// lock rule to it.
 	if run != nil {
-		owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
+		owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
 		warning, err := s.applyRestoreLandRelockFromPorcelain(run, restoredRoot, owned, porcelain)
 		if err != nil {
 			return WorktreeExitResult{}, err
@@ -494,8 +493,8 @@ func validateExitRestoreTarget(st worktreeState) error {
 // fires, it also records the session's occupancy (worktreeCurrentPath) so a
 // later create/switch/close leaves it correctly (spec §3 step 7; §5 clean-close
 // unlock).
-func (s *Session) applyRestoreLandRelockFromPorcelain(run worktree.GitRunner, restoredRoot string, owned managedWorktrees, porcelain []worktree.PorcelainEntry) (string, error) {
-	lane, ok := owned.laneHolding(restoredRoot)
+func (s *Session) applyRestoreLandRelockFromPorcelain(run worktree.GitRunner, restoredRoot string, owned worktree.Index, porcelain []worktree.PorcelainEntry) (string, error) {
+	lane, ok := owned.LaneHolding(restoredRoot)
 	if !ok {
 		return "", nil
 	}

@@ -695,7 +695,7 @@ func (h *scriptedWorktreeSession) managedPath(name string) string {
 }
 
 func (h *scriptedWorktreeSession) metaDir() string {
-	return metaDirForProject(filepath.Dir(h.managedPath("placeholder")))
+	return worktree.MetaDir(filepath.Dir(h.managedPath("placeholder")))
 }
 
 func (h *scriptedWorktreeSession) addExternal(name string) string {

@@ -267,8 +267,8 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	}
 
 	// Step 2: filter to evener-managed worktrees, canonicalized comparison.
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	managedPorcelain := owned.entries(worktree.ParsePorcelain(out))
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	managedPorcelain := owned.Entries(worktree.ParsePorcelain(out))
 
 	totalManaged := 0
 	totalUnmanaged := 0
@@ -293,7 +293,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 		offset = pagination[1]
 	}
 
-	var page []managedEntry
+	var page []worktree.ManagedEntry
 	truncated := false
 	nextOffset := 0
 

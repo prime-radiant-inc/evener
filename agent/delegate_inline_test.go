@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
@@ -693,7 +694,7 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 	<-cleanStarted
 	cleanAgg := delegateAggregateSnapshot(t, r.s.delegateController, cleanSpawn.ID)
 	cleanPath := cleanAgg.Descriptor.WorkingDir
-	if !laneWorktreePresent(cleanPath) {
+	if !worktree.CheckoutPresent(cleanPath) {
 		t.Fatalf("clean worktree lane %s not present after spawn", cleanPath)
 	}
 
@@ -703,7 +704,7 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 		t.Fatalf("stop clean worktree child: %v", err)
 	}
 	_ = cleanStopRaw
-	if laneWorktreePresent(cleanPath) {
+	if worktree.CheckoutPresent(cleanPath) {
 		t.Fatalf("clean aborted worktree lane %s still exists after stop, want removed", cleanPath)
 	}
 	// Verify resident runtime was unhooked & closed.
@@ -738,7 +739,7 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 		t.Fatalf("stop dirty worktree child: %v", err)
 	}
 	// Dirty lane must be preserved on disk and returned in stopOut["worktree"].
-	if !laneWorktreePresent(dirtyPath) {
+	if !worktree.CheckoutPresent(dirtyPath) {
 		t.Fatalf("dirty aborted worktree lane %s was removed, want preserved", dirtyPath)
 	}
 	if _, err := os.Stat(filepath.Join(dirtyPath, "dirty_sentinel.txt")); err != nil {

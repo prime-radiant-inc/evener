@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
 )
@@ -154,7 +155,7 @@ func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T
 			if !strings.Contains(finished.DisposalHint, created.DelegateID) {
 				t.Fatalf("finish result omitted its disposal hint: %+v", finished)
 			}
-			if !laneWorktreePresent(created.Worktree.Path) {
+			if !worktree.CheckoutPresent(created.Worktree.Path) {
 				t.Fatal("finishing removed the delegate's lane")
 			}
 		})

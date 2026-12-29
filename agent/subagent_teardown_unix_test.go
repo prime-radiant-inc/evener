@@ -253,7 +253,7 @@ func TestDisposedLaneChildLeavesTheRootEnvironmentAlone(t *testing.T) {
 	if got := child.State(); got != SessionClosed {
 		t.Errorf("disposed lane child state = %q, want %q", got, SessionClosed)
 	}
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Errorf("disposal retained the lane %s", lanePath)
 	}
 	if _, err := os.Stat(childScratch); err != nil {

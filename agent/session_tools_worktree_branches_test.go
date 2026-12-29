@@ -74,18 +74,6 @@ func TestGitCmdError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// metaDirForProject
-// ---------------------------------------------------------------------------
-
-func TestMetaDirForProject(t *testing.T) {
-	t.Parallel()
-	result := metaDirForProject("/project/dir")
-	if result != filepath.Join("/project/dir", ".meta") { //nolint:gocritic // test needs absolute path
-		t.Fatalf("metaDir = %q", result)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // worktreeState.resolutionError
 // ---------------------------------------------------------------------------
 
@@ -110,71 +98,6 @@ func TestWorktreeStateResolutionErrorWithErr(t *testing.T) {
 	if !strings.Contains(err.Error(), "resolve failed") {
 		t.Fatalf("expected wrapped error: %q", err.Error())
 	}
-}
-
-// ---------------------------------------------------------------------------
-// relPathUnderManagedDir
-// ---------------------------------------------------------------------------
-
-func TestRelPathUnderManagedDir(t *testing.T) {
-	t.Parallel()
-	t.Run("under", func(t *testing.T) {
-		dir := t.TempDir()
-		sub := filepath.Join(dir, "subdir")
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		rel, ok := relPathUnderManagedDir(worktree.CanonicalOrClean(sub), dir)
-		if !ok || rel != "subdir" {
-			t.Fatalf("rel=%q ok=%v", rel, ok)
-		}
-	})
-	t.Run("equal (not ok)", func(t *testing.T) {
-		dir := t.TempDir()
-		_, ok := relPathUnderManagedDir(dir, dir)
-		if ok {
-			t.Fatalf("expected ok=false for equal paths")
-		}
-	})
-	t.Run("not under", func(t *testing.T) {
-		dir1 := t.TempDir()
-		dir2 := t.TempDir()
-		_, ok := relPathUnderManagedDir(dir1, dir2)
-		if ok {
-			t.Fatalf("expected ok=false for unrelated paths")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// isUnderManagedDir
-// ---------------------------------------------------------------------------
-
-func TestIsUnderManagedDir(t *testing.T) {
-	t.Parallel()
-	t.Run("under", func(t *testing.T) {
-		dir := t.TempDir()
-		sub := filepath.Join(dir, "sub")
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		if !isUnderManagedDir(worktree.CanonicalOrClean(sub), dir) {
-			t.Fatalf("expected true for path under dir")
-		}
-	})
-	t.Run("not under", func(t *testing.T) {
-		dir1 := t.TempDir()
-		dir2 := t.TempDir()
-		if isUnderManagedDir(dir1, dir2) {
-			t.Fatalf("expected false for unrelated paths")
-		}
-	})
-	t.Run("equal", func(t *testing.T) {
-		dir := t.TempDir()
-		if isUnderManagedDir(dir, dir) {
-			t.Fatalf("expected false for equal paths")
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------

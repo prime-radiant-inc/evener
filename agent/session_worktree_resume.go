@@ -116,7 +116,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	}
 
 	// The path must still exist and still be a real (linked) worktree.
-	if !worktreeGitEntryExists(filepath.Join(target, ".git")) {
+	if !worktree.CheckoutPresent(target) {
 		notice(fmt.Sprintf("previous working directory %s no longer exists", target))
 		return nil
 	}
@@ -147,8 +147,8 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 			return nil
 		}
 		canonicalTarget := worktree.CanonicalOrClean(target)
-		owned := s.managedWorktreesFor(run, recordsRoot, project)
-		if !owned.records(canonicalTarget) {
+		owned := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir)
+		if !owned.Records(canonicalTarget) {
 			notice(fmt.Sprintf("previous managed worktree %s is not one of this project's managed worktrees", target))
 			return nil
 		}
@@ -232,11 +232,6 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		}
 	}
 	return nil
-}
-
-func worktreeGitEntryExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // applyInitInsideWorktreeLock implements the native worktree tools spec §5
@@ -329,7 +324,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	controlEnv := local.WithControlPolicy(project.CanonicalPath)
 	defer func() { _ = controlEnv.DisposeSessionScratch() }()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	lane, ok := s.managedWorktreesFor(run, recordsRoot, project).laneHolding(activeRoot)
+	lane, ok := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir).LaneHolding(activeRoot)
 	if !ok {
 		return
 	}

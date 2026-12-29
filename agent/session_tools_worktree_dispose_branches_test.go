@@ -40,7 +40,7 @@ func TestIsDelegateID(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// laneWorktreePresent
+// worktree.CheckoutPresent
 // ---------------------------------------------------------------------------
 
 func TestLaneWorktreePresent(t *testing.T) {
@@ -50,18 +50,18 @@ func TestLaneWorktreePresent(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /somewhere"), 0644); err != nil {
 			t.Fatalf("write .git: %v", err)
 		}
-		if !laneWorktreePresent(dir) {
+		if !worktree.CheckoutPresent(dir) {
 			t.Fatalf("expected lane to be present")
 		}
 	})
 	t.Run("absent", func(t *testing.T) {
 		dir := t.TempDir()
-		if laneWorktreePresent(dir) {
+		if worktree.CheckoutPresent(dir) {
 			t.Fatalf("expected lane to be absent")
 		}
 	})
 	t.Run("nonexistent dir", func(t *testing.T) {
-		if laneWorktreePresent("/nonexistent/path/that/does/not/exist") {
+		if worktree.CheckoutPresent("/nonexistent/path/that/does/not/exist") {
 			t.Fatalf("expected false for nonexistent path")
 		}
 	})

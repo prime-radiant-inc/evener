@@ -143,7 +143,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(ctx, controlEnv)
-	metaDir, sc, scErr := s.laneRecord(lane.delegateID, lanePath)
+	metaDir, sc, scErr := worktree.LaneRecord(s.currentStateDir(), lane.delegateID, lanePath)
 	if scErr != nil {
 		return "", false
 	}
@@ -410,7 +410,7 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	metaDir, _, err := s.laneRecord(lane.delegateID, lanePath)
+	metaDir, _, err := worktree.LaneRecord(s.currentStateDir(), lane.delegateID, lanePath)
 	if err != nil {
 		return ""
 	}
@@ -616,13 +616,13 @@ func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 		return
 	}
 	defer done()
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
 	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", owned.createDir, err)})
+		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", owned.CreateDir, err)})
 		return
 	}
-	for _, e := range owned.entries(porcelain) {
+	for _, e := range owned.Entries(porcelain) {
 		if e.Record == nil {
 			continue
 		}

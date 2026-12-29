@@ -278,7 +278,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 		return nil
 	}
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	_, sidecar, err := s.laneRecord(filepath.Base(lanePath), lanePath)
+	_, sidecar, err := worktree.LaneRecord(s.currentStateDir(), filepath.Base(lanePath), lanePath)
 	if err != nil {
 		return nil
 	}
