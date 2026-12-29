@@ -8,7 +8,7 @@
 default_order = [
   "anthropic", "openai-codex", "github-copilot", "openai", "google", "groq", "zai", "deepseek", "openrouter", "xai", "mistral",
   "cerebras", "togetherai", "moonshotai", "kimi-for-coding", "minimax", "zai-coding-plan",
-  "google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "trustedrouter", "ollama",
+  "google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama",
 ]
 
 # ---------------------------------------------------------------------------
@@ -551,6 +551,8 @@ reasoning_controls = ["toggle"]
 thinking_always_on = true
 reasoning_field = "reasoning_details"
 
+# Left out of default_order, so it is the automatic default only when no other
+# instance can be.
 [providers.trustedrouter]
 implicit = true
 base_url = "{BASE_URL}"

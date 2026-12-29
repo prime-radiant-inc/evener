@@ -1238,15 +1238,15 @@ func (r *Registry) computeInstances() {
 		}
 		pos, ok := rank[id]
 		if !ok {
-			pos = custom // pseudo-providers: after every default_order entry
+			pos = custom + 1 // after every default_order entry and the user's own instances
 		}
 		r.instances[id] = &instance{name: id, rec: rec, implicit: true, rank: pos, autoSelectable: autoSelectable}
 	}
 }
 
 // rankedInstances orders instances by spec §5.1: default_order position
-// (a shadowing explicit entry keeps its id's rank), then every other
-// instance by name.
+// (a shadowing explicit entry keeps its id's rank), then every other explicit
+// instance by name, then implicit instances outside default_order by name.
 func (r *Registry) rankedInstances() []*instance {
 	out := make([]*instance, 0, len(r.instances))
 	for _, inst := range r.instances {

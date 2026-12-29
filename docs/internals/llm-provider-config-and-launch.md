@@ -492,7 +492,7 @@ NAME` or `--credential-header K=V`; remember an instance with a different
 **Default instance ranking changed.** With more than one instance and no
 `default` set, the default now follows `default_order` (the table in
 [the built-in provider table](../../internal/bundled/skills/operating-evener/references/providers.md#built-in-providers)), then
-custom-named entries by sorted name — not the old alphabetical registration
+custom-named entries by sorted name, then `trustedrouter` — not the old alphabetical registration
 order. Concretely: `GEMINI_API_KEY` + `OPENAI_API_KEY` set together now
 defaults to `openai`, not `google`. Set `default` explicitly to keep the old
 pick.

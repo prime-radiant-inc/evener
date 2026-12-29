@@ -2,7 +2,9 @@ package registry
 
 import (
 	"bytes"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,10 +12,14 @@ import (
 var specImplicitOrder = []string{
 	"anthropic", "openai-codex", "github-copilot", "openai", "google", "groq", "zai", "deepseek", "openrouter", "xai", "mistral",
 	"cerebras", "togetherai", "moonshotai", "kimi-for-coding", "minimax", "zai-coding-plan",
-	"google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "trustedrouter", "ollama",
+	"google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama",
 }
 
 var pseudoProviders = []string{"openai-compatible", "anthropic-compatible", "google-compatible"}
+
+// unrankedProviders are implicit vendors that yield the automatic default to
+// every other instance.
+var unrankedProviders = []string{"trustedrouter"}
 
 func loadOverlay(t *testing.T) *Layer {
 	t.Helper()
@@ -53,7 +59,7 @@ func TestCuratedOverlay_ImplicitListIsDefaultOrder(t *testing.T) {
 				pseudo = true
 			}
 		}
-		if implicit && !inOrder[id] && !pseudo {
+		if implicit && !inOrder[id] && !pseudo && !slices.Contains(unrankedProviders, id) {
 			t.Errorf("%s is implicit but not in default_order", id)
 		}
 		if pseudo && !implicit {
@@ -410,5 +416,40 @@ func TestCuratedOverlay_TrustedRouter(t *testing.T) {
 		if got, want := StringValue(res.Caps.CacheControl) == "anthropic", surface == SurfaceAnthropic; got != want {
 			t.Errorf("%s: anthropic cache markers = %v, want %v", ref, got, want)
 		}
+	}
+}
+
+// A TrustedRouter key yields the automatic default to every instance the user
+// already has, and takes it only when nothing else can.
+func TestDefaultInstance_TrustedRouterYields(t *testing.T) {
+	t.Parallel()
+	custom := Provider{Base: "openai-compatible", APIKey: "k", DefaultModel: "m", Transport: Transport{BaseURL: "http://localhost:9/v1"}}
+	for _, tc := range []struct {
+		name      string
+		env       map[string]string
+		instances map[string]Provider
+		want      string
+	}{
+		{"only provider", nil, nil, "trustedrouter"},
+		{"vendor key", map[string]string{"GROQ_API_KEY": "k"}, nil, "groq"},
+		{"ollama with a default model", nil, map[string]Provider{"ollama": {DefaultModel: "qwen3"}}, "ollama"},
+		{"custom gateway", nil, map[string]Provider{"zz-gateway": custom}, "zz-gateway"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{"TRUSTEDROUTER_API_KEY": "k"}
+			maps.Copy(env, tc.env)
+			opts := []Option{WithStateRoot(t.TempDir()), WithEnv(mapEnv(env)), WithNoUserLayer(), WithOffline(true)}
+			if tc.instances != nil {
+				opts = append(opts, WithInstances(tc.instances))
+			}
+			r, err := Load(opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _, err := r.DefaultInstance(); err != nil || got != tc.want {
+				t.Fatalf("default = %q, %v; want %q", got, err, tc.want)
+			}
+		})
 	}
 }
