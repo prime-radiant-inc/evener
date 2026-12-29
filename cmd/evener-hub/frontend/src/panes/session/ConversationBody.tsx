@@ -410,12 +410,13 @@ function LiveConversationBody({
     observer.observe(node);
     return () => observer.disconnect();
   }, [footerPresent, isMobile]);
-  // The queue belongs to the primary conversation, even when a document
-  // or an accordion has keyboard focus. Keep it off standalone mobile agents.
+  // On phones, a linked session can cover the main pane retained for Back.
+  // Desktop keeps the queue on main even when another pane has focus.
   const attentionOwner = useStore(workspaceStore, (state) => {
     const main = state.panes.find((p) => p.slot === "main");
-    if (!main) return !seat.mobileAgent && holdsKeyboard(state, seat.keyboardScrollPaneId, ref);
-    if (main.id !== seat.keyboardScrollPaneId || seat.mobileAgent) return false;
+    if (seat.mobileAgent) return false;
+    if (isMobile || !main) return holdsKeyboard(state, seat.keyboardScrollPaneId, ref);
+    if (main.id !== seat.keyboardScrollPaneId) return false;
     return main.type === "session" ? refParam(main.params) === ref : holdsKeyboard(state, main.id, ref);
   });
   useEffect(() => {

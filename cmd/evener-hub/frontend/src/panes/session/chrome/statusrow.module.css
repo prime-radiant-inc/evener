@@ -231,17 +231,16 @@
 }
 .context > [role=meter] {
   position: absolute;
-  left: var(--space-1);
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 1;
   pointer-events: none;
 }
 .context [data-context-trigger] {
-  padding: 0 var(--space-1) 0 21px;
+  padding: 0;
+  width: max(28px, var(--tap-min, 0px));
   border: none;
   background: transparent;
-  color: var(--ink-mid);
-  font: inherit;
-  font-variant-numeric: tabular-nums;
   min-height: max(29px,var(--tap-min,0px));
   min-width: var(--tap-min,0px);
   cursor: pointer;
@@ -275,12 +274,6 @@
 
 @container (min-width: 155px) and (max-width: 176px) {
   .identity .context { display: inline-flex; }
-  .identity .context [data-context-trigger] {
-    padding: 0;
-    font-size: 0;
-    width: max(28px, var(--tap-min, 0px));
-  }
-  .identity .context > [role=meter] { left: 50%; transform: translateX(-50%); }
   .identity > span:not([data-effort-control]):not(.context) { min-width: var(--tap-min,0px); }
   .identity > [data-effort-control] { min-width: var(--tap-min,0px); }
 }

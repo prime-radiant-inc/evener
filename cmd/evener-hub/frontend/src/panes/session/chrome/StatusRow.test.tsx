@@ -939,6 +939,7 @@ test("context details open on demand and escape closes with focus still on the t
     />,
   );
   const trigger = screen.getByRole("button", { name: "Context usage" });
+  expect(trigger.textContent).toBe("");
   await user.click(trigger);
   expect(screen.getByText("50% of context used")).toBeTruthy();
   expect(document.activeElement).toBe(trigger);

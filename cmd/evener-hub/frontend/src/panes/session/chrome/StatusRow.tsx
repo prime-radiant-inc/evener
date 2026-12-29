@@ -137,7 +137,7 @@ export function StatusRow({ sessionRef, model, now, align = "start" }: StatusRow
                   }}
                   onClick={() => setUsageOpen((value) => !value)}
                 >
-                  {contextPercent}%
+                  {null}
                 </Button>
               }
             >

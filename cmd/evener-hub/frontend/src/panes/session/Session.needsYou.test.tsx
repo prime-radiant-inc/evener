@@ -984,32 +984,36 @@ test("a dormant transcript gets the same attention affordance without a fake tra
 // one pane, its focused session, through the same pane registry. This mounts
 // that host shape over a focused session and asks the same question the
 // browser did: is Next there?
-test("the mobile stack host offers attention navigation over its focused session", async ({ onTestFinished }) => {
-  vi.mocked(ComposerModule.Composer).mockRestore();
-  onTestFinished(() => {
-    vi.restoreAllMocks();
-    stubSessionSlots();
-  });
-  onTestFinished(installMobileViewport());
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => attentionRead("ref_a"));
-  installNeedsYouRows(["ref_a", "ref_b"]);
-  const pane = attentionSession("mobile-attention-pane");
-  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
-  window.history.replaceState({}, "", "/s/ref_a");
+test.for(["main", "secondary"] as const)(
+  "the mobile stack offers attention navigation over its focused %s session",
+  async (slot, { onTestFinished }) => {
+    vi.mocked(ComposerModule.Composer).mockRestore();
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      stubSessionSlots();
+    });
+    onTestFinished(installMobileViewport());
+    const fake = connectReadyFakeClient();
+    fake.on("thread/read", () => attentionRead("ref_a"));
+    installNeedsYouRows(["ref_a", "ref_b"]);
+    const pane = { ...attentionSession("mobile-attention-pane"), slot };
+    const panes = slot === "main" ? [pane] : [attentionSession("source", "ref_source"), pane];
+    workspaceStore.setState({ panes, focusedPaneId: pane.id });
+    window.history.replaceState({}, "", "/s/ref_a");
 
-  render(
-    <ClientProvider client={fake}>
-      <NeedsYouProvider>
-        <StackHost />
-      </NeedsYouProvider>
-    </ClientProvider>,
-  );
-  await act(async () => await vi.dynamicImportSettled());
-  await screen.findByRole("textbox", { name: "Message" });
-  await flushPendingTurnsProjectionForTests();
-  await waitFor(() => expect(screen.getByTestId("next-needs-you-next")).toBeTruthy());
-});
+    render(
+      <ClientProvider client={fake}>
+        <NeedsYouProvider>
+          <StackHost />
+        </NeedsYouProvider>
+      </ClientProvider>,
+    );
+    await act(async () => await vi.dynamicImportSettled());
+    await screen.findByRole("textbox", { name: "Message" });
+    await flushPendingTurnsProjectionForTests();
+    await waitFor(() => expect(screen.getByTestId("next-needs-you-next")).toBeTruthy());
+  },
+);
 
 // The phone layout leaves the bottom surface to the composer.
 test("the phone session opens its live Jobs count from Overview above a composer-only footer", async ({
