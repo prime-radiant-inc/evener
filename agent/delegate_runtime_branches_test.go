@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -71,6 +72,28 @@ func TestDelegatePermanentStartFailure(t *testing.T) {
 	}
 	if len(msg) > 512 {
 		t.Fatalf("message len = %d, want <= 512", len(msg))
+	}
+	// A multibyte error crossing the byte cap keeps whole runes and its
+	// retained prefix through the persisted JSON round-trip.
+	prefix := strings.Repeat("a", 511)
+	finish = delegatePermanentStartFailure(errors.New(prefix+"é"), "construction_failed")
+	if !utf8.Valid(finish.packet.Message) {
+		t.Fatalf("packet message JSON is not valid UTF-8: %q", finish.packet.Message)
+	}
+	if err := json.Unmarshal(finish.packet.Message, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(msg) || msg != prefix {
+		t.Fatalf("packet message len = %d, valid = %v, want retained prefix len = %d", len(msg), utf8.ValidString(msg), len(prefix))
+	}
+	// An exactly 512-byte message is kept whole without truncation.
+	exact := strings.Repeat("a", 509) + "世"
+	finish = delegatePermanentStartFailure(errors.New(exact), "construction_failed")
+	if err := json.Unmarshal(finish.packet.Message, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if msg != exact {
+		t.Fatalf("exact-fit packet message = %d bytes, want %d bytes unchanged", len(msg), len(exact))
 	}
 }
 

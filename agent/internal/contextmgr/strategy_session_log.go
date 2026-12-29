@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/mdfence"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -84,7 +85,7 @@ func (s *SessionLogStrategy) sessionLogCheckpointWithMeta(history []schema.Turn,
 	// Extract original prompt from old history (same logic as checkpoint()).
 	originalPrompt := extractOriginalPrompt(history[:cutoff])
 	if len(originalPrompt) > 500 {
-		originalPrompt = originalPrompt[:500] + "..."
+		originalPrompt = runetrim.Cut(originalPrompt, 500) + "..."
 	}
 
 	var b strings.Builder

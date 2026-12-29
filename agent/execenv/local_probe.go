@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/cappedoutput"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 )
@@ -205,7 +206,7 @@ func loginShellPATHFailureText(err error) string {
 	}
 	text := strings.TrimSpace(strings.ReplaceAll(err.Error(), "\n", " "))
 	if len(text) > 120 {
-		text = text[:120] + "…"
+		text = runetrim.Cut(text, 120) + "…"
 	}
 	if text == "" {
 		text = "probe could not run"

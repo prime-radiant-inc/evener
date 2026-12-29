@@ -3,6 +3,7 @@ package contextmgr
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -43,6 +44,69 @@ func TestCheckpointShellCommandKeepsRunesWhole(t *testing.T) {
 	}
 	if got := data.lastShellResults[0]; !utf8.ValidString(got) || strings.Contains(got, `\x`) {
 		t.Fatalf("checkpoint shell command split a rune: %q", got)
+	}
+}
+
+func TestCheckpointWorkingNotesKeepRunesWhole(t *testing.T) {
+	prefix := multibyteRun("a", 166) // 499 bytes; the 500-byte cap lands inside the next rune
+	want := prefix + "..."
+	history := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("task")},
+		{Kind: schema.TurnAssistant, Message: llm.Assistant(multibyteRun("a", 200))},
+		{Kind: schema.TurnAssistant, Message: llm.Assistant("recent")},
+	}
+	text := checkpoint(history, 1, nil, "communicate")[0].Message.Text()
+	if !utf8.ValidString(text) {
+		t.Fatalf("checkpoint text holds a torn rune")
+	}
+	notes := extractCheckpointWorkingNotes(text)
+	if len(notes) != 1 {
+		t.Fatalf("working notes = %d, want 1", len(notes))
+	}
+	if !utf8.ValidString(notes[0]) || notes[0] != want {
+		t.Fatalf("working note = %d bytes (valid=%v), want %d-byte retained prefix plus %d-byte marker", len(notes[0]), utf8.ValidString(notes[0]), len(prefix), len("..."))
+	}
+	exact := strings.Repeat("a", 497) + "世" // 500 bytes exactly
+	history[1] = schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant(exact)}
+	text = checkpoint(history, 1, nil, "communicate")[0].Message.Text()
+	notes = extractCheckpointWorkingNotes(text)
+	if len(notes) != 1 || notes[0] != exact {
+		t.Fatalf("exact-fit working note changed; got %d notes", len(notes))
+	}
+}
+
+func TestSessionLogCheckpointOriginalPromptKeepsRunesWhole(t *testing.T) {
+	sls := &SessionLogStrategy{log: mustNewSessionLog(t, filepath.Join(t.TempDir(), "utf8.log.jsonl"))}
+	foldPrompt := func(prompt string) string {
+		t.Helper()
+		history := []schema.Turn{
+			{Kind: schema.TurnUserInput, Message: llm.User(prompt)},
+			{Kind: schema.TurnAssistant, Message: llm.Assistant("working")},
+			{Kind: schema.TurnUserInput, Message: llm.User("recent")},
+		}
+		result := sls.sessionLogCheckpoint(history, 1)
+		if len(result) != 2 || result[0].Kind != schema.TurnCheckpoint {
+			t.Fatalf("checkpoint result kinds = %v, want a checkpoint then the recent turn", compactionKinds(result))
+		}
+		text := result[0].Message.Text()
+		if !utf8.ValidString(text) {
+			t.Fatalf("session-log checkpoint text holds a torn rune")
+		}
+		got, ok := extractFencedOriginalPrompt(text)
+		if !ok {
+			t.Fatalf("session-log checkpoint has no fenced original prompt")
+		}
+		return got
+	}
+	prefix := multibyteRun("a", 166) // 499 bytes; the 500-byte cap lands inside the next rune
+	want := prefix + "..."
+	got := foldPrompt(multibyteRun("a", 200))
+	if !utf8.ValidString(got) || got != want {
+		t.Fatalf("original prompt = %d bytes (valid=%v), want %d-byte retained prefix plus %d-byte marker", len(got), utf8.ValidString(got), len(prefix), len("..."))
+	}
+	exact := strings.Repeat("a", 497) + "世" // 500 bytes exactly
+	if got := foldPrompt(exact); got != exact {
+		t.Fatalf("exact-fit original prompt = %d bytes, want %d bytes unchanged", len(got), len(exact))
 	}
 }
 
