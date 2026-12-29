@@ -182,23 +182,6 @@ type managedEntry struct {
 	Record *worktree.Sidecar
 }
 
-// checkoutLocationOf finds which worktree currently has refs/heads/<branch>
-// checked out, for reporting sweep pass 2's "checked out at <path>" skip
-// (spec §5 sweep 2). ok is false when no worktree has the branch checked out.
-func checkoutLocationOf(run worktree.GitRunner, branch string) (path string, ok bool) {
-	out, err := run("worktree", "list", "--porcelain")
-	if err != nil {
-		return "", false
-	}
-	full := "refs/heads/" + branch
-	for _, e := range worktree.ParsePorcelain(out) {
-		if e.Branch == full {
-			return e.Path, true
-		}
-	}
-	return "", false
-}
-
 // shortSHA trims a commit SHA to its first 12 chars for legible messages,
 // leaving shorter strings untouched.
 func shortSHA(sha string) string {

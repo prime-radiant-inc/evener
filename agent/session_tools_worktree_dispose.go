@@ -256,7 +256,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	// CheckCheckout judges that HEAD only when neither flag is set.
 	warning := ""
 	if err == nil && (!laneDirPresent || opts.Force || opts.KeepBranch) {
-		warning, err = guardUnreferencedCommits(run, "dispose", porcelain, lanePath, opts.Force)
+		warning, err = worktree.CheckRecordOnlyCommits(run, "dispose", porcelain, lanePath, opts.Force)
 	}
 	if err != nil {
 		return WorktreeDisposeResult{}, err

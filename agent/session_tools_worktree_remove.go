@@ -86,7 +86,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := guardRemoveDirty(laneRun, rt.record, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	discardWarning, err := guardUnreferencedCommits(run, "remove", porcelain, target, force)
+	discardWarning, err := worktree.CheckRecordOnlyCommits(run, "remove", porcelain, target, force)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -224,30 +224,6 @@ func guardRemoveDirty(run worktree.GitRunner, sc worktree.Sidecar, target string
 		}
 	}
 	return nil
-}
-
-// guardUnreferencedCommits refuses op on a lane whose worktree record alone
-// holds commits, whether or not its folder still exists. force goes ahead and
-// gets a warning naming the HEAD to recover them from.
-func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
-	entry, ok := worktree.EntryAt(porcelain, target)
-	if !ok {
-		return "", nil
-	}
-	n, err := worktree.RecordOnlyCommits(run, entry)
-	if err != nil {
-		if force {
-			return "", nil //nolint:nilerr // force discards whether or not they can be counted
-		}
-		return "", fmt.Errorf("manage_worktree %s: checking for commits held only by HEAD: %w", op, err)
-	}
-	if n == 0 {
-		return "", nil
-	}
-	if !force {
-		return "", fmt.Errorf("manage_worktree %s: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", op, target, n)
-	}
-	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, entry.Head), nil
 }
 
 // restoreFromRemovedWorktree is step 7.

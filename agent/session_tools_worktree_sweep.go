@@ -748,7 +748,7 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 		}
 		if _, err := run("branch", "-D", branch); err != nil {
 			reason := "checked out"
-			if loc, ok := checkoutLocationOf(run, branch); ok {
+			if loc, ok := worktree.CheckoutLocation(run, branch); ok {
 				reason = "checked out at " + loc
 			}
 			skipped = append(skipped, WorktreeSweepEntry{Name: sc.Name, Reason: reason})

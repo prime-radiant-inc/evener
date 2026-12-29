@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -192,18 +191,6 @@ func TestDisposeKeepBranch_DeletedFolderWithDetachedCommits(t *testing.T) {
 	}
 	if !strings.Contains(res.Warning, head) {
 		t.Errorf("warning %q does not name %s", res.Warning, head)
-	}
-}
-
-// A git failure while counting is reported as that failure.
-func TestGuardUnreferencedCommits_GitFailureIsReported(t *testing.T) {
-	t.Parallel()
-	failure := errors.New("git broke")
-	run := worktree.GitRunner(func(...string) (string, error) { return "", failure })
-	porcelain := []worktree.PorcelainEntry{{Path: "/lane", Head: "abc", Detached: true}}
-
-	if _, err := guardUnreferencedCommits(run, "dispose", porcelain, "/lane", false); !errors.Is(err, failure) {
-		t.Errorf("err = %v, want the git failure", err)
 	}
 }
 

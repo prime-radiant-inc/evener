@@ -241,44 +241,6 @@ func TestSweepPolicy(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// checkoutLocationOf (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestCheckoutLocationOf(t *testing.T) {
-	t.Parallel()
-	t.Run("found", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "worktree /path/to/wt\nHEAD abcdef\nbranch refs/heads/mybranch\n", nil
-		}
-		path, ok := checkoutLocationOf(worktree.GitRunner(run), "mybranch")
-		if !ok {
-			t.Fatalf("expected ok=true")
-		}
-		if path != "/path/to/wt" {
-			t.Fatalf("path = %q", path)
-		}
-	})
-	t.Run("not found", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "worktree /path\nHEAD abc\n", nil
-		}
-		_, ok := checkoutLocationOf(worktree.GitRunner(run), "otherbranch")
-		if ok {
-			t.Fatalf("expected ok=false for non-checked-out branch")
-		}
-	})
-	t.Run("git error", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "", errors.New("git error")
-		}
-		_, ok := checkoutLocationOf(worktree.GitRunner(run), "mybranch")
-		if ok {
-			t.Fatalf("expected ok=false for git error")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // partitionWorktreeListEntries
 // ---------------------------------------------------------------------------
 

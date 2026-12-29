@@ -81,3 +81,27 @@ func (opts DisposeOptions) CheckRemainingBranch(run GitRunner, id string, sc Sid
 	}
 	return nil
 }
+
+// CheckRecordOnlyCommits refuses op on a lane whose worktree record alone
+// holds commits, whether or not its folder still exists. force goes ahead and
+// gets a warning naming the HEAD to recover them from.
+func CheckRecordOnlyCommits(run GitRunner, op string, porcelain []PorcelainEntry, target string, force bool) (warning string, err error) {
+	entry, ok := EntryAt(porcelain, target)
+	if !ok {
+		return "", nil
+	}
+	n, err := RecordOnlyCommits(run, entry)
+	if err != nil {
+		if force {
+			return "", nil //nolint:nilerr // force discards whether or not they can be counted
+		}
+		return "", fmt.Errorf("manage_worktree %s: checking for commits held only by HEAD: %w", op, err)
+	}
+	if n == 0 {
+		return "", nil
+	}
+	if !force {
+		return "", fmt.Errorf("manage_worktree %s: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", op, target, n)
+	}
+	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, entry.Head), nil
+}

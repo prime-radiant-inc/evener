@@ -2,6 +2,23 @@ package worktree
 
 import "testing"
 
+func TestCheckoutLocationOf(t *testing.T) {
+	t.Parallel()
+	root, base := initRepo(t)
+	path := addWorktree(t, root, "topic", base)
+	run := makeGitRunner(t, root)
+	if got, ok := CheckoutLocation(run, "topic"); !ok || got != CanonicalOrClean(path) {
+		t.Fatalf("checkout for topic = %q, %v; want %s", got, ok, path)
+	}
+	runGit(t, path, "checkout", "--detach")
+	if got, ok := CheckoutLocation(run, "topic"); ok || got != "" {
+		t.Fatalf("detached checkout reported as %q, %v", got, ok)
+	}
+	if got, ok := CheckoutLocation(makeGitRunner(t, t.TempDir()), "topic"); ok || got != "" {
+		t.Fatalf("failed lookup reported as %q, %v", got, ok)
+	}
+}
+
 func TestResolveBaseFromActiveRootEmpty(t *testing.T) {
 	t.Parallel()
 	root, base := initRepo(t)

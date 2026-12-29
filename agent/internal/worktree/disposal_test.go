@@ -1,10 +1,26 @@
 package worktree
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+func TestGuardUnreferencedCommits_GitFailureIsReported(t *testing.T) {
+	t.Parallel()
+	root, _ := initRepo(t)
+	run := makeGitRunner(t, root)
+	entries := []PorcelainEntry{{Path: root, Head: "missing-revision", Detached: true}}
+	_, err := CheckRecordOnlyCommits(run, "dispose", entries, root, false)
+	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+		t.Fatalf("expected underlying Git exit error, got %v", err)
+	}
+	if warning, err := CheckRecordOnlyCommits(run, "dispose", entries, root, true); err != nil || warning != "" {
+		t.Fatalf("forced disposal with no count: warning=%q err=%v", warning, err)
+	}
+}
 
 func TestDisposableReasonUnchanged(t *testing.T) {
 	t.Parallel()

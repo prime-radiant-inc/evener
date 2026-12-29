@@ -125,3 +125,20 @@ func BranchAtRoot(run GitRunner, root string) string {
 	}
 	return strings.TrimSpace(out)
 }
+
+// CheckoutLocation finds which worktree currently has refs/heads/<branch>
+// checked out, for reporting sweep pass 2's "checked out at <path>" skip
+// (spec §5 sweep 2). ok is false when no worktree has the branch checked out.
+func CheckoutLocation(run GitRunner, branch string) (path string, ok bool) {
+	entries, err := ReadPorcelain(run)
+	if err != nil {
+		return "", false
+	}
+	full := "refs/heads/" + branch
+	for _, e := range entries {
+		if e.Branch == full {
+			return e.Path, true
+		}
+	}
+	return "", false
+}
