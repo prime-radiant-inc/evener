@@ -1399,8 +1399,15 @@ func (s *Session) hasTranscriptWriter() bool {
 	return s.transcript != nil
 }
 
-// trackReadFile records that a file has been read in this session.
-func (s *Session) trackReadFile(path string) { s.recordFileState(path, false, false) }
+// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
+// and clearPriorReads takes readFilesMu under s.mu.
+func (s *Session) trackReadFile(path string) {
+	abs := s.resolveFilePath(path)
+	stamp, ok := statReadStamp(abs)
+	s.readFilesMu.Lock()
+	s.readHistory.RecordRead(abs, stamp, ok)
+	s.readFilesMu.Unlock()
+}
 
 func (s *Session) wasFileReadIn(env execenv.ExecutionEnvironment, path string) bool {
 	abs := resolvePathIn(env, path)
@@ -1420,36 +1427,23 @@ func (s *Session) clearSubtreeReadStateIn(env execenv.ExecutionEnvironment, path
 	if abs == "" {
 		return
 	}
-	prefix := abs
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
-	}
 	s.readFilesMu.Lock()
 	defer s.readFilesMu.Unlock()
-	s.readHistory.DropSubtree(abs, prefix)
+	s.readHistory.DropSubtree(abs)
 }
 
-func (s *Session) recordFileState(path string, invalidateReads, deleted bool) {
-	// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
-	// and clearPriorReads takes readFilesMu under s.mu.
+func (s *Session) trackFileChange(path string, deleted bool) {
 	abs := s.resolveFilePath(path)
-	stamp, hasStamp := readhistory.Stamp{}, false
-	if !deleted {
-		stamp, hasStamp = statReadStamp(abs)
+	if deleted {
+		s.readFilesMu.Lock()
+		s.readHistory.RecordDelete(abs)
+		s.readFilesMu.Unlock()
+		return
 	}
+	stamp, ok := statReadStamp(abs)
 	s.readFilesMu.Lock()
-	defer s.readFilesMu.Unlock()
-	if invalidateReads {
-		s.readHistory.ForgetSpans(abs)
-	}
-	if !deleted {
-		s.readHistory.MarkRead(abs)
-	}
-	if hasStamp {
-		s.readHistory.SetStamp(abs, stamp)
-	} else {
-		s.readHistory.DropStamp(abs)
-	}
+	s.readHistory.RecordWrite(abs, stamp, ok)
+	s.readFilesMu.Unlock()
 }
 
 // patchFileState compares path's current on-disk stamp against the session's

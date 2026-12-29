@@ -11,6 +11,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -63,12 +64,31 @@ type History struct {
 	spans  map[string][]span
 }
 
-// MarkRead records that the session has seen path.
-func (h *History) MarkRead(path string) {
+// RecordRead keeps the read marker even if the file could not be statted.
+// Only a successful stat can supply evidence for a later patch.
+func (h *History) RecordRead(path string, stamp Stamp, hasStamp bool) {
 	if h.read == nil {
 		h.read = map[string]bool{}
 	}
 	h.read[path] = true
+	if hasStamp {
+		h.SetStamp(path, stamp)
+	} else {
+		delete(h.stamps, path)
+	}
+}
+
+// RecordWrite counts the new contents as seen and invalidates every old range.
+func (h *History) RecordWrite(path string, stamp Stamp, hasStamp bool) {
+	delete(h.spans, path)
+	h.RecordRead(path, stamp, hasStamp)
+}
+
+// RecordDelete keeps the read marker across a patch deletion. The stamp and
+// ranges belonged to the deleted file and cannot describe a replacement.
+func (h *History) RecordDelete(path string) {
+	delete(h.stamps, path)
+	delete(h.spans, path)
 }
 
 // WasRead reports whether the session has seen path.
@@ -88,25 +108,15 @@ func (h *History) Stamp(path string) (Stamp, bool) {
 	return stamp, ok
 }
 
-// DropStamp forgets path's last observed state, leaving its other records.
-func (h *History) DropStamp(path string) { delete(h.stamps, path) }
-
-// ForgetSpans drops every repeat range recorded for path, so a write to the
-// file keeps a later read of an old range from reading as a repeat.
-func (h *History) ForgetSpans(path string) { delete(h.spans, path) }
-
-// Drop forgets every record for exactly path.
-func (h *History) Drop(path string) {
-	delete(h.read, path)
-	delete(h.stamps, path)
-	delete(h.spans, path)
-}
-
-// DropSubtree forgets every record for dir itself and for any key that begins
-// with prefix, which the caller forms from dir and its path separator so a
-// sibling whose name merely shares dir's name survives.
-func (h *History) DropSubtree(dir, prefix string) {
-	h.Drop(dir)
+// DropSubtree forgets the path and its descendants on removal or rename.
+// A sibling whose name merely shares the path's prefix survives.
+func (h *History) DropSubtree(dir string) {
+	delete(h.read, dir)
+	h.RecordDelete(dir)
+	prefix := dir
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
 	for k := range h.read {
 		if strings.HasPrefix(k, prefix) {
 			delete(h.read, k)

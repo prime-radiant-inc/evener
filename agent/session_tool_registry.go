@@ -87,8 +87,7 @@ type toolDeps struct {
 	// failures to exercise the error propagation contract of register helpers.
 	registerTool func(*tool.Registry, tool.RegisteredTool) error
 
-	// readGuard exposes the read-before-write guardrail without leaking the raw
-	// readFiles map or its mutex.
+	// readGuard exposes read-before-write checks without exposing the history.
 	readGuard readGuard
 
 	// taskGuard exposes task-store access and the task reminder bookkeeping,
@@ -228,9 +227,8 @@ type artifactReadSeekCloser interface {
 	io.Closer
 }
 
-// readGuard wraps the read-before-write guardrail. It forwards to the
-// Session-owned readFiles map + mutex via TrackRead/ReadBeforeWriteWarning so
-// the handlers never touch the raw map.
+// readGuard lets handlers record reads and changes through the session,
+// which resolves paths and serializes access to the file history.
 type readGuard struct {
 	trackRead              func(path string)
 	trackChange            func(path string, deleted bool)
@@ -266,7 +264,7 @@ func (s *Session) fileReadGuard(env execenv.ExecutionEnvironment) readGuard {
 	}
 	return readGuard{
 		trackRead:              s.trackReadFile,
-		trackChange:            func(path string, deleted bool) { s.recordFileState(path, true, deleted) },
+		trackChange:            s.trackFileChange,
 		patchFileState:         s.patchFileState,
 		readBeforeWriteWarning: warn,
 	}

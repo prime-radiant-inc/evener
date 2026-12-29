@@ -160,8 +160,7 @@ func TestClearSpansDropsRepeatRangesAndKeepsReadEvidence(t *testing.T) {
 	t.Parallel()
 	var h History
 	const path = "/w/notes.txt"
-	h.MarkRead(path)
-	h.SetStamp(path, testStamp(10))
+	h.RecordRead(path, testStamp(10), true)
 	firstRead(t, &h, path, textRead(1, 10, "whole"))
 
 	h.ClearSpans()
@@ -181,22 +180,19 @@ func TestClearSpansDropsRepeatRangesAndKeepsReadEvidence(t *testing.T) {
 	}
 }
 
-// A write to a path forgets only its repeat ranges; the session has still
-// seen the file and its stamp is refreshed by the caller.
+// A write invalidates prior ranges even when size and mtime are unchanged.
 func TestForgetSpansKeepsReadMarkerAndStamp(t *testing.T) {
 	t.Parallel()
 	var h History
 	const path = "/w/notes.txt"
-	h.MarkRead(path)
-	h.SetStamp(path, testStamp(10))
 	firstRead(t, &h, path, textRead(1, 10, "whole"))
 
-	h.ForgetSpans(path)
+	h.RecordWrite(path, testStamp(10), true)
 
 	if !h.WasRead(path) {
 		t.Fatal("invalidating repeat ranges dropped the read marker")
 	}
-	if _, ok := h.Stamp(path); !ok {
+	if stamp, ok := h.Stamp(path); !ok || !SameStamp(stamp, testStamp(10)) {
 		t.Fatal("invalidating repeat ranges dropped the file stamp")
 	}
 	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 5, "subset")); unchanged != nil {
@@ -204,18 +200,39 @@ func TestForgetSpansKeepsReadMarkerAndStamp(t *testing.T) {
 	}
 }
 
-// Deleting a path forgets every record for exactly that path.
+func TestPatchDeletePreservesReadEvidenceButDropsStampAndRanges(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/file.txt"
+	h.RecordRead(path, testStamp(10), true)
+	firstRead(t, &h, path, textRead(1, 10, "whole"))
+	h.RecordRead(path, Stamp{}, false)
+	if _, ok := h.Stamp(path); ok || !h.WasRead(path) {
+		t.Fatal("a successful read without a stat must keep only the read evidence and ranges")
+	}
+	if turn, _ := h.NoteRead(path, testStamp(10), 8, textRead(1, 5, "subset")); turn == nil {
+		t.Fatal("a read invalidated earlier ranges")
+	}
+	h.RecordDelete(path)
+	if _, ok := h.Stamp(path); ok || !h.WasRead(path) {
+		t.Fatal("patch deletion must keep the read marker alone")
+	}
+	if turn, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 5, "subset")); turn != nil {
+		t.Fatal("patch deletion left a repeat range")
+	}
+}
+
+// Removing a file through the filesystem forgets every record for that path.
 func TestDropForgetsEveryRecordForOnePath(t *testing.T) {
 	t.Parallel()
 	var h History
 	const path, other = "/w/notes.txt", "/w/other.txt"
 	for _, p := range []string{path, other} {
-		h.MarkRead(p)
-		h.SetStamp(p, testStamp(10))
+		h.RecordRead(p, testStamp(10), true)
 		firstRead(t, &h, p, textRead(1, 10, "whole"))
 	}
 
-	h.Drop(path)
+	h.DropSubtree(path)
 
 	if h.WasRead(path) {
 		t.Fatal("the path is still marked read after a drop")
@@ -235,7 +252,7 @@ func TestDropForgetsEveryRecordForOnePath(t *testing.T) {
 func TestDropSubtreeForgetsOnlyRecordsWithinIt(t *testing.T) {
 	t.Parallel()
 	var h History
-	const dir, prefix = "/w/dir", "/w/dir/"
+	const dir = "/w/dir"
 	const (
 		within  = "/w/dir/a.txt"
 		nested  = "/w/dir/sub/b.txt"
@@ -243,12 +260,11 @@ func TestDropSubtreeForgetsOnlyRecordsWithinIt(t *testing.T) {
 		outside = "/w/other.txt"
 	)
 	for _, p := range []string{dir, within, nested, sibling, outside} {
-		h.MarkRead(p)
-		h.SetStamp(p, testStamp(10))
+		h.RecordRead(p, testStamp(10), true)
 		firstRead(t, &h, p, textRead(1, 10, "whole"))
 	}
 
-	h.DropSubtree(dir, prefix)
+	h.DropSubtree(dir)
 
 	for _, p := range []string{dir, within, nested} {
 		if h.WasRead(p) {

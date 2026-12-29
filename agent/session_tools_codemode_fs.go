@@ -521,7 +521,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 			}
 			if err = nm.AppendNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
 				if !existed || wasRead {
-					s.recordFileState(path, true, false)
+					s.trackFileChange(path, false)
 				} else {
 					s.clearSubtreeReadStateIn(env, path)
 				}
@@ -529,7 +529,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 		} else {
 			warn = s.readBeforeWriteWarningIn(env, path)
 			if err = nm.WriteNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
-				s.recordFileState(path, true, false)
+				s.trackFileChange(path, false)
 			}
 		}
 	case "mkdir":
@@ -550,7 +550,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 			s.clearSubtreeReadStateIn(env, path)
 			s.clearSubtreeReadStateIn(env, req.NewPath)
 			if wasSrcRead {
-				s.recordFileState(req.NewPath, true, false)
+				s.trackFileChange(req.NewPath, false)
 			}
 		}
 	}
