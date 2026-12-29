@@ -2837,8 +2837,8 @@ describe("cached outline open", () => {
     if (!pending) await preview;
     const cut = deferred<void>();
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", () => ({
-        ...responseFixture({ response: { deltaOnly: true } }),
+      client.on("thread/read", (params) => ({
+        ...responseFixture({ response: { requestGeneration: params.requestGeneration, deltaOnly: true } }),
         get olderCursor() {
           cut.resolve();
           return undefined;

@@ -83,8 +83,7 @@ async function afterCut(frame: AnyNotification) {
   const unsubscribe = observePendingHydrationRetirementsForTests((event) => retired.push(event));
   try {
     const ensuring = threadsStore.getState().ensureThread(ref);
-    await reached.promise;
-    const response = emptyCurrentRead();
+    const response = { ...emptyCurrentRead(), requestGeneration: (await reached.promise).requestGeneration };
     const cut = { reached: false };
     Object.defineProperty(response, "olderCursor", {
       configurable: true,
