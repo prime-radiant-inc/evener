@@ -749,9 +749,9 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 
 func TestInlineDelegate_ColdResumeRespectsRequestedTools(t *testing.T) {
 	// Serial: the global MCP configuration changes between generations.
+	bin := intg_buildMCPServer(t)
 	configHome := t.TempDir()
 	t.Setenv(envvars.XDGConfigHome.Name, configHome)
-	bin := intg_buildMCPServer(t)
 	adapter := &inlineBlockingAdapter{childScripts: []func(context.Context, llm.Request) (llm.Response, error){
 		func(context.Context, llm.Request) (llm.Response, error) {
 			return communicateOutputResponse("c1", "first", nil), nil
@@ -761,6 +761,8 @@ func TestInlineDelegate_ColdResumeRespectsRequestedTools(t *testing.T) {
 		},
 	}}
 	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		// The launch probe must not run go env in the test's temporary config home.
+		cfg.testOnly.skipGitSnapshot = true
 		cfg.CodeMode = true
 		cfg.ApproveProjectMCP = approveAll
 		cfg.MCPInline = []string{"allowed:" + bin, "other:" + bin}
