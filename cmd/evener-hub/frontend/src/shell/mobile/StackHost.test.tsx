@@ -723,12 +723,16 @@ test("tablet split top bar exposes Search on both non-session and session panes"
 });
 
 test("the iPhone controls stay above inline Find and follow the focused reader", async () => {
-  const restoreViewport = installMobileViewport();
-  const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSessionHeader/1");
-  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(61);
   const postMessage = vi.fn<(message: string) => void>();
-  vi.stubGlobal("ReactNativeWebView", { postMessage });
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  const { restore } = installNativeEdgeHost({
+    userAgent: "EvenerNative/1 EvenerSessionHeader/1",
+    headerHeight: 61,
+    postMessage,
+    stubAnimations: false,
+    stubElementFromPoint: false,
+    stubBoundingClientRect: false,
+    stubIntersectionObserver: false,
+  });
   const header = () =>
     postMessage.mock.calls
       .map(([json]) => JSON.parse(json))
@@ -800,28 +804,19 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(header()).toBeNull();
   } finally {
-    cleanup();
-    restoreViewport();
-    vi.unstubAllGlobals();
-    ua.mockRestore();
-    height.mockRestore();
+    restore();
   }
 });
 
 test("the inner iPhone window keeps the Board and hands focused pane actions to the system edge bar", async () => {
-  const restore = installMobileViewport([MOBILE_QUERY, "(min-width: 648px)"]);
-  const ua = vi
-    .spyOn(navigator, "userAgent", "get")
-    .mockReturnValue(
-      "EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1",
-    );
-  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(58);
-  const messages: { type: string; id?: string; header?: { leading: string | null } | null }[] = [];
-  vi.stubGlobal("ReactNativeWebView", { postMessage: (json: string) => messages.push(JSON.parse(json)) });
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  const { messages, send, restore } = installNativeEdgeHost({
+    queries: [MOBILE_QUERY, "(min-width: 648px)"],
+    stubAnimations: false,
+    stubElementFromPoint: false,
+    stubBoundingClientRect: false,
+    stubIntersectionObserver: false,
+  });
   const stop = connectIPhoneHost(vi.fn());
-  const send = (command: unknown) =>
-    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(command) })));
   const lastHeader = () => messages.filter(({ type }) => type === "sessionHeader").at(-1)?.header;
   try {
     const id = workspaceStore.getState().openPane("session", { ref: "local:duo" });
@@ -878,9 +873,6 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
     cleanup();
     stop?.();
     restore();
-    ua.mockRestore();
-    height.mockRestore();
-    vi.unstubAllGlobals();
   }
 });
 
@@ -3131,31 +3123,75 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
   }
 });
 
-function installNativeEdgeHost({ edgeToolbar }: { edgeToolbar: boolean }) {
-  const restoreViewport = installMobileViewport();
-  const ua = vi
-    .spyOn(navigator, "userAgent", "get")
-    .mockReturnValue(
-      "EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1",
-    );
-  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(58);
-  const prevGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
-  const prevElementFromPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
-  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
-  Object.defineProperty(document, "elementFromPoint", {
-    configurable: true,
-    value: () => document.querySelector('[data-testid="rail-new-session"]'),
-  });
-  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 320, 44, 44));
-  const messages: Array<{ type: string; id?: string; mode?: string | null; needsYou?: number; frame?: unknown }> = [];
-  vi.stubGlobal("evenerEdgeToolbar", edgeToolbar);
+type NativeEdgeHostMessage = {
+  type: string;
+  id?: string;
+  mode?: string | null;
+  needsYou?: number;
+  frame?: unknown;
+  destination?: string;
+  header?: {
+    id: string;
+    leading: string | null;
+    split?: boolean;
+    collapsed?: boolean;
+    height?: number;
+    needsYou?: number;
+  } | null;
+};
+
+function installNativeEdgeHost({
+  edgeToolbar,
+  userAgent = "EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1",
+  headerHeight = 58,
+  queries,
+  postMessage,
+  stubAnimations = true,
+  stubElementFromPoint = true,
+  stubBoundingClientRect = true,
+  stubIntersectionObserver = true,
+}: {
+  edgeToolbar?: boolean;
+  userAgent?: string;
+  headerHeight?: number;
+  queries?: string | string[];
+  postMessage?: (json: string) => void;
+  stubAnimations?: boolean;
+  stubElementFromPoint?: boolean;
+  stubBoundingClientRect?: boolean;
+  stubIntersectionObserver?: boolean;
+}) {
+  const restoreViewport = installMobileViewport(queries);
+  const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(headerHeight);
+  const prevGetAnimations = stubAnimations
+    ? Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations")
+    : undefined;
+  const prevElementFromPoint = stubElementFromPoint
+    ? Object.getOwnPropertyDescriptor(document, "elementFromPoint")
+    : undefined;
+  if (stubAnimations)
+    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+  if (stubElementFromPoint) {
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: () => document.querySelector('[data-testid="rail-new-session"]'),
+    });
+  }
+  const rect = stubBoundingClientRect
+    ? vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 320, 44, 44))
+    : undefined;
+  const messages: NativeEdgeHostMessage[] = [];
+  if (edgeToolbar !== undefined) vi.stubGlobal("evenerEdgeToolbar", edgeToolbar);
   vi.stubGlobal("ReactNativeWebView", {
-    postMessage(json: string) {
-      messages.push(JSON.parse(json));
-    },
+    postMessage:
+      postMessage ??
+      ((json: string) => {
+        messages.push(JSON.parse(json));
+      }),
   });
   vi.stubGlobal("ResizeObserver", StubResizeObserver);
-  vi.stubGlobal("IntersectionObserver", StubResizeObserver);
+  if (stubIntersectionObserver) vi.stubGlobal("IntersectionObserver", StubResizeObserver);
   const send = (command: unknown) =>
     act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(command) })));
   const restore = () => {
@@ -3163,11 +3199,15 @@ function installNativeEdgeHost({ edgeToolbar }: { edgeToolbar: boolean }) {
     vi.unstubAllGlobals();
     ua.mockRestore();
     height.mockRestore();
-    rect.mockRestore();
-    if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
-    else Reflect.deleteProperty(Element.prototype, "getAnimations");
-    if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
-    else Reflect.deleteProperty(document, "elementFromPoint");
+    rect?.mockRestore();
+    if (stubAnimations) {
+      if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
+      else Reflect.deleteProperty(Element.prototype, "getAnimations");
+    }
+    if (stubElementFromPoint) {
+      if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
     restoreViewport();
   };
   return { messages, send, restore };
