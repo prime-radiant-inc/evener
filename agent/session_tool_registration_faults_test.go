@@ -2,6 +2,8 @@ package agent
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
@@ -62,9 +64,12 @@ func TestProfileToolRegistryRejectsInvalidDefinition(t *testing.T) {
 // rather than leaving the full worktree surface in place.
 func TestDisposeOnlyWorktreeRegistrationFailureReachesSessionConstruction(t *testing.T) {
 	t.Parallel()
+	bin := intg_buildMCPServer(t)
+	marker := filepath.Join(t.TempDir(), "exited.marker")
 	cfg := minimalTestSessionConfig(t)
 	cfg.spawn.isolation = "worktree"
 	cfg.spawn.delegationAllowance = 1
+	cfg.MCPInline = []string{"intgsvc:" + bin + " " + marker}
 	registrations := 0
 	cfg.testOnly.registerTool = func(reg *tool.Registry, rt tool.RegisteredTool) error {
 		if rt.Definition.Name == "manage_worktree" {
@@ -84,5 +89,8 @@ func TestDisposeOnlyWorktreeRegistrationFailureReachesSessionConstruction(t *tes
 	}
 	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
 		t.Fatalf("NewSession error for rejected dispose-only manage_worktree = %v, want *llm.ConfigurationError", err)
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("MCP server exit marker %s missing after synchronous cleanup: %v", marker, statErr)
 	}
 }

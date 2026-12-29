@@ -1098,6 +1098,10 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			// full definition is swapped for the dispose-only variant and the
 			// handler gates the other ops via worktreeDisposeOnlySurface().
 			if err := s.serveDisposeOnlyWorktreeTool(); err != nil {
+				// initMCP may already have live servers; the post-init cleanup
+				// defers in NewSession and RestoreSession run only after this
+				// function returns, so close them before returning the failure.
+				s.mcpMgr.Close()
 				return nil, err
 			}
 		} else {
