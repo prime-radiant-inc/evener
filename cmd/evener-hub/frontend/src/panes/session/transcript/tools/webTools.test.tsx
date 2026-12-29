@@ -56,10 +56,10 @@ test("web_fetch: body is a ContextCard - source line, snippet, and the page's re
   expect(screen.getByText("The page says hello.")).toBeTruthy();
 });
 
-// kata tcp9: the fetched URL is a real anchor with a new tab and severed
-// opener, read from argumentsJSON even when the output isn't JSON or the
-// fetch failed. kata xw3t: summaryLink returns that same URL under the same
-// http(s)-only rule, so the collapsed and expanded surfaces never disagree.
+// The fetched URL is a real anchor with a new tab and severed opener, read
+// from argumentsJSON even when the output isn't JSON or the fetch failed.
+// summaryLink returns that same URL under the same http(s)-only rule, so
+// the collapsed and expanded surfaces never disagree.
 type LinkCase = [string, string, string | undefined, [string[], (string | RegExp)[], string[], string | undefined]];
 test.each<LinkCase>([
   [
@@ -149,7 +149,7 @@ test("web_search: a long query is clipped to 120 chars", () => {
   expect(summary.startsWith(`Searched the web for "${"q".repeat(120)}…"`)).toBe(true);
 });
 
-test("web_fetch: the url reads straight from a settled item's own argumentsJSON (the model preserves it through item/completed - see R2)", () => {
+test("web_fetch: the url reads straight from a settled item's own argumentsJSON (the model preserves it through item/completed)", () => {
   const d = toolRendererFor("web_fetch");
   const args = JSON.stringify({ url: "https://settled.example", question: "q" });
   const settled = item({
@@ -170,12 +170,12 @@ test("web_search: body lists up to 5 trimmed result lines", () => {
   expect(screen.queryByText("six (dropped)")).toBeNull();
 });
 
-// kata xw3t: web_search's result lines are free-form prose (agent/
-// tool_web_search.go's webSearch returns the grounded model's own
-// resp.Text() - no structured URL field like web_fetch's own
-// argumentsJSON.url), so any URL is wherever the model's own text put it -
-// this scans the rendered line itself, same http(s)-only/target/rel idiom.
-test("kata xw3t: web_search body linkifies a bare URL inside a result line", () => {
+// web_search's result lines are free-form prose (agent/tool_web_search.go's
+// webSearch returns the grounded model's own resp.Text() - no structured URL
+// field like web_fetch's own argumentsJSON.url), so any URL is wherever the
+// model's own text put it - this scans the rendered line itself, same
+// http(s)-only/target/rel idiom.
+test("web_search body linkifies a bare URL inside a result line", () => {
   const d = toolRendererFor("web_search");
   const Body = d.body!;
   const output = "See https://example.com/article for details";
@@ -188,7 +188,7 @@ test("kata xw3t: web_search body linkifies a bare URL inside a result line", () 
   expect(link.closest("li")?.textContent).toBe(output);
 });
 
-test("kata xw3t: web_search body linkifies more than one URL on the same line", () => {
+test("web_search body linkifies more than one URL on the same line", () => {
   const d = toolRendererFor("web_search");
   const Body = d.body!;
   const output = "Compare https://a.example/one and https://b.example/two";
@@ -197,7 +197,7 @@ test("kata xw3t: web_search body linkifies more than one URL on the same line", 
   expect(screen.getByRole("link", { name: "https://b.example/two" })).toBeTruthy();
 });
 
-test("kata xw3t: a URL ending a sentence does not pull the period into the href", () => {
+test("A URL ending a sentence does not pull the period into the href", () => {
   const d = toolRendererFor("web_search");
   const Body = d.body!;
   const output = "Read more at https://example.com/article.";
@@ -212,9 +212,8 @@ test("kata xw3t: a URL ending a sentence does not pull the period into the href"
 // clip() (protocol/toolCallText.ts, RESULT_LINE_CLIP=200) cuts on a raw
 // character budget with no notion of "mid-URL" and appends its own "…". A
 // match touching that boundary may not be the real URL at all - linkifying it
-// anyway would be exactly the dead-or-wrong anchor tcp9's own carried-over
-// rule forbids.
-test("kata xw3t: a URL right at the 200-char clip boundary is never linkified - a truncated href would be a dead anchor", () => {
+// anyway would be exactly the dead-or-wrong anchor the link rule forbids.
+test("A URL right at the 200-char clip boundary is never linkified - a truncated href would be a dead anchor", () => {
   const d = toolRendererFor("web_search");
   const Body = d.body!;
   const longUrl = `https://example.com/${"a".repeat(200)}`;
@@ -223,7 +222,7 @@ test("kata xw3t: a URL right at the 200-char clip boundary is never linkified - 
   expect(screen.getByText(`${longUrl.slice(0, 200)}…`)).toBeTruthy();
 });
 
-test("kata xw3t: a line with no URL is unaffected - no accidental link", () => {
+test("A line with no URL is unaffected - no accidental link", () => {
   const d = toolRendererFor("web_search");
   const Body = d.body!;
   render(<Body item={item({ toolName: "web_search", output: "no links here" })} live={false} />);

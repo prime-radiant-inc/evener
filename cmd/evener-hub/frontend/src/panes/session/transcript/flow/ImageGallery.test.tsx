@@ -73,7 +73,7 @@ test("clicking a thumbnail opens the lightbox showing that image", () => {
   expect(lightboxImg.getAttribute("src")).toBe("/s/ref/images/bbb");
 });
 
-test("the lightbox uses Dialog's large size variant, not the compact default (kata b4xf)", () => {
+test("the lightbox uses Dialog's large size variant, not the compact default", () => {
   render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }]} />);
   fireEvent.click(screen.getByTestId("image-gallery-thumb"));
 
@@ -126,7 +126,7 @@ test("prev wraps from the first image back to the last", () => {
   expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("/s/ref/images/b");
 });
 
-// --- keyboard navigation (kata b4xf: left/right arrows step between
+// --- keyboard navigation (left/right arrows step between
 // adjacent images, same as the Previous/Next buttons; only wired up while
 // there's more than one image to step between) -----------------------------
 
@@ -256,8 +256,8 @@ test("reopening after closing starts at the newly-clicked thumbnail, not the pre
   expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("/s/ref/images/a");
 });
 
-// --- captions (kata byq2: name/path/source now survive the reducer, so
-// there's finally something to caption an image WITH) ----------------------
+// --- captions (name/path/source ride the image descriptor, so there's
+// something to caption an image with) ---------------------------------------
 
 test("a thumbnail shows a caption when its image carries a name", () => {
   render(<ImageGallery images={[{ src: "/s/ref/images/aaa", name: "screenshot.png" }]} />);

@@ -49,7 +49,7 @@ test("is memoized ignoring turn identity - a fresh turn object on every streamin
 });
 
 // --- source: "user" -> a normal user message, never the divider ------------
-// Parity issue #24 (internal/appprojector/appwire_projection.go:588,
+// Parity (internal/appprojector/appwire_projection.go:588,
 // internal/apptranscript/apptranscript.go:225-228): steering the human
 // typed themselves is indistinguishable from a normal prompt.
 
@@ -134,8 +134,8 @@ test("the divider is collapsed by default and expands to show the verbatim text"
   expect(details.textContent).toContain("the raw steering body");
 });
 
-// yt2q: the steering divider's open/closed state lives in the shared
-// disclosureStore keyed by item.id, so expanding it survives a remount.
+// The steering divider's open/closed state lives in the shared disclosureStore
+// keyed by item.id, so expanding it survives a remount.
 test("an expanded steering divider stays open across an unmount+remount with the same item id (store-backed)", () => {
   const steer = item({ id: "item_steer_remount", text: "the raw steering body" });
   const { unmount } = render(<SteeringItem item={steer} turn={turn} live={false} />);
@@ -178,7 +178,7 @@ test('a non-"user", non-empty source (defensive - only "user" is special-cased) 
   expect(screen.getByTestId("steering-item")).toBeTruthy();
 });
 
-test("a daemon-sourced steering item with BOTH real text and images renders the text and drops the image count (documented limitation, matches legacy §8 - pinned so a future change is deliberate)", () => {
+test("a daemon-sourced steering item with BOTH real text and images renders the text and drops the image count (documented limitation - pinned so a future change is deliberate)", () => {
   render(
     <SteeringItem
       item={item({ text: "daemon nudge with a picture", images: [{ src: "a" }, { src: "b" }] })}
@@ -244,10 +244,10 @@ test("claims nothing when the wire carries no kind", () => {
 });
 
 // The OTHER half of "no colon": a kind the wire DID send, but this UI has no
-// label for - a daemon newer than this UI (steeringLabel, @evener/appwire-client), or -
-// live today - a "notification" kind whose markup fails to parse and falls
+// label for - a daemon newer than this UI (steeringLabel, @evener/appwire-client), or
+// a "notification" kind whose markup fails to parse and falls
 // through to the divider path instead of a card. Absent and unmapped must
-// both render bare; only one of the two was pinned before this test.
+// both render bare.
 test("claims nothing when the wire kind is unmapped, not just when it's absent", () => {
   render(<SteeringItem item={item({ text: "x", steeringKind: "agent-message" })} turn={turn} live={false} />);
   const divider = screen.getByTestId("steering-item");
@@ -255,7 +255,7 @@ test("claims nothing when the wire kind is unmapped, not just when it's absent",
   expect(divider.querySelector("summary")?.textContent).not.toContain("agent-message");
 });
 
-// The prose that used to drive classification must no longer do so.
+// Prose wording does not drive classification.
 test("does not infer a kind from the text", () => {
   render(
     <SteeringItem item={item({ text: "You have completed all tasks on your task list." })} turn={turn} live={false} />,
@@ -264,7 +264,7 @@ test("does not infer a kind from the text", () => {
 });
 
 // current-task/task-list: the tasks panel + task-update card already own
-// this surface (parity-m4 §8:209-217), so these kinds render nothing here.
+// this surface, so these kinds render nothing here.
 test.each([["current-task"], ["task-list"]])("suppresses %s - the tasks panel owns that surface", (kind) => {
   const { container } = render(
     <SteeringItem item={item({ text: "x", steeringKind: kind })} turn={turn} live={false} />,
@@ -302,7 +302,7 @@ test('source "user" is checked before suppression - a user-sourced steer is neve
 // The trigger is <job-notification> markup, or the fixed "Observer callback:\n"
 // header - structured payloads that can't false-positive the way a prose
 // pattern like /completed all tasks/ could - so a card renders whether or not
-// the steer carries a kind at all (contracts §17).
+// the steer carries a kind at all.
 
 const JOB_NOTIFICATION_STEERING = `<job-notification job_id="job_7" event="completed" job_type="delegate" status="completed" reason="" output_bytes="9" transcript_ref="local:ref_x">
 Job job_7 completed.
@@ -408,7 +408,7 @@ excerpt:
   expect(excerpt.querySelector("[data-ansi-dim]")?.textContent).toBe(" Test Files ");
 });
 
-// --- kata cq7j: the bounded primary shell excerpt must be tail-directional -
+// --- the bounded primary shell excerpt must be tail-directional -
 // the newest (most useful) retained output visible, the oldest elided - and
 // must never cut inside an SGR escape sequence. NotificationCard's
 // EXCERPT_PREVIEW is 500; this constructs retained shell output long enough
@@ -444,7 +444,7 @@ ${decoded}
   expect(excerpt.querySelector('[data-ansi-fg="red"]')?.textContent).toBe(`${suffixFiller}${FINAL_RESULT}`);
 });
 
-// --- kata 9cnq: communicate-envelope parsing must be gated on job_type, not
+// --- communicate-envelope parsing must be gated on job_type, not
 // detected from JSON shape. A shell job's stdout is literal output; it must
 // render literally even when it coincidentally parses as JSON with the same
 // message/data keys a delegate's communicate envelope uses. -----------------
@@ -471,9 +471,9 @@ excerpt:
   expect(screen.getByTestId("notification-card").getAttribute("data-tone")).toBe("success");
 });
 
-// Companion coverage for the same kata: the communicate-envelope gate must
-// not disturb the unrelated ANSI excerpt path for ordinary (non-JSON) shell
-// output - the fix is a job_type gate, not a change to excerpt rendering.
+// Companion case: the communicate-envelope gate must not disturb the
+// unrelated ANSI excerpt path for ordinary (non-JSON) shell output - it is a
+// job_type gate, not a change to excerpt rendering.
 test("a shell excerpt that merely starts with '{' still renders through the ANSI path when it is not valid JSON", () => {
   const text = `<job-notification job_id="job_shell2" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="20" exit_code="0">
 Job job_shell2 completed.
@@ -584,11 +584,10 @@ test("a mixed notification steer keeps its wire-kind label on the leftover divid
   expect(screen.getByTestId("steering-item").querySelector("summary")?.textContent).not.toBe(kindLabel);
 });
 
-// issue #48: text between two notification blocks used to be stripped out
-// and re-merged into a single divider rendered AFTER both cards, so
-// "middle steering text" (written between the two blocks) rendered below
-// both instead of between them. Fragments must render in source order.
-test("text between two notification blocks renders as its own divider, positioned between the two cards (issue #48)", () => {
+// Text between two notification blocks renders as its own divider between
+// the two cards: "middle steering text" (written between the two blocks)
+// stays in source order rather than collapsing into a divider after both.
+test("text between two notification blocks renders as its own divider, positioned between the two cards", () => {
   const secondBlock = `<job-notification job_id="job_8" event="failed" job_type="shell" status="failed" reason="bad" output_bytes="1" exit_code="3">
 Job job_8 failed.
 </job-notification>`;
@@ -616,11 +615,9 @@ test("a pre-Kind steer carrying a job-notification block still renders a card", 
   expect(screen.getByTestId("notification-card")).toBeTruthy();
 });
 
-// Pins the same guarantee for the OTHER structured trigger: a review of an
-// earlier task raised a concern that deleting the prose classifier would
-// silently kill the observer-callback card too. It does not -
-// parseObserverCallback keys off the fixed "Observer callback:\n" header, not
-// a kind - but that must be pinned, not left resting on an argument.
+// The OTHER structured trigger: parseObserverCallback keys off the fixed
+// "Observer callback:\n" header, not a kind, so an observer callback with no
+// steeringKind still renders its notification card.
 test("an observer callback with no steeringKind still renders its notification card", () => {
   render(
     <SteeringItem
@@ -668,7 +665,7 @@ test("the body opens with the SYSTEM-REMINDER wrapper stripped", () => {
   expect(screen.getByText("the note")).toBeTruthy();
 });
 
-// --- kata (rail nav React invariant): two notifications with byte-identical
+// --- rail nav React invariant: two notifications with byte-identical
 // rawText must not collide as React keys ----------------------------------
 //
 // A generic watch-timeout notification (job_id="" - the daemon never
@@ -678,7 +675,7 @@ test("the body opens with the SYSTEM-REMINDER wrapper stripped", () => {
 // steer's text (a poller firing twice before its own turn settles) produce
 // two ParsedNotification objects whose `rawText` - the verbatim block - is
 // character-for-character identical. Keying NotificationCard by `n.rawText`
-// (the bug) collides on that, which React downgrades to "Encountered two
+// collides on that, which React downgrades to "Encountered two
 // children with the same key" on mount and, on the following update (an
 // in-place streamed edit to `item`, the real-world trigger - reducer.ts
 // replaces the item object on every delta), corrupts the reconciler's
@@ -708,7 +705,7 @@ test("two byte-identical job-notification blocks in one steer render two distinc
     // immutable-update discipline - see ignoringTurn's own comment above) as
     // a SECOND identical notification arrives, still under the same item id.
     // This is the update pass (`current !== null`) that exposes the fiber
-    // mismatch - the bug shipped exactly this shape, not the first mount.
+    // mismatch, not the first mount.
     const second = item({
       id: "item_dup_watch",
       text: `${DUPLICATE_WATCH_NOTIFICATION}\n${DUPLICATE_WATCH_NOTIFICATION}`,
