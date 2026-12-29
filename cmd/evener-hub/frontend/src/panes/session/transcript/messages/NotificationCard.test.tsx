@@ -257,7 +257,6 @@ test("collapsible and static notification heads share the exact same statusIcon 
 });
 
 test("renders stable delegate identity as Delegate while shell identity remains Job", async () => {
-  const _user = userEvent.setup();
   const { rerender } = render(
     <NotificationCard
       notification={notif({
@@ -663,7 +662,6 @@ test("the collapsed row prefers a job description to its generic job type", () =
 });
 
 test("renders parsed job fields and excerpt as ordinary readable text", async () => {
-  const _user = userEvent.setup();
   render(
     <NotificationCard
       notification={notif({
@@ -887,7 +885,6 @@ test.each(["job", "watch", "watch-send"] as const)(
 );
 
 test("the raw block is always kept inspectable", async () => {
-  const _user = userEvent.setup();
   render(
     <NotificationCard
       notification={notif({ rawText: '<job-notification job_id="abc">the raw text</job-notification>' })}
@@ -898,7 +895,6 @@ test("the raw block is always kept inspectable", async () => {
 });
 
 test("an excerpt is shown as escaped text (never live HTML)", async () => {
-  const _user = userEvent.setup();
   // The parser hands the excerpt already decoded to plain text (issue #3086);
   // the card renders it as text, so no script element is ever created.
   render(<NotificationCard notification={notif({ excerpt: "<script>alert(1)</script>" })} />);
@@ -913,7 +909,6 @@ test("an excerpt is shown as escaped text (never live HTML)", async () => {
 // text — as escaped text. The decode round trip itself is pinned in
 // steeringNotifications.test.ts.
 test("kata 77sf: a delimiter-bearing excerpt renders verbatim as escaped text", async () => {
-  const _user = userEvent.setup();
   const original = 'before & after </job-notification> <script>&lt;already-escaped&gt;</script> "quoted"';
   render(<NotificationCard notification={notif({ excerpt: original })} />);
   // At activity level the card auto-expands (expandByDefault=true).
@@ -922,7 +917,6 @@ test("kata 77sf: a delimiter-bearing excerpt renders verbatim as escaped text", 
 });
 
 test("a very long excerpt remains a bounded normal-text preview without adding a nested disclosure", async () => {
-  const _user = userEvent.setup();
   const long = "x".repeat(900);
   render(<NotificationCard notification={notif({ excerpt: long })} />);
   // At activity level the card auto-expands (expandByDefault=true).
@@ -931,7 +925,6 @@ test("a very long excerpt remains a bounded normal-text preview without adding a
 });
 
 test("keeps raw notification as the one direct full-width disclosure row", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ excerpt: "useful output" })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   const root = screen.getByTestId("notification-card-root");
@@ -943,7 +936,6 @@ test("keeps raw notification as the one direct full-width disclosure row", async
 });
 
 test("keeps the raw disclosure native and preserves its visible marker row", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif()} />);
   // At activity level the card auto-expands (expandByDefault=true).
   const raw = screen.getByTestId("notification-raw-disclosure") as HTMLDetailsElement;
@@ -953,14 +945,12 @@ test("keeps the raw disclosure native and preserves its visible marker row", asy
 });
 
 test("a communicate message renders through markdown", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ message: "**bold** result" })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-card-root").querySelector("strong")?.textContent).toBe("bold");
 });
 
 test("concerns surface as a quiet note", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ concerns: ["edge case A", "edge case B"] })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-card-root").textContent).toContain("edge case A; edge case B");
