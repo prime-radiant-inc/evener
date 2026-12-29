@@ -1436,14 +1436,14 @@ func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 }
 
 // TestHostManageListStatusReleaseLockDuringRowReads pins the row-read lock
-// scope: List, Status, and Add hold the mutation mutex only across the snapshot
-// (registry rows plus hub.toml origins), not across hostRow, whose facts read
-// runs on the network — so one slow or hung host facts read cannot block
-// concurrent Add and Remove commits or serialize concurrent lists, and a reader
-// parked mid-row does not hold it: the concurrent Add below must commit while
-// the reader is parked. The snapshot keeps the reader from observing a
-// half-committed host, because the snapshot and the commit serialize on the
-// same mutex; the reader sees the pre-commit state, all of it or none.
+// scope: List and Status hold the mutation mutex only across their host
+// snapshot and release it before hostRow reads facts over the network; Add
+// holds the same mutation mutex through its commit and releases it before its
+// own hostRow read. A reader parked mid-row therefore holds no mutation mutex,
+// so the concurrent Add below commits while the reader is parked. The snapshot
+// keeps the reader from observing a half-committed host because the snapshot
+// and the commit serialize on the same mutex; the reader sees the pre-commit
+// state, all of it or none.
 func TestHostManageListStatusReleaseLockDuringRowReads(t *testing.T) {
 	// gate blocks the first online-seam call and lets every later one through
 	// immediately — a sync.Once would park later callers (the Add's own row
@@ -1690,21 +1690,23 @@ func (pr *parkedRemoval) waitRemovalDone(t *testing.T) removeOutcome {
 }
 
 // TestHostManageRemoveReleasesLockDuringTeardown pins the teardown's lock
-// scope: Remove does not hold the mutation mutex across the manager teardown,
-// whose RemoveHost blocks on the per-host gate a supervisor's reconnect/ensure
-// cycle holds — and on the ssh child's exit — so one host's slow or hung
-// removal must not freeze concurrent host/list, host/status, and host/add for
-// every host (the Settings hosts pane polls host/list every two seconds). While
-// the removal below is parked inside its released window — the park seam holds
-// it after the commit and the gate release, before RemoveHost — List and Status
-// keep serving, and the mid-removal row still renders its hub.toml origin.
-// Every park is a channel the test holds open, never a timed sleep.
+// scope: Remove releases the mutation mutex after its commit and keeps the
+// host's per-host gate reservation through the manager teardown, whose
+// RemoveHostUnderGate runs under that reservation and blocks on the ssh child's
+// exit. That keeps one host's slow or hung removal from freezing concurrent
+// host/list, host/status, and host/add for every host (the Settings hosts pane
+// polls host/list every two seconds). While the removal below is parked inside
+// its released window — the park seam holds it after the commit and the
+// mutation-mutex release, before RemoveHost, with the per-host reservation
+// still held — List and Status keep serving, and the mid-removal row still
+// renders its hub.toml origin. Every park is a channel the test holds open,
+// never a timed sleep.
 func TestHostManageRemoveReleasesLockDuringTeardown(t *testing.T) {
 	pr := startParkedRemoval(t, "side")
 
-	// Liveness: host/list must serve while the removal is parked in its
-	// teardown — a mutation mutex held across the parked RemoveHost would
-	// deadlock.
+	// Liveness: host/list must serve while the removal is parked before its
+	// manager teardown — a mutation mutex held across the parked RemoveHost
+	// would deadlock.
 	var list appwire.HostListResponse
 	if err := served(t, "host/list", func() error {
 		resp, err := pr.m.List(context.Background(), appwire.EmptyParams{})
@@ -1767,10 +1769,10 @@ func TestHostManageRemoveReleasesLockDuringTeardown(t *testing.T) {
 
 // TestHostManageRemoveWindowFencesTheNameAndKeepsConcurrentCommits pins the
 // correctness the released window needs: while a removal is parked in its
-// mutex-free teardown, a concurrent Add and a second Remove of the same name
-// refuse with the typed conflict and commit nothing (no re-exposed host, no
-// double teardown, no hub.toml write), while an Add of a different name
-// commits — and its save must not resurrect the entry the removal already
+// mutex-free post-commit window, a concurrent Add and a second Remove of the
+// same name refuse with the typed conflict and commit nothing (no re-exposed
+// host, no double teardown, no hub.toml write), while an Add of a different
+// name commits — and its save must not resurrect the entry the removal already
 // committed, because the removal dropped its store row with its save. The
 // reloaded manager proves the durable outcome: the removed host stays gone
 // across a restart and the concurrently added host survives it. The fence
@@ -1873,11 +1875,11 @@ func wireData(err error) any {
 	return wireErr.Data
 }
 
-// TestHostManageAddRefusalKeepsRetainedState pins that a refused add commits
-// nothing: Add must not drop the name's retained attach state before the entry
-// is stamped, because a stamp refusal — the generation counter at its maximum —
-// rejects the add; every refusal path restores the retained state, so a refused
-// add leaves it exactly as it was.
+// TestHostManageAddRefusalKeepsRetainedState pins the retained-state rollback
+// on a refused add: Add detaches the name's retained attach state before it
+// stamps the entry, and when stamping fails — the generation counter at its
+// maximum — Add restores the detached record, so the refused add leaves the
+// retained state exactly as it was.
 func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 	f := newUpdateFixture(t)
 	// Retained state for a name the fixture does not hold live: the facts of a
@@ -1886,7 +1888,7 @@ func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 		Name: "fresh", Attached: true, ServerName: "remote-hub", ServerVersion: "0.1.0",
 	}, hostFactsValidity{handshake: true}, 1)
 	// The generation counter at its maximum: the add's Stamp cannot mint an
-	// identity, so the add is refused before anything may change.
+	// identity, so Add restores the detached retained state and commits nothing.
 	f.m.cfg.hosts.SeedHighWater(map[string]hostreg.HighWater{"exhausted": {Generation: math.MaxUint64}})
 	_, err := f.m.Add(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "fresh", Address: "fresh.example"},

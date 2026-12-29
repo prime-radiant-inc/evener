@@ -809,9 +809,9 @@ func (pu *parkedUpdate) waitUpdateDone(t *testing.T) updateOutcome {
 }
 
 // TestHostManageUpdateWindowFencesTheNameAndKeepsConcurrentCommits pins the
-// liveness property in one window: while an update is parked in its live phase
-// the mutation mutex is free (host/list serves), the fenced name refuses add,
-// remove, and a second update with the same conflict a removal in flight
+// liveness property in one window: while an update is parked in its post-commit
+// window the mutation mutex is free (host/list serves), the fenced name refuses
+// add, remove, and a second update with the same conflict a removal in flight
 // produces, and a different name commits.
 func TestHostManageUpdateWindowFencesTheNameAndKeepsConcurrentCommits(t *testing.T) {
 	pu := startParkedUpdate(t, "side")
@@ -1544,13 +1544,14 @@ func TestHostManageUpdateRetiresTheAttachRecordInsideTheSwapHold(t *testing.T) {
 // before the swap, the swap advances the generation and its retire hook clears
 // the record, and only THEN does the stale row reach its state writes. With the
 // update parked in its reap, the swap and the hook have already run and the
-// gate is free, so the stale write lands after the retirement — the window that
-// TestHostManageUpdateClearsFactsRecordedWhileWaitingForTheGate never places
-// the write in (that test records before the swap). The generation-scoped
-// retire fences both the stale recordKnown and the stale apply; a bare remove
-// would let them recreate and fold the retired identity's facts. The other half
-// is asserted too: a row for the NEW generation still records and folds
-// normally, so the mark cannot block the live identity.
+// update's per-host reservation is still held; the stale write is a direct
+// state write that takes no gate, so it lands after the retirement — the window
+// that TestHostManageUpdateClearsFactsRecordedWhileWaitingForTheGate never
+// places the write in (that test records before the swap). The
+// generation-scoped retire fences both the stale recordKnown and the stale
+// apply; a bare remove would let them recreate and fold the retired identity's
+// facts. The other half is asserted too: a row for the NEW generation still
+// records and folds normally, so the mark cannot block the live identity.
 func TestHostManageUpdateStaleRowCannotResurrectRetiredState(t *testing.T) {
 	configPath := writeTempHubTOML(t, "")
 	reg, err := hostreg.New(nil)

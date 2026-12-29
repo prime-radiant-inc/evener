@@ -1708,11 +1708,12 @@ func TestForceStopResolvesExactIdentityAmongSameRefResidents(t *testing.T) {
 // TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp pins the
 // admission barrier: ordinary shutdown's confirmed-stopped no-op holds the
 // session's alias reservation across its final HasActiveResume check and its
-// success return, so a new explicit Resume must not register inside that
-// window, wait on the held alias lock, and launch after shutdown reported
-// success. The no-op is blocked on the reservation here, so a registration
-// admitted while that reservation is held is exactly a registration landing in
-// that window.
+// success return, so a new explicit Resume cannot register inside that window
+// and launch after shutdown reported success. The test holds the alias
+// reservation to block the no-op and starts a Resume registration while it is
+// held: RegisterResume must also wait for the alias, then re-admit on a
+// snapshot taken after the no-op publishes its stopped decision, returning
+// ErrResumeInvalidated rather than launching after shutdown reported success.
 func TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()

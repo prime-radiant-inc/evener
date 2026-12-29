@@ -366,13 +366,12 @@ func TestForceStopRefusedAfterUncanceledDrainRollsBackFence(t *testing.T) {
 
 // TestForceStopEntryDrainDefersWhenAnotherActionHoldsAReservation pins the
 // entry drain's deferral: a Resume between its registration and reacquiring its
-// alias locks holds nothing, so another action can hold one of the drain
-// group's reservations. The entry drain may cancel only under a final
-// validation — the group's reservations held by the request, or provably by
-// the drain's own launches — so a deletion published inside the check-to-cancel
-// window refuses the request before the Resume is canceled, and otherwise the
-// drain defers the cancellation to the main path, which revalidates the
-// deletion under its reservations before its own drain.
+// alias locks holds nothing, and an unrelated action holds one of the drain
+// group's reservations, so the entry drain cannot take the group's reservations
+// and must not cancel the Resume. The deletion is published while that
+// reservation is held, after the entry-drain check; the entry drain defers the
+// cancellation to the main path, whose deletion recheck refuses the request
+// before it cancels the Resume.
 func TestForceStopEntryDrainDefersWhenAnotherActionHoldsAReservation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -455,8 +454,8 @@ func TestForceStopEntryDrainDefersWhenAnotherActionHoldsAReservation(t *testing.
 // group coverage the deferred entry drain must keep: the active Resume's
 // ownership group may contain aliases the daemon entry does not claim, so a
 // deletion record that publishes on such an alias after the entry check must
-// still refuse the request — under the main path's reservations — before the
-// drain cancels the Resume the record addresses.
+// still refuse the request at the main path's deletion recheck before the main
+// path cancels the Resume the record addresses.
 func TestForceStopDeferredEntryDrainKeepsSiblingDeletionFenceCoverage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
