@@ -45,33 +45,16 @@ func needsAttentionForTest(t *testing.T, c *delegateTreeController, delegateID s
 	return aggregate.NeedsAttention
 }
 
-func acceptedTriggerForTest(t *testing.T, sess *Session) string {
-	t.Helper()
-	return sess.acceptedDelegateAttentionTriggerID()
-}
-
-// attentionDeliveryTurnForTest builds the steering turn an attention item
-// appends as, carrying its attention identity.
-func attentionDeliveryTurnForTest(attentionID, content string) schema.Turn {
-	turn := schema.NewTurn(schema.TurnSteering, llm.User(content))
-	turn.AttentionID = attentionID
-	return turn
-}
-
-// stageAttentionForTest stages the built-request candidate coverage a settled
-// request carrying turns presents: the attention turns' IDs. Staging is
-// candidacy, not credit; promoteStagedAttentionCoverage credits it.
-func stageAttentionForTest(sess *Session, turns ...schema.Turn) {
+// presentAttentionIDsForTest settles one full-history request carrying all ids.
+func presentAttentionIDsForTest(sess *Session, ids ...string) {
+	turns := make([]schema.Turn, len(ids))
+	for i, id := range ids {
+		turns[i] = schema.NewTurn(schema.TurnSteering, llm.User(id))
+		turns[i].AttentionID = id
+	}
 	sess.attentionMu.Lock()
-	defer sess.attentionMu.Unlock()
 	sess.attentionCov.Stage(turns, nil)
-}
-
-// presentAttentionForTestID drives the production presentation path for one
-// attention ID: the settled full-history request that presented it promotes
-// its staged candidate into the running turn's coverage.
-func presentAttentionForTestID(sess *Session, attentionID string) {
-	stageAttentionForTest(sess, attentionDeliveryTurnForTest(attentionID, attentionID))
+	sess.attentionMu.Unlock()
 	sess.promoteStagedAttentionCoverage(llm.Request{})
 }
 
@@ -81,11 +64,11 @@ func presentAttentionForTestID(sess *Session, attentionID string) {
 func presentAttentionForTest(t *testing.T, sess *Session, attentionID string) {
 	t.Helper()
 	sess.holdAcceptedTrigger(attentionID)
-	presentAttentionForTestID(sess, attentionID)
+	presentAttentionIDsForTest(sess, attentionID)
 	if _, covered := rootCoveredAttention(sess)[attentionID]; !covered {
 		t.Fatalf("attention %q was not marked covered by its settled request", attentionID)
 	}
-	if got := acceptedTriggerForTest(t, sess); got != "" {
+	if got := sess.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after presentation, want empty", got)
 	}
 }
@@ -213,7 +196,7 @@ func TestDelegateAttentionReserveCommitGapStopAbortsWithoutLeaking(t *testing.T)
 	if generation != 0 {
 		t.Fatalf("delegate committed generation %d, want the gap stop to launch none", generation)
 	}
-	if got := acceptedTriggerForTest(t, runtime); got != "" {
+	if got := runtime.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after the aborted commit, want empty", got)
 	}
 
@@ -272,7 +255,7 @@ func TestDelegateAttentionPresentedUserStopConsumesOnlyThePresentedRow(t *testin
 	if needsAttentionForTest(t, c, delegateID) {
 		t.Fatal("NeedsAttention stayed true after the last presented row was consumed")
 	}
-	if got := acceptedTriggerForTest(t, runtime); got != "" {
+	if got := runtime.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after the stop consumed the presented row, want empty", got)
 	}
 }

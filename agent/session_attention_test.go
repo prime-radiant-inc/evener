@@ -3265,7 +3265,7 @@ func TestRootDelegateAttention_PanicUnwindDoesNotConsumeCoverage(t *testing.T) {
 	if _, err := root.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		t.Fatalf("append attention: %v", err)
 	}
-	presentAttentionForTestID(root, attentionID)
+	presentAttentionIDsForTest(root, attentionID)
 	panicErr := errors.New("injected turn panic")
 	ctx := context.WithValue(context.Background(), sessionLifecycleFaultsKey{}, map[string]error{"panic": panicErr})
 	func() {
@@ -3360,8 +3360,10 @@ func TestRootDelegateAttention_FailedTurnWithSnapshotSkipsFoldRead(t *testing.T)
 			t.Fatalf("append attention %q: %v", attentionID, err)
 		}
 	}
+	root.attentionMu.Lock()
 	root.rootAttentionWakeIDs = map[string]struct{}{snapshotID: {}, coveredID: {}}
-	presentAttentionForTestID(root, coveredID)
+	root.attentionMu.Unlock()
+	presentAttentionIDsForTest(root, coveredID)
 
 	var foldReads int
 	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {
@@ -3397,8 +3399,10 @@ func TestRootDelegateAttention_FailedEmptySnapshotTurnStillReadsFold(t *testing.
 	if _, err := root.appendDelegateNotificationDurably(coveredID, `<delegate-notification delegate_id="dlg_coveredgate">gate needs the fold</delegate-notification>`); err != nil {
 		t.Fatalf("append attention: %v", err)
 	}
+	root.attentionMu.Lock()
 	root.rootAttentionWakeIDs = map[string]struct{}{coveredID: {}}
-	presentAttentionForTestID(root, coveredID)
+	root.attentionMu.Unlock()
+	presentAttentionIDsForTest(root, coveredID)
 
 	var foldReads int
 	root.cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (delegateAttentionFold, error) {

@@ -72,7 +72,7 @@ func TestAttentionCoverageCreditsOnlyWhatTheSettledRequestCarried(t *testing.T) 
 		if cov.HasCoverage() {
 			t.Fatalf("a settled delta credited steering coverage: %v", cov.CoveredIDs())
 		}
-		if id, cause := cov.AcceptedTrigger(); id != trigger || cause != latched {
+		if id, cause := cov.AcceptedTrigger(), cov.acceptedCause; id != trigger || cause != latched {
 			t.Fatalf("after a settled delta the latch = (%q, %v), want the trigger and its cause kept", id, cause)
 		}
 		if !slices.Equal(credit.Fresh, []string{carriedKey}) || !slices.Equal(credit.Spent, []string{carriedKey}) || credit.AcceptedCause != nil {
@@ -92,7 +92,7 @@ func TestAttentionCoverageCreditsOnlyWhatTheSettledRequestCarried(t *testing.T) 
 		if credit := cov.AdoptInline(inline); len(credit.Fresh) != 0 || len(credit.Spent) != 0 {
 			t.Fatalf("a delta with nothing to adopt credited %+v", credit)
 		}
-		if id, _ := cov.AcceptedTrigger(); id != trigger {
+		if id := cov.AcceptedTrigger(); id != trigger {
 			t.Fatalf("a delta with nothing to adopt spent the latch, now %q", id)
 		}
 	})
@@ -113,7 +113,7 @@ func TestAttentionCoverageCreditsOnlyWhatTheSettledRequestCarried(t *testing.T) 
 		if credit.AcceptedCause != latched {
 			t.Fatalf("the request that presented the trigger returned cause %v, want the latched cause", credit.AcceptedCause)
 		}
-		if id, _ := cov.AcceptedTrigger(); id != "" {
+		if id := cov.AcceptedTrigger(); id != "" {
 			t.Fatalf("the presented trigger's latch survived as %q, want it spent", id)
 		}
 		// The trigger's cause joined through the latch: the sweep must not
@@ -132,12 +132,14 @@ func TestAttentionCoverageCreditsOnlyWhatTheSettledRequestCarried(t *testing.T) 
 		var cov AttentionCoverage
 		cov.BeginRounds()
 		cov.HoldAccepted(trigger, nil)
-		cov.Stage([]schema.Turn{steering(trigger)}, nil)
-		credit := cov.Promote()
-		if credit.AcceptedCause != nil || len(credit.Fresh) != 0 || len(credit.Spent) != 0 {
-			t.Fatalf("a trigger with no cause credited %+v, want the latch spent and nothing looked up", credit)
+		for round := range 2 {
+			cov.Stage([]schema.Turn{steering(trigger)}, nil)
+			credit := cov.Promote()
+			if credit.AcceptedCause != nil || len(credit.Fresh) != 0 || len(credit.Spent) != 0 {
+				t.Fatalf("round %d credited %+v for a trigger with no cause", round+1, credit)
+			}
 		}
-		if !cov.Covers(trigger) {
+		if !cov.HasPresented(trigger) {
 			t.Fatal("the presented trigger was not covered")
 		}
 	})
@@ -161,15 +163,15 @@ func TestAttentionCoverageCreditsOnlyWhatTheSettledRequestCarried(t *testing.T) 
 		var cov AttentionCoverage
 		cov.HoldAccepted(trigger, latched)
 		cov.HoldAccepted(trigger, nil)
-		if id, cause := cov.AcceptedTrigger(); id != trigger || cause != latched {
+		if id, cause := cov.AcceptedTrigger(), cov.acceptedCause; id != trigger || cause != latched {
 			t.Fatalf("re-hold left the latch = (%q, %v), want the first hold's cause kept", id, cause)
 		}
 		cov.HoldAccepted("delegate:dlg_cov/report/9", nil)
-		if id, cause := cov.AcceptedTrigger(); id != "delegate:dlg_cov/report/9" || cause != nil {
+		if id, cause := cov.AcceptedTrigger(), cov.acceptedCause; id != "delegate:dlg_cov/report/9" || cause != nil {
 			t.Fatalf("a hold of a new trigger = (%q, %v), want the new trigger with no borrowed cause", id, cause)
 		}
 		cov.ClearAccepted()
-		if id, _ := cov.AcceptedTrigger(); id != "" {
+		if id := cov.AcceptedTrigger(); id != "" {
 			t.Fatalf("clear left the latch at %q", id)
 		}
 	})

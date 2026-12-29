@@ -102,8 +102,8 @@ func (c *AttentionCoverage) Reset() {
 	c.folded = nil
 }
 
-// Covers reports whether a settled request of the running turn presented id.
-func (c *AttentionCoverage) Covers(id string) bool {
+// covers reports whether a settled request of the running turn presented id.
+func (c *AttentionCoverage) covers(id string) bool {
 	_, covered := c.covered[id]
 	return covered
 }
@@ -116,7 +116,7 @@ func (c *AttentionCoverage) HasCoverage() bool { return len(c.covered) != 0 }
 // presented id in a settled request, so a drain may hand the row off to the
 // turn's exit instead of treating it as outstanding work.
 func (c *AttentionCoverage) HasPresented(id string) bool {
-	return c.active && c.Covers(id)
+	return c.active && c.covers(id)
 }
 
 // Uncovered drops from ids, in order, every row a settled request presented:
@@ -124,7 +124,7 @@ func (c *AttentionCoverage) HasPresented(id string) bool {
 func (c *AttentionCoverage) Uncovered(ids []string) []string {
 	uncovered := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if !c.Covers(id) {
+		if !c.covers(id) {
 			uncovered = append(uncovered, id)
 		}
 	}
@@ -135,7 +135,7 @@ func (c *AttentionCoverage) Uncovered(ids []string) []string {
 func (c *AttentionCoverage) CoveredAmong(ids []string) []string {
 	var covered []string
 	for _, id := range ids {
-		if c.Covers(id) {
+		if c.covers(id) {
 			covered = append(covered, id)
 		}
 	}
@@ -218,7 +218,7 @@ func DeltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
 // on the success path only.
 //
 // A presented trigger's cause joins the turn once, through the credit's
-// acceptedCause: the latch spent it here, so the sweep below marks it merged
+// AcceptedCause: the latch spent it here, so the sweep below marks it merged
 // and never looks its cause up in the registry again, whether or not the
 // latch held a cause.
 func (c *AttentionCoverage) Promote() AttentionCredit {
@@ -326,11 +326,9 @@ func (c *AttentionCoverage) HoldAccepted(attentionID string, cause *provenance.C
 	c.acceptedCause = cause
 }
 
-// AcceptedTrigger returns the latched trigger and its cause, or "" when no
+// AcceptedTrigger returns the latched trigger ID, or "" when no
 // accepted generation waits for a request to present its trigger.
-func (c *AttentionCoverage) AcceptedTrigger() (string, *provenance.Causal) {
-	return c.acceptedID, c.acceptedCause
-}
+func (c *AttentionCoverage) AcceptedTrigger() string { return c.acceptedID }
 
 // ClearAccepted drops the latch. The trigger's row stays in delegatestore, so
 // the next drive or the turn's exit rule selects it again; only the in-memory

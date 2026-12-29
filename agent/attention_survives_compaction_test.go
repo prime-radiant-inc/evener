@@ -568,7 +568,7 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 		t.Fatalf("append second: %v", err)
 	}
 	sess.beginAttentionCoverageRounds()
-	presentAttentionForTestID(sess, secondID)
+	presentAttentionIDsForTest(sess, secondID)
 
 	if err := sess.requestForceCompact(""); err != nil {
 		t.Fatal(err)
@@ -602,7 +602,7 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 		t.Fatalf("append second on sess2: %v", err)
 	}
 	sess2.beginAttentionCoverageRounds()
-	presentAttentionForTestID(sess2, firstID)
+	presentAttentionIDsForTest(sess2, firstID)
 	if err := sess2.requestForceCompact(""); err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +637,7 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	}
 	seedNumberedSessionHistory(t, sess3, 12)
 	sess3.beginAttentionCoverageRounds()
-	presentAttentionForTestID(sess3, secondID)
+	presentAttentionIDsForTest(sess3, secondID)
 	if err := sess3.requestForceCompact(""); err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +738,7 @@ func TestRetainPendingAttentionTurnsSkipsCoveredTrigger(t *testing.T) {
 	}
 	sess.beginAttentionCoverageRounds()
 	defer sess.endAttentionCoverageRounds()
-	presentAttentionForTestID(sess, aID)
+	presentAttentionIDsForTest(sess, aID)
 
 	// Mid-turn compaction folds A in (already presented) and restores B, which
 	// no settled request has presented.

@@ -1089,14 +1089,13 @@ func (s *Session) pendingAttentionTurnsLocked() ([]schema.Turn, error) {
 		return nil, err
 	}
 	if s.owningDelegateID == "" || s.delegateController == nil {
-		trigger, _ := s.attentionCov.AcceptedTrigger()
-		return fold.pendingTurns(trigger), nil
+		return fold.pendingTurns(s.attentionCov.AcceptedTrigger()), nil
 	}
 	// A presented row whose resolution is still awaiting retry stays out: the
 	// model already read it, and re-injecting it would replay a message the
 	// next request must not present again.
 	ids := s.attentionCov.DropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
-	if trigger, _ := s.attentionCov.AcceptedTrigger(); trigger != "" {
+	if trigger := s.attentionCov.AcceptedTrigger(); trigger != "" {
 		ids = appendUniqueStrings(ids, trigger)
 	}
 	return fold.turnsForArriving(ids), nil
@@ -1379,7 +1378,7 @@ func (s *Session) settleUnpresentedDelegateTrigger(quietAt uint64, holdAttention
 		return
 	}
 	s.attentionMu.Lock()
-	trigger, _ := s.attentionCov.AcceptedTrigger()
+	trigger := s.attentionCov.AcceptedTrigger()
 	if trigger != "" && holdAttentionID != "" && !finishBatchLanded {
 		s.attentionMu.Unlock()
 		return
@@ -1403,8 +1402,7 @@ func (s *Session) acceptedDelegateAttentionTriggerID() string {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	trigger, _ := s.attentionCov.AcceptedTrigger()
-	return trigger
+	return s.attentionCov.AcceptedTrigger()
 }
 
 // finishRootDelegateAttentionTurn consumes the exact selected IDs only after a
