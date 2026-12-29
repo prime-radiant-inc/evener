@@ -2,8 +2,7 @@ import type { LaunchConfigResolved } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { installLocalStorage } from "../../../storageTestUtils";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { hostsStore } from "../../../stores/hosts";
 import { hostRow } from "../../../stores/hostsTestUtils";
@@ -19,27 +18,6 @@ function RepositoryHostScope() {
 }
 
 // Repository review uses the shared settings host surface and launch gateway.
-class MemoryStorage {
-  private store = new Map<string, string>();
-  getItem(key: string): string | null {
-    return this.store.has(key) ? (this.store.get(key) ?? null) : null;
-  }
-  setItem(key: string, value: string): void {
-    this.store.set(key, String(value));
-  }
-  removeItem(key: string): void {
-    this.store.delete(key);
-  }
-  clear(): void {
-    this.store.clear();
-  }
-}
-
-beforeAll(() => {
-  // @ts-expect-error minimal storage fixture implements only the used methods
-  installLocalStorage(new MemoryStorage());
-});
-
 function resolvedWithRepo(repo: LaunchConfigResolved["repo"]): LaunchConfigResolved {
   return { effective: {}, layers: {}, provenance: {}, repo };
 }

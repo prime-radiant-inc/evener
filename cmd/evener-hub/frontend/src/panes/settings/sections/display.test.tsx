@@ -1,16 +1,11 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, beforeEach, expect, test } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
+import { beforeEach, expect, test } from "vitest";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { DisplaySection } from "./display";
 import { renderWithToasts } from "./settingsTestUtils";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   localStorage.clear();

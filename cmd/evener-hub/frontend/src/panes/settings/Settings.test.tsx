@@ -2,11 +2,10 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { chromeStore, resetChromeStoreForTests } from "../../shell/chromeStore";
 import { urlToPane } from "../../shell/routing";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { resetCredentialsStoreForTests } from "../../stores/credentials";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
@@ -58,10 +57,6 @@ test("phone Back and Forward retain the filter and list scroll", async () => {
   expect(window.location.pathname).toBe("/settings/theme");
   expect(screen.getByTestId("settings-content")).toBeTruthy();
   expect(screen.getByRole("searchbox")).toHaveProperty("value", "appear");
-});
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
 });
 
 // jsdom's own matchMedia describes one fixed desktop-width window; every test file that drives mobile
