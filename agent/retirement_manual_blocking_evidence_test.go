@@ -151,7 +151,7 @@ func TestManualRetireDoesNotWaitForAnActiveWatchBesideTheNamer(t *testing.T) {
 }
 
 // TestManualRetireDoesNotWaitForAJournalOnlyPendingNotificationBesideTheNamer
-// is #4528's journal case: pendingJobNotifs does not mirror this record, so the
+// is #4528's journal case: the inbox queue does not mirror this record, so the
 // read has to see the journal itself.
 func TestManualRetireDoesNotWaitForAJournalOnlyPendingNotificationBesideTheNamer(t *testing.T) {
 	t.Parallel()

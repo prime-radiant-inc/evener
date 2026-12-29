@@ -159,7 +159,7 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	}
 	s.mu.Unlock()
 	s.pendingJobNotifsMu.Lock()
-	if s.owedJobNotificationsLocked() != 0 || s.jobNotifyRetry.active || s.jobNotifyCallbacks != 0 {
+	if s.jobNotifs.owed() != 0 || s.jobNotifs.retryActive() || s.jobNotifyCallbacks != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
 	}
 	s.pendingJobNotifsMu.Unlock()
@@ -251,7 +251,7 @@ const retirementNonBlockingJournalMaxBytes = 4 << 20
 
 // retirementNonBlockingJournalPending reports whether this manager's journal
 // holds an owner NotifyPending record, using a bounded, lock-free read suitable
-// for the manual retire's wait pre-check. pendingJobNotifs is not a substitute:
+// for the manual retire's wait pre-check. The inbox queue is not a substitute:
 // rematerializeDurablePendings exists because such a record can survive only in
 // the durable store.
 //

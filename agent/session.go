@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -980,10 +979,11 @@ type Session struct {
 	// schema). Set once during restore and read like cfg; empty otherwise.
 	restoredScratchTreeRoot string
 
-	// pendingJobNotifs is the durable per-parent queue of pending job-completion
-	// notifications. It is drop-safe and drained later by a notification turn.
-	// notifyFunc, when set by the server, kicks the drain; it stays nil here and a
-	// nil kick is a no-op.
+	// jobNotifs is the inbox owning the job notifications this session owes its
+	// model: the durable per-parent queue drained by a notification turn, the
+	// completions a dispatched request has not carried yet, the delivered
+	// count and the paced retry's accounting. notifyFunc, when set by the
+	// server, kicks the drain; it stays nil here and a nil kick is a no-op.
 	//
 	// Guarded by its own mutex; never taken while holding sub.mu. The job
 	// manager releases jm.mu before its enqueue and wake hooks take this lock;
@@ -991,22 +991,9 @@ type Session struct {
 	// hooks, so that mutex is the outer lock and this one is never held when
 	// jm.mu is taken.
 	pendingJobNotifsMu tracedMutex
-	pendingJobNotifs   []jobNotification
+	jobNotifs          jobNotificationInbox
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls jobStatusPolls
-	// jobNotifsAwaitingRequest holds the durable completions whose reminder
-	// is in the transcript but which no dispatched model request has carried
-	// yet. They settle as delivered when one is dispatched; until then they
-	// stay owed, so a turn that ends first leaves them to the next wake, which
-	// carries them without writing their reminder again. Guarded by
-	// pendingJobNotifsMu.
-	jobNotifsAwaitingRequest []awaitedJobNotification
-	// jobNotifsDelivered counts the job notifications acceptNotificationInput
-	// has delivered to the model over the session's lifetime. The one-shot
-	// drain reads it across an undisposed-job announcement turn: growth means a
-	// completion rode that request, so the reply is an answer, not
-	// housekeeping. Guarded by pendingJobNotifsMu.
-	jobNotifsDelivered uint64
 	// notifyWakeHolds counts in-flight holdJobNotificationWake holds, and
 	// notifyWakeDeferred records that a wake was suppressed while held. Guarded
 	// by pendingJobNotifsMu.
@@ -1016,7 +1003,6 @@ type Session struct {
 	// notifyWakeRefused is true while a notification wake the entry gate
 	// refused has not been followed by a notification turn. Guarded by mu.
 	notifyWakeRefused bool
-	jobNotifyRetry    backoffTimer
 	// jobNotifyCallbacks counts in-flight scheduled notification retry
 	// callbacks, including callbacks begun before retirement controller
 	// attachment. Guarded by pendingJobNotifsMu.
@@ -1471,45 +1457,27 @@ func (s *Session) enqueueJobNotification(n jobNotification) {
 	s.appendOrFoldJobNotificationLocked(n)
 }
 
-// appendOrFoldJobNotificationLocked appends n to the pending queue, or, for a
-// timer tick whose watch already has a pending non-terminal entry, adds its
-// fires to that entry instead. Non-timer notifications take the fast path.
-// The folded entry takes the UNION of both lineages: the notification turn
-// stamps the union of what it delivers, so keeping only the survivor's
-// provenance would narrow the turn's lineage every time a tick folded.
-// The caller holds pendingJobNotifsMu. This method must never take jm.mu:
-// the job manager releases it before calling the session's enqueue and wake hooks.
+// appendOrFoldJobNotificationLocked queues n behind pendingJobNotifsMu. A
+// notice is news for its job, so the job_status polls that would refuse a
+// repeat are dropped first. The caller holds pendingJobNotifsMu. This method
+// must never take jm.mu: the job manager releases it before calling the
+// session's enqueue and wake hooks.
 func (s *Session) appendOrFoldJobNotificationLocked(n jobNotification) {
+	s.forgetJobStatusPolls(n)
+	s.jobNotifs.enqueue(n)
+}
+
+// forgetJobStatusPolls drops the job_status refusal state a notice makes
+// stale: its news answers what a repeated poll would ask for. The caller
+// holds pendingJobNotifsMu.
+func (s *Session) forgetJobStatusPolls(n jobNotification) {
 	if n.JobID == "" {
 		// A self timer is about no one job: the recheck it schedules is news
 		// for every running target.
 		s.jobStatusPolls.forgetAll()
-	} else {
-		s.jobStatusPolls.forget(n.JobID)
+		return
 	}
-	if n.WatchID != "" && !n.Terminal {
-		for i := range s.pendingJobNotifs {
-			p := &s.pendingJobNotifs[i]
-			if p.WatchID == n.WatchID && !p.Terminal {
-				p.Fires += n.Fires
-				p.Provenance = provenance.Union(p.Provenance, n.Provenance)
-				return
-			}
-		}
-	}
-	// A long-running-jobs reminder is a snapshot of the due silent jobs when it
-	// was built, so a newer one replaces any still undelivered rather than
-	// queueing behind it, carrying forward any earlier-listed jobs that are
-	// still running in the same silent stretch (including their cap notice).
-	if n.isLongRunningJobsReminder() {
-		for _, existing := range s.pendingJobNotifs {
-			if existing.isLongRunningJobsReminder() {
-				n = mergeLongRunningJobsReminder(existing, n)
-			}
-		}
-		s.pendingJobNotifs = slices.DeleteFunc(s.pendingJobNotifs, jobNotification.isLongRunningJobsReminder)
-	}
-	s.pendingJobNotifs = append(s.pendingJobNotifs, n)
+	s.jobStatusPolls.forget(n.JobID)
 }
 
 func (s *Session) enqueueJobNotificationAndNotify(n jobNotification) {
@@ -1530,14 +1498,7 @@ func (s *Session) consumeJobNotification(jobID string) {
 		return
 	}
 	s.pendingJobNotifsMu.Lock()
-	kept := s.pendingJobNotifs[:0]
-	for _, notification := range s.pendingJobNotifs {
-		if notification.JobID == jobID && !notification.isWatch() {
-			continue
-		}
-		kept = append(kept, notification)
-	}
-	s.pendingJobNotifs = kept
+	s.jobNotifs.consume(jobID)
 	s.pendingJobNotifsMu.Unlock()
 }
 
@@ -1573,14 +1534,7 @@ func (s *Session) requeueJobNotifications(notifs []jobNotification) {
 		return
 	}
 	s.pendingJobNotifsMu.Lock()
-	rest := s.pendingJobNotifs
-	s.pendingJobNotifs = nil
-	for i := range notifs {
-		s.appendOrFoldJobNotificationLocked(notifs[i])
-	}
-	for i := range rest {
-		s.appendOrFoldJobNotificationLocked(rest[i])
-	}
+	s.jobNotifs.requeue(notifs, s.forgetJobStatusPolls)
 	s.scheduleJobNotificationRetryLocked()
 	s.pendingJobNotifsMu.Unlock()
 }
@@ -1588,9 +1542,7 @@ func (s *Session) requeueJobNotifications(notifs []jobNotification) {
 func (s *Session) drainJobNotifications() []jobNotification {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	drained := s.pendingJobNotifs
-	s.pendingJobNotifs = nil
-	return drained
+	return s.jobNotifs.drain()
 }
 
 // stableChildTurnNeedsLease reports whether this turn is running on a stable
@@ -1774,13 +1726,7 @@ func (s *Session) persistDeferredWatchNotice(n jobNotification) (appended bool, 
 func (s *Session) peekNotifications() int {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.owedJobNotificationsLocked()
-}
-
-// owedJobNotificationsLocked counts the notifications a notification wake still
-// has to bring to the model. The caller holds pendingJobNotifsMu.
-func (s *Session) owedJobNotificationsLocked() int {
-	return len(s.pendingJobNotifs) + len(s.jobNotifsAwaitingRequest)
+	return s.jobNotifs.owed()
 }
 
 // countJobNotificationsDelivered records n job notifications delivered to the
@@ -1791,7 +1737,7 @@ func (s *Session) countJobNotificationsDelivered(n int) {
 	}
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	s.jobNotifsDelivered += uint64(n)
+	s.jobNotifs.countDelivered(n)
 }
 
 // jobNotificationsDelivered reports the lifetime count of job notifications
@@ -1799,7 +1745,7 @@ func (s *Session) countJobNotificationsDelivered(n int) {
 func (s *Session) jobNotificationsDelivered() uint64 {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifsDelivered
+	return s.jobNotifs.deliveredCount()
 }
 
 // SetNotifyFunc registers the callback the server uses to wake an idle session
@@ -1866,15 +1812,15 @@ func (s *Session) beginJobNotifyCallback() (func(), error) {
 }
 
 func (s *Session) scheduleJobNotificationRetryLocked() {
-	if s.jobNotifyRetry.active {
+	delay, generation, armed := s.jobNotifs.armRetry()
+	if !armed {
 		return
 	}
-	delay, generation := s.jobNotifyRetry.arm()
 	s.sclock().AfterFunc(delay, func() {
 		// A reset cannot cancel this one-shot. Reject an already superseded
 		// firing before admission would create a lease and reset idle eligibility.
 		s.pendingJobNotifsMu.Lock()
-		stale := s.jobNotifyRetry.superseded(generation)
+		stale := s.jobNotifs.retrySuperseded(generation)
 		s.pendingJobNotifsMu.Unlock()
 		if stale {
 			return
@@ -1890,8 +1836,7 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 			// resetJobNotificationRetry or a newer schedule, and re-arming it
 			// would resurrect a stale wake the owner already settled.
 			s.pendingJobNotifsMu.Lock()
-			if !s.jobNotifyRetry.superseded(generation) {
-				s.jobNotifyRetry.active = false
+			if s.jobNotifs.rearmRetryAfterRefusal(generation) {
 				s.scheduleJobNotificationRetryLocked()
 			}
 			s.pendingJobNotifsMu.Unlock()
@@ -1899,13 +1844,9 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 		}
 		defer release()
 		s.pendingJobNotifsMu.Lock()
-		// A reset may have landed between the precheck and admission.
-		if !s.jobNotifyRetry.fire(generation) {
-			s.pendingJobNotifsMu.Unlock()
-			return
-		}
-		pending := s.owedJobNotificationsLocked() > 0
-		s.jobNotifyRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		// A reset may have landed between the precheck and admission; a firing
+		// it superseded wakes nothing.
+		pending := s.jobNotifs.fireRetry(generation, delay)
 		s.pendingJobNotifsMu.Unlock()
 		if pending {
 			s.notify()
@@ -1915,11 +1856,7 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 
 func (s *Session) resetJobNotificationRetry() {
 	s.pendingJobNotifsMu.Lock()
-	if s.owedJobNotificationsLocked() > 0 {
-		s.pendingJobNotifsMu.Unlock()
-		return
-	}
-	s.jobNotifyRetry.reset()
+	s.jobNotifs.resetRetry()
 	s.pendingJobNotifsMu.Unlock()
 }
 

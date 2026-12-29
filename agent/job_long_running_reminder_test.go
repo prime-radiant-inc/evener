@@ -846,7 +846,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 			<-r.woken
 		}
 		r.sess.pendingJobNotifsMu.Lock()
-		for _, n := range r.sess.pendingJobNotifs {
+		for _, n := range r.sess.jobNotifs.queued {
 			if n.isLongRunningJobsReminder() && len(n.finalSilenceReminderJobs) > 0 {
 				r.sess.pendingJobNotifsMu.Unlock()
 				t.Fatalf("continuously printing job check-in set finalSilenceReminderJobs = %v, want empty", n.finalSilenceReminderJobs)

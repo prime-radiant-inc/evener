@@ -2060,14 +2060,14 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 				t.Fatal("one-shot kept timer alive")
 			}
 			root.pendingJobNotifsMu.Lock()
-			pending := slices.Clone(root.pendingJobNotifs)
+			pending := slices.Clone(root.jobNotifs.queued)
 			root.pendingJobNotifsMu.Unlock()
 			if len(pending) != 1 || pending[0].WatchID != registered.WatchID || !pending[0].Terminal || pending[0].Note != "original-timer-note" {
 				t.Fatalf("original timer source missing: %+v", pending)
 			}
 			assertRetirementEvidenceBlocked(t, c, "notification")
 			root.pendingJobNotifsMu.Lock()
-			unchanged := reflect.DeepEqual(pending, root.pendingJobNotifs)
+			unchanged := reflect.DeepEqual(pending, root.jobNotifs.queued)
 			root.pendingJobNotifsMu.Unlock()
 			if !unchanged {
 				t.Fatal("claim changed original pending timer source")
@@ -2292,7 +2292,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 		}
 	}
 	root.pendingJobNotifsMu.Lock()
-	active, delay := root.jobNotifyRetry.active, root.jobNotifyRetry.delay
+	active, delay := root.jobNotifs.retry.active, root.jobNotifs.retry.delay
 	root.pendingJobNotifsMu.Unlock()
 	if active || delay != 2*jobNotificationRetryInitialDelay || wakes.Load() != wakesBefore+1 {
 		t.Errorf("current retry did not wake and advance backoff: active=%v delay=%v wakes=%d before=%d", active, delay, wakes.Load(), wakesBefore)
@@ -2400,7 +2400,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			clk.Advance(jobNotificationRetryInitialDelay)
 			clk.Drain()
 			root.pendingJobNotifsMu.Lock()
-			active := root.jobNotifyRetry.active
+			active := root.jobNotifs.retry.active
 			root.pendingJobNotifsMu.Unlock()
 			if err := c.Abort(claim, ""); err != nil {
 				t.Fatal(err)
@@ -2529,7 +2529,7 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 
 // A one-shot notification retry callback that fires inside a real TryClaim
 // preparing window is refused admission. Before the repair it returned with
-// jobNotifyRetry.active still set and no live timer, so the backoff chain was
+// The retry rail still armed and no live timer, so the backoff chain was
 // dead once the window closed. This case requires the refusal to clear the
 // armed flag and synchronously re-arm the one-shot, so the next firing wakes
 // delivery of the original source.
@@ -2832,7 +2832,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	// lease would increment nextLease and clear eligibleSince (#4504).
 	joinRetirementTreeEmitters(root)
 	root.pendingJobNotifsMu.Lock()
-	retryBefore := root.jobNotifyRetry
+	retryBefore := root.jobNotifs.retry
 	root.pendingJobNotifsMu.Unlock()
 	if retryBefore.active {
 		t.Fatal("delivery did not supersede the armed retry")
@@ -2864,7 +2864,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 		t.Errorf("superseded retry reset idle eligibility: before=%v after=%v", eligibleSince, state.EligibleSince)
 	}
 	root.pendingJobNotifsMu.Lock()
-	retryAfter, callbacks, pending := root.jobNotifyRetry, root.jobNotifyCallbacks, len(root.pendingJobNotifs)
+	retryAfter, callbacks, pending := root.jobNotifs.retry, root.jobNotifyCallbacks, len(root.jobNotifs.queued)
 	root.pendingJobNotifsMu.Unlock()
 	if retryAfter != retryBefore || callbacks != 0 || pending != 0 || wakes.Load() != wakesBefore {
 		t.Errorf("superseded retry did work: retry before=%+v after=%+v callbacks=%d pending=%d wakes=%d before=%d", retryBefore, retryAfter, callbacks, pending, wakes.Load(), wakesBefore)
@@ -3634,7 +3634,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 		t.Fatal("repeating tick stopped the timer")
 	}
 	root.pendingJobNotifsMu.Lock()
-	pending := slices.Clone(root.pendingJobNotifs)
+	pending := slices.Clone(root.jobNotifs.queued)
 	root.pendingJobNotifsMu.Unlock()
 	if len(pending) != 1 || pending[0].WatchID != registered.WatchID || pending[0].Terminal ||
 		pending[0].Note != "repeating-timer-note" || pending[0].Fires != 1 || pending[0].IntervalSeconds != 60 {
@@ -3662,7 +3662,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 		t.Fatal("second repeating tick stopped the timer")
 	}
 	root.pendingJobNotifsMu.Lock()
-	second := slices.Clone(root.pendingJobNotifs)
+	second := slices.Clone(root.jobNotifs.queued)
 	root.pendingJobNotifsMu.Unlock()
 	if len(second) != 1 || second[0].WatchID != registered.WatchID || second[0].Terminal || second[0].Note != "repeating-timer-note" {
 		t.Fatalf("second tick notification wrong: %+v", second)

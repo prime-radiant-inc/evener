@@ -14,7 +14,7 @@ func TestManualRetireDoesNotWaitForEvidenceBesideTheNamer(t *testing.T) {
 	t.Parallel()
 	root, c, clk, _ := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
+	root.jobNotifs.queued = append(root.jobNotifs.queued, jobNotification{
 		Kind:   jobNotificationKindTerminal,
 		JobID:  "job-4055-evidence",
 		Status: "completed",
@@ -72,7 +72,7 @@ func TestRetirementWaitPreCheckDiscardsSupersededRoot(t *testing.T) {
 	t.Parallel()
 	root, c, _, _ := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
+	root.jobNotifs.queued = append(root.jobNotifs.queued, jobNotification{
 		Kind:   jobNotificationKindTerminal,
 		JobID:  "job-4055-stale",
 		Status: "completed",
@@ -134,7 +134,7 @@ func TestManualRetireDiscardsASupersededReadWhenItWaits(t *testing.T) {
 	t.Parallel()
 	root, c, clk, release := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
+	root.jobNotifs.queued = append(root.jobNotifs.queued, jobNotification{
 		Kind:   jobNotificationKindTerminal,
 		JobID:  "job-4055-raced",
 		Status: "completed",
@@ -172,7 +172,7 @@ func TestManualRetireSkipsTheWaitWhenTreeContentionHidesOnlyTreeEvidence(t *test
 	t.Parallel()
 	root, c, clk, _ := blockedNamerSession(t)
 	root.pendingJobNotifsMu.Lock()
-	root.pendingJobNotifs = append(root.pendingJobNotifs, jobNotification{
+	root.jobNotifs.queued = append(root.jobNotifs.queued, jobNotification{
 		Kind:   jobNotificationKindTerminal,
 		JobID:  "job-4055-contended",
 		Status: "completed",

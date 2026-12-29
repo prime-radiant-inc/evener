@@ -646,7 +646,7 @@ func TestRematerializeOwnedDrainJobPendings(t *testing.T) {
 		t.Fatalf("rematerializeDurablePendings: %v", err)
 	}
 	sess.pendingJobNotifsMu.Lock()
-	got := append([]jobNotification(nil), sess.pendingJobNotifs...)
+	got := append([]jobNotification(nil), sess.jobNotifs.queued...)
 	sess.pendingJobNotifsMu.Unlock()
 	if len(got) != 1 {
 		t.Fatalf("rematerialized notifications = %+v, want one owned shell", got)

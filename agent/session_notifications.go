@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -192,21 +191,6 @@ func (s *Session) injectLaterJobNotifications(ctx context.Context) {
 	s.awaitRequestForJobNotifications(ctx, jobNotifs)
 }
 
-// maxUndispatchedNotificationTurns bounds how many turns may end without
-// dispatching a request after writing a completion's reminder. A turn that
-// stopped or spent its rounds early is followed by one more; when that one
-// cannot dispatch either (local context admission keeps refusing), the
-// completion settles with that turn's failure visible rather than waking the
-// session forever. Its reminder stays in the transcript for the next request.
-const maxUndispatchedNotificationTurns = 2
-
-// awaitedJobNotification is a completion whose reminder is in the transcript
-// but which no dispatched request has carried yet.
-type awaitedJobNotification struct {
-	deliverable       deliverableJobNotification
-	undispatchedTurns int
-}
-
 // awaitRequestForJobNotifications takes jobNotifs once their reminder is
 // durable in the transcript. Durable completions stay owed until a dispatched
 // model request carries them: settling one earlier would mark delivered a
@@ -217,39 +201,22 @@ type awaitedJobNotification struct {
 // call, as they always have: a restart during the call must find nothing
 // pending to render again.
 func (s *Session) awaitRequestForJobNotifications(ctx context.Context, jobNotifs []deliverableJobNotification) {
-	var settleNow []deliverableJobNotification
 	s.pendingJobNotifsMu.Lock()
-	for _, d := range jobNotifs {
-		if d.terminalGen == "" {
-			settleNow = append(settleNow, d)
-			continue
-		}
-		s.jobNotifsAwaitingRequest = append(s.jobNotifsAwaitingRequest, awaitedJobNotification{deliverable: d})
-	}
+	settleNow := s.jobNotifs.carry(jobNotifs)
 	s.pendingJobNotifsMu.Unlock()
 	if len(settleNow) > 0 {
 		s.settleDeliveredJobNotifications(ctx, settleNow)
 	}
 }
 
-type awaitedNotificationKey struct{ jobID, terminalGen string }
-
 // withoutAwaitingRequest drops the completions whose reminder is already in
 // the transcript awaiting a request, so a wake that re-queues one cannot write
 // its reminder again or settle it before that request.
 func (s *Session) withoutAwaitingRequest(notifs []deliverableJobNotification) []deliverableJobNotification {
 	s.pendingJobNotifsMu.Lock()
-	awaited := make(map[awaitedNotificationKey]bool, len(s.jobNotifsAwaitingRequest))
-	for _, a := range s.jobNotifsAwaitingRequest {
-		awaited[awaitedNotificationKey{a.deliverable.notification.JobID, a.deliverable.terminalGen}] = true
-	}
+	awaited := s.jobNotifs.awaitedKeys()
 	s.pendingJobNotifsMu.Unlock()
-	if len(awaited) == 0 {
-		return notifs
-	}
-	return slices.DeleteFunc(notifs, func(d deliverableJobNotification) bool {
-		return d.terminalGen != "" && awaited[awaitedNotificationKey{d.notification.JobID, d.terminalGen}]
-	})
+	return withoutAwaiting(notifs, awaited)
 }
 
 // jobNotificationsAwaitingRequest returns the completions whose reminder no
@@ -257,11 +224,7 @@ func (s *Session) withoutAwaitingRequest(notifs []deliverableJobNotification) []
 func (s *Session) jobNotificationsAwaitingRequest() []deliverableJobNotification {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	out := make([]deliverableJobNotification, 0, len(s.jobNotifsAwaitingRequest))
-	for _, a := range s.jobNotifsAwaitingRequest {
-		out = append(out, a.deliverable)
-	}
-	return out
+	return s.jobNotifs.carriedCompletions()
 }
 
 // settleJobNotificationsCarriedByRequest settles every completion awaiting a
@@ -269,11 +232,7 @@ func (s *Session) jobNotificationsAwaitingRequest() []deliverableJobNotification
 // the transcript that holds their reminders.
 func (s *Session) settleJobNotificationsCarriedByRequest(ctx context.Context) {
 	s.pendingJobNotifsMu.Lock()
-	carried := make([]deliverableJobNotification, 0, len(s.jobNotifsAwaitingRequest))
-	for _, a := range s.jobNotifsAwaitingRequest {
-		carried = append(carried, a.deliverable)
-	}
-	s.jobNotifsAwaitingRequest = nil
+	carried := s.jobNotifs.takeCarried()
 	s.pendingJobNotifsMu.Unlock()
 	if len(carried) > 0 {
 		s.settleDeliveredJobNotifications(ctx, carried)
@@ -291,21 +250,9 @@ func (s *Session) settleJobNotificationsCarriedByRequest(ctx context.Context) {
 // the completion owed under the paced retry, which backs off to
 // jobNotificationRetryMaxDelay.
 func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
-	var exhausted []deliverableJobNotification
 	s.pendingJobNotifsMu.Lock()
-	owed := s.jobNotifsAwaitingRequest[:0]
-	for _, a := range s.jobNotifsAwaitingRequest {
-		if admitted {
-			a.undispatchedTurns++
-		}
-		if a.undispatchedTurns >= maxUndispatchedNotificationTurns {
-			exhausted = append(exhausted, a.deliverable)
-			continue
-		}
-		owed = append(owed, a)
-	}
-	s.jobNotifsAwaitingRequest = owed
-	if len(owed) > 0 {
+	exhausted, owed := s.jobNotifs.endTurn(admitted)
+	if owed {
 		s.scheduleJobNotificationRetryLocked()
 	}
 	s.pendingJobNotifsMu.Unlock()

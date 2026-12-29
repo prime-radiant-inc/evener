@@ -5610,7 +5610,7 @@ func queuedJobNotifications(t *testing.T, sess *Session) []jobNotification {
 	t.Helper()
 	sess.pendingJobNotifsMu.Lock()
 	defer sess.pendingJobNotifsMu.Unlock()
-	return append([]jobNotification(nil), sess.pendingJobNotifs...)
+	return append([]jobNotification(nil), sess.jobNotifs.queued...)
 }
 
 // queuedWatchNotices counts the watch-typed notices still queued on the

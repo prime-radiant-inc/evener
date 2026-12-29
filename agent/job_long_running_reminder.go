@@ -28,7 +28,7 @@ const longRunningJobsReason = "long_running_jobs"
 
 // silentReminderSnapshot holds one live shell job's cloned record and final-cap
 // state at a reminder tick so replacing an undelivered reminder in
-// pendingJobNotifs can preserve still-silent jobs without taking jm.mu.
+// jobNotifs.queued can preserve still-silent jobs without taking jm.mu.
 type silentReminderSnapshot struct {
 	rec      *jobstore.JobRecord
 	final    bool

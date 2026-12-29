@@ -448,17 +448,7 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 	}
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	for _, n := range s.pendingJobNotifs {
-		if n.Kind == jobNotificationKindTerminal {
-			return true
-		}
-	}
-	for _, a := range s.jobNotifsAwaitingRequest {
-		if a.deliverable.notification.Kind == jobNotificationKindTerminal {
-			return true
-		}
-	}
-	return false
+	return s.jobNotifs.has(jobNotificationKindTerminal)
 }
 
 // evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress

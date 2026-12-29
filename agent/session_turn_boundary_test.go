@@ -395,7 +395,7 @@ func TestStandDownSettlesTheProcessingTransition(t *testing.T) {
 // being deliverable, because the flag being set is exactly what suppresses a
 // new one. armRootDelegateAttention only notifies when !rootAttentionWake, scheduleRootAttentionRetryLocked returns early
 // while it is set (:559), and the drain loop's tail gate counts job
-// notifications alone -- peekNotifications reads s.pendingJobNotifs and nothing
+// notifications alone -- peekNotifications reads s.jobNotifs.queued and nothing
 // else.
 //
 // So a stood-down wake whose EntryNotification the serve loop already consumed
