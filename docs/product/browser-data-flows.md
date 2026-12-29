@@ -102,6 +102,9 @@ reader had paged to. A list marked while it is being read is read once more.
 The [browser demo](../../cmd/evener-hub/frontend/src/dev/fixtureHub.ts) records
 the same activity time on a thread and its summary whenever a turn changes.
 It preserves creation time and refreshes Live and Projects together.
+The opening read and playback updates share a history identity. Each step sends
+only changed items, so the reader merges them without rereading the thread.
+A change of history identity still triggers a fresh read.
 
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first

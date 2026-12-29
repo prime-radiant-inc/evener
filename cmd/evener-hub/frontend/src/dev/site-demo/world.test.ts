@@ -418,7 +418,10 @@ test("demo playback updates an open thread without rereading history for each st
   const played = threadsStore.getState().threads.get(WAITING);
   expect(played?.status.type).toBe("idle");
   expect(played?.turns.at(-1)?.status).toBe("completed");
-  expect(played?.turns.at(-1)?.items.every((item) => item.status !== "inProgress")).toBe(true);
+  const recorded = (await read(client)).turns?.at(-1)?.items;
+  expect(played?.turns.at(-1)?.items.map(({ id, status }) => ({ id, status }))).toEqual(
+    recorded?.map(({ id, status }) => ({ id, status })),
+  );
 });
 
 test("a real history identity change still rereads and recovers the open demo thread", async () => {
