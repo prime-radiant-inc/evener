@@ -12,9 +12,8 @@ import (
 // LiveFold is one live session's own jobs.jsonl folded incrementally, owned
 // by the job manager that appends to that journal.
 //
-// It exists because the shared a shared Cache is the wrong owner for a
-// journal that is still being written, on three counts, and each one is a
-// property this type has to hold instead:
+// A journal that is still being written needs three guarantees that the
+// shared historical Cache cannot provide:
 //
 //   - A boundary for what is committed. The store's append is not atomic to a
 //     reader: it writes, then fsyncs, then rolls the bytes back if the sync

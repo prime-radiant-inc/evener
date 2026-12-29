@@ -84,7 +84,7 @@ func (l *List) withLive(live map[string]*jobstore.JobRecord) *List {
 // Two questions, both answered by the caller against the fold's own bytes and
 // passed in, because establishing either one reads the whole history and a
 // refresh that publishes nothing must not pay that twice (see
-// liveJobFold.overlayLive):
+// LiveFold.OverlayLive):
 //
 //   - stranded holds the live IDs the list does not name at all. Those records
 //     are kept — the job is still running, its process is alive, and the

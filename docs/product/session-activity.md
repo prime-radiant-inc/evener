@@ -506,6 +506,11 @@ The [typed contracts](../../appwire/session_activity.go) and
 [generated API catalog](../appwire-protocol.md) define the fields. The
 [domain reader](../../agent/session_activity.go) resolves ownership using the
 existing delegate controller and journals. The
+[historical job cache](../../agent/internal/jobview/fold.go) folds new records
+onto the last snapshot when the journal grows. The job manager's
+[live reader](../../agent/internal/jobview/live.go) stops at the last committed
+byte. It rebuilds the snapshot if the journal generation changes and cancels
+a shared read only when its last waiter leaves. The
 [daemon handlers](../../server/appwire_session_activity.go),
 [hub handlers](../../cmd/evener-hub/app_session_activity.go) and
 [source adapters](../../cmd/evener-hub/internal/appsource/session_activity.go)
