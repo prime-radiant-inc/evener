@@ -207,10 +207,15 @@ page in each pane that already displayed it.
 
 For [history serving facts](history-content.md#serving-facts-and-status-comparison),
 **S10** owns saved-index coverage and the execution frontier of each immutable
-view. **S09** owns the Session's commit-time execution stamp, including unsynced
-retained records, its validated only-if-empty restore seed, composed recorded
-hook and owned emitter outside the append lock. The atomic turn-ID/sequence pair
-is stamped under the frontier leaf; only descendant installs consume its
+view. **S09** owns [execution announcements](../../agent/session_frontier.go).
+The writer's recorded hook stamps the turn ID and sequence under the
+frontier leaf lock before calling the external listener, even if a retained
+record still needs to sync. Restore seeds an empty frontier from validated
+history. The session emits outside the append lock, after startup and once
+readers can see the record. Entries with
+[conversation provenance](../../agent/session_conversation_provenance.go) or
+a frontier change wait for the matching history snapshot. Only descendant
+installs consume the
 process-local sequence, never event JSON or wire responses. **S08** owns the
 `Server.mu` incarnation sampler registry, retained-runtime release before reclaim/teardown
 and descendant first-record sampling outside both `Server.mu` and the projection
