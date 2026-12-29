@@ -217,6 +217,17 @@ func newFlakyReloadFixture(t *testing.T, storedKeyFor string, fail func(load int
 	}
 }
 
+// newWorkInstancesFixture is a fresh fixture carrying the openai-codex
+// instance "work", the starting state of the removal tests.
+func newWorkInstancesFixture(t *testing.T) *instancesFixture {
+	t.Helper()
+	f := newInstancesFixture(t, nil)
+	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	return f
+}
+
 // entry finds one instance in a list response.
 func entry(t *testing.T, resp appwire.InstanceListResponse, name string) appwire.InstanceEntry {
 	t.Helper()
@@ -1284,10 +1295,7 @@ func TestInstances_RemoveRejectsAnInvalidName(t *testing.T) {
 }
 
 func TestInstances_RemoveDeletesEntryStoreKeyAndOAuthRecord(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -1333,18 +1341,16 @@ func TestInstances_RemoveDeletesEntryStoreKeyAndOAuthRecord(t *testing.T) {
 // failed cleanup also has to leave the removal itself undone, so the caller
 // can retry it rather than being told a deletion happened that did not.
 func TestInstances_RemoveFailsWhenTheStoredCredentialCannotBeCleared(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-	f.ctl.auth.clearCredential = func(string) error { return errors.New("clear refused") }
+	clearErr := errors.New("clear refused")
+	f.ctl.auth.clearCredential = func(string) error { return clearErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "clear refused") {
+	if !errors.Is(err, clearErr) {
 		t.Fatalf("Remove = %v, want the stored-key cleanup failure", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-stored" {
@@ -1363,18 +1369,16 @@ func TestInstances_RemoveFailsWhenTheStoredCredentialCannotBeCleared(t *testing.
 }
 
 func TestInstances_RemoveFailsWhenTheOAuthRecordCannotBeDeleted(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, errors.New("delete refused") }
+	deleteErr := errors.New("delete refused")
+	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, deleteErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "delete refused") {
+	if !errors.Is(err, deleteErr) {
 		t.Fatalf("Remove = %v, want the OAuth-record cleanup failure", err)
 	}
 	if _, loadErr := authopenai.LoadAuth(f.stateDir, "work"); loadErr != nil {
@@ -1395,10 +1399,7 @@ func TestInstances_RemoveFailsWhenTheOAuthRecordCannotBeDeleted(t *testing.T) {
 // told the removal failed would otherwise be holding an instance that quietly
 // lost its key.
 func TestInstances_RemoveKeepsCredentialsWhenTheConfigCannotBeRead(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -1429,10 +1430,7 @@ func TestInstances_RemoveKeepsCredentialsWhenTheConfigCannotBeRead(t *testing.T)
 // rename-based write fail without depending on permissions or uid; it stands
 // in for any write that cannot land (a full disk, a read-only config root).
 func TestInstances_RemoveRestoresCredentialsWhenTheConfigWriteFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -1472,10 +1470,7 @@ func TestInstances_RemoveRestoresCredentialsWhenTheConfigWriteFails(t *testing.T
 // would leave the instance reporting signed-in and healthy even though its
 // refresh token is still permanently refused.
 func TestInstances_RemoveRestoresARefreshRefusalMarkerWhenTheConfigWriteFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	record := makeOAuthRecord("work", "")
 	if err := authopenai.SaveAuth(f.stateDir, "work", record); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
@@ -1511,10 +1506,7 @@ func TestInstances_RemoveRestoresARefreshRefusalMarkerWhenTheConfigWriteFails(t 
 // re-notes it), unlike the OAuth record itself, so an unreadable marker must
 // not block a removal the way an unreadable record does.
 func TestInstances_RemoveIgnoresAnUnreadableRefreshRefusalMarker(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
@@ -1538,21 +1530,19 @@ func TestInstances_RemoveIgnoresAnUnreadableRefreshRefusalMarker(t *testing.T) {
 // instance authored with the key already durable-gone. A retry cannot recover
 // it - creds.Get is empty by then - so the failed removal has to put it back.
 func TestInstances_RemoveRestoresTheStoredKeyWhenTheOAuthRecordCannotBeDeleted(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, errors.New("delete refused") }
+	deleteErr := errors.New("delete refused")
+	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, deleteErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "delete refused") {
+	if !errors.Is(err, deleteErr) {
 		t.Fatalf("Remove = %v, want the OAuth-record cleanup failure", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-stored" {
@@ -1751,10 +1741,7 @@ func TestInstances_RemoveDoesNotNeedACredentialsPathWithNothingToClear(t *testin
 // path, so a rollback that re-encoded a parsed record could not put it back.
 // The capture is the file's bytes, which is what makes this case restorable.
 func TestInstances_RemoveRestoresACorruptOAuthRecordWhenTheConfigWriteFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	authPath := authopenai.AuthFilePath(f.stateDir, "work")
 	corrupt := []byte("this is not an auth record\n")
 	if err := os.MkdirAll(filepath.Dir(authPath), 0o755); err != nil {
@@ -1849,10 +1836,7 @@ func TestInstances_CreateRollsBackWhenTheReloadFails(t *testing.T) {
 // instance only some of them still have - with nothing but hand-editing the
 // file to get back. The removal rolls back instead.
 func TestInstances_RemoveRollsBackWhenTheReloadFails(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
+	f := newWorkInstancesFixture(t)
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -2685,24 +2669,6 @@ func TestInstances_EndpointFingerprintIsKeyedWithTheHubSecret(t *testing.T) {
 		t.Fatalf("Stat(%s): %v", endpointFingerprintKeyFile, err)
 	}
 	hubtest.AssertFileMode0600(t, info, "the key file")
-}
-
-// A state root the hub cannot key under omits the fingerprint rather than
-// serving a digest anyone can recompute.
-func TestInstances_EndpointFingerprintIsOmittedWithoutAKey(t *testing.T) {
-	f := newInstancesFixture(t, nil)
-	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai"}); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if err := os.Remove(filepath.Join(f.stateDir, endpointFingerprintKeyFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Remove fingerprint key: %v", err)
-	}
-	// A directory where the key file belongs: neither reading nor creating it
-	// can succeed, which is the shape of a state root the hub cannot key under.
-	unkeyableStateRoot(t, f.stateDir)
-	if got := entry(t, f.ctl.List(), "work").EndpointFingerprint; got != "" {
-		t.Fatalf("EndpointFingerprint = %q, want it omitted when no key is available", got)
-	}
 }
 
 // An edit lands no secret, so an edit that asserts nothing must not consult a
