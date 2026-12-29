@@ -138,6 +138,11 @@ func TestProbeGitGlobalConfigPaths(t *testing.T) {
 			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": envDir}}, home: home},
 			want:   nil,
 		},
+		{
+			name:   "GIT_CONFIG_GLOBAL on the null device contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull}}, home: home},
+			want:   nil,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -225,6 +230,11 @@ func TestProbeGitSystemConfigPaths(t *testing.T) {
 			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": ""}}, home: home},
 			want:   nil,
 		},
+		{
+			name:   "an override on the null device contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": os.DevNull}}, home: home},
+			want:   nil,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -275,4 +285,39 @@ func TestGitConfigFileOverrideRejectsAParentAfterASymlink(t *testing.T) {
 	if got := gitConfigFileOverride(linkFile, system); !slices.Equal(got, []string{linkFile}) {
 		t.Errorf("a plain symlink to the checked file must be granted as %q, got %v", linkFile, got)
 	}
+}
+
+// TestNullDeviceGitConfigAddsNoRestrictedReadRoot pins the portable boundary of
+// the Linux admission failure: Git config overrides naming /dev/null contribute
+// no restricted read root and no bwrap bind. Every sandbox already provides
+// /dev/null; binding it earlier is shadowed by --dev, which admission then
+// reports as a mount mismatch. The probe uses hostProbeSystem's real filesystem
+// check so restoring its /dev/null admission fails this test.
+func TestNullDeviceGitConfigAddsNoRestrictedReadRoot(t *testing.T) {
+	assertNoNullDeviceReadRoot := func(t *testing.T, host HostFacts) {
+		t.Helper()
+		cwd := canonicalTempDir(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeRestricted, Network: new(true)}, host, cwd)
+		if slices.Contains(rp.Spawned.ReadRoots, os.DevNull) {
+			t.Errorf("/dev/null must not be a restricted read root: %v", rp.Spawned.ReadRoots)
+		}
+		if args := buildBwrapArgv(rp, SessionDirs{}, cwd); hasSeq(args, "--ro-bind", os.DevNull, os.DevNull) {
+			t.Errorf("/dev/null must not be bound before --dev: %v", args)
+		}
+	}
+	t.Run("GIT_CONFIG_GLOBAL", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		host := bwrapHost()
+		host.Home = t.TempDir()
+		host.GitGlobalConfigPaths = probeGitGlobalConfigPaths(hostProbeSystem{})
+		assertNoNullDeviceReadRoot(t, host)
+	})
+	t.Run("GIT_CONFIG_SYSTEM", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+		host := bwrapHost()
+		host.Home = t.TempDir()
+		host.GitSystemConfigPaths = probeGitSystemConfigPaths(hostProbeSystem{})
+		assertNoNullDeviceReadRoot(t, host)
+	})
 }

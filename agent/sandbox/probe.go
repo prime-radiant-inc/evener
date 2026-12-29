@@ -123,7 +123,9 @@ type HostFacts struct {
 	// session start. A non-empty $GIT_CONFIG_GLOBAL replaces both FILES; a
 	// set-but-empty or unreadable value names no config git reads (git ignores
 	// it and the developer's settings are silently absent), so nothing is
-	// granted for it.
+	// granted for it. An override naming the null device contributes nothing:
+	// every sandbox already provides /dev/null, and on Linux a read root there
+	// would be bound before --dev and shadowed, which admission rejects.
 	GitGlobalConfigPaths []string
 
 	// GitSystemConfigPaths are the SYSTEM-WIDE git config FILES git reads on
@@ -137,7 +139,8 @@ type HostFacts struct {
 	// 2.43), so without the grant the environment variable could make every git
 	// command in a restricted session fail. Like GitGlobalConfigPaths it is
 	// READ-ONLY, FILE-EXACT, changes no write surface, and loses to the
-	// credential denylist.
+	// credential denylist. The null device contributes nothing for the same
+	// reason as GitGlobalConfigPaths.
 	GitSystemConfigPaths []string
 
 	// GitCeilingDirs are the absolute directories named by the host's
@@ -1039,13 +1042,15 @@ func probeGitSystemConfigPaths(system probeSystem) []string {
 // file admitted is the file granted: the value must be absolute, free of ".."
 // components (a ".." after a symlink resolves to a different object than
 // filepath.Clean reports, and the cleaned spelling is the grant), and name an
-// existing non-directory file.
+// existing non-directory file. An override naming the null device contributes
+// nothing: every sandbox already provides /dev/null, and on Linux a read root
+// there would be bound before --dev and shadowed, which admission rejects.
 func gitConfigFileOverride(value string, system probeSystem) []string {
 	if value == "" {
 		return nil
 	}
 	cleaned := filepath.Clean(value)
-	if !filepath.IsAbs(cleaned) || hasParentComponent(value) || !system.nonDirectoryFile(cleaned) {
+	if !filepath.IsAbs(cleaned) || hasParentComponent(value) || cleaned == os.DevNull || !system.nonDirectoryFile(cleaned) {
 		return nil
 	}
 	return []string{cleaned}
