@@ -37,7 +37,7 @@ func TestDisposeKeepBranch_DeletedFolderReleasesTheBranch(t *testing.T) {
 	commitStableLaneChange(t, lanePath)
 	deleteLaneFolder(t, lanePath)
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true}); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
 	if hasWorktreeRecord(t, r, lanePath) {
@@ -54,7 +54,7 @@ func TestDisposeKeepBranch_DeletedFolderKeepsAForeignLock(t *testing.T) {
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", "someone else's", lanePath)
 	deleteLaneFolder(t, lanePath)
 
-	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true}); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
 	if !hasWorktreeRecord(t, r, lanePath) || !r.branchExists(t, canaryLaneBranch) {
@@ -73,7 +73,7 @@ func TestDisposeKeepBranch_AlreadyDisposedWithoutRecordKeepsTheBranch(t *testing
 		t.Fatal(err)
 	}
 
-	res, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true})
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true})
 	if err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestDispose_AlreadyDisposedClearsItsOwnLock(t *testing.T) {
 			}
 			deleteLaneFolder(t, lanePath)
 
-			if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: keepBranch}); err != nil {
+			if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: keepBranch}); err != nil {
 				t.Fatalf("dispose: %v", err)
 			}
 			if hasWorktreeRecord(t, r, lanePath) {
@@ -146,12 +146,12 @@ func TestDispose_AgainKeepsAWorktreeAddedForTheKeptBranch(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
-	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{keepBranch: true}); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
 		t.Fatalf("dispose keep_branch: %v", err)
 	}
 	wtGit(t, r.mainRoot, "worktree", "add", lanePath, canaryLaneBranch)
 
-	for _, opts := range []disposeOptions{{}, {keepBranch: true}, {force: true, forceDirty: true}} {
+	for _, opts := range []worktree.DisposeOptions{{}, {KeepBranch: true}, {Force: true, ForceDirty: true}} {
 		_, _ = r.s.worktreeDispose(context.Background(), id, opts)
 		if !laneWorktreePresent(lanePath) || !hasWorktreeRecord(t, r, lanePath) || !r.branchExists(t, canaryLaneBranch) {
 			t.Fatalf("dispose %+v took a worktree that is not the delegate's", opts)

@@ -271,87 +271,8 @@ func TestSweepPolicy(t *testing.T) {
 	if !policy.abortOnError {
 		t.Fatalf("expected abortOnError=true for sweep")
 	}
-	if policy.disposableAt == nil {
-		t.Fatalf("expected non-nil disposableAt")
-	}
-	if policy.disposableBranch == nil {
-		t.Fatalf("expected non-nil disposableBranch")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// resolveBaseFromActiveRoot (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestResolveBaseFromActiveRootEmpty(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "abcdef1234567890\n", nil
-	}
-	sha, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sha != "abcdef1234567890" {
-		t.Fatalf("sha = %q", sha)
-	}
-}
-
-func TestResolveBaseFromActiveRootWithRef(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "deadbeef\n", nil
-	}
-	sha, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "main")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sha != "deadbeef" {
-		t.Fatalf("sha = %q", sha)
-	}
-}
-
-func TestResolveBaseFromActiveRootDashPrefix(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "--inject")
-	if err == nil || !strings.Contains(err.Error(), "must not start with") {
-		t.Fatalf("expected dash prefix error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootWhitespace(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "ref with space")
-	if err == nil || !strings.Contains(err.Error(), "must not contain whitespace") {
-		t.Fatalf("expected whitespace error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootUnresolvable(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", errors.New("unknown ref")
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "badref")
-	if err == nil || !strings.Contains(err.Error(), "cannot be resolved to a commit") {
-		t.Fatalf("expected resolve error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootEmptySHA(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "  \n", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "")
-	if err == nil || !strings.Contains(err.Error(), "cannot be resolved") {
-		t.Fatalf("expected error for empty SHA, got %v", err)
+	if policy.collection != worktree.Explicit {
+		t.Fatalf("sweep uses collection mode %v", policy.collection)
 	}
 }
 
@@ -721,32 +642,6 @@ func TestWorktreeSweepEntryToMap(t *testing.T) {
 	}
 	if m["reason"] != "collected" {
 		t.Fatalf("reason = %v", m["reason"])
-	}
-}
-
-// ---------------------------------------------------------------------------
-// disposableReason (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestDisposableReasonUnchanged(t *testing.T) {
-	t.Parallel()
-	run := worktree.GitRunner(func(args ...string) (string, error) {
-		return "", nil
-	})
-	disposable, reason, err := disposableReason(run, "abc123", "abc123", "main")
-	if err != nil || !disposable || reason != "unchanged" {
-		t.Fatalf("disposable=%v reason=%q err=%v", disposable, reason, err)
-	}
-}
-
-func TestDisposableReasonGitError(t *testing.T) {
-	t.Parallel()
-	run := worktree.GitRunner(func(args ...string) (string, error) {
-		return "", errors.New("git failed")
-	})
-	_, _, err := disposableReason(run, "abc", "def", "main")
-	if err == nil {
-		t.Fatalf("expected error from git failure")
 	}
 }
 

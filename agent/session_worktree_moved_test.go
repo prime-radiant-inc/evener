@@ -125,7 +125,7 @@ func TestALaneMovedElsewhereIsKept(t *testing.T) {
 			return err
 		}},
 		"dispose": {delegate, func(r *wtRepo, id string) error {
-			_, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: true, forceDirty: true})
+			_, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{Force: true, ForceDirty: true})
 			return err
 		}},
 		"sweep": {named, func(r *wtRepo, _ string) error {

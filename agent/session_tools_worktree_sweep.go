@@ -81,12 +81,8 @@ type laneSweepPolicy struct {
 	// (P3's revival/hand-off window, keyed on the touched-on-KEEP mtime). The
 	// sweep op's pass 1 disables it (0); pass 2 keeps worktree.ReconcileGrace.
 	grace time.Duration
-	// disposableAt judges an entry that still has a live worktree (sweep 1): it
-	// runs any cleanliness/tip checks itself and returns (ok, reasonTag, err).
-	// A non-nil err is always a soft per-lane skip in BOTH policies.
-	disposableAt func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (ok bool, headSHA, reason string, err error)
-	// disposableBranch judges a branch with no registered worktree (sweep 2).
-	disposableBranch func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (ok bool, reason string, err error)
+	// Use the same merge evidence for the checkout and its separate branch.
+	collection worktree.Collection
 	// abortOnError selects what a record that cannot be deleted does to pass 2:
 	// true → the sweep returns the error and aborts (the sweep op); false → the record is
 	// reported skipped and the sweep continues (P3: ENOENT is a normal race loss).
@@ -129,35 +125,8 @@ func sweepPolicy() laneSweepPolicy {
 	return laneSweepPolicy{
 		abortOnError:             true,
 		reclaimStrandedOwnMarker: true,
-		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, string, error) {
-			clean, offending, cErr := worktree.CleanTree(run, lanePath)
-			if cErr != nil {
-				return false, "", "status check failed: " + cErr.Error(), cErr
-			}
-			if !clean {
-				return false, "", "dirty: " + strings.Join(offending, ", "), nil
-			}
-			tipOut, tErr := run("-C", lanePath, "rev-parse", "HEAD")
-			if tErr != nil {
-				return false, "", "rev-parse HEAD failed: " + tErr.Error(), tErr
-			}
-			head := strings.TrimSpace(tipOut)
-			ok, reason, dErr := disposableOrMergeCheckFailure(run, head, sc.BaseSHA, sc.MergeTarget)
-			return ok, head, reason, dErr
-		},
-		disposableBranch: disposableOrMergeCheckFailure,
+		collection:               worktree.Explicit,
 	}
-}
-
-// disposableOrMergeCheckFailure is disposableReason with a failed merge check
-// reported as the skip reason, alongside the error that decides whether the
-// sweep aborts.
-func disposableOrMergeCheckFailure(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error) {
-	disposable, reasonTag, dErr := disposableReason(run, tip, baseSHA, mergeTarget)
-	if dErr != nil {
-		return false, "merge check failed: " + dErr.Error(), dErr
-	}
-	return disposable, reasonTag, nil
 }
 
 // collectRegisteredLanes disposes of registered managed worktrees (spec §5
@@ -316,13 +285,7 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 			}
 		}
 
-		disposable, headSHA, reasonTag, dErr := policy.disposableAt(laneRun, e.Path, sc)
-		if dErr == nil && disposable {
-			ok, reason, bErr := judgeLaneBranch(run, sc.BranchOrName(), headSHA, sc.BaseSHA, sc.MergeTarget, policy.disposableBranch)
-			if bErr != nil || !ok {
-				disposable, reasonTag, dErr = ok, reason, bErr
-			}
-		}
+		disposable, reasonTag, dErr := policy.collection.CheckLane(laneRun, run, e.Path, sc)
 		// The unlock is the deliverable for a lane the release opened but this
 		// pass cannot collect — not disposable, or not provably disposable: the
 		// lane stays, visible to the merge and force paths that were the only
@@ -624,7 +587,7 @@ func (s *Session) collectLane(run worktree.GitRunner, control *execenv.LocalExec
 		// state, so continue to the sidecar delete. Doubt is non-destructive, as
 		// in the worktree remove above: a branch that still exists, or a probe
 		// that could not answer, stays a real failure.
-		gone, probeErr := branchGone(run, branch)
+		gone, probeErr := worktree.BranchGone(run, branch)
 		if probeErr != nil || !gone {
 			return "", fmt.Errorf("deleting branch %q: %w", branch, err)
 		}
@@ -633,59 +596,6 @@ func (s *Session) collectLane(run worktree.GitRunner, control *execenv.LocalExec
 		return "", fmt.Errorf("deleting sidecar for %q: %w", name, err)
 	}
 	return warning, nil
-}
-
-// laneBranchTip resolves the branch a lane's removal deletes, whose commits the
-// lane's HEAD need not reach: another commit or branch may be checked out.
-// exists is false when there is no such branch to delete.
-func laneBranchTip(run worktree.GitRunner, branch string) (tip string, exists bool, err error) {
-	out, err := run("rev-parse", "--verify", "refs/heads/"+branch)
-	if err != nil {
-		if gone, probeErr := branchGone(run, branch); probeErr == nil && gone {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("resolving branch %q: %w", branch, err)
-	}
-	return strings.TrimSpace(out), true, nil
-}
-
-// judgeLaneBranch applies judge to the branch a lane's removal deletes, whose
-// commits the lane's HEAD need not reach. headSHA is a tip the caller has
-// already found disposable. A branch confirmed absent, or still at headSHA,
-// passes without another judgment and with no reason.
-func judgeLaneBranch(run worktree.GitRunner, branch, headSHA, baseSHA, mergeTarget string, judge func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error)) (ok bool, reason string, err error) {
-	tip, exists, err := laneBranchTip(run, branch)
-	if err != nil {
-		return false, "branch check failed: " + err.Error(), err
-	}
-	if !exists || tip == headSHA {
-		return true, "", nil
-	}
-	return judge(run, tip, baseSHA, mergeTarget)
-}
-
-// disposableReason judges whether tip is disposable per spec §5's shared
-// unchanged/merged test: tip == baseSHA (unchanged), or merged into
-// mergeTarget's recorded tip (never HEAD). reason is "unchanged",
-// "merged (ancestry)", "merged (cherry)", "merge target unknown", or
-// "unmerged" — always set, whether or not disposable is true, so callers can
-// use it directly as a skip reason on the false path.
-func disposableReason(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (disposable bool, reason string, err error) {
-	if tip == baseSHA {
-		return true, "unchanged", nil
-	}
-	mr, err := worktree.Merged(run, tip, mergeTarget, baseSHA)
-	if err != nil {
-		return false, "", err
-	}
-	switch {
-	case mr.Merged:
-		return true, fmt.Sprintf("merged (%s)", mr.Arm), nil
-	case mr.TargetUnknown:
-		return false, "merge target unknown", nil
-	default:
-		return false, "unmerged", nil
-	}
 }
 
 // reconcileOrphanSidecars reconciles metadata sidecars with no matching
@@ -782,7 +692,7 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 		}
 
 		branch := sc.BranchOrName()
-		if !branchExists(run, branch) {
+		if !worktree.BranchExists(run, branch) {
 			if err := s.deleteWorktreeSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
 				if policy.abortOnError {
 					return nil, nil, fmt.Errorf("manage_worktree sweep: deleting stale sidecar %q: %w", sc.Name, err)
@@ -818,7 +728,7 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 
 		// Not adopted (tip == base_sha, tip == tip_sha_at_removal, or no
 		// removal record): eligible for the merge-gated branch deletion.
-		disposable, reasonTag, dErr := policy.disposableBranch(run, tip, sc.BaseSHA, sc.MergeTarget)
+		disposable, reasonTag, dErr := policy.collection.CheckTip(run, tip, sc)
 		if dErr != nil {
 			skipped = append(skipped, WorktreeSweepEntry{Name: sc.Name, Reason: reasonTag})
 			continue
@@ -899,7 +809,7 @@ func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.Loca
 		}
 		// With the folder gone, the registry record is all that holds a
 		// detached HEAD.
-		n, err := recordOnlyCommits(run, e)
+		n, err := worktree.RecordOnlyCommits(run, e)
 		if err != nil {
 			return false, fmt.Sprintf("cannot check the detached HEAD %s of %s: %v", e.Head, e.Path, err), nil
 		}
@@ -935,74 +845,10 @@ func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.Loca
 	return true, "", nil
 }
 
-// resolveBaseFromActiveRoot resolves baseRef to an explicit commit SHA against
-// activeRoot (spec §2 "Base resolution"). An absent base defaults to HEAD.
-// baseRef is trimmed and rejected for whitespace, control characters, or a
-// leading '-' before git sees it, so an option-like value can never be
-// interpreted as a flag.
-func resolveBaseFromActiveRoot(run worktree.GitRunner, activeRoot, baseRef string) (string, error) {
-	ref := strings.TrimSpace(baseRef)
-	if ref == "" {
-		ref = "HEAD"
-	}
-	if strings.HasPrefix(ref, "-") {
-		return "", fmt.Errorf("manage_worktree create: base_ref %q must not start with %q", ref, "-")
-	}
-	if strings.ContainsFunc(ref, func(r rune) bool { return r <= ' ' }) {
-		return "", fmt.Errorf("manage_worktree create: base_ref %q must not contain whitespace or control characters", ref)
-	}
-	out, err := run("-C", activeRoot, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-	sha := strings.TrimSpace(out)
-	if err == nil && sha == "" {
-		err = errors.New("git named no commit")
-	}
-	if err != nil {
-		return "", fmt.Errorf("manage_worktree create: base_ref %q cannot be resolved to a commit from %s: %w", ref, activeRoot, err)
-	}
-	return sha, nil
-}
-
-// branchExists reports whether refs/heads/<name> already exists.
-func branchExists(run worktree.GitRunner, name string) bool {
-	_, err := run("show-ref", "--verify", "--quiet", "refs/heads/"+name)
-	return err == nil
-}
-
-// branchGone reports whether refs/heads/<name> is confirmed absent. It uses
-// for-each-ref, which exits 0 when the pattern matches nothing, so a non-nil
-// error means the probe itself could not answer and callers must treat it as
-// doubt, not as absence: unlike branchExists, this distinguishes the two.
-func branchGone(run worktree.GitRunner, name string) (bool, error) {
-	out, err := run("for-each-ref", "--format=%(refname)", "refs/heads/"+name)
-	if err != nil {
-		return false, err
-	}
-	// for-each-ref also matches a literal pattern as a prefix up to a slash, so
-	// refs/heads/foo matches refs/heads/foo/bar. Only an exact refname line means
-	// the branch itself still exists; a descendant line means foo is gone.
-	want := "refs/heads/" + name
-	for line := range strings.SplitSeq(out, "\n") {
-		if strings.TrimSpace(line) == want {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // managedWorktreeExists reports whether a managed worktree already lives at
 // worktreePath (a directory carrying a .git pointer), so create only suggests
 // switch when switch would actually succeed (spec §3 step 4).
 func managedWorktreeExists(worktreePath string) bool {
 	_, err := os.Stat(filepath.Join(worktreePath, ".git"))
 	return err == nil
-}
-
-// branchAtRoot returns the branch checked out at root, or "" when root is on a
-// detached HEAD (spec §6 merge_target).
-func branchAtRoot(run worktree.GitRunner, root string) string {
-	out, err := run("-C", root, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(out)
 }

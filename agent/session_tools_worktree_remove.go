@@ -278,7 +278,7 @@ func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []wor
 	if !ok {
 		return "", nil
 	}
-	n, err := recordOnlyCommits(run, entry)
+	n, err := worktree.RecordOnlyCommits(run, entry)
 	if err != nil {
 		if force {
 			return "", nil //nolint:nilerr // force discards whether or not they can be counted
@@ -292,21 +292,6 @@ func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []wor
 		return "", fmt.Errorf("manage_worktree %s: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", op, target, n)
 	}
 	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, entry.Head), nil
-}
-
-// recordOnlyCommits counts the commits a worktree's record alone holds: those of
-// a detached HEAD that no branch, tag or remote ref reaches.
-func recordOnlyCommits(run worktree.GitRunner, entry worktree.PorcelainEntry) (int, error) {
-	if !entry.Detached {
-		return 0, nil
-	}
-	return unreferencedCommitCount(run, entry.Head)
-}
-
-// unreferencedCommitCount counts the commits reachable from rev that no branch,
-// tag or remote ref holds.
-func unreferencedCommitCount(run worktree.GitRunner, rev string) (int, error) {
-	return revListCount(run, "rev-list", "--count", rev, "--not", "--branches", "--tags", "--remotes")
 }
 
 // restoreFromRemovedWorktree is step 7.
@@ -383,7 +368,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 	// delegateRecordQuiescent no longer counts a session's own undelivered
 	// render as work.
 	for _, dlg := range cascade.StableDelegateIDs {
-		if _, err := s.worktreeDispose(ctx, dlg, disposeOptions{}); err != nil {
+		if _, err := s.worktreeDispose(ctx, dlg, worktree.DisposeOptions{}); err != nil {
 			// Name dispose's own force, not remove's: remove's force runs
 			// the sanctioned cascade and never widens a cascaded dispose's
 			// gates, so re-invoking remove force:true would only loop.
@@ -422,7 +407,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 		// The branch is deleted iff it is really gone, never asserted
 		// from the fact that a dispose ran (a failed branch delete
 		// downgrades to a warning inside dispose, keeping the branch).
-		return WorktreeRemoveResult{Path: target, Branch: branch, BranchDeleted: !branchExists(run, branch), Warning: cascadeWarning}, true, nil
+		return WorktreeRemoveResult{Path: target, Branch: branch, BranchDeleted: !worktree.BranchExists(run, branch), Warning: cascadeWarning}, true, nil
 	}
 	// Belt and braces: a successful dispose always evicts its blocker's
 	// retained child (disposeExecute step 7) regardless of whether the

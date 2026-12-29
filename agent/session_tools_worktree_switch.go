@@ -37,7 +37,7 @@ func (s *Session) switchToCurrentNoOp(run worktree.GitRunner, target string, loc
 			"manage_worktree switch: %s is the worktree already occupied, but it is not locked with this session's own marker (%s); refusing",
 			target, detail)
 	}
-	return WorktreeSwitchResult{Path: target, Branch: branchAtRoot(run, target), NoOp: true}, nil
+	return WorktreeSwitchResult{Path: target, Branch: worktree.BranchAtRoot(run, target), NoOp: true}, nil
 }
 
 // worktreeEnterManaged performs the by-name switch choreography (spec §4
@@ -147,7 +147,7 @@ func (s *Session) worktreeEnterManagedWithPorcelain(st worktreeState, run worktr
 	entered = true
 
 	// Step 6: report the path and branch.
-	return WorktreeSwitchResult{Path: target, Branch: branchAtRoot(run, target)}, nil
+	return WorktreeSwitchResult{Path: target, Branch: worktree.BranchAtRoot(run, target)}, nil
 }
 
 // worktreeSwitchByName performs the switch-by-name operation (spec §4 switch,
@@ -388,7 +388,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	// name the adopted lane's own branch — making it trivially "merged" and so
 	// collectible by the next sweep. The main checkout's branch is the stable,
 	// non-self-referential answer.
-	mergeTarget := branchAtRoot(run, st.mainRepoRoot)
+	mergeTarget := worktree.BranchAtRoot(run, st.mainRepoRoot)
 
 	// base_sha is where this lane diverged from that target, never its current
 	// HEAD: recording HEAD would make an adopted lane full of committed work

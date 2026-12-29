@@ -150,7 +150,7 @@ func TestCovBranchExists(t *testing.T) {
 		}
 		return "", &os.PathError{Op: "git", Path: ".", Err: os.ErrNotExist}
 	}
-	if branchExists(run, "nonexistent") {
+	if worktree.BranchExists(run, "nonexistent") {
 		t.Fatal("nonexistent branch should return false")
 	}
 
@@ -162,48 +162,8 @@ func TestCovBranchExists(t *testing.T) {
 		}
 		return "refs/heads/test-branch", nil
 	}
-	if !branchExists(runOK, "test-branch") {
+	if !worktree.BranchExists(runOK, "test-branch") {
 		t.Fatal("existing branch should return true")
-	}
-}
-
-// TestCovBranchAtRoot covers branchAtRoot.
-func TestCovBranchAtRoot(t *testing.T) {
-	t.Parallel()
-	// Error case — returns empty string.
-	runErr := func(args ...string) (string, error) {
-		want := []string{"-C", "/repo", "symbolic-ref", "--quiet", "--short", "HEAD"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "", &os.PathError{Op: "git", Path: ".", Err: os.ErrNotExist}
-	}
-	if got := branchAtRoot(runErr, "/repo"); got != "" {
-		t.Fatalf("error case: got %q", got)
-	}
-
-	// Success case.
-	runOK := func(args ...string) (string, error) {
-		want := []string{"-C", "/repo", "symbolic-ref", "--quiet", "--short", "HEAD"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "main\n", nil
-	}
-	if got := branchAtRoot(runOK, "/repo"); got != "main" {
-		t.Fatalf("success: got %q, want main", got)
-	}
-
-	// Detached HEAD (empty output but no error).
-	runDetached := func(args ...string) (string, error) {
-		want := []string{"-C", "/repo", "symbolic-ref", "--quiet", "--short", "HEAD"}
-		if !reflect.DeepEqual(args, want) {
-			t.Fatalf("git args = %v, want %v", args, want)
-		}
-		return "", nil
-	}
-	if got := branchAtRoot(runDetached, "/repo"); got != "" {
-		t.Fatalf("detached: got %q, want empty", got)
 	}
 }
 

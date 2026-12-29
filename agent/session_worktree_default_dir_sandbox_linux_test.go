@@ -89,7 +89,7 @@ func TestSandboxedDefaultDirRetiresManagedLanes(t *testing.T) {
 					name: "dispose",
 					seed: func(t *testing.T, r *wtRepo) (string, string) { return delegate(t, r, "") },
 					op: func(_ *testing.T, r *wtRepo, name, _ string) error {
-						_, err := r.s.worktreeDispose(ctx, name, disposeOptions{})
+						_, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{})
 						return err
 					},
 				},
@@ -97,7 +97,7 @@ func TestSandboxedDefaultDirRetiresManagedLanes(t *testing.T) {
 					name: "dispose keeping branch",
 					seed: func(t *testing.T, r *wtRepo) (string, string) { return delegate(t, r, "") },
 					op: func(_ *testing.T, r *wtRepo, name, _ string) error {
-						_, err := r.s.worktreeDispose(ctx, name, disposeOptions{keepBranch: true})
+						_, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{KeepBranch: true})
 						return err
 					},
 					branchKept: true,
@@ -173,7 +173,7 @@ func TestSandboxedDefaultDirUnderTmpRetiresManagedLanes(t *testing.T) {
 		t.Fatalf("lane still exists at %s (lstat err=%v)", namedPath, err)
 	}
 	id, delegateLane, _ := r.seedStableIsolationLane(t)
-	if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err != nil {
+	if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("dispose under /tmp: %v", err)
 	}
 	if _, err := os.Lstat(delegateLane); !os.IsNotExist(err) {
@@ -257,7 +257,7 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		if _, err := r.s.worktreeRemove(ctx, "boxed", false, false, true); err == nil {
 			t.Fatal("read-only sandbox removed managed lane")
 		}
-		if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err == nil {
+		if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{}); err == nil {
 			t.Fatal("read-only sandbox disposed delegate lane")
 		}
 		r.porcelainEntry(t, path)
@@ -410,7 +410,7 @@ func TestSandboxedSymlinkedWorktreeDirBaseDisposesDelegateLane(t *testing.T) {
 			}
 			r.s.cfg.WorktreeDir = linkBase
 			id, lane, _ := r.seedStableIsolationLane(t)
-			if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err != nil {
+			if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{}); err != nil {
 				t.Fatalf("dispose via symlinked worktree_dir base: %v", err)
 			}
 			if _, err := os.Lstat(lane); !os.IsNotExist(err) {

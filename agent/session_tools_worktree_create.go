@@ -116,12 +116,12 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %q is not a valid git branch name", errPrefix, branch)
 	}
 
-	baseSHA, err := resolveBaseFromActiveRoot(run, activeRoot, baseRef)
+	baseSHA, err := worktree.ResolveBase(run, activeRoot, baseRef)
 	if err != nil {
 		return worktreeCreateCoreResult{}, err
 	}
 
-	if branchExists(run, branch) {
+	if worktree.BranchExists(run, branch) {
 		msg := fmt.Sprintf("%s: branch %q already exists", errPrefix, branch)
 		if managedWorktreeExists(owned.pathFor(name)) {
 			msg += "; use manage_worktree switch to enter its worktree"
@@ -140,7 +140,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 
 	// merge_target is the branch checked out at the active root at creation
 	// time; empty when the active root is on a detached HEAD (spec §6).
-	mergeTarget := branchAtRoot(run, activeRoot)
+	mergeTarget := worktree.BranchAtRoot(run, activeRoot)
 
 	// Step 5: MkdirAll the sidecar parent and write the sidecar FIRST, O_EXCL.
 	if mkErr := os.MkdirAll(metaDir, 0o755); mkErr != nil {

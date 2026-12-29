@@ -351,7 +351,7 @@ func TestDisposeKeptLane_UnreadableStateReportedUnknown(t *testing.T) {
 
 	// The dirty read at the note is a REPEAT read: the disposal predicate
 	// already ran `status` twice for this lane (worktree.Unchanged's and
-	// laneAutoCollectible's own CleanTree). Failing every `status` would make
+	// the automatic collection check's CleanTree). Failing every `status` would make
 	// the predicate bail first down the "state unverifiable" branch, so this
 	// fails from the third match onward — the shape a spent close budget has,
 	// where the predicate completed and the render-time read no longer can.

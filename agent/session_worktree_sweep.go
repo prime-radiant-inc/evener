@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -166,12 +165,7 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 		delegateOnly: true,
 		grace:        laneGrace,
 		abortOnError: false,
-		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, string, error) {
-			head, ok, err := laneHeadAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
-			ok, reason, err := autoCollectibleVerdict(ok, err)
-			return ok, head, reason, err
-		},
-		disposableBranch: judgeAutoCollectibleBranch,
+		collection:   worktree.Automatic,
 		prepareDispose: func(delegateID string) error {
 			if owned[delegateID] {
 				return s.prepareStableLaneDisposal(delegateID)
@@ -179,23 +173,6 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 			return nil
 		},
 	}
-}
-
-// judgeAutoCollectibleBranch is laneAutoCollectibleBranch in the shape a sweep
-// policy judges a branch with.
-func judgeAutoCollectibleBranch(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error) {
-	return autoCollectibleVerdict(laneAutoCollectibleBranch(run, tip, baseSHA, mergeTarget))
-}
-
-// autoCollectibleVerdict attaches the sweep's skip reason to a D0-auto result.
-func autoCollectibleVerdict(ok bool, err error) (bool, string, error) {
-	if err != nil {
-		return false, "auto-collectible check failed: " + err.Error(), err
-	}
-	if !ok {
-		return false, "not auto-collectible", nil
-	}
-	return true, "auto-collectible", nil
 }
 
 // ownedDelegateIDSet returns the stable worktree delegate ids directly owned by
@@ -223,21 +200,4 @@ func (s *Session) prepareStableLaneDisposal(delegateID string) error {
 	}
 	s.delegateController.emitDelegateUpdates(plans)
 	return nil
-}
-
-// laneAutoCollectibleBranch applies the D0-auto predicate to a branch with no
-// registered worktree (spec §P3 sweep-2 arm): collectible when its tip equals
-// the recorded base SHA (never advanced) or is ancestry-merged into its LOCAL
-// merge_target. It never runs the cherry/patch-equivalence arm and never
-// consults remote-tracking refs, so an orphan reclaim can never delete commits
-// unreachable from a local branch. There is no worktree to check for dirtiness.
-func laneAutoCollectibleBranch(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, error) {
-	if strings.TrimSpace(tip) == baseSHA {
-		return true, nil
-	}
-	m, err := worktree.MergedAncestryLocal(run, strings.TrimSpace(tip), mergeTarget)
-	if err != nil {
-		return false, err
-	}
-	return m.Merged, nil
 }

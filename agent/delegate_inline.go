@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -1184,7 +1185,7 @@ func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID, 
 	if s == nil || delegateID == "" {
 		return ""
 	}
-	res, err := s.worktreeDispose(ctx, delegateID, disposeOptions{})
+	res, err := s.worktreeDispose(ctx, delegateID, worktree.DisposeOptions{})
 	if err == nil && !laneWorktreePresent(res.LanePath) {
 		return ""
 	}

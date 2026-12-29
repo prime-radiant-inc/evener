@@ -294,7 +294,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if err != nil {
 		return nil
 	}
-	ahead, branchCounted, ok := laneAheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
+	ahead, branchCounted, ok := worktree.AheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
 	if !ok {
 		return nil
 	}
