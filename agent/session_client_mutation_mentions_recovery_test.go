@@ -50,7 +50,7 @@ func assertMentionRecoveryQueue(t *testing.T, s *Session, ids, mutationIDs []str
 		t.Fatalf("queue arrays not aligned: %+v", queue)
 	}
 	s.mu.Lock()
-	runtimeQueue := append([]queuedInput(nil), s.inbox.inputQueue...)
+	runtimeQueue := append([]queuedInput(nil), s.inbox.InputsSnapshot()...)
 	s.mu.Unlock()
 	if len(runtimeQueue) != len(want) {
 		t.Fatalf("runtime queue depth = %d, want %d", len(runtimeQueue), len(want))

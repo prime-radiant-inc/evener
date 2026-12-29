@@ -21,28 +21,6 @@ func TestS2Cov_WarningHookMessage(t *testing.T) {
 	}
 }
 
-func TestS2Cov_QueuedEntryPreviewLine(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		entry queuedInput
-		want  string
-	}{
-		{"text wins", queuedInput{Text: "hello\nworld"}, "hello"},
-		{"single image", queuedInput{Images: []ImageAttachment{{}}}, "[image]"},
-		{"multiple images", queuedInput{Images: []ImageAttachment{{}, {}, {}}}, "[3 images]"},
-		{"empty", queuedInput{}, ""},
-		{"blank text falls to image", queuedInput{Text: "   ", Images: []ImageAttachment{{}}}, "[image]"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := queuedEntryPreviewLine(tc.entry); got != tc.want {
-				t.Fatalf("queuedEntryPreviewLine = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestS2Cov_JobNotifications(t *testing.T) {
 	t.Parallel()
 	if got := jobNotifications(nil); got != nil {

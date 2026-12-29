@@ -517,7 +517,7 @@ func TestSetHumanNoteStoresAndSteers(t *testing.T) {
 		t.Fatalf("NOTES_UPDATED human note = %q, want %q", data.HumanNote, note)
 	}
 	s.mu.Lock()
-	queue := append([]steeringMessage(nil), s.inbox.steeringQueue...)
+	queue := append([]steeringMessage(nil), s.inbox.SteeringSnapshot()...)
 	s.mu.Unlock()
 	if len(queue) != 1 {
 		t.Fatalf("steering queue length = %d, want 1", len(queue))
@@ -553,7 +553,7 @@ func TestSetHumanNoteRetryOfOneOuterIDSteersOnce(t *testing.T) {
 		t.Fatalf("inner retry disposition = %q, want %q", resp.Receipt.Disposition, appwire.MutationDispositionReplayed)
 	}
 	s.mu.Lock()
-	n := len(s.inbox.steeringQueue)
+	n := s.inbox.SteeringDepth()
 	s.mu.Unlock()
 	if n != 1 {
 		t.Fatalf("steering queue length = %d, want exactly 1", n)
@@ -571,7 +571,7 @@ func TestSetHumanNoteNoOpOnEqualText(t *testing.T) {
 		t.Fatalf("empty save on empty note = %q, %v; want empty, nil", stored, err)
 	}
 	s.mu.Lock()
-	n := len(s.inbox.steeringQueue)
+	n := s.inbox.SteeringDepth()
 	s.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("steering queue length = %d, want 0 after no-op", n)
@@ -591,7 +591,7 @@ func TestSetHumanNoteClearUsesClearedMarker(t *testing.T) {
 		t.Fatalf("clear = %q, %v; want empty, nil", stored, err)
 	}
 	s.mu.Lock()
-	queue := append([]steeringMessage(nil), s.inbox.steeringQueue...)
+	queue := append([]steeringMessage(nil), s.inbox.SteeringSnapshot()...)
 	s.mu.Unlock()
 	if len(queue) != 2 {
 		t.Fatalf("steering queue length = %d, want 2", len(queue))
@@ -613,7 +613,7 @@ func TestSetHumanNoteSteerIndentsContinuationLines(t *testing.T) {
 		t.Fatalf("set: %v", err)
 	}
 	s.mu.Lock()
-	queue := append([]steeringMessage(nil), s.inbox.steeringQueue...)
+	queue := append([]steeringMessage(nil), s.inbox.SteeringSnapshot()...)
 	s.mu.Unlock()
 	if len(queue) != 1 {
 		t.Fatalf("steering queue length = %d, want 1", len(queue))
@@ -927,7 +927,7 @@ func TestHumanNoteSteerKindSurvivesDurableReconstruction(t *testing.T) {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
 	s.mu.Lock()
-	live := append([]steeringMessage(nil), s.inbox.steeringQueue...)
+	live := append([]steeringMessage(nil), s.inbox.SteeringSnapshot()...)
 	s.mu.Unlock()
 	if len(live) != 1 || live[0].Kind != events.SteeringKindHumanNote {
 		t.Fatalf("live steer kind = %+v, want one human-note entry", live)

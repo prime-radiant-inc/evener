@@ -130,12 +130,12 @@ func (s *Session) CancelQueued(_ context.Context, index int, expectedID string) 
 func (s *Session) QueuePreview() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.inbox.inputQueue) == 0 {
+	if s.inbox.InputDepth() == 0 {
 		return nil
 	}
-	out := make([]string, len(s.inbox.inputQueue))
-	for i, entry := range s.inbox.inputQueue {
-		out[i] = queuedEntryPreviewLine(entry)
+	out := make([]string, s.inbox.InputDepth())
+	for i, entry := range s.inbox.InputsSnapshot() {
+		out[i] = entry.PreviewLine()
 	}
 	return out
 }
@@ -148,11 +148,11 @@ func (s *Session) QueuePreview() []string {
 func (s *Session) QueueIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.inbox.inputQueue) == 0 {
+	if s.inbox.InputDepth() == 0 {
 		return nil
 	}
-	out := make([]string, len(s.inbox.inputQueue))
-	for i, entry := range s.inbox.inputQueue {
+	out := make([]string, s.inbox.InputDepth())
+	for i, entry := range s.inbox.InputsSnapshot() {
 		out[i] = entry.ID
 	}
 	return out
@@ -166,11 +166,11 @@ func (s *Session) QueueIDs() []string {
 func (s *Session) QueueTexts() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.inbox.inputQueue) == 0 {
+	if s.inbox.InputDepth() == 0 {
 		return nil
 	}
-	out := make([]string, len(s.inbox.inputQueue))
-	for i, entry := range s.inbox.inputQueue {
+	out := make([]string, s.inbox.InputDepth())
+	for i, entry := range s.inbox.InputsSnapshot() {
 		out[i] = entry.Text
 	}
 	return out
@@ -217,11 +217,11 @@ type SteeringEntry struct {
 func (s *Session) SteeringQueueSnapshot() []SteeringEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.inbox.steeringQueue) == 0 {
+	if s.inbox.SteeringDepth() == 0 {
 		return nil
 	}
-	out := make([]SteeringEntry, len(s.inbox.steeringQueue))
-	for i, entry := range s.inbox.steeringQueue {
+	out := make([]SteeringEntry, s.inbox.SteeringDepth())
+	for i, entry := range s.inbox.SteeringSnapshot() {
 		copyImages := append([]ImageAttachment(nil), entry.Images...)
 		out[i] = SteeringEntry{Text: entry.Text, Images: copyImages, SkillNames: append([]string(nil), entry.SkillNames...), CommandNames: append([]string(nil), entry.CommandNames...)}
 	}

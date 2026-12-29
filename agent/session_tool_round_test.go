@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -101,7 +102,7 @@ func TestInjectPostToolSteering_LoopDetectionKeepsVisionCleanupOwnedUntilDrainCo
 	s.cfg.EnableLoopDetection = &enableLoopDetection
 	s.cfg.LoopDetectionWindow = 2
 	s.Steer("unrelated")
-	owner := &struct{ _ byte }{}
+	owner := admission.NewTurnOwner()
 	if !s.trySteerTurnOwnedMessage(steeringMessage{Text: "vision unavailable"}, owner) {
 		t.Fatal("failed to queue turn-owned steering")
 	}

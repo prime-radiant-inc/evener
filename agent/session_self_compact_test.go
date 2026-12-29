@@ -1128,7 +1128,7 @@ func TestForceCompact_EnqueuesSingleTaskListReminder(t *testing.T) {
 	sess.applyPendingForceCompact(context.Background())
 
 	sess.mu.Lock()
-	queued := append([]steeringMessage(nil), sess.inbox.steeringQueue...)
+	queued := append([]steeringMessage(nil), sess.inbox.SteeringSnapshot()...)
 	sess.mu.Unlock()
 	var taskReminders int
 	for _, msg := range queued {
@@ -1141,11 +1141,11 @@ func TestForceCompact_EnqueuesSingleTaskListReminder(t *testing.T) {
 	}
 
 	sess.mu.Lock()
-	sess.inbox.steeringQueue = nil
+	sess.inbox.ReplaceSteering(nil)
 	sess.mu.Unlock()
 	sess.handleCompactionTurn(schema.NewTurn(schema.TurnUserInput, llm.User("ordinary turn")))
 	sess.mu.Lock()
-	afterNonCompaction := append([]steeringMessage(nil), sess.inbox.steeringQueue...)
+	afterNonCompaction := append([]steeringMessage(nil), sess.inbox.SteeringSnapshot()...)
 	sess.mu.Unlock()
 	for _, msg := range afterNonCompaction {
 		if msg.Kind == events.SteeringKindTaskList {

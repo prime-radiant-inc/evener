@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -117,7 +118,7 @@ func clientMutationProjection(snapshot mutationstore.Snapshot) (appwire.QueueSta
 	}
 	for i, entry := range snapshot.InputQueue {
 		queued := queuedInputFromClientMutation(entry)
-		queue.Preview[i] = queuedEntryPreviewLine(queued)
+		queue.Preview[i] = queued.PreviewLine()
 		queue.IDs[i] = entry.ID
 		queue.ClientMutationIDs[i] = entry.ClientMutationID
 		queue.Texts[i] = queued.Text
@@ -142,7 +143,7 @@ func clientMutationProjection(snapshot mutationstore.Snapshot) (appwire.QueueSta
 			ProjectionState:  record.ProjectionState,
 		}
 	}
-	queue.FileCounts = nonZeroFileCounts(queue.FileCounts)
+	queue.FileCounts = admission.NonZeroFileCounts(queue.FileCounts)
 	pending := make([]appwire.PendingMutation, 0, len(pendingByID))
 	for _, mutation := range pendingByID {
 		pending = append(pending, mutation)
@@ -587,7 +588,7 @@ func (s *Session) carrierSteerOutcome(identity queuedClientMutationIdentity) car
 	}
 	snapshot := s.clientMutations.Committed()
 	s.mu.Lock()
-	recorded, inFlight := s.inbox.steeringInFlight[identity.ClientMutationID]
+	recorded, inFlight := s.inbox.InFlightState(identity.ClientMutationID)
 	s.mu.Unlock()
 	if recorded == "failed" || snapshot.Journal[identity.ClientMutationID].ExecutionState == "failed" {
 		return carrierSteerFailed
@@ -726,8 +727,8 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 		queue = append(queue, queuedInputFromClientMutation(entry))
 	}
 	s.mu.Lock()
-	s.inbox.inputQueue = queue
-	data := s.inbox.queueChangedData()
+	s.inbox.ReflectClientInput(queue)
+	data := s.inbox.QueueChangedData()
 	data.Revision = snapshot.QueueRevision
 	data.ClientMutationIDs = clientMutationQueueClientMutationIDs(snapshot.InputQueue)
 	s.mu.Unlock()
@@ -1413,7 +1414,7 @@ func (s *Session) reflectDurableClientSteering() {
 	snapshot := s.clientMutations.Committed()
 	client := clientSteeringFromSnapshot(snapshot)
 	s.mu.Lock()
-	s.inbox.reflectClientSteering(client)
+	s.inbox.ReflectClientSteering(client)
 	s.mu.Unlock()
 }
 
@@ -1526,12 +1527,15 @@ func (s *Session) restoreDurableClientMutationQueues() {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore client mutations failed: %v", err)})
 	}
 	snapshot := s.clientMutations.Committed()
-	s.inbox.inputQueue = make([]queuedInput, 0, len(snapshot.InputQueue))
+	inputs := make([]queuedInput, 0, len(snapshot.InputQueue))
 	for _, entry := range snapshot.InputQueue {
-		s.inbox.inputQueue = append(s.inbox.inputQueue, queuedInputFromClientMutation(entry))
+		inputs = append(inputs, queuedInputFromClientMutation(entry))
 	}
 	s.publishedQueueRevision = snapshot.QueueRevision
-	s.inbox.steeringQueue = append(s.inbox.steeringQueue, clientSteeringFromSnapshot(snapshot)...)
+	s.inbox.ReflectClientInput(inputs)
+	for _, entry := range clientSteeringFromSnapshot(snapshot) {
+		s.inbox.AppendSteering(entry)
+	}
 }
 
 // reconcileClientMutationsWithTranscript settles a snapshot whose process is

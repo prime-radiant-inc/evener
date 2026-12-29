@@ -490,9 +490,9 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		t.Fatalf("persistToolResults: %v", err)
 	}
 	sess.mu.Lock()
-	if len(sess.inbox.visionTurnOwners) != 1 || len(sess.inbox.steeringQueue) != 2 {
+	if sess.inbox.TurnOwnerCount() != 1 || sess.inbox.SteeringDepth() != 2 {
 		sess.mu.Unlock()
-		t.Fatalf("published queue/owners = %d/%d, want 2/1", len(sess.inbox.steeringQueue), len(sess.inbox.visionTurnOwners))
+		t.Fatalf("published queue/owners = %d/%d, want 2/1", sess.inbox.SteeringDepth(), sess.inbox.TurnOwnerCount())
 	}
 	sess.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -516,11 +516,11 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		t.Fatalf("injectPostToolSteering error = %v, want context.Canceled", err)
 	}
 	sess.mu.Lock()
-	if len(sess.inbox.visionTurnOwners) != 0 {
+	if sess.inbox.TurnOwnerCount() != 0 {
 		sess.mu.Unlock()
-		t.Fatalf("owners after canceled injection = %d, want 0", len(sess.inbox.visionTurnOwners))
+		t.Fatalf("owners after canceled injection = %d, want 0", sess.inbox.TurnOwnerCount())
 	}
-	after := append([]steeringMessage(nil), sess.inbox.steeringQueue...)
+	after := append([]steeringMessage(nil), sess.inbox.SteeringSnapshot()...)
 	sess.mu.Unlock()
 	if len(after) != 1 || after[0].Text != "unrelated" {
 		t.Fatalf("queue after canceled injection = %#v, want only unrelated entry", after)
@@ -546,8 +546,8 @@ func TestPersistToolResults_VisionFailureInjectsOnceAndDoesNotReappearNextBounda
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if len(sess.inbox.steeringQueue) != 0 || len(sess.inbox.visionTurnOwners) != 0 {
-		t.Fatalf("subsequent boundary resurrected queue/owners: %d/%d", len(sess.inbox.steeringQueue), len(sess.inbox.visionTurnOwners))
+	if sess.inbox.SteeringDepth() != 0 || sess.inbox.TurnOwnerCount() != 0 {
+		t.Fatalf("subsequent boundary resurrected queue/owners: %d/%d", sess.inbox.SteeringDepth(), sess.inbox.TurnOwnerCount())
 	}
 	var steeringTurns int
 	for _, turn := range sess.history {

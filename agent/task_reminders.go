@@ -185,7 +185,7 @@ func withCurrentStep(plan string, current taskpkg.Task) string {
 // alone does not prove the delegate was ever told its plan.
 func (s *Session) hasTaskListAnnouncement() bool {
 	s.mu.Lock()
-	for _, message := range s.inbox.steeringQueue {
+	for _, message := range s.inbox.SteeringSnapshot() {
 		if message.Kind == events.SteeringKindTaskList {
 			s.mu.Unlock()
 			return true

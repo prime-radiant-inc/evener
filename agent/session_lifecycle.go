@@ -522,7 +522,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// steer under its own turn id, not the receipt's. Its wake source keeps
 	// its work, and the ladder behind the external wake that carries the
 	// steer runs it.
-	if kind != EntryUserInput && s.inbox.steeringParkedNow(pendingAsk) {
+	if kind != EntryUserInput && s.inbox.SteeringParkedNow(pendingAsk) {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil

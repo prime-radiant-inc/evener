@@ -680,7 +680,7 @@ func compactionReminders(sess *Session) []string {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	var reminders []string
-	for _, message := range sess.inbox.steeringQueue {
+	for _, message := range sess.inbox.SteeringSnapshot() {
 		if strings.Contains(message.Text, "If you need the exact transcript of this session before compaction") {
 			reminders = append(reminders, message.Text)
 		}
@@ -858,7 +858,7 @@ func TestSession_CompactionReminderUsesTranscriptTool(t *testing.T) {
 	sess.steerCompactionTranscriptReminder()
 
 	sess.mu.Lock()
-	queue := append([]steeringMessage(nil), sess.inbox.steeringQueue...)
+	queue := append([]steeringMessage(nil), sess.inbox.SteeringSnapshot()...)
 	sess.mu.Unlock()
 
 	if len(queue) == 0 {

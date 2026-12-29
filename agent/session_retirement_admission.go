@@ -28,7 +28,7 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	if s.state == SessionProcessing || s.goalInTurn || !s.turnStartedAt.IsZero() {
 		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
 	}
-	if len(s.inbox.inputQueue) != 0 || len(s.inbox.steeringQueue) != 0 {
+	if s.inbox.HasQueued() {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	s.mu.Unlock()

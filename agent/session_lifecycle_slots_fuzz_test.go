@@ -149,7 +149,7 @@ func lcycRunDrain(t *testing.T, sess *Session, ops []lcycDrainOp) string {
 	for idx, op := range ops {
 		switch op.code {
 		case 0:
-			// Enqueue through the client-mutation store (sess.inbox.inputQueue is now
+			// Enqueue through the client-mutation store (sess.inbox.InputsSnapshot() is now
 			// only a read projection of it, rebuilt by reflectDurableInputQueue;
 			// DrainAsSteerWithInput reads the store directly, so a direct append
 			// to the legacy field is invisible to it). This goes around
@@ -202,8 +202,8 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 
 	sess.mu.Lock()
 	closed := sess.closingOrClosedLocked()
-	queueSnap := append([]queuedInput{}, sess.inbox.inputQueue...)
-	preSteer := len(sess.inbox.steeringQueue)
+	queueSnap := append([]queuedInput{}, sess.inbox.InputsSnapshot()...)
+	preSteer := sess.inbox.SteeringDepth()
 	sess.mu.Unlock()
 
 	// The drive payload is appended to the queue only when it carries real content.
@@ -243,11 +243,11 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 			t.Fatalf("drain op %d: unexpected error %v", idx, err)
 		}
 		sess.mu.Lock()
-		queueLen := len(sess.inbox.inputQueue)
-		postSteer := len(sess.inbox.steeringQueue)
+		queueLen := sess.inbox.InputDepth()
+		postSteer := sess.inbox.SteeringDepth()
 		var last steeringMessage
 		if postSteer > 0 {
-			last = sess.inbox.steeringQueue[postSteer-1]
+			last = sess.inbox.SteeringSnapshot()[postSteer-1]
 		}
 		sess.mu.Unlock()
 		if queueLen != 0 {
@@ -273,7 +273,7 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 			t.Fatalf("drain op %d: err %v, want an empty-queue conflict", idx, err)
 		}
 		sess.mu.Lock()
-		queueLen := len(sess.inbox.inputQueue)
+		queueLen := sess.inbox.InputDepth()
 		sess.mu.Unlock()
 		if queueLen != len(queueSnap) {
 			t.Fatalf("drain op %d: error path mutated queue %d -> %d", idx, len(queueSnap), queueLen)

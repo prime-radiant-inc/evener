@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/sysmsg"
@@ -340,7 +341,7 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 		s.mu.Lock()
 		s.mediaReplay.markToolResultImageDescribed(r.CallID)
 		s.mu.Unlock()
-		owner := &struct{ _ byte }{}
+		owner := admission.NewTurnOwner()
 		if abortErr := s.withResponseSideEffects(ctx, func() {
 			s.trySteerTurnOwnedMessage(steeringMessage{Text: visionFailureSteering(path, vision), Kind: events.SteeringKindImageDescription}, owner)
 		}); abortErr != nil {

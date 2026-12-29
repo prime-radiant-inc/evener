@@ -58,7 +58,7 @@ func TestSession_PromoteQueuedAsSteer_RemovesOnlyThatEntry(t *testing.T) {
 	// The promoted message — and only it — lands on the steering queue.
 	sess.mu.Lock()
 	var steering []string
-	for _, m := range sess.inbox.steeringQueue {
+	for _, m := range sess.inbox.SteeringSnapshot() {
 		steering = append(steering, m.Text)
 	}
 	sess.mu.Unlock()
@@ -192,7 +192,7 @@ func TestSession_PromoteQueuedAsSteer_ShiftedIndex(t *testing.T) {
 		t.Fatalf("QueuePreview after the promote of a consumed message: got %#v, want [bravo]", preview)
 	}
 	sess.mu.Lock()
-	steeringDepth := len(sess.inbox.steeringQueue)
+	steeringDepth := sess.inbox.SteeringDepth()
 	sess.mu.Unlock()
 	if steeringDepth != 0 {
 		t.Fatalf("steeringQueue after the promote of a consumed message: got %d, want 0", steeringDepth)

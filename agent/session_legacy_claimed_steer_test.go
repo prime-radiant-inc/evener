@@ -51,7 +51,7 @@ func TestRestoreQueuesALegacyClaimedSteerOnce(t *testing.T) {
 	}
 	restored.mu.Lock()
 	queued := 0
-	for _, entry := range restored.inbox.steeringQueue {
+	for _, entry := range restored.inbox.SteeringSnapshot() {
 		if entry.ClientMutationID == "steer-legacy-claimed" {
 			queued++
 		}

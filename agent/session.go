@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
@@ -604,7 +605,7 @@ type Session struct {
 
 	// inbox holds the in-memory input and steering queues and the tracking
 	// state around them (inbox.go).
-	inbox sessionInbox
+	inbox admission.Inbox[ImageAttachment]
 	// queueEventsMu makes an inbox input-queue mutation and its EventQueueChanged
 	// emit atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
 	// LOCK ORDER: queueEventsMu > mu.

@@ -813,7 +813,7 @@ func requireSteerParked(t *testing.T, s *Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	queued := 0
-	for _, msg := range s.inbox.steeringQueue {
+	for _, msg := range s.inbox.SteeringSnapshot() {
 		if msg.ClientMutationID == "steer-parked" {
 			queued++
 		}
@@ -955,11 +955,13 @@ func TestUnparkedSteeringPassesAParkedSteer(t *testing.T) {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
 	s.mu.Lock()
-	for i := range s.inbox.steeringQueue {
-		if s.inbox.steeringQueue[i].ClientMutationID == "steer-parked" {
-			s.inbox.steeringQueue[i].Provenance = provenance.WithSessionMessage(nil, "local:other", "lineage")
+	queued := s.inbox.SteeringSnapshot()
+	for i := range queued {
+		if queued[i].ClientMutationID == "steer-parked" {
+			queued[i].Provenance = provenance.WithSessionMessage(nil, "local:other", "lineage")
 		}
 	}
+	s.inbox.ReplaceSteering(queued)
 	s.mu.Unlock()
 	if err := s.steerKind("a task changed", events.SteeringKindNotification); err != nil {
 		t.Fatalf("daemon steering: %v", err)
