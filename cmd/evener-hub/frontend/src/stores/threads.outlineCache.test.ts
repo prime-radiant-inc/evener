@@ -5661,7 +5661,7 @@ describe("outline watches", () => {
   });
 });
 
-describe("outline review regressions", () => {
+describe("outline regressions", () => {
   it("subscribes a background owner after painting a complete cached outline so live updates arrive", async () => {
     await seedCachedOutline(port, 40);
 
@@ -6266,7 +6266,7 @@ describe("outline review regressions", () => {
     const outcome = await prefetchPromise;
     expect(outcome).toBe("source-authority");
 
-    // Durable cache freshness check is preserved: older-1 was not prepended past watermark 41.
+    // Durable cache freshness: older-1 is not prepended past watermark 41.
     const cachedAfterLive = await port.getSessionByRef(HUB, REF);
     expect(cachedAfterLive.session?.meta.snapshotLength).toBe(41);
     expect(cachedAfterLive.session?.meta.oldestOutlinePosition).toEqual({ entry: 20, item: 0 });

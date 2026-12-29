@@ -1069,7 +1069,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
         const submitted = await threadsStore.getState().setHumanNote("ref_a", "B");
         await firstRequest;
         // vitest's wait: Testing Library's turns the act environment off while
-        // it polls, and these publishes would then warn inside this act() (#3928).
+        // it polls, and these publishes would then warn inside this act().
         await vi.waitFor(() => expect(result.current?.submitted?.id).toBe(submitted.clientMutationId));
         return submitted;
       });
@@ -1411,7 +1411,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().watchedThreads.get("ref_a")?.turns).toEqual([]);
   });
 
-  // Dual-map atomicity (round-2 fix): thread/clear's response snapshot lands
+  // Dual-map atomicity: thread/clear's response snapshot lands
   // in threads and watchedThreads through ONE setState (applyClearResponse's
   // single patch), so a synchronous subscriber never sees threads cleared
   // while watchedThreads still holds the old turns.
@@ -1463,7 +1463,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
 
   // A canceled row's only exits are explicit Retry and the thread going
   // away: when the clear lands, the row leaves with the history it belonged
-  // to (docs/design/stop-cancellation-outbox.md §6).
+  // to.
   test("clearThread removes the ref's canceled rows once the clear lands", async () => {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
@@ -1486,14 +1486,14 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(await storage.getOutbox(canceled.clientMutationId)).toBeUndefined();
   });
 
-  // RoboRev's detached-promise finding: discardCanceledMutations fires the pin
-  // refresh without awaiting it, and refreshMutationPins reads storage
-  // (listOutbox/listOptimistic) - reads that can reject (a timeout, a
-  // VersionError, a retired connection) after the discard already committed.
-  // The fired promise must stay inside the discard's best-effort envelope
-  // rather than escaping as an unhandled rejection. Reaching the end of this
-  // test instead of the runner failing on an unhandled rejection is the
-  // assertion, the same rule as the credentials retry test.
+  // discardCanceledMutations fires the pin refresh without awaiting it, and
+  // refreshMutationPins reads storage (listOutbox/listOptimistic) - reads that
+  // can reject (a timeout, a VersionError, a retired connection) after the
+  // discard already committed. The fired promise stays inside the discard's
+  // best-effort envelope rather than escaping as an unhandled rejection.
+  // Reaching the end of this test instead of the runner failing on an
+  // unhandled rejection is the assertion, the same rule as the credentials
+  // retry test.
   test("a pin-refresh read failing after a successful discard stays best-effort, not an unhandled rejection", async () => {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
@@ -1538,8 +1538,9 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(await storage.getOutbox(canceled.clientMutationId)).toBeUndefined();
   });
 
-  // The other half of §6's removal rule: the hub's durable deletion fence is
-  // the moment the ref provably no longer exists, so its canceled rows go too.
+  // The deletion-fence half of the removal rule: the hub's durable deletion
+  // fence is the moment the ref provably does not exist, so its canceled rows
+  // go too.
   test("a hub-deleted thread's canceled rows are removed when the deletion fence lands", async () => {
     const storage = new MutationOutboxIndexedDB();
     setMutationStorageForTests(storage);
@@ -1573,7 +1574,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(await storage.getOutbox(canceled.clientMutationId)).toBeUndefined();
   });
 
-  // UI-01: a durable deletion fence is terminal for the ref's hydration
+  // A durable deletion fence is terminal for the ref's hydration
   // lifecycle. A pane retains its claim, but the hub has proven the ref gone,
   // so the retry loop must not keep reading an unrecoverable target and the
   // acquisition promise must settle instead of hanging forever.
@@ -1602,8 +1603,8 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
   });
 
-  // UI-01's cached-model half: a fence that lands after the ref hydrated must
-  // still expose the deletion. The store deliberately keeps the (now stale)
+  // The cached-model half: a fence that lands after the ref hydrated must
+  // still expose the deletion. The store deliberately keeps the (stale)
   // model, so the deleted surface has to be read from deletedRefs rather than
   // from "no model".
   test("a deletion fence recorded after hydration exposes the deletion while the cached model remains", async () => {
@@ -1655,7 +1656,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(reads).toBe(2);
   });
 
-  // RoboRev on #3010 (Medium): a fence must retire an already-scheduled retry
+  // A fence must retire an already-scheduled retry
   // immediately, not leave it to fire. Both hydrate paths call
   // scheduleOwnedHydrationRetry right after recording the fence, and its
   // deleted branch retires the lifecycle - so the timer is cancelled before the
@@ -1688,7 +1689,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().deletedRefs.has("ref_a")).toBe(true);
   });
 
-  // RoboRev on #3010 (Low): the watched (subagent/delegate card) path needs the
+  // The watched (subagent/delegate card) path needs the
   // same terminal coverage as the pane path - a watcher that failed to settle
   // would hang its caller indefinitely.
   test("a durably deleted watched ref's hydration is terminal: no retry and a settled acquisition", async () => {
@@ -1732,8 +1733,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     await expect(run(threadsStore.getState())).rejects.toBeInstanceOf(ConflictError);
   });
 
-  // Issue #195's RCA / PR #211's rejected transport-queuing design: a
-  // mutation whose first attempt may already be executing server-side must
+  // A mutation whose first attempt may already be executing server-side must
   // never blind-retry across a reconnect - it could double-fire a
   // non-idempotent method. Unlike the read-only actions (listJobs and
   // siblings, gated through requireReadyClient), every session action here
@@ -1776,12 +1776,12 @@ describe("useThreadsStore.send", () => {
       text: "hello",
       input: [{ type: "text", text: "hello" }],
     },
-    // kata 6nmz: a raw "[image N]" marker on the wire misleads small models -
-    // haiku read one as a file path and called read_file("[image 1]") instead of
-    // looking at the vision block it was sitting next to. The composer keeps the
-    // marker as its tile anchor; the wire gets prose.
+    // A raw "[image N]" marker on the wire misleads small models, which can
+    // read one as a file path and call read_file("[image 1]") instead of looking
+    // at the vision block it sits next to. The composer keeps the marker as its
+    // tile anchor; the wire gets prose.
     {
-      name: "translates the composer's [image N] markers to prose on the wire (kata 6nmz)",
+      name: "translates the composer's [image N] markers to prose on the wire",
       text: "[image 1]Describe the attached image",
       attachments: [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" }],
       input: [
@@ -1789,11 +1789,11 @@ describe("useThreadsStore.send", () => {
         { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
       ],
     },
-    // Spec §3.1: the marker rides InputItem.metadata so the daemon can pair
+    // The marker rides InputItem.metadata so the daemon can pair
     // "[image N]" with the scratch path it materializes. The outbox's own
     // identity keys (attachmentRefId/contentSha/size) stay client-side.
     {
-      name: "emits the marker in attachment metadata for daemon pairing but never the client-only identity (spec §3.1)",
+      name: "emits the marker in attachment metadata for daemon pairing but never the client-only identity",
       text: "[image 7]look",
       attachments: [
         {
@@ -1813,7 +1813,7 @@ describe("useThreadsStore.send", () => {
       forbiddenWireText: ["attachmentRefId", "contentSha", '"size"'],
     },
     {
-      name: "an unnamed attachment's marker translates without a dangling name separator (kata 6nmz)",
+      name: "an unnamed attachment's marker translates without a dangling name separator",
       text: "look: [image 1]",
       attachments: [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=" }],
       input: [
@@ -1822,7 +1822,7 @@ describe("useThreadsStore.send", () => {
       ],
     },
     {
-      name: "a marker-less text reaches the wire byte-identical, untrimmed (kata 6nmz / floor §1.12)",
+      name: "a marker-less text reaches the wire byte-identical, untrimmed",
       text: "  keep\n  every\n  byte  ",
       attachments: [{ marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" }],
       input: [
@@ -1986,9 +1986,9 @@ describe("useThreadsStore.steer / queue / interrupt", () => {
         input: [{ type: "text", text: "queued text" }],
       },
     },
-    // queueText allows empty text when attachments are present (parity
-    // finding §B: "image-only queue entries are valid") - buildInput's
-    // text.trim() guard means an empty string contributes no text item.
+    // queueText allows empty text when attachments are present (image-only
+    // queue entries are valid) - buildInput's text.trim() guard means an empty
+    // string contributes no text item.
     {
       name: "queue includes a base64 image attachment when provided",
       method: "turn/queue",
@@ -2019,22 +2019,16 @@ describe("useThreadsStore.steer / queue / interrupt", () => {
   });
 });
 
-// drainAsSteer (kata 0bq1 Path B): the plan's terse locked-interfaces block
-// shows `drainAsSteer(ref)`, but the wire method it calls
-// (TurnDrainAsSteerParams, appwire/types_turn.go) carries an optional
+// drainAsSteer carries the composer's text and attachments: the wire method
+// it calls (TurnDrainAsSteerParams, appwire/types_turn.go) carries an optional
 // Input the daemon appends before draining ("Input lets clients atomically
-// append the current composer payload before the drain"), and the parity
-// floor's Path B row requires exactly that ("anything + non-empty queue ...
-// turn/drainAsSteer carrying the textarea text/items so the daemon
-// appends-then-drains atomically" - parity-m5-composer.md §A). Shipping a
-// bare `drainAsSteer(ref)` would silently drop the composer's pending
-// text/attachments on every Path-B drain, contradicting both the parity
-// floor and the "optimistic pending applies uniformly to
-// send/steer/queue/drain" binding constraint (which needs to know WHAT was
-// submitted to render a pending chip). This store therefore ships
+// append the current composer payload before the drain"). A bare
+// `drainAsSteer(ref)` would silently drop the composer's pending
+// text/attachments on every drain, and the "optimistic pending applies
+// uniformly to send/steer/queue/drain" rule needs to know WHAT was submitted
+// to render a pending chip. This store therefore ships
 // `drainAsSteer(ref, text, attachments?)`, mirroring send/steer/queue's own
-// shape exactly - flagged in the T1 report as an interpretation, not a
-// silent deviation.
+// shape exactly.
 describe("useThreadsStore.drainAsSteer", () => {
   test("sends turn/drainAsSteer with the composer's text and attachments as input", async () => {
     const fake = connectMutationClient();
@@ -2078,9 +2072,9 @@ describe("useThreadsStore.drainAsSteer", () => {
   });
 
   // A drain's own thread/queueChanged push names the client mutation ids it
-  // consumed (issue #1704). The frame proves the transition, not that the
+  // consumed. The frame proves the transition, not that the
   // replacement is visible, so the record survives until an authoritative
-  // snapshot shows it is no longer queued, pending, or recorded.
+  // snapshot shows it is not queued, pending, or recorded.
   test("a queueChanged naming consumed ids keeps the record until an authoritative snapshot", async () => {
     const fake = connectMutationClient();
     fake.on("turn/queue", (params) => ({

@@ -122,7 +122,7 @@ function setup(list: InstanceListResponse = { instances: [], availableProviders:
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetCredentialsStoreForTests();
-  // The auth mutations carry the page identity on the wire now, so the exact
+  // The auth mutations carry the page identity on the wire, so the exact
   // call assertions below can pin a value that does not vary per run.
   setMutationClientIdentityForTests("test-tab");
 });
@@ -433,12 +433,11 @@ test("discovery load failure focuses recovery and retries the real listing", asy
   expect(await screen.findByRole("button", { name: "Anthropic" })).toBeTruthy();
 });
 
-// The dialog this flow is mounted in used to grow a second, narrower copy of
-// the settings pane's instance list ("Manage existing connections"). That
-// surface is gone: this affordance hands the user to the real provider
-// settings, and the hosting dialog closes itself on the way out - both halves
-// of that handoff are the dialog's (see ConnectProviderDialog, which pins the
-// route it lands on).
+// This affordance hands the user to the real provider settings rather than
+// standing up a second, narrower copy of the instance list inside the dialog;
+// the hosting dialog closes itself on the way out - both halves of that
+// handoff are the dialog's (see ConnectProviderDialog, which pins the route it
+// lands on).
 test("the existing-connections affordance hands off to the full settings, not a second editor", async () => {
   const { user, openSettings, close } = setup();
   await screen.findByRole("button", { name: "Anthropic" });
@@ -495,8 +494,7 @@ test("a Copilot subscription provider offers its device sign-in and no API-key a
   const starts = client.calls.filter((call) => call.method === "evener/auth/device/start");
   expect(starts).toHaveLength(1);
   expect(starts[0]!.params).toMatchObject({ provider: "github-copilot" });
-  // The action names this test's provider, not the one Copilot's device flow
-  // used to be hardcoded to.
+  // The action names this test's provider rather than a hardcoded label.
   const action = within(screen.getByRole("dialog"))
     .getAllByRole("button")
     .find((button) => (button as HTMLButtonElement).disabled);
@@ -878,9 +876,9 @@ test("show all providers searches the complete catalogue including separate Code
   }
 });
 
-// The search matches the three fields it has always matched - the registry id,
-// its display name, and the help label the row prints - not just whatever the
-// row happens to say. "Google Generative AI" is the case that separates them:
+// The search matches three fields - the registry id, its display name, and the
+// help label the row prints - not just whatever the row happens to say.
+// "Google Generative AI" is the case that separates them:
 // it is neither the id nor the label on screen.
 test("the catalogue search matches id, display name and help label", async () => {
   const { user } = setup({ instances: [], availableProviders: [provider("google", "Google Generative AI")] });
@@ -1465,7 +1463,7 @@ test("a superseded credential check retries to the replacement's own rejection",
 });
 
 // A credential-header selector edit can leave the public revision equal while
-// replacing the key the check sent. The server now refuses that superseded
+// replacing the key the check sent. The server refuses that superseded
 // probe too, and the refreshed row that carries the change must retire the old
 // attempt: the connector may not send another check to the replacement before
 // the person reviews it, and it must not treat the refusal as a fresh save.
@@ -2386,11 +2384,11 @@ test("the store's own post-save refresh does not prevent exactly-once completion
   expect(reasonShown("changed")).toBe(false);
 });
 test("the store's own debounced post-save refresh does not invalidate an in-flight check", async () => {
-  // The original flake (issue #1435): the store's own debounced listing refetch
-  // (250ms after the save) landed while the credential check was still in
-  // flight; read as foreign, it reset the flow, so the check's answer never
-  // reached Continue. The sibling test above covers the completed-check phase;
-  // this one holds the check pending so the in-flight window is pinned.
+  // The store's own debounced listing refetch (250ms after the save) can land
+  // while the credential check is still in flight; read as foreign, it would
+  // reset the flow, so the check's answer would never reach Continue. The
+  // sibling test above covers the completed-check phase; this one holds the
+  // check pending so the in-flight window is pinned.
   const { user, client, connected } = setup();
   scriptSave(client);
   const pending = deferred<CheckResponse>();
@@ -2433,7 +2431,7 @@ test("a slow save response extends the echo window and still completes exactly o
 
   vi.useFakeTimers();
   // A loaded host (or a network-mounted state root) answers the save later
-  // than the fixed window measured from the issue: the response lands at
+  // than the fixed window alone: the response lands at
   // 2001ms, and the hub's broadcast follows the response it answers.
   await act(async () => {
     await vi.advanceTimersByTimeAsync(2001);
@@ -2484,8 +2482,8 @@ test("a superseding pending refresh cannot authorize a check from discarded meta
   client.on("evener/instance/list", () => savedList("anthropic", { baseUrl: "https://different.example" }));
   // The superseded refresh asks again instead of reporting "could not be
   // refreshed", and what it lands on is this fresh, changed listing - so the
-  // flow goes straight to review. The property this test exists for is
-  // unchanged: nothing contacts the provider off the discarded metadata.
+  // flow goes straight to review. Nothing contacts the provider off the
+  // discarded metadata.
   expect(await screen.findByRole("button", { name: "Use reviewed access and test" })).toBeTruthy();
   expect(client.calls.some((c) => c.method === "evener/auth/test")).toBe(false);
 });
@@ -2558,8 +2556,8 @@ test("a hidden setup row is configurable instead of read-only", async () => {
   });
 });
 
-// The other hidden shape: an authored instance whose destination no longer
-// resolves. It is already listed, so the card edits it in place rather than
+// The other hidden shape: an authored instance whose destination does not
+// resolve. It is already listed, so the card edits it in place rather than
 // entering add mode and asking the hub to create the same name again.
 test("a listed hidden instance is edited instead of created again", async () => {
   const hidden = savedList("anthropic", {
@@ -3146,7 +3144,7 @@ test("a new connection card does not inherit the previous card's host-access cho
   expect(client.calls.filter((call) => call.method === "evener/auth/apiKey/set")).toHaveLength(0);
 });
 
-test("review regression: a discarded cross-provider create reloads without the old credential draft", async () => {
+test("A discarded cross-provider create reloads without the old credential draft", async () => {
   const { user, client } = setup();
   await choose(user, "Anthropic");
   await enterText(user, screen.getByLabelText("API key"), "anthropic-private-draft");
@@ -3297,7 +3295,7 @@ test.each([
   { label: "a different-fingerprint", rowFp: "fp-other", writes: false },
   { label: "a missing-fingerprint", rowFp: undefined, writes: false },
 ])(
-  "review regression: a superseded create writes its draft only to the authored destination after $label reconciliation",
+  "A superseded create writes its draft only to the authored destination after $label reconciliation",
   async ({ rowFp, writes }) => {
     const baselineList: InstanceListResponse = { instances: [], availableProviders: catalogue };
     const { user, client } = setup(baselineList);
@@ -3505,7 +3503,7 @@ test("waiting for review hides Sign in and the redundant footer test button unti
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(document.querySelector('button[type="submit"][form="provider-connection-form"]')).toBeNull();
 
-  // Accepting the review tests and completes connection as before.
+  // Accepting the review tests and completes the connection.
   await user.click(within(review).getByRole("button", { name: "Use reviewed access and test" }));
   await waitFor(() => expect(connected).toHaveBeenCalledExactlyOnceWith("github-copilot"));
 });
@@ -3574,8 +3572,8 @@ test("a created connection never receives the previous connection's credential d
 // Two missing fingerprints are not evidence of the same destination. An
 // unkeyable hub, or a created row the listing has not resolved yet, leaves
 // nothing to compare, so a value typed for the previous connection must not
-// survive into a connection nobody can describe (roborev finding:
-// undefined === undefined must not be read as a match).
+// survive into a connection nobody can describe (undefined === undefined must
+// not be read as a match).
 test("a previous draft does not match a created row with no fingerprints on either side", async () => {
   const { user, client } = setup(savedList("anthropic", { endpointFingerprint: undefined }));
   await choose(user);
@@ -3612,7 +3610,7 @@ test("a previous draft does not match a created row with no fingerprints on eith
 // change and resets the operation that asked for it. The endpoint-refusal
 // recovery is that read at its most exposed: it runs while the flow is busy, and
 // the refusal it just reported is the outcome the user is owed. An unmarked read
-// there (credentialsStore.fetch(), as the flow used before) advances nothing and
+// there (credentialsStore.fetch()) advances nothing and
 // lets the watch reset the flow; a marked one keeps the flow's own outcome. The
 // unmarked direction is pinned by "a notification refresh invalidates a pending
 // check and a completed result", which ends with a plain fetch() clearing a
@@ -3645,7 +3643,7 @@ test("the hub's endpoint refusal re-anchors the flow instead of saving to the mo
   expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
   expect(await alertReason()).toBe("endpoint-changed");
   expect(credentialsStore.getState().selfRefresh).toBeGreaterThan(before);
-  // Nothing is left mid-flight by the read that no longer resets the flow.
+  // Nothing is left mid-flight by the marked read.
   expect(await screen.findByRole("button", { name: "Save and test" })).toHaveProperty("disabled", false);
 });
 
@@ -4464,10 +4462,10 @@ test.each([
   if (keyField) expect(keyField).toHaveProperty("value", "");
 });
 
-// The adoption race the review named: a self-marked read (another part of the
+// The adoption race: a self-marked read (another part of the
 // page refreshing) installs B without the foreign-change watch standing up, so
 // the card holds a key typed against A while its row already says B. Opening
-// the settings disclosure now pins B, and an unchanged save compares B with B.
+// the settings disclosure pins B, and an unchanged save compares B with B.
 // The credential draft's own claim is the only thing that still knows it was
 // typed for A, so adoption must consult it before advancing the baseline.
 test("a settings adoption cannot retain a key typed for the replaced destination", async () => {

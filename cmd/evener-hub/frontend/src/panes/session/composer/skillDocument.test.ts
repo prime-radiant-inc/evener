@@ -186,7 +186,7 @@ describe("skill document", () => {
     { text: "Run /cleanup.v2", selected: ["cleanup", "cleanup.v2"], active: ["cleanup.v2"] },
     { text: "Run /cleanup.v2", selected: ["cleanup"], active: [] },
     { text: "Run /cleanup/extra", selected: ["cleanup"], active: [] },
-  ])("review regression: round trips $text with selected $selected", ({ text, selected, active }) => {
+  ])("Round trips $text with selected $selected", ({ text, selected, active }) => {
     const doc = parseSkillDocument({ text, skillNames: selected });
     expect.soft(serializeSkillDocument(doc)).toEqual({ text, skillNames: active });
     expect
@@ -295,9 +295,9 @@ describe("skill document", () => {
   });
 
   // Two spellings of one number in one document. The ranges say WHICH one has
-  // no image behind it, so the literal the person typed stays unmarked - that
-  // distinction is the whole fix: without it any reader of the record has to
-  // guess, and deleting "the first [image 1]" removes the wrong one.
+  // no image behind it, so the literal the person typed stays unmarked: without
+  // it any reader of the record has to guess, and deleting "the first [image 1]"
+  // removes the wrong one.
   it("atoms only the occurrence an explicit range names, not an identical literal", () => {
     const text = "[image 1] tail [image 1]";
     const doc = parseSkillDocument({
