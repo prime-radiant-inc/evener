@@ -333,21 +333,72 @@ func runStartupPrefetch(t *testing.T, start func(startBackground func(func()))) 
 
 // TestPrefetchKeepsAuthoritativeEmptyRoster pins the account-owned catalog
 // through the hub's publish path and a reload: the subscription answered with
-// no usable rows, so no bundled Copilot row may appear, before or after the
+// no supported rows, so no bundled Copilot row may appear, before or after the
 // snapshot is carried onto a fresh registry.
 func TestPrefetchKeepsAuthoritativeEmptyRoster(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"empty", `{"data":[]}`},
+		{"no tools", `{"data":[{"id":"no-tools","capabilities":{"supports":{"tool_calls":false}}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := &atomic.Int32{}
+			status.Store(http.StatusOK)
+			ctl := copilotListingController(t, status, tc.body)
+			prefetchAllLiveModels(t.Context(), ctl.reg, nil, func() {})
+			if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
+				t.Fatalf("models = %+v, want none from an authoritative empty roster", got.Models)
+			}
+			if err := ctl.reg.Reload(); err != nil {
+				t.Fatalf("Reload: %v", err)
+			}
+			if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
+				t.Fatalf("models after reload = %+v, want the empty roster carried", got.Models)
+			}
+		})
+	}
+}
+
+func TestRefreshKeepsLocallyDisabledCopilotModels(t *testing.T) {
 	status := &atomic.Int32{}
 	status.Store(http.StatusOK)
-	ctl := copilotListingController(t, status, `{"data":[]}`)
-	prefetchAllLiveModels(context.Background(), ctl.reg, nil, func() {})
-	if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
-		t.Fatalf("models = %+v, want none from an authoritative empty roster", got.Models)
+	ctl := copilotListingController(t, status, `{"data":[
+	 {"id":"account-live-row","supported_endpoints":["/responses"],"capabilities":{"family":"gpt","supports":{"tool_calls":true}}}
+	]}`)
+	installRealProbeLoader(ctl.auth, filepath.Join(filepath.Dir(ctl.providersConfigPath), "credentials.toml"), nil)
+	prefetchAllLiveModels(t.Context(), ctl.reg, nil, func() {})
+	toggle := appwire.InstanceSetModelDisabledParams{Name: "work", Model: "account-live-row", Disabled: true}
+	checkSwitch := func(disabled bool) {
+		t.Helper()
+		models := entry(t, ctl.List(), "work").Models
+		if len(models) != 1 || models[0].ID != toggle.Model || models[0].Disabled != disabled {
+			t.Fatalf("models = %+v, want only %s with disabled=%t", models, toggle.Model, disabled)
+		}
 	}
-	if err := ctl.reg.Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
+	checkSwitch(false)
+	if err := ctl.SetModelDisabled(toggle); err != nil {
+		t.Fatal(err)
 	}
-	if got := entry(t, ctl.List(), "work"); len(got.Models) != 0 {
-		t.Fatalf("models after reload = %+v, want the empty roster carried", got.Models)
+	checkSwitch(true)
+	if err := ctl.RefreshModels(t.Context(), appwire.InstanceRefreshModelsParams{Name: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	checkSwitch(true)
+	if ids, err := ctl.reg.Get().ModelIDs("work"); err != nil || len(ids) != 0 {
+		t.Fatalf("picker IDs = %v, err = %v, want none", ids, err)
+	}
+	if resp, err := ctl.auth.TestCredentials(t.Context(), appwire.AuthTestParams{Provider: "work"}); err != nil || resp.Status != appwire.AuthTestStatusNoUsableModels {
+		t.Fatalf("credential status = %q, err = %v, want no usable models", resp.Status, err)
+	}
+	toggle.Disabled = false
+	if err := ctl.SetModelDisabled(toggle); err != nil {
+		t.Fatal(err)
+	}
+	checkSwitch(false)
+	if ids, err := ctl.reg.Get().ModelIDs("work"); err != nil || !slices.Equal(ids, []string{toggle.Model}) {
+		t.Fatalf("picker IDs = %v, err = %v, want only %s", ids, err, toggle.Model)
+	}
+	if resp, err := ctl.auth.TestCredentials(t.Context(), appwire.AuthTestParams{Provider: "work"}); err != nil || resp.Status != appwire.AuthTestStatusSuccess {
+		t.Fatalf("credential status = %q, err = %v, want success", resp.Status, err)
 	}
 }
 

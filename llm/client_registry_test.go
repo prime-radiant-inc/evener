@@ -583,6 +583,28 @@ func TestLiveListingUsableDecidesFromTheAdvertisedFacts(t *testing.T) {
 	}
 }
 
+func TestLiveListingInventoryKeepsOnlySupportedDisabledRows(t *testing.T) {
+	t.Parallel()
+	r := fixtureRegistry(t, "http://127.0.0.1:9", map[string]registry.Provider{
+		"account": {
+			Base: "github-copilot",
+			Models: map[string]registry.Model{
+				"hidden":   {Disabled: new(true), Hidden: true},
+				"no-tools": {Disabled: new(true)},
+				"override": {Disabled: new(true), Caps: registry.Caps{Tools: new(true)}},
+			},
+		},
+	})
+	rows, usable := llm.NewClient(llm.WithRegistry(r)).LiveListingInventory("account", []registry.Model{
+		{ID: "hidden"},
+		{ID: "no-tools", Caps: registry.Caps{Tools: new(false)}},
+		{ID: "override", Caps: registry.Caps{Tools: new(false)}},
+	})
+	if usable || len(rows) != 1 || rows[0].ID != "override" {
+		t.Fatalf("inventory = %+v, usable = %v, want only the disabled tools override", rows, usable)
+	}
+}
+
 func TestClientDispatchesByProtocol(t *testing.T) {
 	t.Parallel()
 	srv, seen := responsesServer(t)

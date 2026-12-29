@@ -727,31 +727,32 @@ func (c *Client) Models(ctx context.Context, instance string) (ModelListing, err
 // read or change cached live state, so the hub can decide what to publish before
 // its token-validated registry write.
 func (c *Client) LiveListingUsable(instance string, rows []registry.Model) bool {
+	_, usable := c.LiveListingInventory(instance, rows)
+	return usable
+}
+
+// LiveListingInventory returns the rows for Settings and whether any can be
+// used now. If none can, keep only rows a local switch could make usable.
+func (c *Client) LiveListingInventory(instance string, rows []registry.Model) (inventory []registry.Model, usable bool) {
 	instance = normalizeProviderName(instance)
 	for _, listed := range rows {
 		if !registry.IsChatModelID(listed.ID) || listed.Hidden {
 			continue
 		}
 		static, err := c.Registry().ResolveLiveCandidateListing(instance + "/" + listed.ID)
-		if err != nil {
-			if errors.Is(err, registry.ErrModelDisabled) {
-				continue
-			}
-			// A live-only row has no static record to resolve. Its advertised
-			// facts alone decide whether it is usable.
-			if listed.Caps.Tools == nil || *listed.Caps.Tools {
-				return true
-			}
-			continue
-		}
 		if static.Model.Hidden {
 			continue
 		}
-		if listed.Caps.Tools == nil || *listed.Caps.Tools || strings.HasPrefix(static.Provenance["Tools"], registry.LayerConfig+"/") {
-			return true
+		if listed.Caps.Tools != nil && !*listed.Caps.Tools && !strings.HasPrefix(static.Provenance["Tools"], registry.LayerConfig+"/") {
+			continue
 		}
+		if errors.Is(err, registry.ErrModelDisabled) {
+			inventory = append(inventory, listed)
+			continue
+		}
+		return rows, true
 	}
-	return false
+	return inventory, false
 }
 
 // ListingProvesUnavailable reports whether listing is proof that the instance
