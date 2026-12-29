@@ -2314,7 +2314,11 @@ function SpawnForm({
     const entry = !effortDisabled && modelTriggerState !== "required" ? modelDecision.entry : undefined;
     const configured =
       resolvedDefaults.reasoningEffort?.trim() || resolvedDefaults.env?.EVENER_REASONING_EFFORT?.trim();
-    effortDefault = configured ? configuredEffortPreview(configured, knownEffortLevels) : entry?.defaultReasoningEffort;
+    const preview = configured ? configuredEffortPreview(configured, knownEffortLevels) : entry?.defaultReasoningEffort;
+    // Fallback menu choices don't establish that the adapter sends a named tier.
+    if (!entry || knownEffortLevels || entry.defaultReasoningEffort || preview === "none") {
+      effortDefault = preview;
+    }
   }
   // The preview includes explicit access overrides. Only name it as the
   // inherited default when no sandbox override contributed to that preview.

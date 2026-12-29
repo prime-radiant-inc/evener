@@ -428,6 +428,9 @@ for the background queue.
   It ignores case and surrounding spaces, treats `off`, `null`, `false` and `0` as `none`, and
   adjusts the level to one the model supports. Without a configured effort it
   uses the model's `defaultReasoningEffort` from `model/list`.
+  If the model reports neither supported levels nor a default, the preview
+  shows **Effort** unless reasoning is explicitly off. The menu still offers
+  choices, but the provider may never receive a named level.
   A refresh can fill in missing model limits from an
   earlier list for the same host, harness and directory. The latest list can
   change or withdraw the default. The form ignores results from a previous

@@ -86,32 +86,55 @@ test.each([
   { source: "clamped project env", configured: { env: { EVENER_REASONING_EFFORT: " MAX " } }, inherited: "high" },
   { source: "blank project env", configured: { env: { EVENER_REASONING_EFFORT: "  " } }, inherited: "low" },
   {
+    source: "project env without reported levels",
+    configured: { env: { EVENER_REASONING_EFFORT: "high" } },
+    unlisted: true,
+    inherited: undefined,
+  },
+  {
+    source: "a setting without reported levels",
+    configured: { reasoningEffort: "high" },
+    unlisted: true,
+    inherited: undefined,
+  },
+  { source: "off without reported levels", configured: { reasoningEffort: "off" }, unlisted: true, inherited: "none" },
+  {
     source: "the dedicated setting over project env",
     configured: { reasoningEffort: "off", env: { EVENER_REASONING_EFFORT: "high" } },
     inherited: "none",
   },
-])("the inherited model and effort from $source stay out of Start", async ({ configured, inherited }) => {
+])("the inherited model and effort from $source stay out of Start", async ({ configured, inherited, unlisted }) => {
   const user = setupUser();
-  scriptModelList([
-    {
-      provider: "openai",
-      model: "gpt-5.5",
-      supportsReasoning: true,
-      reasoningEffortLevels: ["none", "low", "high"],
-      defaultReasoningEffort: "low",
-    },
-  ]);
+  const row = unlisted
+    ? { provider: "ollama", model: "house-model", supportsReasoning: true }
+    : {
+        provider: "openai",
+        model: "gpt-5.5",
+        supportsReasoning: true,
+        reasoningEffortLevels: ["none", "low", "high"],
+        defaultReasoningEffort: "low",
+      };
+  const model = `${row.provider}/${row.model}`;
+  scriptModelList([row]);
   const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5.5", ...configured }));
+    f.on("evener/launch/resolve", resolvesTo({ model, ...configured }));
   });
   renderSpawn(fake);
   await settled();
+  const neutral = effortReadout().textContent;
+  const unset = effortOptionLabels()[0];
 
   await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
+  await waitFor(() => expect(screen.getByTestId("spawn-effective-access").dataset.state).toBe("ready"));
 
-  await waitFor(() => expectEffortDefaultNames(inherited));
-  expectResolvedDefaultModel("openai/gpt-5.5");
+  if (inherited) expectEffortDefaultNames(inherited);
+  else {
+    expect(effortReadout().textContent).toBe(neutral);
+    expect(effortOptionLabels()[0]).toBe(unset);
+    expect(effortOptionValues()).toContain("high");
+    expect(effortSelect().value).toBe("");
+  }
+  expectResolvedDefaultModel(model);
   expect(screen.queryByRole("alert")).toBeNull();
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 
@@ -295,6 +318,7 @@ test("changing the top-level Model clears a standing Advanced-options model over
 // was inert while an Advanced-options reasoning_effort override stood.
 test("changing the top-level Effort clears a standing Advanced-options effort override (roborev)", async () => {
   const user = setupUser();
+  scriptModelList([{ provider: "openai", model: "gpt-5", reasoningEffortLevels: ["low", "high"] }]);
   const fake = effortOverrideClient();
   fake.on("evener/launch/resolve", ({ launchOverrides }) => ({
     effective: { model: "openai/gpt-5", reasoningEffort: launchOverrides?.reasoningEffort ?? "low" },
@@ -637,6 +661,7 @@ test.each([false, true])(
 
 test("access and composer defaults clear while the next directory is pending without changing Start eligibility", async () => {
   const user = setupUser();
+  scriptModelList([{ provider: "anthropic", model: "claude-sonnet-4-5", defaultReasoningEffort: "medium" }]);
   const first = deferred<LaunchConfigResolved>();
   const second = deferred<LaunchConfigResolved>();
   const fake = readyClient((client) => {
@@ -1712,9 +1737,12 @@ test("an open model picker updates in place when the hub announces a refreshed l
   expect(screen.getByRole("combobox", { name: "Model" })).toBeTruthy();
 });
 
-test.each([undefined, "medium"])(
-  "switching hosts drops local effort limits with remote effort %s",
-  async (reasoningEffort) => {
+test.each([
+  { reasoningEffort: undefined, defaultReasoningEffort: undefined },
+  { reasoningEffort: "medium", defaultReasoningEffort: "low" },
+])(
+  "switching hosts drops local effort limits with remote effort $reasoningEffort",
+  async ({ reasoningEffort, defaultReasoningEffort }) => {
     const user = setupUser();
     seedSources([
       { id: "local", label: "Local", kind: "local", online: true },
@@ -1730,7 +1758,7 @@ test.each([undefined, "medium"])(
       f.on("evener/launch/resolve", () => preview);
       readyRemoteHost(f, {
         "evener/launch/resolve": remote.promise,
-        "model/list": { data: [row] },
+        "model/list": { data: [{ ...row, defaultReasoningEffort }] },
         "evener/harnesses/list": routedDiscoveryDefault("evener/harnesses/list"),
       });
     });
