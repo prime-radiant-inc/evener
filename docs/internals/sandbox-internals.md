@@ -373,13 +373,13 @@ An individual filesystem call already in progress may still block until it retur
   tools, so a wrapper script named `go` elsewhere grants nothing beside itself.
   It runs nothing and follows no version manager's shim: the probe works before
   any sandbox exists, and `PATH` may name a program a project supplies.
-  `PATH` often reaches `go` through a link, and the grant follows it to the
-  toolchain the link ends in. A link inside an admitted directory (Homebrew's
-  `/opt/homebrew/bin/go`, `/usr/local/go/bin/go`) runs as it does outside the
-  sandbox. A link from a directory the sandbox does not admit, such as
-  `~/.local/bin/go` or a Homebrew installation under the home directory, is not
-  presented, and `go` then fails in `restricted` mode; putting the toolchain's
-  own `bin` directory on `PATH` avoids it. The root passes through the same
+  The grant covers the resolved toolchain. To launch `go` through a symbolic
+  link, the sandbox must also be able to read every link along the way. For
+  example, `/usr/local/go` can point through `~/go-current` to an admitted SDK
+  and still fail because the intermediate link is outside the admitted roots.
+  The same applies when the first link is `~/.local/bin/go`. Put the SDK's
+  real `bin` directory first on `PATH` to avoid those links.
+  The root passes through the same
   shared-tree guard as the developer-toolchain directories, the grant reaches
   the spawned layer only, and it adds nothing to any write surface. A toolchain
   kept inside a worktree of the session's repository is admitted with that
