@@ -252,13 +252,13 @@ func (s *Session) availableToolNamesLocked() map[string]bool {
 	if s == nil || s.reg == nil {
 		return map[string]bool{}
 	}
-	if len(s.cachedToolDefs) == 0 {
+	if len(s.toolAdvert.advertised) == 0 {
 		return s.reg.RegisteredNames()
 	}
 	nameMap := s.toolNameMap()
-	available := make(map[string]bool, len(s.cachedToolDefs))
+	available := make(map[string]bool, len(s.toolAdvert.advertised))
 	runCodeAdvertised := false
-	for _, def := range s.cachedToolDefs {
+	for _, def := range s.toolAdvert.advertised {
 		canonical := canonicalToolName(def.Name, nameMap)
 		if canonical == "" {
 			continue

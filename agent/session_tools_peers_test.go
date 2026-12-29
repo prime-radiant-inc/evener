@@ -80,7 +80,7 @@ func TestJobListOffersPeersOnlyToEligibleSessions(t *testing.T) {
 			t.Parallel()
 			s := peerMessagingSession(t, tc.change)
 			s.mu.Lock()
-			def, deferred := s.cachedDeferredFullDefs["job_list"]
+			def, deferred := s.deferredToolDefinitionLocked("job_list")
 			s.mu.Unlock()
 			if !deferred {
 				def = s.reg.Get("job_list").Definition

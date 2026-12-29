@@ -87,17 +87,16 @@ func (s *Session) deferredToolDefinitionLocked(name string) (llm.ToolDefinition,
 	if s == nil {
 		return llm.ToolDefinition{}, false
 	}
-	def, ok := s.cachedDeferredFullDefs[name]
-	return def, ok
+	return s.toolAdvert.deferredDefinition(name)
 }
 
 // advertisedPreloadedToolNameLocked reports the provider-visible wire name of an
-// advertised preloaded tool in cachedToolDefs. Caller holds s.mu.
+// advertised preloaded tool in the advertised list. Caller holds s.mu.
 func (s *Session) advertisedPreloadedToolNameLocked(canonical string, nameMap map[string]string) (string, bool) {
-	if _, deferred := s.cachedDeferredFullDefs[canonical]; deferred {
+	if _, deferred := s.toolAdvert.deferredDefinition(canonical); deferred {
 		return "", false
 	}
-	for _, td := range s.cachedToolDefs {
+	for _, td := range s.toolAdvert.advertised {
 		if canonicalToolName(td.Name, nameMap) == canonical {
 			return td.Name, true
 		}
@@ -234,7 +233,7 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	defer s.mu.Unlock()
 
 	nameMap := s.toolNameMap()
-	if len(s.cachedDeferredFullDefs) == 0 {
+	if !s.toolAdvert.hasDeferredTools() {
 		return tool.StateResult{Output: "No deferred tools are registered in this session."}, nil
 	}
 
@@ -243,8 +242,8 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 		wire      string
 		def       llm.ToolDefinition
 	}
-	entries := make([]deferredEntry, 0, len(s.cachedDeferredFullDefs))
-	for canonical, def := range s.cachedDeferredFullDefs {
+	entries := make([]deferredEntry, 0, len(s.toolAdvert.deferredFull))
+	for canonical, def := range s.toolAdvert.deferredFull {
 		entries = append(entries, deferredEntry{
 			canonical: canonical,
 			wire:      def.Name,
@@ -339,7 +338,7 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	}
 
 	mcpHint := ""
-	if s.partitionsMCPIntoRunCodeForDefs(s.cachedToolDefs, nameMap) {
+	if s.partitionsMCPIntoRunCodeForDefs(s.toolAdvert.advertised, nameMap) {
 		mcpHint = " MCP server tools live inside run_code: call await tools.search(query) or tools.list() inside run_code."
 	}
 
@@ -541,12 +540,12 @@ func (s *Session) deferredToolNamesMentionedIn(text string) []string {
 		return nil
 	}
 	s.mu.Lock()
-	if len(s.cachedDeferredFullDefs) == 0 {
+	if !s.toolAdvert.hasDeferredTools() {
 		s.mu.Unlock()
 		return nil
 	}
-	deferred := make(map[string]bool, len(s.cachedDeferredFullDefs))
-	for name := range s.cachedDeferredFullDefs {
+	deferred := make(map[string]bool, len(s.toolAdvert.deferredFull))
+	for name := range s.toolAdvert.deferredFull {
 		deferred[name] = true
 	}
 	s.mu.Unlock()
@@ -578,7 +577,7 @@ func (s *Session) deferredToolsCalledOrDisclosedInLocked(history *[]schema.Turn)
 	}
 	// No deferred tools in this session means no deferred tool calls in any
 	// history: skip the scan entirely (compaction stages it on every fold).
-	if len(s.cachedDeferredFullDefs) == 0 {
+	if !s.toolAdvert.hasDeferredTools() {
 		return nil
 	}
 	nameMap := s.toolNameMap()

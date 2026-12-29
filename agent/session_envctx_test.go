@@ -924,7 +924,7 @@ func TestEnvironmentBlockStatesRuntimeFactsOnce(t *testing.T) {
 	}
 	fresh := launchFactSession(t, t.TempDir(), "")
 	fresh.mu.Lock()
-	fresh.cachedToolDefs = append(append([]llm.ToolDefinition{}, fresh.cachedToolDefs...), llm.ToolDefinition{Name: "update_goal"})
+	fresh.toolAdvert = fresh.toolAdvert.rebuilt(append(fresh.toolAdvert.definitions(), llm.ToolDefinition{Name: "update_goal"}), fresh.toolAdvert.deferredFull)
 	fresh.mu.Unlock()
 	fresh.acceptContinuationInput(context.Background(), "keep going", "")
 	if b, n := lastTurnOfKind(t, fresh, schema.TurnEnvironment).Message.Text(), len(fresh.history); !strings.Contains(b, "added tools: update_goal") ||

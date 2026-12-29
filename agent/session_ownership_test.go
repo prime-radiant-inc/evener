@@ -153,8 +153,7 @@ var sessionFieldOwners = map[string]string{
 	"runningTurnReleaseRetry": "clientMutations", "outputReductionMu": "models", "outputReductionWarned": "models", "delegateAttentionWarnMu": "delegation",
 	"delegateAttentionWarned": "delegation", "delegateAttentionArmIDs": "delegation", "delegateAttentionArmRetry": "delegation", "stableAttentionRetry": "attention",
 	"delegateDeliveryWake": "delegation", "delegateDeliveryPumping": "delegation", "delegateDeliveryRetry": "delegation",
-	"cachedToolDefs": "tools", "cachedDeferredFullDefs": "tools",
-	"cachedToolDefsJSONBytes": "tools", "toolDefsGen": "tools", "systemPromptOverride": "prompts", "cachedSystemPrompt": "prompts",
+	"toolAdvert": "tools", "systemPromptOverride": "prompts", "cachedSystemPrompt": "prompts",
 	"promptSourceLog": "prompts", "envContextPending": "environment", "envContextFoldRemoved": "environment", "envContextMCPConnected": "environment",
 	"systemPromptFrozen": "prompts", "persistFallbackPrompt": "prompts", "savedFallbackPrompt": "prompts",
 }

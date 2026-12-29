@@ -36,9 +36,10 @@ func TestDelegateAdvertisesAgentTypeEnum(t *testing.T) {
 	sess.rebuildToolDefsCache()
 
 	var delegate *llm.ToolDefinition
-	for i := range sess.cachedToolDefs {
-		if sess.cachedToolDefs[i].Name == "delegate" {
-			delegate = &sess.cachedToolDefs[i]
+	defs := sess.ToolDefinitions()
+	for i := range defs {
+		if defs[i].Name == "delegate" {
+			delegate = &defs[i]
 			break
 		}
 	}

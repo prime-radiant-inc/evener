@@ -29,26 +29,28 @@ func serializeToolDefsSize(t *testing.T, defs any) int {
 func TestCachedToolDefsJSONBytesTracksTheCachedList(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	if len(s.cachedToolDefs) == 0 {
+	advert := s.toolAdvert
+	if len(advert.advertised) == 0 {
 		t.Fatal("fixture session advertised no tools")
 	}
-	if got, want := s.cachedToolDefsJSONBytes, serializeToolDefsSize(t, s.cachedToolDefs); got != want {
-		t.Fatalf("cachedToolDefsJSONBytes = %d, want %d", got, want)
+	if got, want := advert.jsonBytes, serializeToolDefsSize(t, advert.advertised); got != want {
+		t.Fatalf("advertised jsonBytes = %d, want %d", got, want)
 	}
-	before := s.cachedToolDefsJSONBytes
+	before := advert.jsonBytes
 
 	// registerTool is the lifecycle path that grows the advertised list at
 	// runtime; it rebuilds the cache, so the byte count must move with it.
 	s.registerTool("byte_probe_tool", "test-only: measures cache invalidation", map[string]any{"type": "object"},
 		func(context.Context, any) (any, error) { return "done", nil })
 	s.mu.Lock()
-	defs, bytes := s.cachedToolDefs, s.cachedToolDefsJSONBytes
+	advert = s.toolAdvert
 	s.mu.Unlock()
+	defs, bytes := advert.advertised, advert.jsonBytes
 	if got, want := bytes, serializeToolDefsSize(t, defs); got != want {
-		t.Fatalf("after registering a tool cachedToolDefsJSONBytes = %d, want %d", got, want)
+		t.Fatalf("after registering a tool advertised jsonBytes = %d, want %d", got, want)
 	}
 	if bytes <= before {
-		t.Fatalf("after registering a tool cachedToolDefsJSONBytes = %d, want more than %d", bytes, before)
+		t.Fatalf("after registering a tool advertised jsonBytes = %d, want more than %d", bytes, before)
 	}
 
 	// A request built from that snapshot carries exactly the cached length.
@@ -70,7 +72,7 @@ func TestCachedToolDefsJSONBytesTracksTheCachedList(t *testing.T) {
 func TestPreparedRoundRequestCarriesTheToolByteStamp(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	if s.cachedToolDefsJSONBytes <= 0 {
+	if s.toolAdvert.jsonBytes <= 0 {
 		t.Fatalf("fixture session cached no tool byte length")
 	}
 	var timings events.RoundTimings

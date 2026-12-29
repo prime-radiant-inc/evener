@@ -203,11 +203,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// is built once at session init (rebuildToolDefsCache) and rebuilt only when
 	// the tool set itself changes, so a round only takes the cached pair.
 	tToolDefsStart := s.sclock().Now()
-	toolDefs := s.cachedToolDefs
-	toolDefsJSONBytes := s.cachedToolDefsJSONBytes
-	// Read beside the list itself: the request sends this list, so its generation
-	// is the one the provider's input count covers.
-	toolDefsGen := s.toolDefsGen
+	// One version by value: the request sends this list, so its measured size
+	// and its generation are the ones the provider's input count covers.
+	advert := s.toolAdvert
+	toolDefs := advert.advertised
+	toolDefsJSONBytes := advert.jsonBytes
+	toolDefsGen := advert.generation
 	t.ToolDefs = s.since(tToolDefsStart)
 	// The task override applies to this round only; s.cfg.ReasoningEffort keeps
 	// the session's configured effort so it is restored when the task ends.
@@ -2152,7 +2153,7 @@ func (s *Session) settleRequestMeasurementLocked() (length int, anchor string, o
 	if !s.measurementHoldsLocked(m) {
 		return 0, "", false
 	}
-	if s.cachedSystemPrompt != m.systemPrompt || s.toolDefsGen != m.toolDefsGen {
+	if s.cachedSystemPrompt != m.systemPrompt || s.toolAdvert.generation != m.toolDefsGen {
 		return 0, "", false
 	}
 	return m.length, m.anchor, true

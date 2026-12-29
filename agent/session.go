@@ -389,7 +389,7 @@ type Session struct {
 	//   env (swapped here; read via currentEnv()), envInfo (swapped alongside
 	//   env so the two never observe a torn intermediate state), the mutable
 	//   cfg knobs (ReasoningEffort, command timeouts, MaxToolRoundsPerInput),
-	//   cachedSystemPrompt, cachedToolDefs, the comm communicate-result,
+	//   cachedSystemPrompt, toolAdvert, the comm communicate-result,
 	//   inbox, activeProvenance,
 	//   loopDetectionCount, the task* reminder counters, depth, the goalInTurn
 	//   flag and kickFunc callback, the naming name-state, envTracker,
@@ -1423,21 +1423,9 @@ type Session struct {
 	delegateDeliveryPumping   bool
 	delegateDeliveryRetry     backoffTimer
 
-	// Cached tool definitions.
-	cachedToolDefs []llm.ToolDefinition
-	// Provider-facing full schemas for deferred stubs (by canonical name),
-	// rebuilt alongside cachedToolDefs and guarded by mu.
-	cachedDeferredFullDefs map[string]llm.ToolDefinition
-	// cachedToolDefsJSONBytes is cachedToolDefs' serialized length, measured
-	// where the defs are built so the token estimator can price them without
-	// re-serializing the list every round (#6406). It is written only where
-	// cachedToolDefs is, and must describe exactly the list beside it.
-	cachedToolDefsJSONBytes int
-	// toolDefsGen counts cachedToolDefs rebuilds. A saved input count covers the
-	// tool list and system prompt the request was measured with, so settlement
-	// reads this to notice a list that changed while the reply streamed.
-	// Guarded by mu.
-	toolDefsGen int
+	// toolAdvert is the installed version of the advertised tool surface; see
+	// toolAdvertisement. Guarded by mu.
+	toolAdvert toolAdvertisement
 
 	systemPromptOverride string
 	cachedSystemPrompt   string
@@ -2667,7 +2655,7 @@ func (s *Session) envRuntimeSnapshot(snap envctx.Snapshot) envctx.Snapshot {
 	if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
 		snap.ScratchDir = le.SessionScratchDir()
 	}
-	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.cachedToolDefs)), envctx.JoinNames(skills)
+	snap.CallableTools, snap.AvailableSkills = envctx.JoinNames(toolNamesFromDefinitions(s.toolAdvert.advertised)), envctx.JoinNames(skills)
 	snap.CommunicateContract = s.communicateContractLine()
 	return snap
 }

@@ -483,7 +483,7 @@ func TestSwapEnvAndRefresh_NoGitForkWhileLocked(t *testing.T) {
 // TestSession_RegisterTool_NoRaceWithConcurrentEnvSwap is the carry-over
 // finding from Task 4: registerTool's cache rebuild (rebuildToolDefsCache +
 // refreshSystemPromptCache) used to run unlocked, racing swapEnvAndRefresh's
-// locked cache rebuild on the same s.cachedToolDefs/s.cachedSystemPrompt
+// locked cache rebuild on the same s.toolAdvert/s.cachedSystemPrompt
 // fields. Run under -race, this hammers both concurrently.
 func TestSession_RegisterTool_NoRaceWithConcurrentEnvSwap(t *testing.T) {
 	if !raceDetectorEnabled {

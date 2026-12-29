@@ -295,10 +295,10 @@ func TestInteractiveRootPreloadsMemoryAndURLToolsByDefault(t *testing.T) {
 		}
 		sess.mu.Lock()
 		for _, name := range allMemoryAndURL {
-			if _, inDeferred := sess.cachedDeferredFullDefs[name]; inDeferred {
+			if _, inDeferred := sess.deferredToolDefinitionLocked(name); inDeferred {
 				sess.mu.Unlock()
 				sess.Close()
-				t.Fatalf("%s remained in cachedDeferredFullDefs", name)
+				t.Fatalf("%s remained a deferred tool", name)
 			}
 		}
 		sess.mu.Unlock()
