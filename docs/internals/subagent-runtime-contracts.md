@@ -66,8 +66,10 @@ packets.
 
 The roster and delegate creation use the same
 [`subagentToolGrant`](../../agent/subagents.go) to resolve a role's tools.
-The roster uses the defaults. Creation uses the actual delegation allowance,
-isolation and inline selection. Check three sources for what a child can call.
+The roster shows what the current session grants by default: one fewer
+delegation level than the parent, no isolation and no inline tool selection.
+Creation uses the child's resolved allowance, isolation and inline selection.
+Check three sources for what a child can call.
 
 1. The [`agent_type` description](../../agent/session_tool_definitions.go)
    summarizes the role for a default grant in the current session.
