@@ -37,7 +37,7 @@ import {
   scopedDisclosureId,
   systemEventWords,
 } from "@evener/appwire-client";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect } from "react";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -52,6 +52,7 @@ import {
   isDisclosureOpen,
   Markdown,
 } from "../../../../widgets";
+import { toggleDisclosure } from "../../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "../bodyHydration";
 import { stableItemKey } from "../stableEntryKey";
@@ -69,6 +70,7 @@ import {
   isScaffoldItem,
   noticeText,
   type SystemRun,
+  shortenedApprovalPath,
   shouldGroup,
   systemRunFor,
 } from "./systemGrouping";
@@ -240,14 +242,19 @@ function RoundTimingsLine({ item }: { item: ItemModel }) {
 // history: "Allowed: write /path" and when. It is a decision the reader
 // made, like a question's answer, so it reads at the quiet line's size but
 // never folds into a run (systemGrouping's joinsRun).
-function ApprovalDecisionLine({ item }: { item: ItemModel }) {
+function ApprovalDecisionLine({ item, sessionRef }: { item: ItemModel; sessionRef?: string }) {
   const decidedAt = Date.parse(item.startedAt ?? "");
   const decision = approvalDecisionOf(item);
   const text = noticeText(item);
   const path = decision?.deniedPath;
-  const [expanded, setExpanded] = useState(false);
-  const leafStart = path ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1 : 0;
-  const canShorten = path && path.length > 32 && leafStart > 0 && leafStart < path.length;
+  const short = shortenedApprovalPath(item);
+  const context = useTranscriptRenderContext();
+  const disclosure = useTranscriptDisclosure({
+    scope: disclosureScopeForSession(context, sessionRef),
+    id: stableItemKey(item),
+    defaultOpen: false,
+  });
+  const expanded = disclosure.open;
   return (
     <div
       className={CLASS.approval}
@@ -256,19 +263,19 @@ function ApprovalDecisionLine({ item }: { item: ItemModel }) {
     >
       <span data-testid="system-notice-approval-text" data-message-body="">
         {path && text.endsWith(path) ? (
-          canShorten ? (
+          short ? (
             <Button
               variant="quiet"
               size="sm"
               wrap
               aria-label={text}
               aria-expanded={expanded}
-              onClick={() => setExpanded(!expanded)}
+              onClick={() => toggleDisclosure(disclosure.key, disclosure.fallback)}
             >
-              <span>{text.slice(0, -path.length)}</span>
+              <span>{short.prefix}</span>
               <bdi dir="ltr">
-                <span hidden={!expanded}>{path.slice(0, leafStart)}</span>
-                {path.slice(leafStart)}
+                <span hidden={!expanded}>{short.directory}</span>
+                {short.leaf}
               </bdi>
               <Chevron open={expanded} />
             </Button>
@@ -345,7 +352,8 @@ function SystemLine({ item, turn, sessionRef }: { item: ItemModel; turn: TurnMod
   }
   if (isScaffoldItem(item)) return <ScaffoldDisclosure item={item} sessionRef={sessionRef} />;
   if (isRoundTimingsItem(item)) return <RoundTimingsLine item={item} />;
-  if (item.eventKind === APPROVAL_DECISION_EVENT_KIND) return <ApprovalDecisionLine item={item} />;
+  if (item.eventKind === APPROVAL_DECISION_EVENT_KIND)
+    return <ApprovalDecisionLine item={item} sessionRef={sessionRef} />;
   if (isQuietYield(item)) return <QuietYieldLine item={item} />;
   return <NoticeLine text={noticeText(item)} fallback={!systemEventWords(item).text} />;
 }

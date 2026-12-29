@@ -8,6 +8,7 @@
 // a folded tool run's and a call's summary line or body. Text a tool body folds
 // or clips away is shown by the row's own excerpt (toolCallHits.ts), never
 // counted and left unseen.
+
 import {
   findNeedle,
   findReadable,
@@ -34,6 +35,7 @@ import {
   notificationRendersBody,
   rawDisclosureId,
 } from "../transcript/messages/notificationText";
+import { shortenedApprovalPath } from "../transcript/messages/systemGrouping";
 import { parseStreamItemType, stableEntryKey } from "../transcript/stableEntryKey";
 import { displayedIntentOf } from "../transcript/ToolCallItem";
 import { toolRendererFor } from "../transcript/toolRenderers";
@@ -643,7 +645,13 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     // A thought opens its own row; no other rule applies to it. The row plan
     // has already decided this notice's grouping, so a standalone notice's
     // disclosure is read off the item the row renders.
-    else placement = standaloneSystemNoticePlacement(entry.item);
+    else {
+      const short = shortenedApprovalPath(entry.item);
+      placement =
+        short && ![short.prefix, short.leaf].some((part) => readable(part).includes(needle))
+          ? { opens: [key] }
+          : standaloneSystemNoticePlacement(entry.item);
+    }
     const { id, callId, roundId } = entry.item;
     const itemId = entry.kind === "intent" ? entry.sourceItemId : id;
     const opensSession = dividerSpans(entry.item, version)?.flatMap((span) =>

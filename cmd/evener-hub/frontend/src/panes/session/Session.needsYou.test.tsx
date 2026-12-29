@@ -767,6 +767,18 @@ test("mobile: a navigation armed before suppression does not land once suppressi
   }
 });
 
+test("pressing a different transcript retargets the dismissed Overview without opening it", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => attentionRead("ref_a"));
+  const pane = attentionSession("owner-pane");
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  renderAttentionSession(fake, pane);
+  const transcript = await screen.findByTestId("transcript-virtual-list");
+  act(() => activitySidebarStore.setState({ open: false, dismissed: { ref: "ref_b", tab: "jobs" } }));
+  await userEvent.setup().pointer({ target: transcript, keys: "[MouseLeft]" });
+  expect(activitySidebarStore.getState()).toMatchObject({ open: false, dismissed: { ref: "ref_a" } });
+});
+
 test("mobile: the measured clearance does not toggle New Content or move an end-following reader", async ({
   onTestFinished,
 }) => {

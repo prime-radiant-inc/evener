@@ -1001,8 +1001,12 @@ test("browser Back and Forward route notifications replace the primary through A
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   await screen.findAllByText("local:history_session");
-  expect(workspaceStore.getState().panes).toHaveLength(1);
   expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:history_session" });
+  expect(workspaceStore.getState().panes).toHaveLength(2);
+  expect(workspaceStore.getState().panes.find((pane) => pane.type === "doc")?.params).toMatchObject({
+    session: "local:history_session",
+    path: "README.md",
+  });
 
   act(() => {
     window.history.pushState({}, "", "/settings");

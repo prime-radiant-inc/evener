@@ -7,6 +7,7 @@
 // forces a new run) without needing a stateful accumulator.
 import {
   APPROVAL_DECISION_EVENT_KIND,
+  approvalDecisionOf,
   attentionWarningNotice,
   type ItemModel,
   isErrorEvent,
@@ -136,4 +137,15 @@ export function systemRunFor(turnItems: readonly ItemModel[], itemId: string): S
 
 export function shouldGroup(run: SystemRun): boolean {
   return run.items.length >= MIN_GROUP_SIZE;
+}
+
+// Share the exact path split with Find so a match can reveal the directory.
+export function shortenedApprovalPath(item: ItemModel) {
+  if (item.eventKind !== APPROVAL_DECISION_EVENT_KIND) return;
+  const path = approvalDecisionOf(item)?.deniedPath;
+  if (!path || path.length <= 32) return;
+  const leafStart = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  const text = noticeText(item);
+  if (!leafStart || leafStart === path.length || !text.endsWith(path)) return;
+  return { prefix: text.slice(0, -path.length), directory: path.slice(0, leafStart), leaf: path.slice(leafStart) };
 }

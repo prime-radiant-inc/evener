@@ -1,7 +1,6 @@
 import type { NavigationSessionSummary } from "@evener/appwire-client";
 import { keyID, NAVIGATION_SECTION_LIMIT, type ResourceKey } from "@evener/appwire-client/state/navigation";
 import { parseZoomParams } from "../panes/zoom/intent";
-import { connectionStore } from "../stores/connection";
 import {
   selectNeedsYouRows,
   selectNextSectionOffset,
@@ -11,7 +10,6 @@ import {
 import { navigationStore } from "../stores/navigation/store";
 import { prefsStore } from "../stores/prefs";
 import { threadsStore } from "../stores/threads";
-import { pushToast } from "../widgets/toast/store";
 import { openAttentionSession } from "./attentionHistory";
 import { chromeStore } from "./chromeStore";
 import { focusedPaneDocument, focusedSessionPaneId, focusedSessionRef } from "./focusedSession";
@@ -20,7 +18,6 @@ import { existingConversationPaneLifetime } from "./paneLifetime";
 import { needsYouRefs, nextNeedsYouRef } from "./rail/needsYouCycle";
 import { observeRouteHistory, refParam } from "./routing";
 import { compareSessionsByOrder } from "./sessionOrder";
-import { verifyWaitingPage } from "./verifyWaitingDestination";
 import { workspaceStore } from "./workspace";
 
 export type NeedsYouChoice = {
@@ -226,10 +223,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     if (samePublicState && !notifyCounterOnly) return;
     for (const listener of listeners) listener();
   };
-  let stopWatching = () => {};
   const cancel = () => {
-    stopWatching();
-    stopWatching = () => {};
     actionSerial += 1;
   };
   let unsubscribeNavigation = () => {};
@@ -409,87 +403,6 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     }
     if (disposed || serial !== actionSerial) return;
   };
-  // A late check must never take the reader away once they start working.
-  const watchForInput = () => {
-    const doc = focusedPaneDocument() ?? document;
-    const events = ["pointerdown", "keydown", "wheel", "beforeinput"];
-    for (const event of events) doc.addEventListener(event, cancel, true);
-    return () => {
-      for (const event of events) doc.removeEventListener(event, cancel, true);
-    };
-  };
-  const openVerified = async (requested: string, cycle: boolean, justLoaded = false) => {
-    const initial = navigationStore.getState();
-    const pageID = rowPageKey(requested, initial);
-    const page = pageID && initial.resources.get(pageID);
-    if (!page || page.stale || page.error || requested === queueSessionRef()) return;
-    const { client } = connectionStore.getState();
-    // Only versioned hub resources have a baseline to revalidate. A page
-    // read by this same activation already has a fresh server response.
-    if (!client || !page.version) {
-      openAttentionSession(requested);
-      return;
-    }
-    const serial = actionSerial;
-    const reader = sourceIdentity();
-    const active = () =>
-      serial === actionSerial &&
-      !disposed &&
-      !snapshot.blocked &&
-      client === connectionStore.getState().client &&
-      reader === sourceIdentity();
-    stopWatching = watchForInput();
-    let waiting: Set<string>;
-    try {
-      waiting = justLoaded ? new Set([requested]) : await verifyWaitingPage(client, page);
-    } catch {
-      if (active()) pushToast("error", "Couldn’t check the waiting list. Try again.");
-      return;
-    } finally {
-      if (serial === actionSerial) {
-        stopWatching();
-        stopWatching = () => {};
-      }
-    }
-    if (!active()) return;
-    const state = navigationStore.getState();
-    const eligible = orderedNeedsYouRows(state).filter(({ ref }) => {
-      if (!waiting.has(ref)) return false;
-      const key = rowPageKey(ref, state);
-      const current = key && state.resources.get(key);
-      return current && !current.error && !current.stale;
-    });
-    // Only Next may move on to another verified candidate. Selecting a
-    // particular row must never silently open a different conversation.
-    const target = eligible.some((row) => row.ref === requested)
-      ? requested
-      : cycle
-        ? resolveNextRef(state, eligible)
-        : null;
-    if (!target) {
-      pushToast("info", "The waiting list changed. Check the remaining sessions.");
-      return;
-    }
-    cancel();
-    openAttentionSession(target);
-    // Another reviewer can still finish between the response and the
-    // destination's first render. Acknowledge that narrow race in place.
-    // Never redirect again, and stop watching as soon as the reader acts.
-    const release = watchForInput();
-    const timer = setTimeout(cancel, 1500);
-    const unsubscribe = navigationStore.subscribe((updated) => {
-      if (queueSessionRef() !== target || selectSectionRemaining("needs_you", updated) > 0) return;
-      if (needsYouPages(updated).some((p) => p.stale || p.loading || p.error)) return;
-      if (selectNeedsYouRows(updated).some((row) => row.ref === target)) return;
-      cancel();
-      pushToast("info", "This session no longer needs your attention.");
-    });
-    stopWatching = () => {
-      release();
-      unsubscribe();
-      clearTimeout(timer);
-    };
-  };
   // Hover, focus and an open menu reserve the visible destination for
   // keyboard cycling too. A different reader cannot inherit the reservation.
   let held: { ref: string; reader: string | null } | null = null;
@@ -510,7 +423,6 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
         ? preferred
         : resolveNextRef(current);
     let nextRef = destination(state);
-    const pagesAtStart = state.resources;
     if (
       !nextRef ||
       !rows.some((row) => {
@@ -533,7 +445,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     const pageKey = rowPageKey(nextRef, state);
     const page = pageKey ? state.resources.get(pageKey) : undefined;
     if (!page || page.error || page.stale || !selectNeedsYouRows(state).some((row) => row.ref === nextRef)) return;
-    await openVerified(nextRef, true, !!pageKey && pagesAtStart.get(pageKey) !== page);
+    openAttentionSession(nextRef);
   };
   const loadMore = async () => {
     // The action's own availability decides: a complete queue must not spend a
@@ -576,7 +488,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
         selectNeedsYouRows(state).some((row) => row.ref === ref) &&
         ref !== queueSessionRef()
       ) {
-        void openVerified(ref, false);
+        openAttentionSession(ref);
       }
     },
     loadMore,

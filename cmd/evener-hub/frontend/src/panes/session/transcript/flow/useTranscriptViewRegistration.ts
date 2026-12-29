@@ -470,6 +470,8 @@ export function useTranscriptViewRegistration(
       if (!captureIsCurrent(saved, readView) || revision !== readView?.positioningRevision) return;
       const opts = optionsRef.current;
       if (opts.id !== id) return;
+      // The opening owns placement until it publishes a settled row plan.
+      if (opts.logicalRef !== undefined && isEntryTranscriptLocalOpening(opts.logicalRef)) return;
       const position = (opts.measureAnchors ?? readAnchorPositions)(el).find((x) => x.id === saved.anchorId);
       const layout = committedLayoutRef.current;
       if (!position?.height || !layout?.isCurrent() || layout.virtualizer.scrollElement !== el) return;

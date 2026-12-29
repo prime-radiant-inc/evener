@@ -522,7 +522,7 @@ test("Alt+Arrow cycling is suppressed from an editable target", async () => {
   }
 });
 
-test("mobile: Alt+Arrow cycling focuses the next open session pane", async () => {
+test("mobile: Alt+Right at the end of history keeps focus on the current reader", async () => {
   installMobileViewport();
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
@@ -533,10 +533,12 @@ test("mobile: Alt+Arrow cycling focuses the next open session pane", async () =>
   act(() => {
     a = workspaceStore.getState().openPane("session", { ref: "local:cycle-a" });
     b = workspaceStore.getState().openPane("session", { ref: "local:cycle-b" });
-    workspaceStore.getState().focusPane(a);
+    workspaceStore.getState().focusPane(b);
   });
   await waitFor(() => expect(workspaceStore.getState().panes).toHaveLength(2));
 
+  expect(workspaceStore.getState().focusedPaneId).toBe(b);
+  expect(workspaceStore.getState().panes.some((pane) => pane.id === a)).toBe(true);
   await user.keyboard("{Alt>}{ArrowRight}{/Alt}");
   expect(workspaceStore.getState().focusedPaneId).toBe(b);
   vi.unstubAllGlobals();

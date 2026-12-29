@@ -534,6 +534,19 @@ test("a suppressed action row is not searched, because it renders nothing", () =
 // A tool call is searched by the three texts its row can paint: the intent
 // line (always on screen), the summary line (behind its own disclosure), and
 // the body - output, error, and the arguments a body renders.
+test("tool search indexes the original query and definitions behind the names", () => {
+  const rows = turnRows("t", [
+    toolCallEntry("lookup", {
+      toolName: "tool_search",
+      argumentsJSON: '{"query":"blue green"}',
+      output: '[{"name":"deploy","description":"Deploy project"}]',
+    }),
+  ]);
+  for (const query of ["blue green", "Deploy project"]) {
+    expect(findHits(rows, query, { config: TOOLS }).map((hit) => hit.opens)).toEqual([["lookup"]]);
+  }
+});
+
 test("a tool call is searched where its row shows each text, and its hit opens what hides it", () => {
   const rows = [
     ...turnRows("t", [

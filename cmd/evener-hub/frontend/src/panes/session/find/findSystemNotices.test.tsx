@@ -250,29 +250,35 @@ test("an approval decision matches its words without landing on the timestamp", 
       approved: true,
       tool: "write_file",
       kind: "file_tool",
-      deniedPath: "/tmp/secret",
+      deniedPath: "/tmp/very-long-hidden-directory-for-invoices/secret",
     },
   };
   const model = modelOf([
     turn([
-      system("d", "Allowed: write /tmp/secret", {
+      system("d", "Allowed: write /tmp/very-long-hidden-directory-for-invoices/secret", {
         eventKind: "approval_decision",
         raw,
         startedAt: "2026-08-25T18:00:00.000Z",
       }),
     ]),
   ]);
-  requestFindInSession(REF, { query: "secret" });
+  requestFindInSession(REF, { query: "hidden-directory" });
   render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("d"));
   await waitFor(() => {
-    expect(currentAnchor()?.querySelector("[data-message-body]")?.textContent).toBe("Allowed: write /tmp/secret");
-    expect(painted("evener-find-current")).toEqual(["secret"]);
+    expect(currentAnchor()?.querySelector("[data-message-body]")?.textContent).toBe(
+      "Allowed: write /tmp/very-long-hidden-directory-for-invoices/secret",
+    );
+    expect(currentAnchor()?.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
+    expect(painted("evener-find-current")).toEqual(["hidden-directory"]);
   });
 
-  const stamp = currentAnchor()?.textContent?.replace("Allowed: write /tmp/secret", "").trim() ?? "";
+  const stamp =
+    currentAnchor()
+      ?.textContent?.replace("Allowed: write /tmp/very-long-hidden-directory-for-invoices/secret", "")
+      .trim() ?? "";
   expect(stamp).not.toBe("");
   act(() => requestFindInSession(REF, { query: stamp }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));

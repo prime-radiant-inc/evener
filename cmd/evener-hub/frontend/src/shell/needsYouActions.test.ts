@@ -6,6 +6,7 @@ import { keyID, type ResourceState } from "@evener/appwire-client/state/navigati
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { afterEach, expect, test, vi } from "vitest";
+import { connectionStore } from "../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import { threadsStore } from "../stores/threads";
 import "../panes/session";
@@ -367,7 +368,14 @@ test("next and select navigate the exact server-ordered reader while More leaves
   document.body.append(editor);
   editor.focus();
   const beforeNext = window.history.length;
-  await controller.next();
+  const previous = connectionStore.getState().client;
+  connectionStore.setState({ client });
+  try {
+    await controller.next();
+    expect(pageReads).toEqual([0]);
+  } finally {
+    connectionStore.setState({ client: previous });
+  }
   expect(window.location.pathname).toBe("/s/local%3Ab");
   const b = workspaceStore
     .getState()

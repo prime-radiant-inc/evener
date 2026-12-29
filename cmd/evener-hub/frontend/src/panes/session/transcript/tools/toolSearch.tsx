@@ -1,6 +1,6 @@
 import { MCPToolArguments } from "../MCPToolArguments";
 import { RawToolOutput } from "../RawToolOutput";
-import { registerToolRenderer } from "../toolRenderers";
+import { defaultToolBodyTexts, registerToolRenderer } from "../toolRenderers";
 import styles from "./toolsearch.module.css";
 
 function returnedNames(output?: string): string[] | undefined {
@@ -22,6 +22,8 @@ function returnedNames(output?: string): string[] | undefined {
 registerToolRenderer({
   match: "tool_search",
   icon: "search",
+  bodyTexts: defaultToolBodyTexts,
+  bodyPreviewTexts: (item) => returnedNames(item.output) ?? defaultToolBodyTexts(item),
   body(props) {
     const names = returnedNames(props.item.output);
     const original = (
