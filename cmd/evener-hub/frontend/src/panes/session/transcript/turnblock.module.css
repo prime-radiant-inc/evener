@@ -19,11 +19,15 @@
 /* Tool icons reserve their own gutter. Prose continuations sit flush
  * with the speaker's opening paragraph and the inline decision below. */
 @media (min-width: 700px) {
-  .runContent:not([data-prose]) {
+  .runContent:not([data-prose]):not([data-step-group]) {
     padding-left: var(--speaker-gutter);
   }
 }
 
 .quietYieldGroupBody {
   padding-left: var(--space-3);
+}
+
+.runContent[data-step-group] {
+  padding-inline-start: calc(20px + var(--space-2));
 }

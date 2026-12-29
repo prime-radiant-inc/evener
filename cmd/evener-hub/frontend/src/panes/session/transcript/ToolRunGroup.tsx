@@ -20,7 +20,7 @@ import {
   type TranscriptRenderContextValue,
   useTranscriptRenderContext,
 } from "../../../transcriptDisplay/renderContext";
-import { Chevron, Disclosure } from "../../../widgets";
+import { Disclosure } from "../../../widgets";
 import { disclosureDefault } from "../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { ToolCallItem } from "./ToolCallItem";
@@ -30,8 +30,8 @@ import { threadFingerprintForEntry } from "./types";
 
 const CLASS = {
   summary: requireClass(styles.summary, "toolrungroup.module.css", "summary"),
-  railChevron: requireClass(styles.railChevron, "toolrungroup.module.css", "railChevron"),
   label: requireClass(styles.label, "toolrungroup.module.css", "label"),
+  step: requireClass(styles.step, "toolrungroup.module.css", "step"),
   body: requireClass(styles.body, "toolrungroup.module.css", "body"),
 };
 
@@ -67,11 +67,6 @@ export function ToolRunGroup(props: ToolRunGroupProps) {
       variant="quiet"
       data-testid="tool-run"
       summaryClassName={CLASS.summary}
-      leading={(open) => (
-        <span className={CLASS.railChevron} aria-hidden="true">
-          <Chevron open={open} />
-        </span>
-      )}
       summary={<span className={CLASS.label}>{runLabel(run)}</span>}
     >
       <ToolRunBody {...props} renderContext={context} />
@@ -87,8 +82,9 @@ function ToolRunBody({ run, turn, sessionRef, renderContext, thread, memberAncho
         // rides on the element that owns the anchor, so a hit inside an open
         // run marks and scrolls to the anchored row rather than a bare
         // inner node.
-        <div key={entry.id} data-item-id={entry.id} {...memberAnchorFor?.(entry)}>
+        <div key={entry.id} className={CLASS.step} data-item-id={entry.id} {...memberAnchorFor?.(entry)}>
           <ToolCallItem
+            grouped
             item={entry.item}
             turn={turn}
             // Every folded entry is a settled call by construction

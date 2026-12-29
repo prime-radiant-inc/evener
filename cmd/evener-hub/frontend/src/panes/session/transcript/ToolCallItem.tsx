@@ -149,7 +149,9 @@ function callWhen(when: ToolRendererDescriptor["summaryWhenExpanded"], item: Ite
 
 // File rows use the same-turn structured approval decision. Only the
 // derived state, never a streaming sibling's identity, affects the row.
-interface ToolCallItemBodyProps extends ItemRenderProps {
+type ToolProps = ItemRenderProps & { grouped?: boolean };
+
+interface ToolCallItemBodyProps extends ToolProps {
   renderContext: TranscriptRenderContextValue;
   thread?: ThreadModel;
 }
@@ -171,6 +173,7 @@ const ToolCallContent = memo(function ToolCallContent({
   live,
   sessionRef,
   projectedSummary,
+  grouped,
   renderContext,
   thread,
   delegateKind,
@@ -426,7 +429,10 @@ const ToolCallContent = memo(function ToolCallContent({
   // The summary line follows the level's own default (and any explicit reader
   // toggle) exactly like a clean call's: a failure does not carry it open, so a
   // failed row at chat/intent stays intent-only until the reader opens it.
-  const summaryFallback = summaryOpenByDefault(config);
+  // Opening a folded run reveals intents first. Explicit detail presets,
+  // custom settings and per-call disclosure choices retain precedence.
+  const intentFirst = grouped && config.content.kind === "preset" && config.content.level === "tools";
+  const summaryFallback = !intentFirst && summaryOpenByDefault(config);
   const summaryDisclosureOpen = isDisclosureOpen(summaryDisclosureKey, summaryFallback);
   const summaryOpen = statedIntent === undefined ? true : summaryDisclosureOpen;
   const bodyless = (!Body || descriptor.hasBody?.(item) === false) && !hasOutputImages && !failed;
@@ -582,24 +588,25 @@ const ToolCallContent = memo(function ToolCallContent({
   );
 });
 
-function ProviderToolCallItem(props: ItemRenderProps) {
+function ProviderToolCallItem(props: ToolProps) {
   const context = props.renderContext;
   if (context === undefined) throw new Error("provider-backed ToolCallItem requires render context");
   return <ToolCallItemBody {...props} renderContext={context} thread={props.thread} />;
 }
 
-function LegacyToolCallItem(props: ItemRenderProps) {
+function LegacyToolCallItem(props: ToolProps) {
   const context = useTranscriptRenderContext();
   const thread = useThreadsStore((state) => state.threads.get(props.sessionRef ?? ""));
   return <ToolCallItemBody {...props} renderContext={context} thread={thread} />;
 }
 
 export const ToolCallItem = memo(
-  function ToolCallItem(props: ItemRenderProps) {
+  function ToolCallItem(props: ToolProps) {
     if (htmlDisplayID(props.item)) return <DisplayBody {...props} />;
     return props.renderContext === undefined ? <LegacyToolCallItem {...props} /> : <ProviderToolCallItem {...props} />;
   },
   (before, after) =>
+    before.grouped === after.grouped &&
     ignoringTurn(before, after) &&
     (before.turn === after.turn ||
       fileCallOutcome(before.item, before.turn, before.thread?.cwd)?.state ===

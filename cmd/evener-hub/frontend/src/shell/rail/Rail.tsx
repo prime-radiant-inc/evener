@@ -690,7 +690,6 @@ function NavigationRail({
   // still waits on.
   const [unconfirmed, setUnconfirmed] = useState<ReadonlyMap<PendingOp, NavigationMutation>>(() => new Map());
   const hideCreateAction = useHideRailCreateAction();
-  const createInToolbar = isMobile && !iPhoneHost();
   const createAction = hideCreateAction ? null : (
     <RailCreateButton
       onCreate={() => {
@@ -1607,7 +1606,6 @@ function NavigationRail({
                 )}
               </>
             )}
-            {createInToolbar && createAction}
             {displayed && compactFilters && (
               <span
                 className={styles.filterBand}
@@ -1810,14 +1808,10 @@ function NavigationRail({
           </>
         )}
         {/* A parent-owned scroller must keep the sticky action inside its content. */}
-        {parentOwnsScroll && !createInToolbar && createAction && (
-          <div className={CLASS.newSessionRow}>{createAction}</div>
-        )}
+        {parentOwnsScroll && createAction && <div className={CLASS.newSessionRow}>{createAction}</div>}
       </div>
-      {/* Float below the desktop scrollport so no row menu can sit behind Create. */}
-      {!parentOwnsScroll && !createInToolbar && createAction && (
-        <div className={CLASS.newSessionRow}>{createAction}</div>
-      )}
+      {/* Anchor Create to the rail while desktop rows scroll underneath. */}
+      {!parentOwnsScroll && createAction && <div className={CLASS.newSessionRow}>{createAction}</div>}
       {pinSectionDialogs.dialogs}
       <ConfirmDialog
         open={deleteTarget !== null}

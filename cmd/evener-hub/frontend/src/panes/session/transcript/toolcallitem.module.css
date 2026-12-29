@@ -128,7 +128,8 @@
   flex: 1 1 0;
   min-width: 0;
   font: var(--font-transcript-activity);
-  color: color-mix(in oklab, var(--ink-hi) 66%, var(--ink-mid));
+  color: var(--ink-mid);
+  font-weight: 400;
   overflow-wrap: anywhere;
 }
 
@@ -354,9 +355,29 @@
    * (this stylesheet and the component constant) are unavoidable across the
    * CSS/TS boundary; toolRowGrammar.test.ts pins them equal. */
   --tool-row-icon-size: 14px;
+  isolation: isolate;
   display: inline-flex;
   flex: none;
   align-self: flex-start;
+}
+
+/* Center the cutout on the glyph, independent of line height. The
+ * terminal strokes span 10px of the 14px square. */
+.rowIconSlot[data-icon="terminal"] {
+  --glyph-height: 10px;
+}
+
+.rowIconSlot::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--speaker-avatar-size);
+  height: calc(var(--glyph-height, var(--tool-row-icon-size)) + var(--space-3));
+  background: var(--step-icon-surface, transparent);
+  pointer-events: none;
 }
 
 /* The failure cross's overlay seat on the icon: pinned to the ICON's
@@ -776,11 +797,7 @@
   word-break: break-word;
 }
 
-[data-testid="intent-group"] > summary {
-  color: var(--ink-mid);
-  font-weight: 550;
-  font-size: var(--font-size-ui);
-  line-height: 1.4;
-  border-bottom: 0;
-  border-radius: 0;
+.row .rowIcon,
+.row .chevron {
+  color: var(--step-icon-ink, color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas)));
 }

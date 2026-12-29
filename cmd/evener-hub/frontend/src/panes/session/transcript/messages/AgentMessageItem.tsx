@@ -14,17 +14,8 @@
 // sub-second - the live path must look right even then (see
 // AgentMessageItem.test.tsx's "rapid-settle" cases).
 //
-// Speaker treatment (slack-lean spec, 2026-07-29-transcript-slack-lean-
-// messages.md, decisions 1-2): at exchange boundaries ONLY (opensExchange -
-// the same trigger the old caption eyebrow fired on, never mid-exchange) the
-// message takes the speaker header - avatar tile + "Agent" + meta (model
-// label and relative time, each only when defined). The opener is a flex
-// row [avatar][column(header, prose)]; mid-exchange fragments show their
-// timestamp without a speaker avatar or header and align under the run via
-// TurnBlock's content-column
-// indent, so no indent is added here. The header renders in BOTH the live
-// and settled branches, exactly where the eyebrow appeared, so a stream
-// that starts and settles within a frame keeps the same DOM shape.
+// Each prose block carries the agent mark. Only the opening block
+// adds the speaker header and model, both during streaming and at rest.
 
 import { pendingTextJoined } from "@evener/appwire-client";
 import { memo, type ReactNode } from "react";
@@ -105,10 +96,11 @@ export const AgentMessageItem = memo(function AgentMessageItem({
       return root(
         // Continuations retain an accessible timestamp without adding a second byline.
         <>
+          <SpeakerAvatar speaker="agent" size={20} />
           {bubble}
           {timestamp && <span className={CLASS.stamp}>{timestamp}</span>}
         </>,
-        CLASS.message,
+        `${CLASS.message} ${CLASS.opener}`,
       );
     return root(
       <>

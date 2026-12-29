@@ -682,7 +682,7 @@ export function ToolRow({
   // leads with the cross inline instead - a failure is never left unmarked.
   const leadingIconNode =
     icon !== undefined ? (
-      <span className={CLASS.rowIconSlot} data-testid="tool-row-icon-slot">
+      <span className={CLASS.rowIconSlot} data-icon={icon} data-testid="tool-row-icon-slot">
         <span className={CLASS.rowIcon} data-testid="tool-row-icon" aria-hidden="true">
           <ToolIcon kind={icon} size={ROW_ICON_SIZE} />
         </span>

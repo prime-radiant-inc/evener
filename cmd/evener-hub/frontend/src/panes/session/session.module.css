@@ -92,6 +92,7 @@
  * centred between hairlines) on every TranscriptBody surface, including
  * read-only and preview. */
 .intentGroup {
+  padding-inline-start: calc(20px + var(--space-2));
   composes: measureColumn from "../../styles/surface.module.css";
   /* A trailing or cross-turn intent run is promoted to its own virtual-list
    * row (TranscriptBody's transcriptRowsForProjection) and renders WITHOUT
@@ -118,9 +119,11 @@
   }
 }
 
-/* Each member owns its content and controls, right up to the divider. */
 .intentGroupRows {
-  margin-block: 0;
+  --step-gap: var(--space-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--step-gap);
 }
 
 .coldStart {

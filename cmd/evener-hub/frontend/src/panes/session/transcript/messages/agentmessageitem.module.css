@@ -2,14 +2,14 @@
  * so an opening paragraph and a continuation always start on the same edge. */
 .message {
   position: relative;
-  padding: var(--space-2) 0 var(--space-3);
+  padding: var(--space-1) 0;
 }
 
 .opener {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px var(--space-2);
-  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  align-items: start;
 }
 
 .column {
@@ -21,7 +21,7 @@
 }
 
 .bubble {
-  grid-column: 1 / -1;
+  grid-column: 2;
   width: 100%;
   min-width: 0;
   --prose-font-size: calc(16px * var(--font-scale));
@@ -32,7 +32,7 @@
 }
 
 .continuation {
-  padding-top: var(--space-1);
+  padding-top: 0;
 }
 
 .terminal {
@@ -93,10 +93,6 @@
 }
 
 @media (min-width: 900px) {
-  .message {
-    padding-block: 6px 10px;
-  }
-
   .continuation {
     padding-block-start: 0;
   }

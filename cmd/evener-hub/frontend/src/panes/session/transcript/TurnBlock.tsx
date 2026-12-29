@@ -37,6 +37,7 @@ import { type StreamSettlementMap, sourceItemIdFor, stableEntryKey } from "./sta
 import { ToolRunGroup } from "./ToolRunGroup";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
 import { actionGroupFacts, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import stepStyles from "./toolrungroup.module.css";
 import type {
   TranscriptIntentGroupRow,
   TranscriptItemRow,
@@ -191,14 +192,18 @@ export function ProjectedIntentGroup({
   const open = standalone || disclosureOpen;
 
   const rows = (
-    <div className={transcriptStyles.intentGroupItems}>
+    <div className={standalone ? transcriptStyles.intentGroupItems : stepStyles.body}>
       <div className={transcriptStyles.intentGroupRows}>
         {open &&
           entries.map((entry, index) => {
             const memberKey = stableEntryKey(entry);
             const entryTurn = alignedTurn(turns, index, "intent group");
             return (
-              <div key={settlement?.reactKeyFor(entry) ?? memberKey} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
+              <div
+                key={settlement?.reactKeyFor(entry) ?? memberKey}
+                className={stepStyles.step}
+                {...projectedEntryAnchor(entry, viewAnchorIndex)}
+              >
                 <ProjectedItem
                   entry={entry}
                   turn={entryTurn}
@@ -231,6 +236,7 @@ export function ProjectedIntentGroup({
             id={disclosureKey}
             defaultOpen={fallback}
             data-testid="intent-group"
+            summaryClassName={stepStyles.summary}
             summary={`${actionCount} step${actionCount === 1 ? "" : "s"}`}
           >
             {rows}
@@ -465,6 +471,7 @@ export function TranscriptToolRunRowView({
       className={row.toolCardPosition ? TOOL_RUN_SEGMENT : CLASS.runContent}
       data-testid="run-content"
       data-tool-card={row.toolCardPosition}
+      data-step-group=""
       // The run's own anchor keeps the summary position; an open run also
       // anchors every mounted member, so a reading point on a call survives a
       // prepend that changes the run's leader.

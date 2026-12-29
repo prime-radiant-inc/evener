@@ -766,9 +766,10 @@ selected row. A pending question shows its own words when supplied and falls bac
 the attention label otherwise. The title and reason share one control: tap either line
 to open the session, or hold either line to reveal the full name and context.
 
-The desktop rail uses a full-width secondary New session button with a plus icon.
-The mobile and native workspace controls retain the primary plus icon.
-The sticky row sits last in the scroll body so the final session can scroll clear.
+The desktop rail floats the circular New session button over the bottom right
+of the list. Rows scroll beneath it, with enough end padding to bring the final
+row and its menu fully into view. In the mobile drawer the plus button stays
+sticky at the end of the scroll body.
 The strip stays pointer-transparent except over
 the button itself, pads clear of `--dock-clearance` (`0px` on desktop), and on tablet split
 (`--composer-action-inset`) and wide iPad (`body[data-docked-composer-action]`) aligns vertically
@@ -1170,12 +1171,14 @@ during implementation (noted inline); this table is the one to trust.
 entry, no gallery section. It is what finally renders principle 2 of the mockup brief
 (`decisions.md`, topic 06 Alt A). The rule, owned by `transcript/toolRuns.ts`: in a SETTLED
 turn, three or more consecutive completed, non-failed tool calls whose renderer has opted in
-collapse into one `<details>` row labelled `N steps · <last consequential summary>`. The
-summary aligns with the tool rows and opens the calls directly below on the same reading
-surface. See [Inline tools and delegates](#inline-tools-and-delegates) for appearance. Folding is
-opt-in: `fold: "quiet"` (the reads, searches, web fetches, transcript reads) folds and only
-counts; `fold: "consequential"` (the edit tools, shell, worktree) folds and is the step the label
-names, being a mutation; `fold: "never"` (delegate, ask_user, task_list, use_skill, the `job_*`
+collapse into one disclosure labelled `N steps`. The count lines up with agent prose
+and the chevron follows the count. Expanded groups use a 2px guide on desktop and 1px on phones, at 32% of the light gray icon color, with
+tool icons centered on it and 6px of clearance above and below the glyph. The guide ends at the final icon, even when its text wraps or expands. Secondary text starts 8px past the icon slot. Each intent has its own trailing disclosure. The Tools
+preset initially shows just the intents inside a folded run. Opening an intent reveals
+its command or file summary, then the output can be opened separately. The transcript
+adds no completion-time caption. Each new agent prose block has an agent mark, with
+the byline only on the opener. Both quiet and consequential calls count toward the
+same group. `fold: "never"` (delegate, ask_user, task_list, use_skill, the `job_*`
 tools) and any descriptor with no policy, which is every unregistered or MCP tool, stay on their
 own row, because a tool the UI does not know may have had a side effect the reader must see.
 Scroll and focus anchors follow the same fold (`foldTurnEntries`): a folded run is one anchor. A live turn never

@@ -1,42 +1,13 @@
-/* A folded run's chevron seats in the shared icon rail so its label aligns
- * with the calls it reveals. */
-
 .summary {
   composes: toolRowInsets from "../../../styles/surface.module.css";
   padding: var(--tool-card-row-pad) 0;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-activity);
+  font: 530 calc(13px * var(--font-scale)) / 1.5 var(--font-sans);
   min-height: calc(2 * var(--space-4));
 }
 
-.railChevron {
-  composes: seat from "../../../styles/railseat.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
-  composes: gutterPull from "../../../styles/railseat.module.css";
-  align-self: center;
-}
-
-.summary:focus-visible {
-  border-radius: var(--radius-control);
-}
-
-/* Preserve the icon rail inset on the quiet disclosure. */
-@media (min-width: 700px) {
-  [data-variant="quiet"] > .summary.summary {
-    margin-left: calc(-1 * var(--speaker-gutter));
-    padding-left: var(--speaker-gutter);
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-  }
-
-  /* The base .summary:focus-visible shorthand re-rounds all four corners at
-   * (0,2,0), outranking the bare .summary above, so the focused band squares
-   * its two rail-side corners again and keeps the focus radius on the other
-   * two. */
-  .summary:focus-visible {
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-  }
+[data-variant="quiet"] > .summary.summary {
+  color: var(--accent-ink);
+  --ink-low: color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas));
 }
 
 /* Phone tap floor (2026-07-30-mobile-session-layout-design.md, decision 4):
@@ -56,7 +27,50 @@
   min-width: 0;
 }
 
-/* Place the first expanded call directly below the summary. */
+/* Match the agent mark and prose gap. The guide passes through the
+ * center of the first-line icon on both sides of the gutter breakpoint. */
 .body {
-  margin-top: calc(-1 * var(--space-1));
+  --speaker-avatar-size: 20px;
+  --speaker-gap: var(--space-2);
+  --speaker-gutter: calc(var(--speaker-avatar-size) + var(--speaker-gap));
+  --step-icon-ink: color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas));
+  --step-guide-width: 1px;
+  --step-guide: color-mix(in srgb, var(--step-icon-ink) 32%, transparent);
+  --step-icon-surface: var(--paper);
+  margin-block-end: var(--space-3);
+  --step-gap: var(--space-1);
+  --step-inset: 0px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--step-gap);
+}
+
+@media (min-width: 700px) {
+  .body {
+    --step-inset: var(--speaker-gutter);
+    padding-inline-start: var(--step-inset);
+  }
+}
+
+@media (min-width: 900px) {
+  .body {
+    --step-guide-width: 2px;
+  }
+}
+
+/* Each step connects only to its successor. A wrapped or expanded last
+ * step has no outgoing line, regardless of its height. */
+.step:not(:last-child) {
+  position: relative;
+}
+
+.step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset-inline-start: calc((var(--speaker-avatar-size) - var(--step-guide-width)) / 2 - var(--step-inset));
+  /* Run under both icon slots so their matching masks set both clearances. */
+  inset-block: calc(var(--speaker-avatar-size) / 2) calc(-1 * var(--step-gap) - var(--speaker-avatar-size) / 2);
+  width: var(--step-guide-width);
+  background: var(--step-guide);
 }

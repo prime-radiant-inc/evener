@@ -1,6 +1,9 @@
 /* --- rail chrome (Rail.tsx) --------------------------------------------- */
 
 .rail {
+  --create-size: 48px;
+  --create-inset: calc(16px + var(--dock-clearance));
+  position: relative;
   display: flex;
   flex-direction: column;
   /* Dragged width (RailResizeHandle), pushed in as an inline --rail-width by
@@ -223,11 +226,16 @@
   pointer-events: auto;
 }
 
-/* The rail owns its scrollport on desktop. Reserve just the action's footprint
- * below that viewport, leaving the button floating on the same canvas. */
+/* Keep the entire list scrollable under Create. Only the end of the
+ * content needs clearance, including when focus scrolls a row into view. */
 .rail:not(.parentScrollRail) > .newSessionRow {
-  position: static;
-  padding-block: 4px calc(16px + var(--dock-clearance));
+  position: absolute;
+  inset-inline-end: 0;
+}
+
+.rail:not(.parentScrollRail) > .body:has(+ .newSessionRow) {
+  padding-bottom: calc(var(--create-size) + var(--create-inset) + var(--space-2));
+  scroll-padding-bottom: calc(var(--create-size) + var(--create-inset));
 }
 
 /* In the tablet split, the scrollport pays the same bottom inset as the
@@ -396,9 +404,9 @@
   color: inherit;
 }
 
-.rail .newSessionRow {padding-inline:16px; bottom:calc(16px + var(--dock-clearance));}
+.rail .newSessionRow {padding-inline:16px; bottom:var(--create-inset);}
 .rail .newSessionRow button {
- width:48px;height:48px;border-radius:50%;background:var(--accent);color:var(--on-accent);
+ width:var(--create-size);height:var(--create-size);border-radius:50%;background:var(--accent);color:var(--on-accent);
  box-shadow:0 3px 10px #101a3030,0 0 0 3px var(--surface-canvas);
 }
 .rail .newSessionRow button svg {width:23px;height:23px}
@@ -481,7 +489,7 @@
 
 .rail[data-mobile-list] .body {
   background: var(--paper);
-  padding: 2px 6px 60px;
+  padding: 2px 6px var(--create-inset);
 }
 
 .rail[data-mobile-list] .body [role=treeitem]:has([data-live-state]) {
@@ -492,13 +500,6 @@
 .rail[data-mobile-list] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
   background: var(--accent-bg);
   box-shadow: none;
-}
-
-.rail[data-mobile-list] .filterRow [data-testid="rail-new-session"] {
-  color: var(--on-accent);
-  background: var(--accent);
-  border-radius: 11px;
-  margin-left: 4px;
 }
 
 .rail[data-mobile-list] .mobileBands button {
