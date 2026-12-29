@@ -371,11 +371,22 @@ func run(ctx context.Context, cfg runConfig) error {
 				fmt.Fprintf(cfg.stderr, "warning: could not roll back resume-with session %s: %v\n", resumeWithChildID, err) //nolint:errcheck
 			}
 		}()
+		// Another process can claim the published child before this launch
+		// reserves its API log, and can release it before a later launch
+		// failure. Recorded work changes the transcript or metadata, so the
+		// child is no longer this launch's copy to roll back.
+		publishedChild, err := stampResumeWithChild(stateDir, childID)
+		if err != nil {
+			return fmt.Errorf("inspect resume-with session: %w", err)
+		}
 		if err := reserveSession(resumeWithChildID); err != nil {
-			if errors.Is(err, llm.ErrAPILogTargetLocked) {
+			if errors.Is(err, llm.ErrAPILogTargetLocked) || publishedChild.changed(stateDir, resumeWithChildID) {
 				resumeWithRollbackAllowed = false
 			}
 			return err
+		}
+		if publishedChild.changed(stateDir, resumeWithChildID) {
+			resumeWithRollbackAllowed = false
 		}
 		childMeta, err := schema.LoadSessionMeta(stateDir, childID)
 		if err != nil {
@@ -634,6 +645,39 @@ func run(ctx context.Context, cfg runConfig) error {
 
 	fmt.Fprintln(cfg.stdout, result) //nolint:errcheck
 	return nil
+}
+
+type resumeWithChildStamp struct {
+	transcript os.FileInfo
+	meta       os.FileInfo
+}
+
+func stampResumeWithChild(stateDir, childID string) (resumeWithChildStamp, error) {
+	transcript, err := os.Stat(schema.SessionTranscriptPath(stateDir, childID))
+	if err != nil {
+		return resumeWithChildStamp{}, fmt.Errorf("inspect child transcript: %w", err)
+	}
+	meta, err := os.Stat(schema.SessionMetaPath(stateDir, childID))
+	if err != nil {
+		return resumeWithChildStamp{}, fmt.Errorf("inspect child metadata: %w", err)
+	}
+	return resumeWithChildStamp{transcript: transcript, meta: meta}, nil
+}
+
+// changed reports whether another owner recorded work in the child after it
+// was stamped: a turn grows the transcript, and a metadata save replaces the
+// file atomically, so either size, modification time or identity differs.
+func (s resumeWithChildStamp) changed(stateDir, childID string) bool {
+	return resumeWithFileChanged(s.transcript, schema.SessionTranscriptPath(stateDir, childID)) ||
+		resumeWithFileChanged(s.meta, schema.SessionMetaPath(stateDir, childID))
+}
+
+func resumeWithFileChanged(before os.FileInfo, path string) bool {
+	after, err := os.Stat(path)
+	if err != nil {
+		return true
+	}
+	return after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) || !os.SameFile(before, after)
 }
 
 // resolveMCPOAuthStoreRoot resolves the host-local MCP OAuth credential store

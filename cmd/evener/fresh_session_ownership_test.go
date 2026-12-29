@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/plugins"
@@ -48,6 +49,7 @@ func TestRunResumeWithFailedReservationPreservesForeignOwnedChild(t *testing.T) 
 
 	stateDir := t.TempDir()
 	var childID string
+	var foreignTranscript []byte
 	foreignAcquiredPublishedChild := false
 	var foreignLogger *llm.APILogger
 	runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
@@ -68,6 +70,23 @@ func TestRunResumeWithFailedReservationPreservesForeignOwnedChild(t *testing.T) 
 					return fmt.Errorf("competing process reserve published child: %w", err)
 				}
 				foreignAcquiredPublishedChild = true
+				transcriptPath := schema.SessionTranscriptPath(gotStateDir, id)
+				writer, _, err := transcript.OpenWriterForSession(transcriptPath, id)
+				if err != nil {
+					return fmt.Errorf("open published child transcript: %w", err)
+				}
+				rec, err := writer.Record(schema.NewTurn(schema.TurnSteering, llm.User("foreign owner synced turn")), transcript.RecordOptions{Door: transcript.DoorSynced})
+				if err != nil || !rec.Recorded {
+					_ = writer.Close()
+					return fmt.Errorf("competing process record: recorded=%v err=%w", rec.Recorded, err)
+				}
+				if err := writer.Close(); err != nil {
+					return fmt.Errorf("close competing process writer: %w", err)
+				}
+				foreignTranscript, err = os.ReadFile(transcriptPath)
+				if err != nil {
+					return fmt.Errorf("capture foreign-owned transcript: %w", err)
+				}
 				return reserveCreator(id)
 			} else if !os.IsNotExist(statErr) {
 				return fmt.Errorf("inspect child publication: %w", statErr)
@@ -109,6 +128,13 @@ func TestRunResumeWithFailedReservationPreservesForeignOwnedChild(t *testing.T) 
 		if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); err != nil {
 			t.Fatalf("foreign-owned child artifact %q was removed: %v", suffix, err)
 		}
+	}
+	gotTranscript, err := os.ReadFile(schema.SessionTranscriptPath(stateDir, childID))
+	if err != nil {
+		t.Fatalf("read foreign-owned transcript: %v", err)
+	}
+	if !bytes.Equal(gotTranscript, foreignTranscript) {
+		t.Fatalf("foreign-owned transcript = %d bytes, want %d captured bytes", len(gotTranscript), len(foreignTranscript))
 	}
 }
 

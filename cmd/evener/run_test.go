@@ -527,6 +527,194 @@ func TestRunResumeWithNonLockReservationFailureRemovesChild(t *testing.T) {
 	}
 }
 
+// A failed resume-with launch must roll back only an unused child. If another
+// owner already recorded and synced a turn after the child was published, the
+// transcript and the artifacts beside it belong to that owner and must
+// remain. An owner that reserved the child without recording a turn leaves it
+// unused, so rollback still removes it.
+func TestRunResumeWithCompletedCompetingWriterPreservesChild(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		recordTurn     bool
+		sealAPILog     bool
+		failsAtRestore bool
+	}{
+		{name: "competing writer recorded a turn before permission failure", recordTurn: true, sealAPILog: true},
+		{name: "competing owner released unused child before permission failure", sealAPILog: true},
+		{name: "competing writer recorded a turn before restore failure", recordTurn: true, failsAtRestore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.sealAPILog {
+				requireReadOnlyFileWriteDenied(t)
+			}
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+			oldAttach := runAttachAPILogger
+			oldEnsure := runEnsureUserConfigDirs
+			oldResolve := runResolvePlugins
+			oldRestore := runRestoreSession
+			t.Cleanup(func() {
+				runAttachAPILogger = oldAttach
+				runEnsureUserConfigDirs = oldEnsure
+				runResolvePlugins = oldResolve
+				runRestoreSession = oldRestore
+			})
+			runEnsureUserConfigDirs = func() error { return nil }
+			runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
+				return plugins.LaunchPluginResolution{}, nil
+			}
+			if tc.failsAtRestore {
+				runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
+					return nil, errStopAfterResumeWithRestore
+				}
+			} else {
+				runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
+					t.Fatal("restore called after reservation failure")
+					return nil, nil
+				}
+			}
+
+			stateDir := t.TempDir()
+			var childID string
+			var capturedTranscript, capturedMeta []byte
+			runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+				reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
+				if err != nil {
+					return nil, nil, err
+				}
+				return func(id string) error {
+					childID = id
+					owner, err := llm.NewSessionOwnershipAPILogger(gotStateDir)
+					if err != nil {
+						return fmt.Errorf("create competing owner: %w", err)
+					}
+					if err := owner.ReserveSession(id); err != nil {
+						_ = owner.Close()
+						return fmt.Errorf("competing owner reserve: %w", err)
+					}
+					transcriptPath := schema.SessionTranscriptPath(gotStateDir, id)
+					if tc.recordTurn {
+						writer, _, err := transcript.OpenWriterForSession(transcriptPath, id)
+						if err != nil {
+							_ = owner.Close()
+							return fmt.Errorf("open published child transcript: %w", err)
+						}
+						rec, err := writer.Record(schema.NewTurn(schema.TurnSteering, llm.User("competing owner synced turn")), transcript.RecordOptions{Door: transcript.DoorSynced})
+						if err != nil || !rec.Recorded {
+							_ = writer.Close()
+							_ = owner.Close()
+							return fmt.Errorf("competing owner record: recorded=%v err=%w", rec.Recorded, err)
+						}
+						if err := writer.Close(); err != nil {
+							_ = owner.Close()
+							return fmt.Errorf("close competing owner writer: %w", err)
+						}
+					}
+					capturedTranscript, err = os.ReadFile(transcriptPath)
+					if err != nil {
+						_ = owner.Close()
+						return fmt.Errorf("capture child transcript: %w", err)
+					}
+					capturedMeta, err = os.ReadFile(schema.SessionMetaPath(gotStateDir, id))
+					if err != nil {
+						_ = owner.Close()
+						return fmt.Errorf("capture child metadata: %w", err)
+					}
+					if err := owner.Close(); err != nil {
+						return fmt.Errorf("close competing owner: %w", err)
+					}
+					if tc.sealAPILog {
+						apiLogPath := schema.SessionAPILogPath(gotStateDir, id)
+						if err := os.Chmod(apiLogPath, 0o400); err != nil {
+							return fmt.Errorf("make child API log read-only: %w", err)
+						}
+						t.Cleanup(func() { _ = os.Chmod(apiLogPath, 0o600) })
+					}
+					return reserveCreator(id)
+				}, closeCreator, nil
+			}
+
+			const sourceID = "02wMz5Txv1C3Hut0M8GCeD"
+			seedResumableSession(t, stateDir, sourceID, sourceID)
+
+			err := run(context.Background(), runConfig{
+				resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+				noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+			})
+			if tc.failsAtRestore {
+				if !errors.Is(err, errStopAfterResumeWithRestore) {
+					t.Fatalf("run error = %v, want %v", err, errStopAfterResumeWithRestore)
+				}
+			} else {
+				if err == nil {
+					t.Fatal("run error = nil, want reservation failure")
+				}
+				if errors.Is(err, llm.ErrAPILogTargetLocked) {
+					t.Fatalf("run error = %v, want the read-only API log permission failure", err)
+				}
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("run error = %v, want permission failure from read-only child API log", err)
+				}
+			}
+			if childID == "" {
+				t.Fatal("resume-with child was never reserved")
+			}
+			transcriptPath := schema.SessionTranscriptPath(stateDir, childID)
+			metaPath := schema.SessionMetaPath(stateDir, childID)
+			apiLogPath := schema.SessionAPILogPath(stateDir, childID)
+			if tc.recordTurn {
+				gotTranscript, err := os.ReadFile(transcriptPath)
+				if err != nil {
+					t.Fatalf("competing owner transcript was removed: %v", err)
+				}
+				if !bytes.Equal(gotTranscript, capturedTranscript) {
+					t.Fatalf("preserved transcript = %d bytes, want %d captured bytes", len(gotTranscript), len(capturedTranscript))
+				}
+				gotMeta, err := os.ReadFile(metaPath)
+				if err != nil {
+					t.Fatalf("competing owner metadata was removed: %v", err)
+				}
+				if !bytes.Equal(gotMeta, capturedMeta) {
+					t.Fatal("preserved metadata bytes changed")
+				}
+				if _, err := os.Stat(apiLogPath); err != nil {
+					t.Fatalf("child API log was removed with competing owner's work: %v", err)
+				}
+				return
+			}
+			for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".api.jsonl", ".log.jsonl"} {
+				if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); !os.IsNotExist(err) {
+					t.Fatalf("failed resume-with unused child artifact %q remains: %v", suffix, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID)); !os.IsNotExist(err) {
+				t.Fatalf("failed resume-with unused child jobs directory remains: %v", err)
+			}
+		})
+	}
+}
+
+// requireReadOnlyFileWriteDenied skips t when the host lets a write through a
+// mode-0444 file, as root and CAP_DAC_OVERRIDE do, so a test that injects a
+// write failure with a read-only API log never asserts a denial the host did
+// not take. It performs the same access the test depends on against a scratch
+// file.
+func requireReadOnlyFileWriteDenied(t *testing.T) {
+	t.Helper()
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.WriteFile(probe, nil, 0o644); err != nil {
+		t.Fatalf("create permission probe file: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(probe, 0o644) })
+	if err := os.Chmod(probe, 0o444); err != nil {
+		t.Fatalf("seal permission probe file: %v", err)
+	}
+	f, err := os.OpenFile(probe, os.O_WRONLY, 0)
+	if err == nil {
+		_ = f.Close()
+		t.Skipf("POSIX file write denial not enforced (euid=%d)", os.Geteuid())
+	}
+}
+
 // TestRunEmitsToolEvents verifies that tool call events are written to stderr
 // when the model uses tools.
 func TestRunEmitsToolEvents(t *testing.T) {
