@@ -1,6 +1,9 @@
 package agent
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 // mediaReplay owns the session's per-call and per-model media replay
 // decisions: rejected and tentative tool-result documents, evicted and
@@ -83,9 +86,7 @@ func (m *mediaReplay) commitSpeculatedDocuments() {
 	if m.rejectedToolResultDocuments == nil {
 		m.rejectedToolResultDocuments = map[string]struct{}{}
 	}
-	for id := range m.pendingToolResultDocuments {
-		m.rejectedToolResultDocuments[id] = struct{}{}
-	}
+	maps.Copy(m.rejectedToolResultDocuments, m.pendingToolResultDocuments)
 	m.pendingToolResultDocuments = nil
 }
 
@@ -97,12 +98,8 @@ func (m *mediaReplay) suppressedDocuments() map[string]struct{} {
 		return nil
 	}
 	out := make(map[string]struct{}, total)
-	for id := range m.rejectedToolResultDocuments {
-		out[id] = struct{}{}
-	}
-	for id := range m.pendingToolResultDocuments {
-		out[id] = struct{}{}
-	}
+	maps.Copy(out, m.rejectedToolResultDocuments)
+	maps.Copy(out, m.pendingToolResultDocuments)
 	return out
 }
 
@@ -128,11 +125,7 @@ func (m *mediaReplay) evictedImages() map[string]struct{} {
 	if len(m.evictedToolResultImages) == 0 {
 		return nil
 	}
-	out := make(map[string]struct{}, len(m.evictedToolResultImages))
-	for id := range m.evictedToolResultImages {
-		out[id] = struct{}{}
-	}
-	return out
+	return maps.Clone(m.evictedToolResultImages)
 }
 
 // latchNativeImageUnsupported records that a provider/model pair rejected

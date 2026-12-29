@@ -494,17 +494,22 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// skill rebuild, and final admission all reuse one measurement. It rides the
 	// round's one handoff to the model call.
 	route := s.priceRoundRoute(profile, req)
-	var fallbackSource roundFallbackSource
-	fallbackSource = roundFallbackSource{system: sys, history: untrimmedHistory, turns: presentedTurns, scope: scope, route: route, previews: unfoldedPreviews}
 	snapshot := func(err error) (preparedModelCall, error) {
 		return preparedModelCall{
-			profile:           profile,
-			systemPrompt:      sys,
-			history:           history,
-			request:           req,
-			fullHistory:       fullHistory,
-			reasoningEffort:   reasoningEffort,
-			fallbackSource:    fallbackSource,
+			profile:         profile,
+			systemPrompt:    sys,
+			history:         history,
+			request:         req,
+			fullHistory:     fullHistory,
+			reasoningEffort: reasoningEffort,
+			fallbackSource: roundFallbackSource{
+				system:   sys,
+				history:  untrimmedHistory,
+				turns:    presentedTurns,
+				scope:    scope,
+				route:    route,
+				previews: unfoldedPreviews,
+			},
 			fallbackSourceSet: true,
 		}, err
 	}
@@ -629,7 +634,6 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		fallbackSource = roundFallbackSource{system: sys, history: untrimmedHistory, turns: presentedTurns, scope: scope, route: route, previews: unfoldedPreviews}
 		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
 		baseReq = req
 		budgetedReq, budgeted, budgetErr := route.admit(req)
@@ -2461,20 +2465,8 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 	if s.cfg.LLMRetryPolicy != nil {
 		policy = *s.cfg.LLMRetryPolicy
 	}
-	// The primary request was projected for its target. Fallbacks apply their
-	// own thinking and media policy to the round's unprojected messages instead
-	// of inheriting the primary's (#4563, #4217). A direct caller with no
-	// prepared round keeps the
-	// request's own full-history shadows.
-	fallbackHistory := fullHistory
-	// The prepared value held the source whether or not a fallback runs; its
-	// layout waits for the chain below: a round with no fallback target pays
-	// nothing for it (#6442).
 	fallbackSource := prepared.fallbackSource
-	hasFallbackSource := prepared.fallbackSourceSet
-	// The round's route rode that same handoff: it was priced once during
-	// preparation, and its tool-byte count is the one every admission in this
-	// call reuses.
+	// Every admission for the primary uses the tool list priced at preparation.
 	primaryRoute := fallbackSource.route
 	// The round's fallback chain is fixed here, at the round's model-call
 	// boundary, from a copy taken under s.mu. SetModel revalidates and may
@@ -2588,7 +2580,10 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 		return withPreviews(modelResp), req, attempt, usedProfile, err
 	}
 	if err != nil && len(fallbacks) > 0 && modelFallbackEligible(err, policy) {
-		if hasFallbackSource {
+		// Project the original messages only when a fallback runs. Direct
+		// callers without an unprojected source supply their own full history.
+		fallbackHistory := fullHistory
+		if prepared.fallbackSourceSet {
 			fallbackHistory = s.requestMessages(fallbackSource.system, fallbackSource.history)
 		}
 		// requestedEffort is the snapshot taken under lock in prepareModelRequestWithError,

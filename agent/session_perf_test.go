@@ -20,7 +20,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// --- Issue 1: allToolDefinitions caching ---
+// --- ToolDefinitions caching ---
 
 func TestCachedToolDefs_MatchUncached(t *testing.T) {
 	t.Parallel()
@@ -37,14 +37,14 @@ func TestCachedToolDefs_MatchUncached(t *testing.T) {
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
-	defs := sess.allToolDefinitions(0)
+	defs := sess.ToolDefinitions()
 	if len(defs) == 0 {
-		t.Fatal("allToolDefinitions returned empty list")
+		t.Fatal("ToolDefinitions returned empty list")
 	}
 
 	// Build the expected wire names independently from the cache:
 	// each profile tool that is registered in the registry should appear
-	// in allToolDefinitions under its provider-mapped (wire) name.
+	// in ToolDefinitions under its provider-mapped (wire) name.
 	registered := sess.reg.RegisteredNames()
 	nameMap := sess.profile.ToolNameMap() // canonical → wire; nil means identity
 	wantNames := make(map[string]bool)
@@ -71,7 +71,7 @@ func TestCachedToolDefs_MatchUncached(t *testing.T) {
 	}
 	for name := range wantNames {
 		if !gotNames[name] {
-			t.Errorf("tool %q (from profile+registry) missing in allToolDefinitions", name)
+			t.Errorf("tool %q (from profile+registry) missing in ToolDefinitions", name)
 		}
 	}
 }
@@ -86,7 +86,7 @@ func TestCachedToolDefs_AlwaysIncludesCommunicate(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	resultName := sess.resultToolName()
-	defs := sess.allToolDefinitions(0)
+	defs := sess.ToolDefinitions()
 	found := false
 	for _, td := range defs {
 		if td.Name == resultName {
@@ -126,7 +126,7 @@ func TestCachedToolDefs_IncludesMCPTools(t *testing.T) {
 	// Rebuild cache after adding MCP tool.
 	sess.rebuildToolDefsCache()
 
-	defs := sess.allToolDefinitions(0)
+	defs := sess.ToolDefinitions()
 	found := false
 	for _, td := range defs {
 		if td.Name == "mcp__server__tool1" {
@@ -135,7 +135,7 @@ func TestCachedToolDefs_IncludesMCPTools(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("MCP tool not found in allToolDefinitions")
+		t.Error("MCP tool not found in ToolDefinitions")
 	}
 }
 
@@ -165,7 +165,7 @@ func TestCachedToolDefs_IncludesRegistryOnlyTools(t *testing.T) {
 	// Rebuild cache to pick up new tool.
 	sess.rebuildToolDefsCache()
 
-	defs := sess.allToolDefinitions(0)
+	defs := sess.ToolDefinitions()
 	found := false
 	for _, td := range defs {
 		if td.Name == "custom_tool" {
@@ -174,7 +174,7 @@ func TestCachedToolDefs_IncludesRegistryOnlyTools(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("custom tool not found in allToolDefinitions")
+		t.Error("custom tool not found in ToolDefinitions")
 	}
 }
 
@@ -203,7 +203,7 @@ func TestToolDefs_WebSearchExcludedForAllProviders(t *testing.T) {
 			sess := newSession(t, withClient(c), withProfile(tc.profile), withDir(dir), withConfig(SessionConfig{}))
 			defer sess.Close()
 
-			defs := sess.allToolDefinitions(0)
+			defs := sess.ToolDefinitions()
 			found := false
 			for _, td := range defs {
 				if td.Name == "web_search" {
@@ -225,7 +225,7 @@ func TestToolDefs_WebSearchExcludedForAllProviders(t *testing.T) {
 func TestToolDefs_NoDuplicateNames(t *testing.T) {
 	t.Parallel()
 	// Verify that no provider profile produces duplicate tool names in
-	// allToolDefinitions, which would be rejected by APIs like Anthropic.
+	// ToolDefinitions, which would be rejected by APIs like Anthropic.
 	for _, tc := range []struct {
 		name    string
 		profile *provider.Profile
@@ -244,11 +244,11 @@ func TestToolDefs_NoDuplicateNames(t *testing.T) {
 			sess := newSession(t, withClient(c), withProfile(tc.profile), withDir(dir), withConfig(SessionConfig{}))
 			defer sess.Close()
 
-			defs := sess.allToolDefinitions(0)
+			defs := sess.ToolDefinitions()
 			seen := make(map[string]bool, len(defs))
 			for _, td := range defs {
 				if seen[td.Name] {
-					t.Errorf("duplicate tool name %q in allToolDefinitions", td.Name)
+					t.Errorf("duplicate tool name %q in ToolDefinitions", td.Name)
 				}
 				seen[td.Name] = true
 			}
@@ -278,7 +278,7 @@ func TestToolDefs_MCPToolSameNameAsProfileTool_NoDuplicate(t *testing.T) {
 	// The tool is already registered via registerCoreTools, so it's in registered.
 	sess.rebuildToolDefsCache()
 
-	defs := sess.allToolDefinitions(0)
+	defs := sess.ToolDefinitions()
 	count := 0
 	for _, td := range defs {
 		if td.Name == "shell" {
@@ -484,7 +484,7 @@ func TestCachedSystemPromptComponents_DoesNotDuplicateMCPToolDescriptions(t *tes
 	}
 
 	found := false
-	for _, td := range sess.allToolDefinitions(0) {
+	for _, td := range sess.ToolDefinitions() {
 		if td.Name == "mcp__test__tool" && td.Description == "Test MCP tool" {
 			found = true
 		}

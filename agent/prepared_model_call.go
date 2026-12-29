@@ -9,7 +9,7 @@ import (
 // a later preparation cannot replace the source, priced route, or projected
 // request another round still holds. The fallback source keeps the unprojected
 // prompt and expanded history, plus the round's priced route and pending tool
-// previews; its messages stay unbuilt until a fallback actually runs (#6442).
+// previews. Only a fallback needs to assemble those messages.
 type preparedModelCall struct {
 	profile         *provider.Profile
 	systemPrompt    string

@@ -13,14 +13,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// allToolDefinitions returns cached tool definitions.
-// The cache is built once at session init via rebuildToolDefsCache.
-func (s *Session) allToolDefinitions(_ int) []llm.ToolDefinition {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.toolAdvert.definitions()
-}
-
 // ToolDefinitions returns the model-facing tool definitions currently
 // advertised by this session.
 func (s *Session) ToolDefinitions() []llm.ToolDefinition {

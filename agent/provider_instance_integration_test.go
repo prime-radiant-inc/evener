@@ -231,7 +231,7 @@ func TestProviderInstance_GoogleSwitchDoesNotWireWebSearch(t *testing.T) {
 	defer sess.Close()
 
 	hasWireTool := func(name string) bool {
-		for _, td := range sess.allToolDefinitions(0) {
+		for _, td := range sess.ToolDefinitions() {
 			if td.Name == name {
 				return true
 			}
