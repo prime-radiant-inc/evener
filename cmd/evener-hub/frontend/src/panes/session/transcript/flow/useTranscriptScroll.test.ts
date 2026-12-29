@@ -5191,12 +5191,14 @@ test("the pill is needs-you on the dock edge even when the wire's snapshot-only 
   expect(result.current.pillNeedsYou).toBe(true);
 });
 
-// The transcript's paging triggers fire only on reader movement, not on
-// POSITION alone: any scroll that leaves scrollTop small - the mount's own
-// placement, a measurement correction, a session opened near the top - would
-// otherwise read as "the reader wants older turns". The gate is the reader's
-// own upward movement (and the keyboard chords that cannot be observed from
-// the port): only then does the 3-viewport band above the top authorize a page.
+// Upward lookahead pages older turns only on the reader's own upward movement,
+// not on POSITION alone: a scroll that leaves scrollTop small without reader
+// movement - the mount's own placement, a measurement correction, a session
+// opened near the top - must not read as a request for older turns. The gate is
+// the reader's own upward movement (and the keyboard chords that cannot be
+// observed from the port): only then does the 3-viewport band above the top
+// authorize a page. A page too short to fill the viewport loads older turns
+// through the automatic fill instead.
 describe("gated upward lookahead", () => {
   test("an overflowing opening that settles near the top pages nothing without reader movement", () => {
     const { ref, el } = makeListHandle();
