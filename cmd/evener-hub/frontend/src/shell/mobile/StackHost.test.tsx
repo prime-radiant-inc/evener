@@ -760,24 +760,19 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
     const bar = screen.getByTestId("topbar");
     expect(bar.hasAttribute("inert")).toBe(true);
     const scroller = document.querySelector("[data-reading-scroll-host] > *");
-    if (!scroller) throw new Error("missing transcript scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("missing transcript scroller");
     const notes = screen.getByTestId("top-notes-panel");
     const foldedHeight = bar.offsetHeight + notes.offsetHeight;
-    const scroll = (top: number) =>
-      act(() => {
-        scroller.scrollTop = top;
-        scroller.dispatchEvent(new Event("scroll"));
-      });
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
-    scroll(2400);
+    dispatchScroll(scroller, 2400);
     act(() => {
       scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -2400, bubbles: true }));
     });
-    scroll(0);
+    dispatchScroll(scroller, 0);
     act(() => {
       scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, bubbles: true }));
     });
-    scroll(240);
+    dispatchScroll(scroller, 240);
     expect(header()?.collapsed).toBe(true);
     expect(scroller.scrollTop).toBe(240 - foldedHeight);
     await press(pane, "find");
@@ -790,7 +785,7 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
     const field = await within(await screen.findByTestId("find-bar")).findByRole("searchbox");
     expect(document.activeElement).toBe(field);
     await waitFor(() => expect(header()).toMatchObject({ id: pane, collapsed: false }));
-    scroll(340);
+    dispatchScroll(scroller, 340);
     expect(header()?.collapsed).toBe(false);
     expect(bar.hasAttribute("inert")).toBe(true);
     await userEvent.keyboard("{Escape}");
@@ -2785,16 +2780,10 @@ test.each([
       expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
       const scroller = await screen.findByTestId("pane-scroll");
-      act(() => {
-        scroller.scrollTop = 200;
-        scroller.dispatchEvent(new Event("scroll"));
-      });
+      dispatchScroll(scroller, 200);
       if (collapses) {
         await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
-        act(() => {
-          scroller.scrollTop = 10;
-          scroller.dispatchEvent(new Event("scroll"));
-        });
+        dispatchScroll(scroller, 10);
         await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
         if (paneType === "sessionZoom") {
           fireEvent.scroll(scroller, { target: { scrollTop: 200 } });
@@ -2813,57 +2802,35 @@ test.each([
 );
 
 test("floating top bar compensates scroll, ignores content height shifts, and resets on focus change", async () => {
-  window.history.replaceState({}, "", "/");
-  const restoreSession = registerScrollablePaneForTests("session");
+  let currentHeight = 2400;
+  const { host, bar, scroller, scrollTo, restore } = await mountScrollPane({
+    ref: "local:comp",
+    barHeight: 56,
+    scrollHeight: () => currentHeight,
+  });
   try {
-    const host = await act(async () => render(<StackHost routeDeferred />));
-    await act(async () => {
-      workspaceStore.getState().openPane("session", { ref: "local:comp" });
-    });
-    const bar = screen.getByTestId("topbar");
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
-
-    const scroller = await screen.findByTestId("pane-scroll");
-    let currentHeight = 2400;
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => currentHeight });
-
     // Initial height observation (0 -> 2400) is position-neutral so initial
     // scroll-to-bottom on open does not collapse the bar.
-    act(() => {
-      scroller.scrollTop = 200;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(200);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
     // Downward gesture past barHeight + 12 collapses and compensates by -56.
-    act(() => {
-      scroller.scrollTop = 260;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(260);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(scroller.scrollTop).toBe(204);
 
     // Content prepend/append shifts scrollHeight: position-neutral, stays collapsed.
     currentHeight = 2800;
-    act(() => {
-      scroller.scrollTop = 604;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(604);
     expect(bar.getAttribute("data-collapsed")).toBe("true");
 
     // Upward step >= 8px reveals and compensates by +56.
-    act(() => {
-      scroller.scrollTop = 594;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(594);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(scroller.scrollTop).toBe(650);
 
     // Collapse again, then switch focus to another pane: solid bar returns.
-    act(() => {
-      scroller.scrollTop = 720;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(720);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
 
     await act(async () => {
@@ -2873,25 +2840,18 @@ test("floating top bar compensates scroll, ignores content height shifts, and re
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     host.unmount();
   } finally {
-    restoreSession();
+    restore();
   }
 });
 
 test("a downward wheel that mounts a row below the viewport still collapses the top bar", async () => {
-  window.history.replaceState({}, "", "/");
-  const restoreSession = registerScrollablePaneForTests("session");
+  let currentHeight = 2400;
+  const { host, bar, scroller, scrollTo, restore } = await mountScrollPane({
+    ref: "local:mount",
+    barHeight: 56,
+    scrollHeight: () => currentHeight,
+  });
   try {
-    const host = await act(async () => render(<StackHost routeDeferred />));
-    await act(async () => {
-      workspaceStore.getState().openPane("session", { ref: "local:mount" });
-    });
-    const bar = screen.getByTestId("topbar");
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
-
-    const scroller = await screen.findByTestId("pane-scroll");
-    let currentHeight = 2400;
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => currentHeight });
-
     // The opening frame records the extent without moving the reader.
     act(() => {
       scroller.dispatchEvent(new Event("scroll"));
@@ -2901,15 +2861,12 @@ test("a downward wheel that mounts a row below the viewport still collapses the 
     // viewport, shrinking the extent by 20px in the same frame. The opposite
     // directions say the 240px is travel, not a measurement landing the reader.
     currentHeight = 2380;
-    act(() => {
-      scroller.scrollTop = 240;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(240);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(scroller.scrollTop).toBe(184);
     host.unmount();
   } finally {
-    restoreSession();
+    restore();
   }
 });
 
@@ -3328,37 +3285,32 @@ test("mobile notes tuck in the reading direction and return on reversal or expli
     const scroller = document.querySelector("[data-reading-scroll-host] > *");
     if (!scroller) throw new Error("missing transcript scroller");
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
-    const scroll = (top: number) =>
-      act(() => {
-        scroller.scrollTop = top;
-        scroller.dispatchEvent(new Event("scroll"));
-      });
 
     // The initial end landing can move again with the same measured height.
     // Neither automatic offset establishes the reader's direction.
-    scroll(1800);
-    scroll(2400);
+    dispatchScroll(scroller, 1800);
+    dispatchScroll(scroller, 2400);
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     fireEvent.touchStart(scroller, { touches: [{ clientY: 400 }] });
     fireEvent.touchMove(scroller, { touches: [{ clientY: 420 }] });
-    scroll(2340);
+    dispatchScroll(scroller, 2340);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     // A composited scroll can rebound after the viewport grows under the
     // finger. The finger is still moving in the original direction.
-    scroll(2310);
+    dispatchScroll(scroller, 2310);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     fireEvent.touchMove(scroller, { touches: [{ clientY: 400 }] });
-    scroll(2320);
+    dispatchScroll(scroller, 2320);
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     fireEvent.touchEnd(scroller);
     fireEvent.wheel(scroller, { deltaY: -2320 });
-    scroll(0);
+    dispatchScroll(scroller, 0);
 
     // Hiding the notes summary and floating the title preserves the reading line.
-    scroll(260);
+    dispatchScroll(scroller, 260);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     expect(scroller.scrollTop).toBe(160);
@@ -3371,17 +3323,17 @@ test("mobile notes tuck in the reading direction and return on reversal or expli
     expect(scroller.scrollTop).toBe(160);
 
     // A small reversal is neutral. Continuing upward restores Notes and navigation.
-    scroll(156);
+    dispatchScroll(scroller, 156);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    scroll(140);
+    dispatchScroll(scroller, 140);
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     expect(scroller.scrollTop).toBe(140);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    scroll(124);
+    dispatchScroll(scroller, 124);
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
 
     // Resuming the original direction tucks the summary. Explicit opening restores it.
-    scroll(140);
+    dispatchScroll(scroller, 140);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     act(() => {
       topNotesStore.getState().setExpanded(ref, true);
@@ -3392,7 +3344,7 @@ test("mobile notes tuck in the reading direction and return on reversal or expli
 
     const editor = within(notes).getByRole<HTMLTextAreaElement>("textbox");
     await userEvent.type(editor, "draft");
-    scroll(340);
+    dispatchScroll(scroller, 340);
     expect(document.activeElement).toBe(editor);
     expect(editor.value).toBe("draft");
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
@@ -3404,55 +3356,55 @@ test("mobile notes tuck in the reading direction and return on reversal or expli
     });
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
-    scroll(400);
+    dispatchScroll(scroller, 400);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(scroller.scrollTop).toBe(300);
-    scroll(5);
+    dispatchScroll(scroller, 5);
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     expect(scroller.scrollTop).toBe(5);
 
     // Opening at the latest turn can start the first reading gesture upward.
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 3600 });
-    scroll(2500);
-    scroll(2460);
+    dispatchScroll(scroller, 2500);
+    dispatchScroll(scroller, 2460);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(scroller.scrollTop).toBe(2360);
     // Two small reverse steps still count when streaming moves the offset
     // between them. The content shift itself contributes no travel.
-    scroll(2364);
+    dispatchScroll(scroller, 2364);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 3900 });
-    scroll(2720);
+    dispatchScroll(scroller, 2720);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    scroll(scroller.scrollTop + 4);
+    dispatchScroll(scroller, scroller.scrollTop + 4);
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     expect(bar.getAttribute("data-collapsed")).toBe("true");
-    scroll(0);
+    dispatchScroll(scroller, 0);
     expect(scroller.scrollTop).toBe(0);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     act(() =>
       client.emitNotification({ method: "evener/sandbox/escalation/requested", params: testEscalation({ ref }) }),
     );
     const card = await screen.findByRole("group", { name: "Sandbox approval" });
-    scroll(260);
+    dispatchScroll(scroller, 260);
     expect(notes.closest("[data-reading-overlay]")).toBeNull();
     client.on("evener/sandbox/escalation/resolve", () => ({}));
     await userEvent.click(within(card).getByRole("button", { name: "Deny" }));
     await waitFor(() => expect(card.isConnected).toBe(false));
-    scroll(340);
+    dispatchScroll(scroller, 340);
     expect(notes.closest("[data-reading-overlay]")).not.toBeNull();
-    scroll(0);
+    dispatchScroll(scroller, 0);
 
     // A short history can have room for the summary alone. Keep its title
     // above the reader throughout the reversal so the viewport stays fixed.
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
-    scroll(100);
-    scroll(80);
+    dispatchScroll(scroller, 100);
+    dispatchScroll(scroller, 80);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     expect(scroller.scrollTop).toBe(36);
-    scroll(46);
+    dispatchScroll(scroller, 46);
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(scroller.scrollTop).toBe(46);
@@ -3497,24 +3449,19 @@ test("a reversal that arrives with a measurement height change still reveals Not
       configurable: true,
       get: () => (notes.closest("[data-notes-hidden]") ? 2356 : 2400),
     });
-    const scroll = (top: number) =>
-      act(() => {
-        scroller.scrollTop = top;
-        scroller.dispatchEvent(new Event("scroll"));
-      });
 
     // A wheel takes the port out of its opening hold, as the browser's first
     // gesture does; the first event then only observes the opening height.
     fireEvent.wheel(scroller, { deltaY: 240 });
-    scroll(0);
+    dispatchScroll(scroller, 0);
     // Reading down tucks Notes and the chrome compensation moves the reader up.
-    scroll(300);
+    dispatchScroll(scroller, 300);
     await waitFor(() => expect(notes.closest("[data-notes-hidden]")).not.toBeNull());
     expect(scroller.scrollTop).toBe(200);
 
     // The reversal's event is also the first one after that height change, so
     // the change is not the reader's travel and must not swallow it.
-    scroll(scroller.scrollTop - 16);
+    dispatchScroll(scroller, scroller.scrollTop - 16);
     await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
 
     // A row above the reader can measure shorter than its estimate while the
@@ -3527,20 +3474,20 @@ test("a reversal that arrives with a measurement height change still reveals Not
     // tucked, and 2px more reaches the documented 8px reveal threshold.
     let extent = 2356;
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => extent });
-    scroll(300);
+    dispatchScroll(scroller, 300);
     await waitFor(() => expect(notes.closest("[data-notes-hidden]")).not.toBeNull());
     expect(bar.getAttribute("data-collapsed")).toBe("true");
     fireEvent.touchStart(scroller, { touches: [{ clientY: 300 }] });
     fireEvent.touchMove(scroller, { touches: [{ clientY: 340 }] });
     // 50px of offset from 44px of shrink and 6px of finger.
     extent = 2312;
-    scroll(250);
+    dispatchScroll(scroller, 250);
     expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
     expect(bar.getAttribute("data-collapsed")).toBe("true");
     // 42px more offset, again 40px of it layout, brings the finger to 8px.
     fireEvent.touchMove(scroller, { touches: [{ clientY: 341 }] });
     extent = 2272;
-    scroll(208);
+    dispatchScroll(scroller, 208);
     await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
@@ -3550,7 +3497,7 @@ test("a reversal that arrives with a measurement height change still reveals Not
     // must not tuck the chrome under a direction the reader is no longer using.
     fireEvent.touchMove(scroller, { touches: [{ clientY: 300 }] });
     extent = 2320;
-    scroll(256);
+    dispatchScroll(scroller, 256);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     host.unmount();
@@ -3565,25 +3512,12 @@ test("a reversal that arrives with a measurement height change still reveals Not
 // travel accumulates across consecutive frames until reaching 8px, and resets
 // whenever downward scrolling interrupts the run.
 test("floating top bar accumulates small upward scroll steps and resets on downward movement", async () => {
-  window.history.replaceState({}, "", "/");
-  const restoreSession = registerScrollablePaneForTests("session");
+  const { host, bar, scroller, scrollTo, restore } = await mountScrollPane({
+    ref: "local:slow-drag",
+    barHeight: 56,
+    scrollHeight: 2400,
+  });
   try {
-    const host = await act(async () => render(<StackHost routeDeferred />));
-    await act(async () => {
-      workspaceStore.getState().openPane("session", { ref: "local:slow-drag" });
-    });
-    const bar = screen.getByTestId("topbar");
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
-    const scroller = await screen.findByTestId("pane-scroll");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
-
-    const scrollTo = (top: number) => {
-      act(() => {
-        scroller.scrollTop = top;
-        scroller.dispatchEvent(new Event("scroll"));
-      });
-    };
-
     // Initial height observation, then collapse downward (260 -> 204).
     scrollTo(200);
     scrollTo(260);
@@ -3614,7 +3548,7 @@ test("floating top bar accumulates small upward scroll steps and resets on downw
     expect(scroller.scrollTop).toBe(247);
     host.unmount();
   } finally {
-    restoreSession();
+    restore();
   }
 });
 
@@ -3749,10 +3683,7 @@ test("floated Overview opens outside the collapsed header and Escape restores fo
     });
     const bar = screen.getByTestId("topbar");
     const scroller = await screen.findByTestId("pane-scroll");
-    act(() => {
-      scroller.scrollTop = 200;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 200);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
 
     const overviewButton = within(bar).getByRole("button", { name: "Overview" });
@@ -3822,18 +3753,12 @@ test("resizing across the tablet breakpoint keeps the mounted scroll body active
     // 800px tablet: board scroll never collapses the header or writes reader offsets.
     expect(screen.getByTestId("board-column")).toBeTruthy();
     const boardScroller = screen.getByTestId("board-scroll");
-    act(() => {
-      boardScroller.scrollTop = 300;
-      boardScroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(boardScroller, 300);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(offsets.has(boardScroller)).toBe(false);
 
     // 800px tablet: scrolling the open session collapses the header and records offset.
-    act(() => {
-      scroller.scrollTop = 200;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 200);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(offsets.get(scroller)).toEqual([200, 0]);
 
@@ -3845,17 +3770,11 @@ test("resizing across the tablet breakpoint keeps the mounted scroll body active
     expect(scroller.scrollTop).toBe(200);
     expect(offsets.get(scroller)).toEqual([200, 0]);
 
-    act(() => {
-      scroller.scrollTop = 10;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 10);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(offsets.get(scroller)).toEqual([10, 0]);
 
-    act(() => {
-      scroller.scrollTop = 240;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 240);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(offsets.get(scroller)).toEqual([240, 0]);
 
@@ -3867,17 +3786,11 @@ test("resizing across the tablet breakpoint keeps the mounted scroll body active
     expect(scroller.scrollTop).toBe(240);
     expect(offsets.get(scroller)).toEqual([240, 0]);
 
-    act(() => {
-      scroller.scrollTop = 10;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 10);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(offsets.get(scroller)).toEqual([10, 0]);
 
-    act(() => {
-      scroller.scrollTop = 180;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 180);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(offsets.get(scroller)).toEqual([180, 0]);
 
@@ -3930,43 +3843,28 @@ test("scrolling a nested list inside a session pane leaves the top bar and neste
 
     // Scrolling a nested composer menu or inline rail past barHeight + 12
     // must never float the bar or rewrite the nested list's scrollTop.
-    act(() => {
-      nestedMenu.scrollTop = 140;
-      nestedMenu.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(nestedMenu, 140);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(nestedMenu.scrollTop).toBe(140);
 
-    act(() => {
-      nestedRail.scrollTop = 150;
-      nestedRail.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(nestedRail, 150);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(nestedRail.scrollTop).toBe(150);
 
     // Scrolling the primary reading scroller still collapses and compensates.
-    act(() => {
-      reader.scrollTop = 260;
-      reader.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(reader, 260);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(reader.scrollTop).toBe(204);
 
     // While collapsed, scrolling the nested menu upward must keep the bar
     // collapsed and leave both scroll positions untouched.
-    act(() => {
-      nestedMenu.scrollTop = 120;
-      nestedMenu.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(nestedMenu, 120);
     expect(bar.getAttribute("data-collapsed")).toBe("true");
     expect(nestedMenu.scrollTop).toBe(120);
     expect(reader.scrollTop).toBe(204);
 
     // An upward gesture on the primary reading scroller still reveals the bar.
-    act(() => {
-      reader.scrollTop = 194;
-      reader.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(reader, 194);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(reader.scrollTop).toBe(250);
     host.unmount();
@@ -3976,18 +3874,12 @@ test("scrolling a nested list inside a session pane leaves the top bar and neste
 });
 
 test("near-bottom collapse compensates from the pre-flip scroll offset instead of post-layout clamped scrollTop", async () => {
-  window.history.replaceState({}, "", "/");
-  const restoreSession = registerScrollablePaneForTests("session");
+  const { host, bar, scroller, scrollTo, restore } = await mountScrollPane({
+    ref: "local:near-bottom",
+    barHeight: 56,
+    scrollHeight: 1000,
+  });
   try {
-    const host = await act(async () => render(<StackHost routeDeferred />));
-    await act(async () => {
-      workspaceStore.getState().openPane("session", { ref: "local:near-bottom" });
-    });
-    const bar = screen.getByTestId("topbar");
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
-    const scroller = await screen.findByTestId("pane-scroll");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
-
     // Simulate browser viewport growth on float: solid bar maxScroll is 500,
     // collapsed bar grows the viewport by 56px so maxScroll clamps to 444.
     let rawScrollTop = 0;
@@ -4001,32 +3893,23 @@ test("near-bottom collapse compensates from the pre-flip scroll offset instead o
     });
 
     // Initial height observation (0 -> 1000) is position-neutral.
-    act(() => {
-      scroller.scrollTop = 100;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(100);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
     // Scroll within one barHeight of the bottom (490 of 500): on float the
     // browser clamps scrollTop to 444 before useLayoutEffect runs, so
     // compensation must compute 490 - 56 = 434 rather than 444 - 56 = 388.
-    act(() => {
-      scroller.scrollTop = 490;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(490);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     expect(scroller.scrollTop).toBe(434);
 
     // Scrolling up 14px reveals and compensates from 420 -> 420 + 56 = 476.
-    act(() => {
-      scroller.scrollTop = 420;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    scrollTo(420);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(scroller.scrollTop).toBe(476);
     host.unmount();
   } finally {
-    restoreSession();
+    restore();
   }
 });
 
@@ -4114,24 +3997,15 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
     // The usable viewport can shrink after the first measured tail lands.
     // Following the extended tail is still automatic positioning.
     extraHeightOffset = -40;
-    act(() => {
-      scroller.scrollTop = 740;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 740);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     extraHeightOffset = 0;
-    act(() => {
-      scroller.scrollTop = 700;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 700);
     expect(scroller.closest("[data-notes-hidden]")).toBeNull();
 
     // A native scrollbar drag away from the settled end can deliver only
     // scroll events. Its first movement still establishes the reading direction.
-    act(() => {
-      scroller.scrollTop = 300;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 300);
     await act(async () => geometry.notify());
     expect(scroller.scrollTop).toBe(300);
     expect(scroller.closest("[data-notes-hidden]")).not.toBeNull();
@@ -4140,10 +4014,7 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
     // Downward scroll collapses the bar: viewportHeight grows by 56 on commit
     // and StackHost shifts scrollTop by -56 (350 -> 294). TranscriptBody's
     // viewport reflow must keep 294.
-    act(() => {
-      scroller.scrollTop = 350;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 350);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     await act(async () => geometry.notify());
     expect(scroller.scrollTop).toBe(294);
@@ -4152,17 +4023,11 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
     // StackHost reveals the bar (viewportHeight shrinks 556 -> 500 on commit) and
     // compensates +56 (629 -> 685). TranscriptBody's viewport reflow must keep 685
     // (15px away from 700), never undoing to 629 or slamming back to the bottom.
-    act(() => {
-      scroller.scrollTop = 644;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 644);
     await act(async () => geometry.notify());
     expect(scroller.scrollTop).toBe(644);
 
-    act(() => {
-      scroller.scrollTop = 629;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 629);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     await act(async () => geometry.notify());
     expect(scroller.scrollTop).toBe(685);
@@ -4171,10 +4036,7 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
     // Control: scrolling back to the bottom collapses the bar to 644 (1200 - 556);
     // an uncompensated viewport shrink (such as the keyboard opening) while
     // following the bottom still re-pins the reader to the new end (1200 - 456 = 744).
-    act(() => {
-      scroller.scrollTop = 700;
-      scroller.dispatchEvent(new Event("scroll"));
-    });
+    dispatchScroll(scroller, 700);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
     await act(async () => geometry.notify());
     expect(scroller.scrollTop).toBe(644);
@@ -4191,19 +4053,14 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
 });
 
 test("floating top bar ignores bottom and top elastic overscroll rebounds", async () => {
-  window.history.replaceState({}, "", "/");
-  const restoreSession = registerScrollablePaneForTests("session");
+  const { host, bar, scroller, restore } = await mountScrollPane({
+    ref: "local:overscroll",
+    barHeight: 61,
+    scrollHeight: 1227,
+  });
   try {
-    const host = await act(async () => render(<StackHost routeDeferred />));
-    await act(async () => {
-      workspaceStore.getState().openPane("session", { ref: "local:overscroll" });
-    });
-    const bar = screen.getByTestId("topbar");
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 61 });
-    const scroller = await screen.findByTestId("pane-scroll");
     const viewportHeight = () => (bar.getAttribute("data-collapsed") === "true" ? 784 : 723);
     const maxScroll = () => 1227 - viewportHeight();
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1227 });
     Object.defineProperty(scroller, "clientHeight", { configurable: true, get: viewportHeight });
 
     let liveScrollTop = 0;
@@ -4253,7 +4110,7 @@ test("floating top bar ignores bottom and top elastic overscroll rebounds", asyn
     expect(scroller.scrollTop).toBe(491);
     host.unmount();
   } finally {
-    restoreSession();
+    restore();
   }
 });
 
