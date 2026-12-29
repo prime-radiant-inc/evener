@@ -37,8 +37,7 @@ func TestCoreToolRegistrationFailuresReachSessionConstruction(t *testing.T) {
 			if !seen {
 				t.Fatalf("registration of %q did not reach the session's registration seam", name)
 			}
-			var configErr *llm.ConfigurationError
-			if !errors.As(err, &configErr) {
+			if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
 				t.Fatalf("NewSession error for rejected %q = %v, want *llm.ConfigurationError", name, err)
 			}
 		})
@@ -54,8 +53,7 @@ func TestProfileToolRegistryRejectsInvalidDefinition(t *testing.T) {
 		Description: "invalid profile definition",
 		Parameters:  map[string]any{"type": "object"},
 	}})
-	var configErr *llm.ConfigurationError
-	if !errors.As(err, &configErr) {
+	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
 		t.Fatalf("newProfileToolRegistryForDefs error = %v, want *llm.ConfigurationError", err)
 	}
 }
@@ -84,8 +82,7 @@ func TestDisposeOnlyWorktreeRegistrationFailureReachesSessionConstruction(t *tes
 	if registrations != 2 {
 		t.Fatalf("manage_worktree registered %d times, want the dispose-only replacement to be attempted", registrations)
 	}
-	var configErr *llm.ConfigurationError
-	if !errors.As(err, &configErr) {
+	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
 		t.Fatalf("NewSession error for rejected dispose-only manage_worktree = %v, want *llm.ConfigurationError", err)
 	}
 }
