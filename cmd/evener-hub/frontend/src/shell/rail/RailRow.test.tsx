@@ -2805,7 +2805,10 @@ describe("project row", () => {
     expect(count.dataset.hue).toBeUndefined();
     const chevron = screen.getByTestId("rail-chevron");
     expect(Boolean(count.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    await userEvent.setup().click(chevron);
+    const user = userEvent.setup();
+    await user.click(count);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+    await user.click(chevron);
     expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
 
     rerender(<RailRow node={projectRailNode(apiProject({ rollup_attn: 0 }))} info={info()} actions={actions()} />);
@@ -3541,7 +3544,10 @@ describe("band row counts", () => {
     expect(numberEl.dataset.hue).toBeUndefined();
     const chevron = screen.getByTestId("rail-chevron");
     expect(Boolean(numberEl.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    await userEvent.setup().click(chevron);
+    const user = userEvent.setup();
+    await user.click(numberEl);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+    await user.click(chevron);
     expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
