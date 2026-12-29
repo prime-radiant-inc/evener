@@ -42,14 +42,15 @@ func TestSessionTokenBudgetPrimaryUsesFullHistoryEstimate(t *testing.T) {
 	// the agent must carry into the newly built full-history request.
 	sess.contextMgr.RecordInputTokens(500_000, len(sess.history), "")
 	ctx := context.Background()
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(ctx, 0, new(events.RoundTimings))
+	prepared, err := sess.prepareModelRequestWithError(ctx, 0, new(events.RoundTimings))
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 	if req.MaxTokens == nil || *req.MaxTokens <= 0 || *req.MaxTokens > 19_045 {
 		t.Fatalf("prepared MaxTokens = %v, want positive reduced allocation within total cap", req.MaxTokens)
 	}
-	if _, _, _, _, err := sess.callModelWithFallback(ctx, profile, req, nil, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(ctx, prepared); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 
@@ -118,7 +119,7 @@ func TestSessionContinuationTokenBudgetShadowBlocksUnsafeDelta(t *testing.T) {
 	}
 	req = sess.applyResponsesContinuationShadowEstimate(sess.priceRoundRoute(profile, req), req)
 	t.Logf("continuation request full=%d input=%d max=%d", req.FullHistoryInputTokensEstimate, req.InputTokensEstimate, *req.MaxTokens)
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), profile, req, nil, "", 0); err == nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, profile, req, nil, "")); err == nil {
 		t.Fatal("unsafe continuation delta was accepted")
 	}
 	if requests := adapter.Requests(); len(requests) != 0 {
@@ -149,7 +150,7 @@ func TestSessionContinuationTokenBudgetPreClientCarriesAdmittedShadow(t *testing
 	sess.cfg.testOnly.responsesContinuationShadowEstimateFunc = func(llm.Request) (int, bool) { return 400_000, true }
 	req := llm.Request{Provider: profile.ID(), Model: profile.Model(), Messages: []llm.Message{llm.User("tiny delta")}, MaxTokens: new(131_072), HistoryMode: llm.HistoryModeResponsesDelta, PreviousResponseID: "resp-anchor"}
 	req = sess.applyResponsesContinuationShadowEstimate(sess.priceRoundRoute(profile, req), req)
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), profile, req, nil, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, profile, req, nil, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	mu.Lock()
@@ -259,7 +260,7 @@ func TestSessionFallbackTokenBudgetUsesFallbackCap(t *testing.T) {
 		Messages:  []llm.Message{llm.User("task")},
 		MaxTokens: new(131_072),
 	}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), primary, req, nil, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primary, req, nil, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	requests := fallbackAdapter.Requests()
@@ -299,11 +300,11 @@ func TestSessionFallbackResponseUsageBelongsToFallbackTarget(t *testing.T) {
 	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallback, nil }
 	sess.contextMgr.RecordInputTokens(42, 0, "")
 
-	modelResp, usedReq, _, usedProfile, err := sess.callModelWithFallback(context.Background(), primary, llm.Request{
+	modelResp, usedReq, _, usedProfile, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primary, llm.Request{
 		Provider: primary.ID(),
 		Model:    primary.Model(),
 		Messages: []llm.Message{llm.User("task")},
-	}, nil, "", 0)
+	}, nil, ""))
 	if err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
@@ -315,7 +316,7 @@ func TestSessionFallbackResponseUsageBelongsToFallbackTarget(t *testing.T) {
 	// Preparing the next primary attempt retargets the manager. The fallback's
 	// exact measurement must be invalidated rather than reused as primary data.
 	sess.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("next task"))}
-	if _, _, _, _, _, _, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings)); err != nil {
+	if _, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings)); err != nil {
 		t.Fatalf("prepare next primary request: %v", err)
 	}
 	if got := sess.contextMgr.LastInputTokens(); got != 0 {
@@ -347,7 +348,7 @@ func TestSessionDeltaWithoutFullHistoryDoesNotDispatchModelFallback(t *testing.T
 		HistoryMode:        llm.HistoryModeResponsesDelta,
 		PreviousResponseID: "resp-anchor",
 	}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), primary, req, nil, "", 0); err == nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primary, req, nil, "")); err == nil {
 		t.Fatal("callModelWithFallback succeeded by relabeling delta messages as full history")
 	}
 	if got := len(primaryAdapter.Requests()); got != 1 {
@@ -584,7 +585,7 @@ func TestSessionFallbackBudgetObservationBeforeClientAdmission(t *testing.T) {
 	sess.cfg.ModelFallbacks = []string{"budget-observe-fallback/fallback"}
 	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallbackProfile, nil }
 	req := llm.Request{Provider: primaryProfile.ID(), Model: primaryProfile.Model(), Messages: []llm.Message{llm.User("task")}, MaxTokens: new(131_072)}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), primaryProfile, req, nil, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primaryProfile, req, nil, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	mu.Lock()
@@ -625,7 +626,7 @@ func TestSessionFallbackRecomputesProviderSensitiveFullHistoryEstimate(t *testin
 	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallbackProfile, nil }
 	fullHistory := []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentImage, Image: &llm.ImageData{Data: task4LargePNG()}}}}}
 	req := llm.Request{Provider: primaryProfile.ID(), Model: primaryProfile.Model(), Messages: fullHistory, MaxTokens: new(131_072), FullHistoryInputTokensEstimate: 100_000}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), primaryProfile, req, fullHistory, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primaryProfile, req, fullHistory, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	requests := fallback.Requests()
@@ -691,7 +692,7 @@ func TestSessionAnchorRejectionRebudgetsFullHistoryRequest(t *testing.T) {
 	defer sess.Close()
 	req := llm.Request{Provider: profile.ID(), Model: profile.Model(), Messages: []llm.Message{llm.User("delta")}, MaxTokens: new(1_000), HistoryMode: llm.HistoryModeResponsesDelta, PreviousResponseID: "resp-anchor", FullHistoryInputTokensEstimate: 18_000}
 	fullHistory := []llm.Message{llm.User("small history")}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), profile, req, fullHistory, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, profile, req, fullHistory, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	requests := adapter.Requests()
@@ -736,7 +737,7 @@ func TestSessionUnsafeFallbackSkippedBeforeLaterFallbackSucceeds(t *testing.T) {
 		return laterProfile, nil
 	}
 	req := llm.Request{Provider: primaryProfile.ID(), Model: primaryProfile.Model(), Messages: []llm.Message{llm.User("task")}, MaxTokens: new(131_072)}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), primaryProfile, req, nil, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primaryProfile, req, nil, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	if got := len(unsafe.Requests()); got != 0 {
@@ -854,7 +855,7 @@ func TestSessionFallbackNonContextErrorContinuesConfiguredChain(t *testing.T) {
 		return fallbackBProfile, nil
 	}
 	req := llm.Request{Provider: primaryProfile.ID(), Model: primaryProfile.Model(), Messages: []llm.Message{llm.User("task")}, MaxTokens: new(131_072)}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), primaryProfile, req, nil, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primaryProfile, req, nil, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	if got := len(fallbackA.Requests()); got != 1 {

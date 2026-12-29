@@ -841,7 +841,8 @@ func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T)
 		t.Fatalf("Compact: %v", err)
 	}
 
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(tripwireCtx(t), 1, &events.RoundTimings{})
+	prepared, err := sess.prepareModelRequestWithError(tripwireCtx(t), 1, &events.RoundTimings{})
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}

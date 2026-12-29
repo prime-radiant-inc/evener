@@ -90,7 +90,7 @@ func TestCompactionReplay_RealRoundWritesReplayTailAndResumes(t *testing.T) {
 	roundErr := make(chan error, 1)
 	go func() {
 		var rt events.RoundTimings
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
 		roundErr <- err
 	}()
 	<-entered // the fold is mid-flight; nothing is locked
@@ -110,7 +110,7 @@ func TestCompactionReplay_RealRoundWritesReplayTailAndResumes(t *testing.T) {
 	// The next request continues from the folded history; nothing here should
 	// fold again, so the transcript run the first round wrote is what it is.
 	var rt2 events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt2); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt2); err != nil {
 		t.Fatalf("prepareModelRequestWithError (next round): %v", err)
 	}
 
@@ -213,7 +213,7 @@ func TestCompactionReplay_RealRoundMarkerLessFoldWritesNoReplayTail(t *testing.T
 	roundErr := make(chan error, 1)
 	go func() {
 		var rt events.RoundTimings
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
 		roundErr <- err
 	}()
 	<-entered // the fold is mid-flight; nothing is locked

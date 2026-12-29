@@ -455,7 +455,8 @@ func TestDelegateResourceSupervision_UnleasedTurnWithholdsWatchAttentionOnly(t *
 	if !slices.Contains(fold.pendingIDs(), wantID) {
 		t.Fatalf("pending attention rows = %v, want %q: the notice is not the pending item this proof needs", fold.pendingIDs(), wantID)
 	}
-	_, _, history, _, _, _, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("unleased model request on the stable child = %v, want it to carry its ordinary work", err)
 	}
@@ -562,7 +563,8 @@ func TestDelegateResourceSupervision_LateWatchNoticeNeverReachesAnUnleasedReques
 	// And the unleased request that follows is admitted without the notice: with
 	// nothing queued there is no unleased watch turn to prepare, so the request
 	// proceeds and its history carries no watch reminder.
-	_, _, history, _, _, _, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("unleased request after the round-boundary write = %v, want it admitted", err)
 	}
@@ -4804,7 +4806,7 @@ func TestDelegateResourceSupervision_WatchFilteredFoldDoesNotDuplicateHistory(t 
 
 	forcePressureAbove(t, sub.sess, sub.sess.contextMgr.CheckpointThreshold)
 	sub.sess.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) { return "note", nil }
-	if _, _, _, _, _, _, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings)); err != nil {
+	if _, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings)); err != nil {
 		t.Fatalf("unleased model request on the stable child = %v, want it to carry its ordinary work", err)
 	}
 	sub.sess.mu.Lock()
@@ -5040,7 +5042,8 @@ func TestDelegateResourceSupervision_SkillRebuildWithholdsAPendingWatchRow(t *te
 		}
 	})
 
-	_, _, history, _, _, _, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := sub.sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("unleased model request on the stable child = %v", err)
 	}
@@ -5212,7 +5215,7 @@ func TestDelegateResourceSupervision_FilteredFoldKeepsTheInFlightBoundary(t *tes
 			}
 			sub.sess.contextMgr.RecordInputTokens(int(0.93*float64(cw))+1, len(preHistory)-1, "")
 
-			if _, _, _, _, _, _, err := sub.sess.prepareModelRequestWithError(context.Background(), 1, new(events.RoundTimings)); err != nil {
+			if _, err := sub.sess.prepareModelRequestWithError(context.Background(), 1, new(events.RoundTimings)); err != nil {
 				t.Fatalf("round 1 model request on the stable child = %v", err)
 			}
 

@@ -119,14 +119,16 @@ func TestRound_StubbedHistorySendsIdenticalRequest(t *testing.T) {
 	turns = append(turns, stringToolResultTurn("call-1", "tool output"))
 	recordResidentTurns(t, s, turns...)
 
-	_, _, fullHistory, fullReq, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	fullHistory, fullReq := prepared.history, prepared.request
 	if err != nil {
 		t.Fatalf("prepare the full request: %v", err)
 	}
 	if n := sweepResidentHistory(t, s); n == 0 {
 		t.Fatal("the sweep stubbed nothing, so there is nothing to compare")
 	}
-	_, _, stubbedHistory, stubbedReq, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err = s.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	stubbedHistory, stubbedReq := prepared.history, prepared.request
 	if err != nil {
 		t.Fatalf("prepare the stubbed request: %v", err)
 	}
@@ -210,7 +212,8 @@ func TestDelegateAutomaticAttention_HydratesTheProjection(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	ctx = context.WithValue(ctx, delegateAttentionRunContextKey{}, struct{}{})
-	_, _, history, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, new(events.RoundTimings))
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, new(events.RoundTimings))
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepare the attention drive's request: %v", err)
 	}

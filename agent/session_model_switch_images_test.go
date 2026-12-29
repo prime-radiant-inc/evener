@@ -1140,7 +1140,8 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(ctx, 1, &timings)
+	prepared, err := sess.prepareModelRequestWithError(ctx, 1, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}

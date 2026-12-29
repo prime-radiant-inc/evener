@@ -627,11 +627,11 @@ func TestSessionSettlesProviderResolutionFailureBeforeTransport(t *testing.T) {
 	}))
 
 	ctx := llm.WithAPILogContext(context.Background(), s.ID())
-	_, _, attempt, _, callErr := s.callModelWithFallback(ctx, NewOpenAIProfile("model-a"), llm.Request{
+	_, _, attempt, _, callErr := s.callModelWithFallback(ctx, directPreparedModelCall(s, NewOpenAIProfile("model-a"), llm.Request{
 		Provider: "openai",
 		Model:    "model-a",
 		Messages: []llm.Message{llm.User("hello")},
-	}, nil, "", 1)
+	}, nil, ""))
 	if callErr == nil {
 		t.Fatal("callModelWithFallback succeeded without a registered provider")
 	}

@@ -472,15 +472,16 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
-	_, _, history, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
 	if got := countMessageText(history, parentMessageAttribution+deferred); got != 0 {
 		t.Fatalf("the bound request presented the deferred steer %d times, want 0", got)
 	}
-	source, ok := runtime.takeRoundFallbackSource()
-	if !ok {
+	source := prepared.fallbackSource
+	if !prepared.fallbackSourceSet {
 		t.Fatal("prepareModelRequestWithError recorded no fallback source")
 	}
 	fallbackHistory := runtime.requestMessages(source.system, expandHistory(source.turns, source.scope))
@@ -571,7 +572,8 @@ func TestDelegateControllerModelRequestUsesOutgoingReplayScope(t *testing.T) {
 	runtime.mu.Unlock()
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
-	_, _, history, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
@@ -617,7 +619,8 @@ func TestHeldAttentionDropShiftsTheInFlightBoundary(t *testing.T) {
 
 	ctx := context.WithValue(context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease), delegateAttentionRunContextKey{}, struct{}{})
 	var timings events.RoundTimings
-	_, _, history, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
@@ -667,7 +670,8 @@ func TestDelegateControllerSteerDuringContextManagementEntersNextRequestOnce(t *
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	go func() {
 		var timings events.RoundTimings
-		_, _, history, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+		prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+		history := prepared.history
 		result <- prepareResult{history: history, err: err}
 	}()
 

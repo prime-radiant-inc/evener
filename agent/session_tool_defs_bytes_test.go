@@ -74,7 +74,8 @@ func TestPreparedRoundRequestCarriesTheToolByteStamp(t *testing.T) {
 		t.Fatalf("fixture session cached no tool byte length")
 	}
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}

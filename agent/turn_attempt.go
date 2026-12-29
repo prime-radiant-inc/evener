@@ -98,9 +98,9 @@ func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
 func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) (retryRound bool, retErr error) {
 	var (
 		profile, usedProfile *provider.Profile
-		sys, reqEffort       string
+		sys                  string
 		req                  llm.Request
-		fullHistory          []llm.Message
+		prepared             preparedModelCall
 		modelResp            sessionModelResponse
 		attempt              ModelAttemptMetadata
 		tPhaseStart          time.Time
@@ -126,7 +126,8 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		if run.kind == EntryNotification {
 			s.injectLaterJobNotifications(ctx)
 		}
-		profile, sys, _, req, fullHistory, reqEffort, prepareErr = s.prepareModelRequestWithError(ctx, run.round, &run.timings)
+		prepared, prepareErr = s.prepareModelRequestWithError(ctx, run.round, &run.timings)
+		profile, sys, req = prepared.profile, prepared.systemPrompt, prepared.request
 		if prepareErr != nil {
 			break
 		}
@@ -143,7 +144,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// owed.
 		var requestSent atomic.Bool
 		sentCtx := llm.WithRequestSentObserver(ctx, func() { requestSent.Store(true) })
-		modelResp, req, attempt, usedProfile, err = s.callModelWithFallback(sentCtx, profile, req, fullHistory, reqEffort, run.round)
+		modelResp, req, attempt, usedProfile, err = s.callModelWithFallback(sentCtx, prepared)
 		if requestSent.Load() {
 			s.settleJobNotificationsCarriedByRequest(ctx)
 		}

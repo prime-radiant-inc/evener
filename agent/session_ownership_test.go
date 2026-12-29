@@ -71,7 +71,7 @@ var sessionFieldOwners = map[string]string{
 	"codeEscalationMu": "codemode", "codeCellSeq": "codemode", "codeAgents": "codemode", "hasMutated": "execution",
 	"client": "models", "auxLLM": "models", "profile": "models", "resolveProfile": "models",
 	"savedModelFallbacks": "models", "delegateModelDescription": "models", "modelSnapshot": "models", "lastDroppedModelFallbacks": "models",
-	"roundFallbackSource": "models", "roundFallbackSourceSet": "models", "rejectedToolResultDocuments": "tools", "evictedToolResultImages": "tools",
+	"rejectedToolResultDocuments": "tools", "evictedToolResultImages": "tools",
 	"pendingToolResultDocuments": "tools", "nativeImageUnsupported": "tools", "describedToolResultImages": "tools", "rejectedUserImages": "conversation",
 	"httpClient": "tools", "env": "environment", "ownsEnv": "environment", "parentSharedEnv": "environment",
 	"clock": "identity", "stateDir": "identity", "installID": "identity", "origin": "identity",

@@ -117,7 +117,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 		s.contextMgr.PreserveRecentTurns = 0
 		forcePressureAbove(t, s, 0.92)
 		var timings events.RoundTimings
-		if _, _, _, _, _, _, err := s.prepareModelRequestWithError(ctx, 5, &timings); err != nil {
+		if _, err := s.prepareModelRequestWithError(ctx, 5, &timings); err != nil {
 			t.Fatal(err)
 		}
 		foundSummary := false

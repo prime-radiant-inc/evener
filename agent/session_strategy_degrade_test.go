@@ -94,7 +94,8 @@ func TestPrepareModelRequest_ManageContextFailureWarnsAndStillPreparesTheRequest
 	go col.drain(sess)
 
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError returned err = %v, want nil (warning only)", err)
 	}

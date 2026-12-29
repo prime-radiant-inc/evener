@@ -107,9 +107,10 @@ func effectiveReasoningEffort(cfg, override string) string {
 // then applies context management and expands history. It records the
 // SystemPrompt, ContextMgmt, and HistoryExpand phase timings into t.
 //
-// It also returns the full-history message list a planned continuation delta was
-// cut from. That list is the round's, not the request's: the retry after a
-// rejected anchor rebuilds from it, and nothing on the wire ever carries it.
+// The returned prepared value also carries the full-history message list a
+// planned continuation delta was cut from. That list is the round's, not the
+// request's: the retry after a rejected anchor rebuilds from it, and nothing on
+// the wire ever carries it.
 
 // admitCompactionAuxiliaryCall re-asks the controller for the lease this turn
 // holds, immediately before an auxiliary provider call (the compaction note
@@ -133,7 +134,16 @@ func (s *Session) admitCompactionAuxiliaryCall(ctx context.Context) error {
 	return s.delegateController.admitModelRequestLease(lease)
 }
 
-func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t *events.RoundTimings) (profile *provider.Profile, sys string, history []llm.Message, req llm.Request, fullHistory []llm.Message, reasoningEffort string, err error) {
+func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t *events.RoundTimings) (preparedModelCall, error) {
+	var (
+		profile         *provider.Profile
+		sys             string
+		history         []llm.Message
+		req             llm.Request
+		fullHistory     []llm.Message
+		reasoningEffort string
+		err             error
+	)
 	// A lease's admission comes FIRST, before any phase that can reach a
 	// provider. This function is not only a request builder: the
 	// context-management phase below elicits a compaction note
@@ -151,11 +161,11 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		// cancellation check and compaction's own start would otherwise let a
 		// fenced turn spend a summarizer request.
 		if err := s.admitCompactionAuxiliaryCall(ctx); err != nil {
-			return nil, "", nil, llm.Request{}, nil, "", err
+			return preparedModelCall{}, err
 		}
 	}
 	if err := s.flushPendingDelegateDeliveries(); err != nil {
-		return nil, "", nil, llm.Request{}, nil, "", err
+		return preparedModelCall{}, err
 	}
 	// A skill-bearing steering message whose admission never reached durable
 	// obligations is retained in memory (admitPreparedSkillSelection). Retry it
@@ -164,7 +174,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// is already durable, so dispatching without the selection would silently
 	// process the user's request with its instructions missing.
 	if err := s.admitPendingSkillSelections(); err != nil {
-		return nil, "", nil, llm.Request{}, nil, "", err
+		return preparedModelCall{}, err
 	}
 	// --- Phase: SystemPrompt ---
 	tPhaseStart := s.sclock().Now()
@@ -255,7 +265,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	mcpRecovered := s.envContextMCPConnected.Swap(false)
 	if foldRemoved || (round == 0 && s.communicateContractDrifted()) || (mcpRecovered && s.envContextDue()) {
 		if err := s.maybeAppendEnvironmentContextBeforeTrailingSteering(); err != nil {
-			return nil, "", nil, llm.Request{}, nil, "", err
+			return preparedModelCall{}, err
 		}
 	}
 
@@ -326,7 +336,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.attentionMu.Unlock()
 	hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
 	if hydrateErr != nil {
-		return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+		return preparedModelCall{}, hydrateErr
 	}
 	historyTurns = hydrated
 	if afterSnapshot != nil {
@@ -379,7 +389,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		roundLease = &lease
 		claim, claimErr := s.delegateController.BeginModelRequest(lease)
 		if claimErr != nil {
-			return nil, "", nil, llm.Request{}, nil, "", claimErr
+			return preparedModelCall{}, claimErr
 		}
 		// The delegate projects its own snapshot, which can hold turns appended
 		// after historyTurns was taken, so its coverage and its in-flight
@@ -410,7 +420,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, snapshot)
 		if hydrateErr != nil {
 			_ = s.delegateController.AbortModelRequest(claim)
-			return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+			return preparedModelCall{}, hydrateErr
 		}
 		snapshot = hydrated
 		historyCoverage = projection.coverage
@@ -422,7 +432,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		presentedTurns, scope, claimErr = s.delegateController.CompleteModelRequest(claim, snapshot, scope)
 		if claimErr != nil {
 			_ = s.delegateController.AbortModelRequest(claim)
-			return nil, "", nil, llm.Request{}, nil, "", claimErr
+			return preparedModelCall{}, claimErr
 		}
 		// This snapshot can hold a turn appended after the capture above (a
 		// parent steer, say), and the request presents it, so the count the
@@ -495,10 +505,23 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// skill rebuild, and final admission all reuse one measurement. It rides the
 	// round's one handoff to the model call.
 	route := s.priceRoundRoute(profile, req)
-	s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
+	var fallbackSource roundFallbackSource
+	fallbackSource = roundFallbackSource{system: sys, history: untrimmedHistory, turns: presentedTurns, scope: scope, route: route, previews: unfoldedPreviews}
+	snapshot := func(err error) (preparedModelCall, error) {
+		return preparedModelCall{
+			profile:           profile,
+			systemPrompt:      sys,
+			history:           history,
+			request:           req,
+			fullHistory:       fullHistory,
+			reasoningEffort:   reasoningEffort,
+			fallbackSource:    fallbackSource,
+			fallbackSourceSet: true,
+		}, err
+	}
 	var budget llm.TokenBudget
 	if req, budget, err = route.admit(req); err != nil {
-		return profile, sys, history, req, nil, reasoningEffort, err
+		return snapshot(err)
 	}
 	initialBudget := budget
 	// Continuation planning can REBUILD req.Messages from the turns it is
@@ -514,7 +537,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	var deltaTurns []schema.Turn
 	req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped)
 	if req, budget, err = route.admit(req); err != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, err
+		return snapshot(err)
 	}
 	// Admission runs before and after continuation planning because the latter
 	// can introduce a larger full-history shadow. Report the two-stage result as
@@ -617,7 +640,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
+		fallbackSource = roundFallbackSource{system: sys, history: untrimmedHistory, turns: presentedTurns, scope: scope, route: route, previews: unfoldedPreviews}
 		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
 		baseReq = req
 		budgetedReq, budgeted, budgetErr := route.admit(req)
@@ -645,12 +668,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// obligation. The commit itself lands at callModel's final budget seam.
 	deliveryReq, deliveryCommit, deliveryErr := s.prepareSkillDelivery(ctx, profile, historyTurns, req)
 	if deliveryErr != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, deliveryErr
+		return snapshot(deliveryErr)
 	}
 	req = deliveryReq
 	if deliveryCommit.appendedNotifications {
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, err
+			return snapshot(err)
 		}
 	}
 	// Compacted-skill reloads: consume the pending compaction handoff
@@ -661,14 +684,14 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// restored bodies and the reminder join this dispatch.
 	reloadBatch, reloadOutcomes, reloadStagedTokens, reloadErr := s.prepareCompactedSkillReloads(ctx)
 	if reloadErr != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, reloadErr
+		return snapshot(reloadErr)
 	}
 	if reloadBatch != nil {
 		if admitErr := s.admitCompactedSkillReloads(ctx, profile, &budget, reloadStagedTokens, reloadBatch, reloadOutcomes); admitErr != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, admitErr
+			return snapshot(admitErr)
 		}
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, err
+			return snapshot(err)
 		}
 	}
 	if ovReq, ovBudget, ok := s.tryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
@@ -682,7 +705,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.stagePresentedAttentionCoverage(ctx, presentedTurns, deltaTurns)
 	s.stageConversationInputsWithCoverage(presentedTurns, historyCoverage)
 	t.RequestBuild = s.since(tPhaseStart)
-	return profile, sys, history, req, fullHistory, reasoningEffort, nil
+	return snapshot(nil)
 }
 
 // foldHistoryBeforeRequest applies context management ahead of a model request
@@ -1684,33 +1707,6 @@ type roundFallbackSource struct {
 	previews map[string]string
 }
 
-// setRoundFallbackSource records the source the fallback chain lays its own
-// messages out from. The history is this round's own unprojected expansion;
-// the primary's projections replace the slice they return rather than the
-// messages it holds, so this remains the unprojected input either way.
-func (s *Session) setRoundFallbackSource(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute) {
-	s.setRoundFallbackSourceWithPreviews(system, history, turns, scope, route, nil)
-}
-
-func (s *Session) setRoundFallbackSourceWithPreviews(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute, previews map[string]string) {
-	s.mu.Lock()
-	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route, previews: previews}
-	s.roundFallbackSourceSet = true
-	s.mu.Unlock()
-}
-
-// takeRoundFallbackSource returns and clears the round's unprojected request
-// source. Clearing keeps a later round from inheriting it, so a round that
-// leaves no source reports false rather than the previous round's input.
-func (s *Session) takeRoundFallbackSource() (roundFallbackSource, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	source := s.roundFallbackSource
-	set := s.roundFallbackSourceSet
-	s.roundFallbackSource, s.roundFallbackSourceSet = roundFallbackSource{}, false
-	return source, set
-}
-
 // suppressRejectedToolResultDocuments records tool-call IDs whose document
 // payload the provider rejected, so request assembly omits those bytes from
 // every later request this session makes (#4465). The transcript keeps them.
@@ -2514,7 +2510,11 @@ func resolveRequestEffort(configured string, supportsReasoning bool, levels []st
 // fallback-eligible permanent error, retries each configured fallback model in
 // order. It returns the (possibly fallback-updated) request actually used so
 // downstream logging reflects the model that answered.
-func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.Profile, req llm.Request, fullHistory []llm.Message, requestedEffort string, _ int) (sessionModelResponse, llm.Request, ModelAttemptMetadata, *provider.Profile, error) {
+func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedModelCall) (sessionModelResponse, llm.Request, ModelAttemptMetadata, *provider.Profile, error) {
+	profile := prepared.profile
+	req := prepared.request
+	fullHistory := prepared.fullHistory
+	requestedEffort := prepared.reasoningEffort
 	previewCalls := map[string]struct{}{}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -2541,18 +2541,15 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// prepared round keeps the
 	// request's own full-history shadows.
 	fallbackHistory := fullHistory
-	// Taking the source clears it whether or not a fallback runs, so a later
-	// round cannot inherit this one's input. Its layout waits for the chain
-	// below: a round with no fallback target pays nothing for it (#6442).
-	fallbackSource, hasFallbackSource := s.takeRoundFallbackSource()
+	// The prepared value held the source whether or not a fallback runs; its
+	// layout waits for the chain below: a round with no fallback target pays
+	// nothing for it (#6442).
+	fallbackSource := prepared.fallbackSource
+	hasFallbackSource := prepared.fallbackSourceSet
 	// The round's route rode that same handoff: it was priced once during
 	// preparation, and its tool-byte count is the one every admission in this
-	// call reuses. A direct caller that prepared no round prices the primary
-	// request here instead.
+	// call reuses.
 	primaryRoute := fallbackSource.route
-	if !hasFallbackSource {
-		primaryRoute = s.priceRoundRoute(profile, req)
-	}
 	// The round's fallback chain is fixed here, at the round's model-call
 	// boundary, from a copy taken under s.mu. SetModel revalidates and may
 	// rewrite s.cfg.ModelFallbacks while this round's primary call is

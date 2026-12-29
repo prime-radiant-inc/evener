@@ -1565,7 +1565,7 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
-	_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
+	_, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -1665,7 +1665,7 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
-	_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
+	_, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -1783,7 +1783,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 	// remove) and captures baseline immediately after -- the marker is
 	// "prior" content, exactly like production's round==0 reset.
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError round 0: %v", err)
 	}
 
@@ -1822,7 +1822,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 
 	s.contextMgr.CheckpointThreshold = 0 // the ooda strategy resets the exact measurement before its layers, so only a zero threshold forces its checkpoint layer; SummarizeThreshold stays out of reach
 
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError round 1: %v", err)
 	}
 
@@ -1892,7 +1892,7 @@ func TestPrepareModelRequestWithError_DoesNotClobberConcurrentPublish(t *testing
 	var timings events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &timings)
 		prepErr <- err
 	}()
 

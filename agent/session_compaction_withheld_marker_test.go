@@ -396,7 +396,7 @@ func TestWithheldFoldSnapshotKeepsCoverageAfterAnotherFold(t *testing.T) {
 		}
 	})
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 	if !publishedSecond {
@@ -485,7 +485,8 @@ func TestWithheldFoldReEmitsNotesContextOnTheNextRequest(t *testing.T) {
 	}
 
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -578,7 +579,7 @@ func TestRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	requestDone := make(chan error, 1)
 	go func() {
 		var timings events.RoundTimings
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
 		requestDone <- err
 	}()
 	if err := <-compactDone; err != nil {
@@ -722,7 +723,8 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 		// Round 1, not 0: round zero initializes the boundary to the current
 		// history length, which would erase the in-flight boundary seeded above
 		// and make the exemption vacuous.
-		_, _, _, req, _, _, err := s.prepareModelRequestWithError(ctx, 1, &timings)
+		prepared, err := s.prepareModelRequestWithError(ctx, 1, &timings)
+		req := prepared.request
 		builtReq <- req
 		requestDone <- err
 	}()
@@ -912,7 +914,8 @@ func TestLeasedRequestKeepsASteerAcceptedAfterTheFirstCapture(t *testing.T) {
 
 	var timings events.RoundTimings
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
-	_, _, _, req, _, _, err := s.prepareModelRequestWithError(ctx, 0, &timings)
+	prepared, err := s.prepareModelRequestWithError(ctx, 0, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}

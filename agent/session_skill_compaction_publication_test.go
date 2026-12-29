@@ -170,7 +170,7 @@ func TestSkillCompaction_CheckpointOnly(t *testing.T) {
 	forcePressureAbove(t, s, 0.92) // > CheckpointThreshold(0.90), < SummarizeThreshold(0.95): Layer 1 only
 
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 
@@ -264,7 +264,7 @@ func TestSkillCompaction_DeferredAutomatic(t *testing.T) {
 		// A low-pressure model request publishes the history unchanged: no
 		// compaction layer runs, so the deferred intent must survive it.
 		var rt events.RoundTimings
-		if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
+		if _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
 			t.Fatalf("prepareModelRequestWithError (unchanged): %v", err)
 		}
 		for _, turn := range currentHistory(t, s) {
@@ -282,7 +282,7 @@ func TestSkillCompaction_DeferredAutomatic(t *testing.T) {
 		// The next actual (checkpoint-only) compaction claims the deferred
 		// operation and consumes it.
 		forcePressureAbove(t, s, 0.92)
-		if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
+		if _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
 			t.Fatalf("prepareModelRequestWithError (actual): %v", err)
 		}
 		if op := s.pendingSkillCompactionSnapshot(); op != nil {
@@ -445,7 +445,7 @@ func TestSkillCompaction_UnchangedPublication(t *testing.T) {
 	}
 
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 

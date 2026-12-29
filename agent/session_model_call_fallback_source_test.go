@@ -5,16 +5,33 @@ package agent
 // round's unprojected source (system prompt plus expanded history) and lays its
 // messages out when a fallback actually runs. These tests pin the two halves of
 // that equivalence: the layout it produces is the slice the eager build
-// produced, and a round that never falls back records no source at all.
+// produced, and preparing one round leaves another's source, priced route and
+// projected request untouched.
 
 import (
 	"context"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
+
+// directPreparedModelCall builds the explicit value a direct callModelWithFallback
+// test supplies when no round was prepared: the request, optional full-history
+// shadow, requested effort, and the route priced for that profile and request.
+func directPreparedModelCall(sess *Session, profile *provider.Profile, req llm.Request, fullHistory []llm.Message, effort string) preparedModelCall {
+	return preparedModelCall{
+		profile:         profile,
+		request:         req,
+		fullHistory:     fullHistory,
+		reasoningEffort: effort,
+		fallbackSource:  roundFallbackSource{route: sess.priceRoundRoute(profile, req)},
+	}
+}
 
 // TestRequestMessagesLaysOutTheSystemPromptAndHistory pins the layout a request
 // dispatches and the fallback lays out: the system prompt leads as its own
@@ -78,9 +95,9 @@ func TestRequestMessagesLaysOutTheSystemPromptAndHistory(t *testing.T) {
 	}
 }
 
-// TestCompletedRoundLeavesNoFallbackSource pins that a round which runs to
-// completion hands its source to the model call and leaves nothing behind, so
-// a later round or a later fallback never reads an earlier round's input.
+// TestCompletedRoundLeavesNoFallbackSource pins that a completed round hands
+// its source to its model call and leaves no source on the session for a later
+// preparation to inherit.
 func TestCompletedRoundLeavesNoFallbackSource(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t,
@@ -97,27 +114,84 @@ func TestCompletedRoundLeavesNoFallbackSource(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	sess.mu.Lock()
-	source, set := sess.roundFallbackSource, sess.roundFallbackSourceSet
+	sess.history = nil
 	sess.mu.Unlock()
-	if set {
-		t.Fatalf("a completed round left its fallback source behind: %#v", source)
+	sess.appendTurn(schema.TurnUserInput, llm.User("next round history"))
+	var timings events.RoundTimings
+	prepared, err := sess.prepareModelRequestWithError(ctx, 0, &timings)
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError: %v", err)
+	}
+	if got := countMessageText(prepared.fallbackSource.history, "task"); got != 0 {
+		t.Fatalf("a completed round left its source behind: later preparation's fallback source carried %d prior task message(s)", got)
+	}
+	if got := countMessageText(prepared.fallbackSource.history, "next round history"); got != 1 {
+		t.Fatalf("later preparation's fallback source carried its own turn %d times, want 1", got)
+	}
+	if got := countMessageText(prepared.request.Messages, "next round history"); got != 1 {
+		t.Fatalf("later preparation's request carried its own turn %d times, want 1", got)
 	}
 }
 
-// TestRoundWithoutFallbackRecordsNoSource pins the removed work: a round whose
-// preparation completes records nothing once its model call has taken the
-// source, so no later round can inherit this round's input and no eager
-// message slice survives the round.
+// TestRoundWithoutFallbackRecordsNoSource pins independent preparations: two
+// real preparations with different histories and models each keep their own
+// source, priced route and projected request even after the second runs.
 func TestRoundWithoutFallbackRecordsNoSource(t *testing.T) {
 	t.Parallel()
-	s, _ := newRequestBuildBenchSession(t)
-	route := s.priceRoundRoute(s.currentProfile(), llm.Request{})
-	s.setRoundFallbackSource("system prompt", []llm.Message{llm.User("first")}, nil, replayScope{}, route)
-	if source, ok := s.takeRoundFallbackSource(); !ok || source.system != "system prompt" || len(source.history) != 1 ||
-		source.route.toolBytes != route.toolBytes || source.route.resolved.Instance != route.resolved.Instance {
-		t.Fatalf("round source did not hold the recorded input: %#v", source)
+	firstProfile := NewOpenAIProfile("first-model")
+	secondProfile := NewOpenAIProfile("second-model")
+	s := newSession(t,
+		withProfile(firstProfile),
+		withConfig(SessionConfig{testOnly: testConfig{skipGitSnapshot: true}}),
+	)
+	ctx := context.Background()
+	s.mu.Lock()
+	s.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("first preparation history"))}
+	s.mu.Unlock()
+	var firstTimings events.RoundTimings
+	first, err := s.prepareModelRequestWithError(ctx, 0, &firstTimings)
+	if err != nil {
+		t.Fatalf("first prepareModelRequestWithError: %v", err)
 	}
-	if source, ok := s.takeRoundFallbackSource(); ok {
-		t.Fatalf("a taken source stayed behind: %#v", source)
+	if first.fallbackSource.route.resolved.ModelID != firstProfile.Model() {
+		t.Fatalf("first prepared route model = %q, want %q", first.fallbackSource.route.resolved.ModelID, firstProfile.Model())
+	}
+	if first.request.Model != firstProfile.Model() {
+		t.Fatalf("first prepared request model = %q, want %q", first.request.Model, firstProfile.Model())
+	}
+
+	s.mu.Lock()
+	s.profile = secondProfile
+	s.history = append(s.history, schema.NewTurn(schema.TurnUserInput, llm.User("second preparation history")))
+	s.mu.Unlock()
+	var secondTimings events.RoundTimings
+	second, err := s.prepareModelRequestWithError(ctx, 1, &secondTimings)
+	if err != nil {
+		t.Fatalf("second prepareModelRequestWithError: %v", err)
+	}
+	if second.fallbackSource.route.resolved.ModelID != secondProfile.Model() {
+		t.Fatalf("second prepared route model = %q, want %q", second.fallbackSource.route.resolved.ModelID, secondProfile.Model())
+	}
+	if second.request.Model != secondProfile.Model() {
+		t.Fatalf("second prepared request model = %q, want %q", second.request.Model, secondProfile.Model())
+	}
+
+	if got := countMessageText(first.fallbackSource.history, "first preparation history"); got != 1 {
+		t.Fatalf("first fallback source lost its own history: got %d matching messages, want 1", got)
+	}
+	if got := countMessageText(first.fallbackSource.history, "second preparation history"); got != 0 {
+		t.Fatalf("second preparation replaced the first fallback source: got %d second-history messages, want 0", got)
+	}
+	if got := countMessageText(first.request.Messages, "first preparation history"); got != 1 {
+		t.Fatalf("first projected request lost its own history: got %d matching messages, want 1", got)
+	}
+	if got := countMessageText(first.request.Messages, "second preparation history"); got != 0 {
+		t.Fatalf("second preparation replaced the first projected request: got %d second-history messages, want 0", got)
+	}
+	if got := countMessageText(second.fallbackSource.history, "second preparation history"); got != 1 {
+		t.Fatalf("second fallback source carried its own history %d times, want 1", got)
+	}
+	if got := countMessageText(second.request.Messages, "second preparation history"); got != 1 {
+		t.Fatalf("second projected request carried its own history %d times, want 1", got)
 	}
 }

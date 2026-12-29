@@ -90,7 +90,7 @@ func TestPrepareModelRequest_OrphanRepairPreservesConcurrentAppend(t *testing.T)
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
 		prepErr <- err
 	}()
 
@@ -133,7 +133,7 @@ func TestPrepareModelRequest_OrphanRepairDoesNotClobberConcurrentPublish(t *test
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
 		prepErr <- err
 	}()
 
@@ -213,7 +213,7 @@ func TestPrepareModelRequest_LosingFoldAttemptEmitsNoCompactionEvent(t *testing.
 	forcePressureAbove(t, s, 0.92) // > CheckpointThreshold(0.90): the fold and the elicit seam both fire
 
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 
@@ -236,7 +236,7 @@ func TestPrepareModelRequest_WinningFoldEmitsCompactionEvent(t *testing.T) {
 	forcePressureAbove(t, s, 0.92) // > CheckpointThreshold(0.90), < SummarizeThreshold: exactly one layer emits
 
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 
@@ -380,7 +380,8 @@ func TestPrepareModelRequest_PairsBoundaryWithItsHistoryCopy(t *testing.T) {
 	})
 
 	var rt events.RoundTimings
-	_, _, history, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	prepared, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -436,7 +437,7 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 0, &rt)
 		prepErr <- err
 	}()
 
@@ -1299,7 +1300,8 @@ func TestPrepareModelRequest_PublishedHistoryNotAliasedToLiveHistory(t *testing.
 	})
 
 	var rt events.RoundTimings
-	_, _, history, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -1577,7 +1579,7 @@ func TestFoldPublication_ConcurrentFoldsShareNoCompactionMeta(t *testing.T) {
 	var rt events.RoundTimings
 	prepErr := make(chan error, 1)
 	go func() {
-		_, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
 		prepErr <- err
 	}()
 	<-entered // prep's fold is committed; its compaction-meta reads are still ahead

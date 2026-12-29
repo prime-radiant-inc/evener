@@ -489,7 +489,8 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		s.resetNotesProjectionAfterCompaction()
 
 		var timings events.RoundTimings
-		_, _, _, req, _, _, err := s.prepareModelRequestWithError(t.Context(), 0, &timings)
+		prepared, err := s.prepareModelRequestWithError(t.Context(), 0, &timings)
+		req := prepared.request
 		if err != nil {
 			t.Fatalf("prepareModelRequestWithError: %v", err)
 		}
