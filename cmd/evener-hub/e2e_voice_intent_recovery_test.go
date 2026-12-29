@@ -1,10 +1,8 @@
 package hub
 
 import (
-	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -17,7 +15,7 @@ func TestE2E_VoiceReconnectRecoversDurableIntent(t *testing.T) {
 	for _, state := range []string{"prepared", "attempted_without_delivery", "accepted_without_receipt"} {
 		t.Run(state, func(t *testing.T) {
 			f := newVoiceCorrectionStack(t)
-			_ = f.device.conn.CloseNow()
+			f.hangUp(t)
 			turn, err := f.journal.CreateTurn(f.ctx, f.armed.BindingID, f.armed.Epoch, 1)
 			if err != nil {
 				t.Fatal(err)
@@ -47,11 +45,7 @@ func TestE2E_VoiceReconnectRecoversDurableIntent(t *testing.T) {
 			}
 			ready := f.connect(t)
 			voiceJourneyAcknowledgeReady(t, f.device, ready, 2)
-			recoveryCtx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
-			defer cancel()
-			device := f.device
-			device.ctx = recoveryCtx
-			recovered := voiceJourneyEvent(t, device, "intent")
+			recovered := voiceJourneyEvent(t, f.device, "intent")
 			if recovered["turnId"] != turn.ID || recovered["text"] != original.Text || recovered["custody"] != hubcore.VoiceIntentAccepted {
 				t.Fatal("reconnect did not report custody of the original durable text")
 			}
@@ -94,7 +88,7 @@ func TestE2E_VoiceStartBehindRunningTurnRunsOnce(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newVoiceCorrectionStack(t)
-			_ = f.device.conn.CloseNow()
+			f.hangUp(t)
 			original := voiceRecoveryPrepared(t, f, 1, "WAITING-VOICE-127")
 			f.admit(t, "TYPED-RUNNING-131", false)
 			typed := f.next(t)
@@ -157,7 +151,7 @@ func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newVoiceCorrectionStack(t)
-			_ = f.device.conn.CloseNow()
+			f.hangUp(t)
 			idle := f.read(t)
 			if idle.Thread.Evener.ActiveTurnID != "" {
 				t.Fatal("voice method selection did not observe an idle manager")
@@ -195,12 +189,8 @@ func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 			other := voiceRecoveryPrepared(t, f, 2, "OTHER-VOICE-109")
 			ready := f.connect(t)
 			voiceJourneyAcknowledgeReady(t, f.device, ready, 2)
-			ctx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
-			defer cancel()
-			device := f.device
-			device.ctx = ctx
 			for {
-				event := voiceJourneyEvent(t, device, "intent")
+				event := voiceJourneyEvent(t, f.device, "intent")
 				if event["turnId"] == original.TurnID {
 					if event["custody"] != "rejected" || event["text"] != original.Text {
 						t.Fatal("recovery lost the refused utterance or misstated custody")
