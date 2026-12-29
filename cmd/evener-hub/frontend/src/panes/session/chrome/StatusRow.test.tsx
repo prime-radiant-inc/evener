@@ -8,7 +8,7 @@ import { beforeEach, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, testThreadModel } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import rawMeterStyles from "../../../widgets/meter/meter.module.css";
@@ -20,41 +20,11 @@ import statusRowStyles from "./statusrow.module.css";
 const _here = dirname(fileURLToPath(import.meta.url));
 
 function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
-  const { jobsTreeRevision = null, ...rest } = overrides;
-  return {
-    ref: "ref_a",
-    threadId: "thr_a",
-    name: "",
-    status: { type: "idle" },
-    modelProvider: "anthropic/claude-sonnet-4-5",
+  return testThreadModel({
     model: "anthropic/claude-sonnet-4-5",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    pendingEscalations: [],
-    turns: [],
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    lastFrameAt: 0,
-    capabilities: CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    ...rest,
-    jobsTreeRevision,
-  };
+    modelProvider: "anthropic/claude-sonnet-4-5",
+    ...overrides,
+  });
 }
 
 /** A running session: the clock only reports an IN-FLIGHT turn, so it needs a
