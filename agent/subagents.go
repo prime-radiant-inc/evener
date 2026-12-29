@@ -499,68 +499,28 @@ func frozenSubagentToolNames(allTools bool, allowed, denied []string) []string {
 	}
 }
 
-// subagentToolNameCeilingFromRegistered builds the role ceiling from a
-// registered-name snapshot. The prompt path calls it while holding s.mu and
-// reads the roster decision the request refresh stored; the spawn path goes
-// through subagentToolNameCeilingAndExcluded instead, which probes freshness
-// outside the lock and also reports the reachability-excluded half.
-func (s *Session) subagentToolNameCeilingFromRegistered(registered map[string]bool, agent *plugin.Agent, canDelegate bool, isolationName string) []string {
-	allTools, allowedTools, deniedTools := baseSubagentToolPolicy(agent, canDelegate)
-	ceiling := delegateToolNameCeilingFromRegistered(registered, s.reg, s.resultToolName(), allTools, allowedTools, deniedTools, canDelegate, isolationName)
-	return s.removeChildUnreachableTools(ceiling, isolationName, s.rosterExclusion())
+// subagentToolGrant resolves one role against the parent's registered names.
+// Both roster and spawn use the grant before Session removes names that are
+// unreachable in the child's workspace.
+type subagentToolGrant struct {
+	allowed        map[string]bool
+	reg            *tool.Registry
+	resultToolName string
 }
 
-// subagentToolNameCeilingAndExcluded is the ceiling together with the names
-// reachability removed from it, which is what the spawn path must record.
-//
-// The two need separating because they mean different things. A name the ROLE
-// forbids is authorization: it stays out forever, and a cold resume honor that.
-// A name REACHABILITY removed is a fact about one workspace's configuration at
-// one moment — the child could not register it then. Freezing the second kind
-// into the ceiling is how a delegate that was denied a CLI-only tool loses it
-// permanently after an operator adds that server to the project or global
-// config, which is this issue's own failure inverted: the child now discovers
-// and registers the tool, and the frozen ceiling strips it.
-//
-// So the caller records both, and resume re-admits the reachability half when
-// the configuration it was derived from no longer holds.
-//
-// The reachability half comes from a probe run HERE, for this caller's own
-// target workspace, and its result is used locally and never stored on the
-// session. That is the whole fix: a spawn that times out, or that runs for a
-// workspace the session has since left, can only fail to exclude a name in the
-// ceiling IT records. It cannot erase a newer verdict, because there is no
-// shared verdict to erase.
-func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent *plugin.Agent, canDelegate bool, isolationName string, requested []string) (ceiling, excluded []string) {
-	excludeCLIMCP := s.probeExclusionForSpawn(ctx, isolationName)
-	var registered map[string]bool
-	if s.reg != nil {
-		registered = s.reg.RegisteredNames()
+// ceiling intersects requested wire or canonical names with the role grant.
+// The result tool and any necessary recovery reader must themselves be granted.
+func (g subagentToolGrant) ceiling(requested []string, nameMap map[string]string) []string {
+	if g.allowed == nil {
+		return nil
 	}
-	allTools, allowedTools, deniedTools := baseSubagentToolPolicy(agent, canDelegate)
-	ceiling = delegateToolNameCeilingFromRegistered(s.registeredWithOneShotOmitted(registered), s.reg, s.resultToolName(), allTools, allowedTools, deniedTools, canDelegate, isolationName)
-	// Only granted names may be recorded for recovery on a later resume.
-	ceiling = s.narrowSubagentToolCeiling(ceiling, requested)
-	kept := s.removeChildUnreachableTools(ceiling, isolationName, excludeCLIMCP)
-	if s.cfg.TurnEndsProcess {
-		kept = removeStrings(kept, oneShotCeremonyToolNames)
-	}
-	return kept, diffToolNames(ceiling, kept)
-}
-
-// narrowSubagentToolCeiling intersects an already-resolved role/parent ceiling
-// with caller-requested tool names (normalizing wire names to canonical names).
-// It never widens past ceiling, always retains resultToolName when present in
-// ceiling, and keeps the recovery reader when narrowed tools can truncate
-// output. Returned names are sorted and deduplicated so the narrowed list can
-// feed directly into subagentToolScopeIsReadOnly and durable descriptors.
-func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []string {
-	if len(requested) == 0 || len(ceiling) == 0 {
-		return ceiling
-	}
-	allowedSet := make(map[string]bool, len(ceiling))
-	for _, name := range ceiling {
-		allowedSet[name] = true
+	if len(requested) == 0 || len(g.allowed) == 0 {
+		names := make([]string, 0, len(g.allowed))
+		for name := range g.allowed {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names
 	}
 	selected := make(map[string]bool, len(requested)+2)
 	for _, raw := range requested {
@@ -568,20 +528,19 @@ func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []strin
 		if trimmed == "" {
 			continue
 		}
-		canonical := s.canonicalToolName(trimmed)
-		if allowedSet[canonical] {
+		canonical := canonicalToolName(trimmed, nameMap)
+		if g.allowed[canonical] {
 			selected[canonical] = true
-		} else if allowedSet[trimmed] {
+		} else if g.allowed[trimmed] {
 			selected[trimmed] = true
 		}
 	}
-	resultName := s.resultToolName()
-	if allowedSet[resultName] {
-		selected[resultName] = true
+	if g.allowed[g.resultToolName] {
+		selected[g.resultToolName] = true
 	}
 	narrowed := slices.Collect(maps.Keys(selected))
-	if allowedSet["read_transcript"] {
-		narrowed = ensureRecoveryReader(narrowed, s.reg)
+	if g.allowed["read_transcript"] {
+		narrowed = ensureRecoveryReader(narrowed, g.reg)
 	}
 	slices.Sort(narrowed)
 	return narrowed
@@ -638,10 +597,11 @@ func diffToolNames(before, after []string) []string {
 // registered, and only the child itself knows that. The two must not answer each
 // other's question. A frozen ceiling is correct even when the child registered
 // fewer names than it lists.
-func delegateToolNameCeilingFromRegistered(registered map[string]bool, reg *tool.Registry, resultToolName string, allTools bool, allowed, denied []string, canDelegate bool, isolation string) []string {
+func newSubagentToolGrant(agent *plugin.Agent, canDelegate bool, isolation string, registered map[string]bool, reg *tool.Registry, resultToolName string) subagentToolGrant {
 	if reg == nil {
-		return nil
+		return subagentToolGrant{}
 	}
+	allTools, allowed, denied := baseSubagentToolPolicy(agent, canDelegate)
 	selected := make(map[string]bool, len(registered))
 	switch {
 	case allTools:
@@ -685,12 +645,7 @@ func delegateToolNameCeilingFromRegistered(registered map[string]bool, reg *tool
 	if resultToolName != "tool_search" {
 		delete(selected, "tool_search")
 	}
-	names := make([]string, 0, len(selected))
-	for name := range selected {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
+	return subagentToolGrant{allowed: selected, reg: reg, resultToolName: resultToolName}
 }
 
 // removeChildUnreachableTools drops every tool a spawned child can never

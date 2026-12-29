@@ -437,12 +437,13 @@ func TestRootOnlyWorktreeTools(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// delegateToolNameCeiling with nil registry
+// Delegate tool grant with nil registry
 // ---------------------------------------------------------------------------
 
 func TestDelegateToolNameCeilingNilRegistry(t *testing.T) {
 	t.Parallel()
-	if delegateToolNameCeiling(nil, "communicate", false, nil, nil, false, "") != nil {
+	grant := newSubagentToolGrant(nil, false, "", nil, nil, "communicate")
+	if grant.ceiling(nil, nil) != nil {
 		t.Fatalf("expected nil for nil registry")
 	}
 }

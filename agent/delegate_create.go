@@ -373,6 +373,10 @@ func (s *Session) delegateActor(ctx context.Context) (delegateActor, error) {
 // resume tell a role denial (permanent) from a reachability denial, which is a
 // fact about the workspace the ceiling was computed in.
 //
+// The caller's requested tools narrow the durable grant before reachability is
+// applied, so the recorded reachability half stays inside that grant and a
+// workspace change can never re-admit a tool the caller withheld.
+//
 // The reachability half is decided HERE, from a bounded probe of this session's
 // current workspace, and the outcome is used locally: it reaches the descriptor
 // this spawn records and nothing else. A worktree lane skips the probe entirely,
@@ -383,7 +387,23 @@ func (s *Session) delegateActor(ctx context.Context) (delegateActor, error) {
 // wait past Stop cancelling the turn. An expired probe answers "unknown", which
 // keeps the names eligible and lets the spawn proceed.
 func (s *Session) delegateEffectiveToolNameCeiling(ctx context.Context, selection subagentModelSelection, args delegateArgs, isolationName string) (ceiling, reachabilityExcluded []string) {
-	return s.subagentToolNameCeilingAndExcluded(ctx, selection.agent, args.grantsDelegation(), isolationName, args.Tools)
+	excludeCLIMCP := s.probeExclusionForSpawn(ctx, isolationName)
+	var registered map[string]bool
+	if s.reg != nil {
+		registered = s.reg.RegisteredNames()
+	}
+	grant := newSubagentToolGrant(selection.agent, args.grantsDelegation(), isolationName,
+		s.registeredWithOneShotOmitted(registered), s.reg, s.resultToolName())
+	var nameMap map[string]string
+	if len(args.Tools) > 0 {
+		nameMap = s.currentToolNameMap()
+	}
+	durable := grant.ceiling(args.Tools, nameMap)
+	kept := s.removeChildUnreachableTools(durable, isolationName, excludeCLIMCP)
+	if s.cfg.TurnEndsProcess {
+		kept = removeStrings(kept, oneShotCeremonyToolNames)
+	}
+	return kept, diffToolNames(durable, kept)
 }
 
 func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, brief, isolationName string, requestedSandbox *sandbox.SandboxPolicy, selection subagentModelSelection, toolNameCeiling []string) (delegatestore.Descriptor, identifier.Project, error) {
