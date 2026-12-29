@@ -931,7 +931,7 @@ func (s *Session) markDrainAbandonedDelegates(now, drainStartedAt time.Time) {
 // for the exact generation. A phase recorded for another generation is never
 // used to fence the successor.
 func (p *delegateDrainPolicy) advanceGrace(childSessionID string, row delegateSnapshot, now, drainStartedAt time.Time, turnEndsProcess bool) drainGraceResult {
-	if !row.currentRunOpen || (!turnEndsProcess && row.pendingStopSeq == 0) ||
+	if (!turnEndsProcess && row.pendingStopSeq == 0) ||
 		!delegateFirstGraceWindowComplete(row, now, drainStartedAt) {
 		p.clearGrace(childSessionID)
 		return drainGraceWalkChild
