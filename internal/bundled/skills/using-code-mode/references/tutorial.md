@@ -225,7 +225,7 @@ Choose the simplest topology that matches the problem:
 Best for auditing 3+ independent subsystems or testing competing root-cause hypotheses without polluting root context.
 - Role selection (matters for tree-wide token cost):
   - **`agent_type: "explorer"`** (Hybrid mode: direct read/search/shell tools upfront with zero code-mode launch preload, plus deferred `run_code` on demand): low-effort scout for boundary/symbol lookups and workspace scouting; not the analytical requirement auditor.
-  - **Analytical read-only audit:** use `agent_type: "subagent"` with `delegation_allowance: 0` and the shell-less write-free `tools` list `["read_file", "grep", "glob", "run_code"]`; this activates the read-only floor when available. Include `shell` only when a confirmed enforcing read-only OS sandbox is active; otherwise omit it and pass the merged `git diff <base>..HEAD` in the prompt.
+  - **Analytical read-only audit:** use `agent_type: "subagent"` with `delegation_allowance: 0` and the shell-less write-free `tools` list `["read_file", "grep", "glob", "web_fetch", "run_code"]`; this activates the read-only floor when available. Include `shell` only when a confirmed enforcing read-only OS sandbox is active; otherwise omit it and pass the merged `git diff <base>..HEAD` in the prompt.
 - Contract: pass a strict `schema` so every lane returns uniform JSON in `res.data`, and keep the child brief scoped to exact target paths.
 - Resilience: wrap in `Promise.allSettled` so completed lanes are preserved if one lane times out or fails.
 
@@ -268,7 +268,7 @@ const settled = await Promise.allSettled([
     agents.run({
       agent_type: "subagent",
       delegation_allowance: 0,
-      tools: ["read_file", "grep", "glob", "run_code"],
+      tools: ["read_file", "grep", "glob", "web_fetch", "run_code"],
       prompt: `Inspect ${pkg} for resource leaks (unclosed files, unstopped tickers, leaked goroutines or contexts). Stay within ${pkg} and return exact file, line, resource, and mechanism.`,
       schema: leakSchema,
       intent: `Audit ${pkg} for resource leaks`,

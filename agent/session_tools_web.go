@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -42,7 +43,19 @@ func registerWebTools(reg *tool.Registry, deps *toolDeps) {
 			}
 			rawURL := fmt.Sprint(args["url"])
 			question := fmt.Sprint(args["question"])
-			return deps.web.fetch(ctx, rawURL, question)
+			val, err := deps.web.fetch(ctx, rawURL, question)
+			if err != nil {
+				return nil, err
+			}
+			m, ok := val.(map[string]any)
+			if !ok {
+				return val, nil
+			}
+			b, err := json.MarshalIndent(m, "", "  ")
+			if err != nil {
+				return nil, fmt.Errorf("encoding web_fetch result: %w", err)
+			}
+			return tool.StructuredResult{Output: string(b), Value: m}, nil
 		},
 	})
 }
