@@ -689,9 +689,9 @@ func taskIDValue(v any) (int, bool) {
 	return int(id), true
 }
 
-func registerTaskTools(reg *tool.Registry, deps *toolDeps) {
+func registerTaskTools(reg *tool.Registry, deps *toolDeps) error {
 	// Task management.
-	_ = reg.Register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition:    tool.DefTaskList(deps.reasoningEffortLevels),
 		NormalizeArgs: normalizeTaskListArgs,
 		PreValidate:   validateTaskListArgs,
@@ -838,7 +838,10 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) {
 				return tool.StateResult{Output: msg.String(), State: TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled)}, nil
 			})
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // taskStateData is the single conversion from transport-neutral task semantics

@@ -37,8 +37,8 @@ func defCompact() llm.ToolDefinition {
 	}
 }
 
-func registerCompactTool(reg *tool.Registry, deps *toolDeps) {
-	_ = reg.Register(tool.RegisteredTool{
+func registerCompactTool(reg *tool.Registry, deps *toolDeps) error {
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: defCompact(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = env
@@ -93,7 +93,10 @@ func registerCompactTool(reg *tool.Registry, deps *toolDeps) {
 			}
 			return tool.StateResult{Output: out}, nil
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // predictionMessage describes what the compact tool just scheduled. The compaction

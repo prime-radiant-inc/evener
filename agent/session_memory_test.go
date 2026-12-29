@@ -1802,7 +1802,11 @@ func TestMemoryDisableProfilePlaceholders(t *testing.T) {
 		s := newSession(t, withDir(t.TempDir()), withConfig(cfg))
 		// Exercise the same profile-definition registry path used by initialization,
 		// including an unwired definition whose name is reserved for native memory.
-		s.reg = newProfileToolRegistryForDefs([]llm.ToolDefinition{tool.MemoryDefinition(tool.DefReadFile(), "memory_read"), {Name: "memory_future", Description: "fixture placeholder", Parameters: map[string]any{"type": "object"}}})
+		reg, err := newProfileToolRegistryForDefs([]llm.ToolDefinition{tool.MemoryDefinition(tool.DefReadFile(), "memory_read"), {Name: "memory_future", Description: "fixture placeholder", Parameters: map[string]any{"type": "object"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.reg = reg
 		s.filterUnavailableMemoryTools()
 		if len(s.reg.RegisteredNames()) != 0 {
 			t.Fatalf("unavailable profile placeholders=%v", s.reg.RegisteredNames())

@@ -221,6 +221,14 @@ func (d *toolDeps) sendTaskCompletionSteering(msg string, blockingDelegateIDs []
 	return nil
 }
 
+// register installs a tool through the test registration seam when one is set.
+func (d *toolDeps) register(reg *tool.Registry, t tool.RegisteredTool) error {
+	if d != nil && d.registerTool != nil {
+		return d.registerTool(reg, t)
+	}
+	return reg.Register(t)
+}
+
 type artifactReadSeekCloser interface {
 	io.ReaderAt
 	io.Seeker
@@ -447,15 +455,16 @@ var (
 // canonical tool definitions and placeholder executors; registerCoreTools wires
 // the real executors afterward. The registry is keyed by canonical tool names —
 // provider-specific renaming is applied only when advertising tools to the
-// model (see rebuildToolDefsCache).
-func newProfileToolRegistry(p *provider.Profile) *tool.Registry {
+// model (see rebuildToolDefsCache). A definition the registry rejects returns
+// an error rather than leaving its placeholder absent.
+func newProfileToolRegistry(p *provider.Profile) (*tool.Registry, error) {
 	if p == nil {
-		return tool.NewRegistry()
+		return tool.NewRegistry(), nil
 	}
 	return newProfileToolRegistryForDefs(p.ToolDefinitions())
 }
 
-func newProfileToolRegistryForDefs(defs []llm.ToolDefinition) *tool.Registry {
+func newProfileToolRegistryForDefs(defs []llm.ToolDefinition) (*tool.Registry, error) {
 	key, cacheable := profileToolRegistryCacheKey(defs)
 	if !cacheable {
 		return buildProfileToolRegistry(defs)
@@ -464,11 +473,14 @@ func newProfileToolRegistryForDefs(defs []llm.ToolDefinition) *tool.Registry {
 	profileToolRegistryCacheMu.Lock()
 	defer profileToolRegistryCacheMu.Unlock()
 	if cached := profileToolRegistryCache[key]; cached != nil {
-		return cached.Clone()
+		return cached.Clone(), nil
 	}
-	reg := buildProfileToolRegistry(defs)
+	reg, err := buildProfileToolRegistry(defs)
+	if err != nil {
+		return nil, err
+	}
 	profileToolRegistryCache[key] = reg.Clone()
-	return reg
+	return reg, nil
 }
 
 func profileToolRegistryCacheKey(defs []llm.ToolDefinition) (string, bool) {
@@ -479,16 +491,18 @@ func profileToolRegistryCacheKey(defs []llm.ToolDefinition) (string, bool) {
 	return string(b), true
 }
 
-func buildProfileToolRegistry(defs []llm.ToolDefinition) *tool.Registry {
+func buildProfileToolRegistry(defs []llm.ToolDefinition) (*tool.Registry, error) {
 	reg := tool.NewRegistry()
 	for _, td := range defs {
-		_ = reg.Register(tool.RegisteredTool{
+		if err := reg.Register(tool.RegisteredTool{
 			Definition: td,
 			OmitIntent: td.Name == "communicate",
 			Exec:       profilePlaceholderExecutor,
-		})
+		}); err != nil {
+			return nil, err
+		}
 	}
-	return reg
+	return reg, nil
 }
 
 // profilePlaceholderExecutor is the executor buildProfileToolRegistry installs
@@ -505,23 +519,19 @@ func registerMinimalWorktreeTools(reg *tool.Registry, s *Session) error {
 	if err := registerFileTools(reg, deps); err != nil {
 		return err
 	}
-	registerWorktreeTool(reg, deps)
+	if err := registerWorktreeTool(reg, deps); err != nil {
+		return err
+	}
 	return registerCommunicateTool(reg, deps)
 }
 
 func registerCoreTools(reg *tool.Registry, s *Session) error {
 	deps := newToolDeps(s)
-	register := reg.Register
-	if deps.registerTool != nil {
-		register = func(registered tool.RegisteredTool) error {
-			return deps.registerTool(reg, registered)
-		}
-	}
 	if err := registerFileTools(reg, deps); err != nil {
 		return err
 	}
 	if local, ok := s.env.(*execenv.LocalExecutionEnvironment); ok && local.AppsDir() != "" && s.cfg.Project.ID != "" && s.stateDir != "" {
-		if err := register(displayHTMLTool(s.stateDir, s.id)); err != nil {
+		if err := deps.register(reg, displayHTMLTool(s.stateDir, s.id)); err != nil {
 			return err
 		}
 	}
@@ -535,7 +545,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		return err
 	}
 	for _, rt := range transcriptTools(deps) {
-		if err := register(rt); err != nil {
+		if err := deps.register(reg, rt); err != nil {
 			return err
 		}
 	}
@@ -556,25 +566,43 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 			}
 		}
 	}
-	registerTaskTools(reg, deps)
-	registerGoalTools(reg, deps)
-	registerNotesTools(reg, deps)
-	if !s.cfg.ToolsOnly {
-		registerWorktreeTool(reg, deps)
-		registerCompactTool(reg, deps)
-	} else if !s.cfg.ToolsOnlyChild && s.cfg.ExternalCompaction != nil {
-		registerCompactTool(reg, deps)
+	if err := registerTaskTools(reg, deps); err != nil {
+		return err
 	}
-	registerWebTools(reg, deps)
+	if err := registerGoalTools(reg, deps); err != nil {
+		return err
+	}
+	if err := registerNotesTools(reg, deps); err != nil {
+		return err
+	}
+	if !s.cfg.ToolsOnly {
+		if err := registerWorktreeTool(reg, deps); err != nil {
+			return err
+		}
+		if err := registerCompactTool(reg, deps); err != nil {
+			return err
+		}
+	} else if !s.cfg.ToolsOnlyChild && s.cfg.ExternalCompaction != nil {
+		if err := registerCompactTool(reg, deps); err != nil {
+			return err
+		}
+	}
+	if err := registerWebTools(reg, deps); err != nil {
+		return err
+	}
 	// Interactive roots can ask through the native registry or ACP's
 	// full-mode MCP bridge. A one-shot root can attach a responder.
 	// Keep the tool out of every child's registry.
 	if s.hasHumanPartnerToAsk() {
-		registerAskTool(reg, s, deps)
+		if err := registerAskTool(reg, s, deps); err != nil {
+			return err
+		}
 	}
-	registerSkillTool(reg, deps)
+	if err := registerSkillTool(reg, deps); err != nil {
+		return err
+	}
 	for _, rt := range doctorTools(deps) {
-		if err := register(rt); err != nil {
+		if err := deps.register(reg, rt); err != nil {
 			return err
 		}
 	}

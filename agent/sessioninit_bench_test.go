@@ -51,6 +51,8 @@ func BenchmarkGitRootOrEmpty(b *testing.B) {
 func BenchmarkProfileToolRegistry(b *testing.B) {
 	prof := provider.NewOpenAIProfile("gpt-5.2")
 	for b.Loop() {
-		_ = newProfileToolRegistry(prof)
+		if _, err := newProfileToolRegistry(prof); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

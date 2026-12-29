@@ -32,9 +32,9 @@ func egressDeniedByNet(env execenv.ExecutionEnvironment, toolName string) error 
 	}
 }
 
-func registerWebTools(reg *tool.Registry, deps *toolDeps) {
+func registerWebTools(reg *tool.Registry, deps *toolDeps) error {
 	// Web fetch.
-	_ = reg.Register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefWebFetch(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if err := egressDeniedByNet(env, "web_fetch"); err != nil {
@@ -44,5 +44,8 @@ func registerWebTools(reg *tool.Registry, deps *toolDeps) {
 			question := fmt.Sprint(args["question"])
 			return deps.web.fetch(ctx, rawURL, question)
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }

@@ -55,13 +55,9 @@ func clampJobBlockTimeout(ms int) time.Duration {
 var rootOnlyJobControlTools = []string{"delegate"}
 
 func registerJobTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
-	register := reg.Register
-	if deps != nil && deps.registerTool != nil {
-		register = func(registered tool.RegisteredTool) error {
-			return deps.registerTool(reg, registered)
-		}
-	}
-	return registerJobToolsWith(reg, register, s)
+	return registerJobToolsWith(reg, func(registered tool.RegisteredTool) error {
+		return deps.register(reg, registered)
+	}, s)
 }
 
 // registerJobToolsWith takes the registration step as a function so tests can
