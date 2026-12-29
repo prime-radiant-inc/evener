@@ -3,6 +3,7 @@
 package turn
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,9 +62,10 @@ func FuzzLfClassifyRoundContent(f *testing.F) {
 		if got.SkipHistory && !got.NoContent {
 			t.Fatalf("SkipHistory without NoContent: %+v", got)
 		}
-		// SkipHistory is exactly NoContent AND not HasPhase.
-		if got.SkipHistory != (got.NoContent && !got.HasPhase) {
-			t.Fatalf("SkipHistory=%v but NoContent=%v HasPhase=%v", got.SkipHistory, got.NoContent, got.HasPhase)
+		// Even an empty reply must preserve the provider's phase in history.
+		hasPhase := slices.ContainsFunc(content, func(p llm.ContentPart) bool { return p.Phase != "" })
+		if got.SkipHistory != (wantNoContent && !hasPhase) {
+			t.Fatalf("SkipHistory=%v but NoContent=%v HasPhase=%v", got.SkipHistory, wantNoContent, hasPhase)
 		}
 	})
 }

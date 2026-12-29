@@ -213,14 +213,10 @@ func decideNoToolCalls(noContent bool, t retryTracker, resultToolName string) No
 
 // ContentClass classifies a model round's assistant content. NoContent marks
 // a round with no text and no tool calls (a model glitch that triggers the
-// empty-retry path). HasPhase marks any content part carrying OpenAI Responses
-// phase metadata (e.g. "final_answer"), which must be preserved in history even
-// when otherwise empty so the model sees its own phase annotation and can
-// course-correct. SkipHistory is a no-content round with no phase metadata:
-// truly nothing to append.
+// empty-retry path). SkipHistory excludes only empty rounds without a phase:
+// the model needs its own phase annotation even when it produced no text.
 type ContentClass struct {
 	NoContent   bool
-	HasPhase    bool
 	SkipHistory bool
 }
 
@@ -237,7 +233,6 @@ func ClassifyContent(txt string, callCount int, content []llm.ContentPart) Conte
 	}
 	return ContentClass{
 		NoContent:   noContent,
-		HasPhase:    hasPhase,
 		SkipHistory: noContent && !hasPhase,
 	}
 }

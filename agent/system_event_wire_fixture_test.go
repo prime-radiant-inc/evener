@@ -157,7 +157,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		},
 		{
 			Case: "steer-no-tool-calls",
-			Note: "The retry steer after an empty response (session_tool_round.go's decideNoToolCalls first empty-response text, built from the producer as the harness reminder it is).",
+			Note: "The first retry reminder after an empty response, produced by turn.Rounds.DecideNoToolCalls.",
 			Item: steer(t, "steer-no-tool-calls", events.SteeringKindNoToolCalls, (&turn.Rounds{}).DecideNoToolCalls(true, "communicate").SteeringText),
 		},
 		{

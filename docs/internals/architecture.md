@@ -224,6 +224,12 @@ flowchart TD
     DL -->|no| R
 ```
 
+One [round budget](../../agent/internal/turn/rounds.go) lasts for the entire
+input. A goal continuation can impose a tighter cap. A server pause spends
+the consecutive continuation budget but leaves the tool round available.
+Tool calls reset consecutive empty and bare-text retries, while totals
+still bound repeated bursts across the input.
+
 Each [provider attempt](../../agent/turn_attempt.go) passes a
 [prepared call](../../agent/prepared_model_call.go) directly from request
 assembly to dispatch. It carries the primary request and its priced route.
