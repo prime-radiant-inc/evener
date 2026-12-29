@@ -334,9 +334,12 @@ appenders and exactly one drainer:
   at round boundaries.
 - **Job notifications.** The `jobManager` calls `enqueueJobNotificationAndNotify`.
   Under `pendingJobNotifsMu`, the [job inbox](../../agent/job_notification_inbox.go)
-  coalesces watch ticks and tracks retries. Writing a completion reminder leaves
-  delivery pending until dispatch. The [session loop](../../agent/session_notifications.go)
-  drains the inbox and records delivery. [Session](../../agent/session.go) schedules retries.
+  coalesces watch ticks and tracks retries. The [session loop](../../agent/session_notifications.go)
+  drains the inbox and normally records a completion as delivered when the model
+  client sends a request carrying its reminder. [Session](../../agent/session.go)
+  schedules retries. If two admitted turns end without dispatch, the session
+  [stops retrying](job-control.md#choose-a-lifetime) that completion and leaves
+  its reminder in the transcript.
 - **Watch outbox** — the durable pending watch sends (jobstore `watch_send_pending`
   records). Appended by the `jobManager`'s observation paths (`onSessionEvent`,
   `feedJobOutputWithProvenance`, `fireProgressTick`, `armFinalizedJob`) taking only leaf locks;
