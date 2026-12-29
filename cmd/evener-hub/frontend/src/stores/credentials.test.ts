@@ -62,7 +62,7 @@ beforeEach(() => {
   resetConnectionStoreForTests();
   resetCredentialsStoreForTests();
   resetHostInstancesForTests();
-  // The auth mutations carry the page's identity on the wire now, so the
+  // The auth mutations carry the page's identity on the wire, so the
   // assertions that pin their exact params need one that cannot vary.
   setMutationClientIdentityForTests("test-tab");
 });
@@ -330,7 +330,7 @@ describe("mutations returning the updated instance list", () => {
   });
 });
 
-// --- host-partitioned instance lists (component 07b) ------------------------
+// --- host-partitioned instance lists ----------------------------------------
 //
 // A remote host's listing is HOST-SCOPED data. fetchHost(remote) must not write
 // it into the controller-scoped top-level fields: Settings > Credentials and
@@ -368,7 +368,7 @@ function serveRemoteList(fake: FakeClient, response: InstanceListResponse): void
   });
 }
 
-describe("host-partitioned instance lists (component 07b)", () => {
+describe("host-partitioned instance lists", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -670,7 +670,7 @@ describe("host-partitioned instance lists (component 07b)", () => {
     expect(hostPartition(hostInstancesStore.getState(), "buildbox").loading).toBe(false);
   });
 
-  // #2227: a recovery whose registry no longer names the host issues no read.
+  // A recovery whose registry no longer names the host issues no read.
   // The recovery effect owns the read, so it must check the registry's answered
   // snapshot before issuing one - otherwise a host the user has already left (or
   // removed) is read through the SSH channel for nothing.
@@ -1158,7 +1158,7 @@ function remoteReads(fake: FakeClient): number {
   return fake.calls.filter((call) => call.method === "evener/host/request").length;
 }
 
-// --- The registry-revision rule (round 7 consolidation) ----------------------
+// --- The registry-revision rule ----------------------------------------------
 //
 // ONE rule ties every remote listing to the registry: a partition is current only
 // while it was read under the registry's CURRENT revision, and useHostInstances is
@@ -1259,7 +1259,6 @@ test("a registry read in flight across a client swap cannot publish the old hub'
 // A replaced client is a different hub, so the previous connection's published
 // marker must not carry over: a listing read under the new connection before its
 // registry has answered must not be stamped as read under a published snapshot.
-// On main the marker leaked, so that re-read passed for verified.
 test("a replaced client does not carry the previous connection's published marker", async () => {
   const a = connectReadyFakeClient();
   serveRemoteList(a, REMOTE_LIST);
@@ -1384,9 +1383,9 @@ test("a remote host waits for a registry read that is in flight", async () => {
   expect(remoteReads(fake)).toBe(1);
 });
 
-// M1 (round 8): revision 0 means "nothing has been published", not "a published
-// answer at revision 0". A read taken then cannot be accepted once the registry
-// has been consulted and failed, even though the revision never moved.
+// Revision 0 means "nothing has been published", not "a published answer at
+// revision 0". A read taken then cannot be accepted once the registry has been
+// consulted and failed, even though the revision never moved.
 test("a read taken while the registry was idle is not current once the registry has failed", async () => {
   const fake = connectReadyFakeClient();
   serveRemoteList(fake, REMOTE_LIST);
@@ -1405,9 +1404,9 @@ test("a read taken while the registry was idle is not current once the registry 
   expect(result.current.instances).toEqual([]);
 });
 
-// M2 (round 8): the registry failed and then came back with the SAME snapshot, so
-// nothing advanced the revision - but the failure is what held the host's read
-// back, so the host is re-read when the registry recovers.
+// The registry failed and then came back with the SAME snapshot, so nothing
+// advanced the revision - but the failure is what held the host's read back, so
+// the host is re-read when the registry recovers.
 test("the registry recovering with an unchanged snapshot re-reads the host", async () => {
   const fake = connectReadyFakeClient();
   let hostUp = false;
@@ -1495,8 +1494,7 @@ test("connectionGeneration moves on a connection transition and on nothing else"
 });
 
 // The registry's FIRST answer is an answer even when it names no host: a read
-// taken while the registry was unread must not survive it (an empty first
-// snapshot used to be indistinguishable from "never published").
+// taken while the registry was unread must not survive it.
 test("a read taken while the registry was unread does not survive its first empty answer", async () => {
   const fake = connectReadyFakeClient();
   serveRemoteList(fake, REMOTE_LIST);
