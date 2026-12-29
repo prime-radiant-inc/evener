@@ -148,7 +148,7 @@ test.each([
   { kind: "image-only", image: true, caption: "", replacement: "[image 1]" },
   { kind: "mixed image and text", image: true, caption: "caption", replacement: "[image 1]caption" },
   { kind: "plain-text control", image: false, caption: "caption", replacement: "caption" },
-])("review regression: $kind paste replaces selected prose and skill atom", async ({ image, caption, replacement }) => {
+])("$kind paste replaces selected prose and skill atom", async ({ image, caption, replacement }) => {
   installCanvasStubs();
   const user = userEvent.setup();
   const ref = "ref_selected_paste";
