@@ -6,7 +6,6 @@ import (
 
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 // attentionCoverage owns what a turn's model requests presented: the
@@ -140,13 +139,13 @@ func (c *attentionCoverage) coveredIDs() []string {
 
 // stage records one built request's candidate coverage: the attention IDs
 // among presentedTurns, the exact history the request projects, and the
-// inline delivery commits its turns carry. deltaTurns is the turn set the
-// request carries when it is a responses-continuation delta, nil for a
-// full-history request; an inline delivery whose turn the delta does not
-// carry was not presented by this call. Every build replaces the candidates,
-// so a failed attempt leaves nothing behind for the retry.
-func (c *attentionCoverage) stage(presentedTurns, deltaTurns []schema.Turn) {
-	deltaInline := deltaInlineDeliveryIDs(deltaTurns)
+// inline delivery commits its turns carry. deltaInline is the delivery ids the
+// request carries when it is a planned responses-continuation delta
+// (deltaInlineDeliveryIDs), nil for a full-history request; an inline delivery
+// whose turn the delta does not carry was not presented by that call. Every
+// build replaces the candidates, so a failed attempt leaves nothing behind
+// for the retry.
+func (c *attentionCoverage) stage(presentedTurns []schema.Turn, deltaInline map[string]struct{}) {
 	var staged, inline, inlineInDelta map[string]struct{}
 	for _, turn := range presentedTurns {
 		if turn.AttentionID != "" {
@@ -178,8 +177,9 @@ func (c *attentionCoverage) stage(presentedTurns, deltaTurns []schema.Turn) {
 }
 
 // deltaInlineDeliveryIDs returns the delivery ids of the tool-results turns in
-// deltaTurns, the turns a responses-continuation delta carries. nil deltaTurns
-// reports no delta at all, so nothing is scoped in.
+// deltaTurns, the turns a planned responses-continuation delta carries. nil
+// deltaTurns reports no delta at all, so nothing is scoped in. A pure
+// function of the turns, so the caller runs it before taking attentionMu.
 func deltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
 	if len(deltaTurns) == 0 {
 		return nil
@@ -199,30 +199,20 @@ func deltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
 	return ids
 }
 
-// promote credits the staged candidates of a round whose call settled as the
-// request that actually answered, and returns what the caller publishes after
-// releasing attentionMu. It runs on the success path only.
+// promote credits the staged candidates of a round whose call settled as a
+// full-history request (or as the full-history fallback of a planned delta,
+// which carried every staged turn), and returns what the caller publishes
+// after releasing attentionMu. The caller holds attentionMu across the whole
+// promotion, so credit, latch and cause bookkeeping land together. It runs
+// on the success path only.
 //
-// A responses-continuation delta never carries an attention delivery: every
-// steering one is a steering turn, and the eligibility rules reject any delta
-// whose suffix holds a steering turn. A round that settled as a delta
-// therefore credits no steering coverage and clears no latch, so a latched
-// trigger's reopen stays owed. Inline deliveries are the exception: a
-// tool-results turn is delta-eligible, so a reply that spent a held report
-// inline can ride a delta and must still adopt that report's cause and retire
-// it, but only when the delta carried its turn. A delta whose call fell back
-// to a full-history request settles as that request, which carried every
-// staged turn.
-func (c *attentionCoverage) promote(settled llm.Request) attentionCredit {
-	staged, inline, inlineInDelta := c.staged, c.stagedInline, c.stagedDeltaInline
+// A presented trigger's cause joins the turn once, through the credit's
+// acceptedCause: the latch spent it here, so the sweep below marks it merged
+// and never looks its cause up in the registry again, whether or not the
+// latch held a cause.
+func (c *attentionCoverage) promote() attentionCredit {
+	staged, inline, _ := c.staged, c.stagedInline, c.stagedDeltaInline
 	c.staged, c.stagedInline, c.stagedDeltaInline = nil, nil, nil
-	if settled.HistoryMode == llm.HistoryModeResponsesDelta {
-		if len(inlineInDelta) == 0 {
-			return attentionCredit{}
-		}
-		fresh, spent := joinInlineDeliveries(c.mergedCauses(), inlineInDelta)
-		return attentionCredit{fresh: fresh, spent: spent}
-	}
 	if len(staged) == 0 && len(inline) == 0 {
 		return attentionCredit{}
 	}
@@ -241,7 +231,7 @@ func (c *attentionCoverage) promote(settled llm.Request) attentionCredit {
 	if presentedTrigger != "" {
 		// The presented trigger's cause joined the turn through the credit;
 		// marking it merged keeps the sweep below from adopting it twice.
-		merged[c.acceptedID] = struct{}{}
+		merged[presentedTrigger] = struct{}{}
 	}
 	// Each item's cause joins the turn at the first settled request that
 	// presents it; a later request of the same turn re-presenting the item
@@ -264,6 +254,27 @@ func (c *attentionCoverage) promote(settled llm.Request) attentionCredit {
 	}
 	maps.Copy(c.covered, staged)
 	return credit
+}
+
+// takeDeltaInline spends the staged candidates of a round that settled as a
+// responses-continuation delta and returns the inline deliveries the delta's
+// own turns carried. A delta never carries an attention delivery: every
+// steering one is a steering turn, and the eligibility rules reject any delta
+// whose suffix holds a steering turn, so a settled delta credits no steering
+// coverage, clears no latch and leaves a latched trigger's reopen owed.
+func (c *attentionCoverage) takeDeltaInline() map[string]struct{} {
+	inlineInDelta := c.stagedDeltaInline
+	c.staged, c.stagedInline, c.stagedDeltaInline = nil, nil, nil
+	return inlineInDelta
+}
+
+// adoptInline joins to the running turn, once each, the causes of the inline
+// deliveries a settled delta carried, and reports them spent: the reply that
+// carried the result consumed it, so no attention turn will ever resolve it.
+// Steering items are untouched, since the delta did not carry them.
+func (c *attentionCoverage) adoptInline(inline map[string]struct{}) attentionCredit {
+	fresh, spent := joinInlineDeliveries(c.mergedCauses(), inline)
+	return attentionCredit{fresh: fresh, spent: spent}
 }
 
 // mergedCauses returns the running turn's cause-merge set, allocating it on
@@ -462,20 +473,13 @@ func (s foldedCoveredSettlement) restoresBehind(resident []schema.Turn) []folded
 
 // settleFolded ends the turn's mid-turn fold record: every suppressed turn
 // whose row the exit resolved leaves for good, and the rest stay owed so the
-// caller restores them. Resolving nothing and holding nothing owe nothing.
+// caller restores them. With nothing folded nothing is owed.
 func (c *attentionCoverage) settleFolded(resolvedIDs []string) foldedCoveredSettlement {
 	if len(c.folded) == 0 {
 		return foldedCoveredSettlement{}
 	}
 	settlement := foldedCoveredSettlement{folded: c.folded}
 	c.folded = nil
-	if len(resolvedIDs) == 0 {
-		settlement.unresolved = make(map[string]struct{}, len(settlement.folded))
-		for _, item := range settlement.folded {
-			settlement.unresolved[item.turn.AttentionID] = struct{}{}
-		}
-		return settlement
-	}
 	resolved := make(map[string]struct{}, len(resolvedIDs))
 	for _, id := range resolvedIDs {
 		resolved[id] = struct{}{}

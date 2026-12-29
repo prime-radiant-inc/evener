@@ -1613,9 +1613,10 @@ func (s *Session) stagePresentedAttentionCoverage(ctx context.Context, presented
 	if !s.coversPresentedAttention(ctx) {
 		return
 	}
+	deltaInline := deltaInlineDeliveryIDs(deltaTurns)
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	s.attentionCov.stage(presentedTurns, deltaTurns)
+	s.attentionCov.stage(presentedTurns, deltaInline)
 }
 
 // promoteStagedAttentionCoverage credits the staged set of a round whose
@@ -1632,9 +1633,35 @@ func (s *Session) stagePresentedAttentionCoverage(ctx context.Context, presented
 // call fell back to a full-history request settled as that request, which
 // carried every staged turn.
 func (s *Session) promoteStagedAttentionCoverage(settled llm.Request) {
+	if settled.HistoryMode == llm.HistoryModeResponsesDelta {
+		// What a delta presents that a steering turn cannot carry: the inline
+		// deliveries whose tool-results turn rode it. Only the ones the delta
+		// actually carried count: a delivery staged from a turn before the
+		// continuation anchor was not presented by this call, so adopting its
+		// cause would credit something the model never saw and forget the cause
+		// for good.
+		s.attentionMu.Lock()
+		inlineInDelta := s.attentionCov.takeDeltaInline()
+		s.attentionMu.Unlock()
+		if len(inlineInDelta) == 0 {
+			return
+		}
+		s.attentionMu.Lock()
+		credit := s.attentionCov.adoptInline(inlineInDelta)
+		s.attentionMu.Unlock()
+		s.publishAttentionCredit(credit)
+		return
+	}
 	s.attentionMu.Lock()
-	credit := s.attentionCov.promote(settled)
+	credit := s.attentionCov.promote()
 	s.attentionMu.Unlock()
+	s.publishAttentionCredit(credit)
+}
+
+// publishAttentionCredit joins the presented items' causes to the running
+// turn's lineage once the caller has released attentionMu: the provenance
+// union takes mu, and the controller's cause registry is its own.
+func (s *Session) publishAttentionCredit(credit attentionCredit) {
 	// The model has now seen these items, so what the turn does next descends
 	// from what caused them. This is where every attention item's cause joins
 	// a turn once: a trigger the accept already resolved, an item presented
