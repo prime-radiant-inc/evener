@@ -1,6 +1,11 @@
-import { makeTranscriptDisplayConfig, type ThreadReadResponse } from "@evener/appwire-client";
+import {
+  makeTranscriptDisplayConfig,
+  type ThreadModel,
+  type ThreadReadResponse,
+  type TranscriptDisplayConfigV1,
+} from "@evener/appwire-client";
 import { act, fireEvent, render } from "@testing-library/react";
-import { createRef } from "react";
+import { createRef, type ReactNode, type RefObject } from "react";
 import { useStore } from "zustand";
 import { installKeybindings } from "../../../shell/installKeybindings";
 import { conversationPaneLifetime } from "../../../shell/paneLifetime";
@@ -8,14 +13,167 @@ import { type OpenPaneRecord, workspaceStore } from "../../../shell/workspace";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../widgets";
-import { type CapturedTranscriptView, captureTranscriptView } from "./flow/transcriptViewRegistry";
+import {
+  type CapturedTranscriptView,
+  captureTranscriptView,
+  resetTranscriptViewRegistryForTests,
+} from "./flow/transcriptViewRegistry";
 import { useTranscriptScroll } from "./flow/useTranscriptScroll";
 import { useTranscriptScrollKeys } from "./flow/useTranscriptScrollKeys";
 import { useTranscriptViewRegistration } from "./flow/useTranscriptViewRegistration";
 import { readingEntryPoint } from "./flow/viewAnchor";
-import { TranscriptBody } from "./TranscriptBody";
-import { holdReaderFrames, installTranscriptGeometry } from "./transcriptReadingGeometryTestUtils";
+import { TranscriptBody, type TranscriptBodyProps } from "./TranscriptBody";
+import {
+  holdReaderFrames,
+  installTranscriptGeometry,
+  type TranscriptTestGeometry,
+} from "./transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "./transcriptReadView";
+
+/** Configuration a read-only transcript body renders with, or a hook that selects it. */
+type ReadingBodyConfig = TranscriptDisplayConfigV1 | (() => TranscriptDisplayConfigV1);
+
+export interface MountReadingBodyOptions {
+  /** Geometry the installed transcript geometry source serves to the mounted body. */
+  geometry: TranscriptTestGeometry;
+  /** Turns rendered over the preview fixture when no complete model is supplied. */
+  turns?: ThreadModel["turns"];
+  /** Complete thread model the mounted body renders. */
+  model?: ThreadModel;
+  /** Display configuration the mounted body renders with, or a hook that selects it. */
+  config: ReadingBodyConfig;
+  /** Disclosure scope the mounted body uses for its rows and disclosures. */
+  disclosureScope: string;
+  /** View id the mounted body registers in the transcript view registry. */
+  viewId: string;
+  /** List handle the mounted body populates for its scroll port and layout reads. */
+  listRef?: RefObject<VirtualListHandle | null>;
+  /** Element rendered before the mounted body. */
+  before?: ReactNode;
+  /** Following-bottom callback passed to the mounted body. */
+  followingBottom?: TranscriptBodyProps["followingBottom"];
+  /** Synthetic trailing row passed to the mounted body. */
+  trailingRow?: TranscriptBodyProps["trailingRow"];
+  /** Initial view capture passed to the mounted body. */
+  initialViewCapture?: CapturedTranscriptView;
+}
+
+interface ReadingBodyProps {
+  model: ThreadModel;
+  disclosureScope: string;
+  viewId: string;
+  listRef: RefObject<VirtualListHandle | null>;
+  followingBottom?: TranscriptBodyProps["followingBottom"];
+  trailingRow?: TranscriptBodyProps["trailingRow"];
+  initialViewCapture?: CapturedTranscriptView;
+}
+
+function StaticConfigReadingBody({ config, ...props }: ReadingBodyProps & { config: TranscriptDisplayConfigV1 }) {
+  return <TranscriptBody {...props} config={config} surface="readOnly" />;
+}
+
+function HookConfigReadingBody({
+  useConfig,
+  ...props
+}: ReadingBodyProps & { useConfig: () => TranscriptDisplayConfigV1 }) {
+  return <TranscriptBody {...props} config={useConfig()} surface="readOnly" />;
+}
+
+function readingBodyFor(options: MountReadingBodyOptions, listRef: RefObject<VirtualListHandle | null>): ReactNode {
+  if (options.turns === undefined && options.model === undefined) {
+    throw new Error("Read-only transcript body needs turns or a model");
+  }
+  const model =
+    options.model === undefined
+      ? { ...makeTranscriptPreviewModel(), turns: options.turns ?? [] }
+      : options.turns === undefined
+        ? options.model
+        : { ...options.model, turns: options.turns };
+  const bodyProps: ReadingBodyProps = {
+    model,
+    disclosureScope: options.disclosureScope,
+    viewId: options.viewId,
+    listRef,
+    followingBottom: options.followingBottom,
+    trailingRow: options.trailingRow,
+    initialViewCapture: options.initialViewCapture,
+  };
+  const body =
+    typeof options.config === "function" ? (
+      <HookConfigReadingBody {...bodyProps} useConfig={options.config} />
+    ) : (
+      <StaticConfigReadingBody {...bodyProps} config={options.config} />
+    );
+  return options.before === undefined ? (
+    body
+  ) : (
+    <>
+      {options.before}
+      {body}
+    </>
+  );
+}
+
+/** Mounts a read-only transcript body over one geometry and returns its reading handle. */
+export async function mountReadingBody(options: MountReadingBodyOptions) {
+  let current = { ...options };
+  const listRef = options.listRef ?? createRef<VirtualListHandle>();
+  const external = installTranscriptGeometry(() => current.geometry);
+  let rendered: ReturnType<typeof render> | undefined;
+
+  const port = () => {
+    const element = listRef.current?.getScrollElement();
+    if (!element) throw new Error("Read-only transcript body has no scroll port");
+    return element;
+  };
+
+  function unmount() {
+    rendered?.unmount();
+    rendered = undefined;
+  }
+
+  function dispose() {
+    unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+
+  async function mount(update?: Partial<MountReadingBodyOptions>) {
+    if (rendered) throw new Error("Read-only transcript body is already mounted");
+    current = { ...current, ...update };
+    // Attachment measurements run after commit, before browser rendering updates or
+    // reader input. Keep that ordering before establishing a measured reading point.
+    await act(async () => {
+      rendered = render(readingBodyFor(current, listRef));
+    });
+    port();
+  }
+
+  try {
+    await mount();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+
+  return {
+    port,
+    rerender(update: Partial<MountReadingBodyOptions>) {
+      if (!rendered) throw new Error("Read-only transcript body is not mounted");
+      current = { ...current, ...update };
+      rendered.rerender(readingBodyFor(current, listRef));
+    },
+    notify(include?: (target: HTMLElement) => boolean) {
+      external.notify(include);
+    },
+    observedTargets() {
+      return external.observedTargets();
+    },
+    unmount,
+    mount,
+    dispose,
+  };
+}
 
 /** A real retained reader, shared gesture hook and focused key dispatcher. */
 export function mountReaderScene(
