@@ -5160,7 +5160,10 @@ func TestDelegateResourceSupervision_FilteredFoldKeepsTheInFlightBoundary(t *tes
 				func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 			})
 			root := restoreSupervisionRoot(t, fixture, nil)
-			sub := warmStableSupervisionDelegate(t, root, fixture)
+			// The injected watch row queues delegate attention; leave the root
+			// unserved so its retry cannot drive a concurrent generation over
+			// this setup.
+			sub := warmDelegateUnservedRoot(t, root, fixture)
 			waitForStableSupervisionRun(t, root, fixture.childID)
 			if !sub.sess.stableChildTurnNeedsLease(context.Background()) {
 				t.Fatal("the child is not the unleased stable-turn case this test needs")
