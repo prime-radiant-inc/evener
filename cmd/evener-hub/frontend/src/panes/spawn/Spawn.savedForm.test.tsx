@@ -191,7 +191,7 @@ test("a page that dies before the answer starts the same session on the next pre
   });
   await openForm(dying);
   type("start me once");
-  await waitFor(() => expectResolvedDefaultModel("claude-sonnet-4-5"));
+  await waitFor(() => expectResolvedDefaultModel("anthropic/claude-sonnet-4-5"));
   await pressStart();
   await waitFor(() => expect(starts(dying)).toHaveLength(1));
   expect(starts(dying)[0]?.launchOverrides?.modelFallbacks).toEqual(["openai/gpt-5"]);
@@ -705,7 +705,7 @@ test("an unanswered start keeps its machine and folder while the machine is away
       return method === "evener/launch/resolve" ? resolves() : routedDiscoveryDefault(method);
     }),
   );
-  await startOnBuildbox(client, "claude-sonnet-4-5");
+  await startOnBuildbox(client, "anthropic/claude-sonnet-4-5");
   expect(starts(client)[0]?.launchOverrides?.modelFallbacks).toEqual(["openai/gpt-5"]);
 
   await seedBuildbox("offline");

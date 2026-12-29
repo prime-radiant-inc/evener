@@ -24,7 +24,7 @@ Claude Code and Google Antigravity run as [external harnesses](external-harnesse
 
 Models are written `provider/model`, such as `anthropic/claude-opus-5`.
 
-- In **New session**, choose the directory first so Evener can look up the project's defaults. A plain `(default)` follows the configured choice. When Evener can name it, the name appears beside `(default)`. Pick a model to override it.
+- In **New session**, choose the directory first so Evener can look up the project's defaults. The model picker shows the model Evener will use. Leave it alone to follow the default, or pick a model to override it. If you see **Choose a model**, pick one before starting.
 - In a running Evener session, use the model picker in the composer to keep the conversation and switch to a compatible model, even on another configured provider. The switch takes effect after the current turn. During a quota wait, it can retry the turn on the new model. Evener rejects a switch if the target lacks the model or can't accept content in the history, such as audio or some document attachments.
 - On the command line, pass `--model provider/model` or set `EVENER_MODEL`.
 - Set defaults for new sessions under **Settings → Agent setup → Session defaults**, or for one project under **Project settings**. To choose the default provider instance, used when a model name doesn't include a provider, open its connection under **Settings → Providers & credentials** and select **★ make default**.
@@ -47,11 +47,14 @@ live list when it can answer):
 evener models list
 ```
 
-For a reasoning model, choose an effort level beside the model name.
+For a reasoning model, the control beside the model name shows the effort
+level, such as `high`. Open it to see which choice is selected. `high (default)`
+follows the default if it changes. Choose `high` to pin that level. If Evener
+can't tell which level will run, the control shows **Effort**. Higher effort
+usually costs more.
+
 You can also send `/reasoning-effort high` if the model offers `high`.
-Send `/reasoning-effort` alone to follow the default. If only the
-provider knows the effort level, Evener shows `(default)` without a
-level. Higher effort usually costs more.
+Send `/reasoning-effort` alone to follow the default.
 
 On the command line, `--reasoning-effort` takes `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max`, or `none`. Evener adjusts a requested

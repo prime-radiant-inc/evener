@@ -1,6 +1,25 @@
 import { describe, expect, test } from "vitest";
 import type { ModelCatalog } from "../../widgets/modelCatalog";
-import { resolveSpawnBuiltinLaunch, type SpawnBuiltinLaunchInput } from "./spawnLaunch";
+import { configuredEffortPreview, resolveSpawnBuiltinLaunch, type SpawnBuiltinLaunchInput } from "./spawnLaunch";
+
+describe("configuredEffortPreview", () => {
+  test.each<[string, string[] | null, string]>([
+    [" MAX ", ["low", "high"], "high"],
+    ["Medium", [" LOW ", "High"], "high"],
+    ["low", ["high", "low"], "low"],
+    ["minimal", ["high", "low"], "low"],
+    [" Custom ", ["low", "high"], "custom"],
+    ["MAX", null, "max"],
+    ["High", [], "high"],
+    ["Low", ["custom"], "low"],
+  ])("previews %s with levels %j as %s", (requested, levels, expected) => {
+    expect(configuredEffortPreview(requested, levels)).toBe(expected);
+  });
+
+  test.each(["NONE", "null", " OFF ", "False", "0"])("%s disables reasoning regardless of levels", (requested) => {
+    expect(configuredEffortPreview(requested, ["low", "high"])).toBe("none");
+  });
+});
 
 function catalog(
   models: { provider: string; model: string; reasoningEffortLevels?: string[]; supportsReasoning?: boolean }[],

@@ -35,7 +35,7 @@ export interface ReasoningEffortControlProps {
   levels: string[];
   /** The current effort; "" means the caller's default applies. */
   current: string;
-  /** The tier an unset current resolves to, when the caller knows it. */
+  /** The tier an unset effort resolves to, when the host reports one. */
   defaultLevel: string | undefined;
   onChange: (level: string) => void;
   /** Testid prefix: the wrapper keeps it and the readout gets `${testId}-value`. */
@@ -67,6 +67,7 @@ export function ReasoningEffortControl({
     value: level,
     label: level === "" ? effortDefaultLabel(defaultLevel, levels) : effortLabel(level, levels),
   }));
+  const readout = current || defaultLevel ? effortReadout(current, levels, defaultLevel) : "Effort";
 
   return (
     <span
@@ -84,7 +85,7 @@ export function ReasoningEffortControl({
         ariaLabel={ariaLabel}
         value={current}
         options={options}
-        readout={effortReadout(current, levels, defaultLevel)}
+        readout={readout}
         onChange={(event) => onChange(event.target.value)}
         disabled={disabled}
         valueTestId={`${testId}-value`}

@@ -1,4 +1,4 @@
-import { FALLBACK_EFFORT_LEVELS, findBuiltinArgument } from "@evener/appwire-client";
+import { EFFORT_TIERS, FALLBACK_EFFORT_LEVELS, findBuiltinArgument } from "@evener/appwire-client";
 import { splitModelId } from "../../shell/palette/commands";
 import type { ModelCatalog, ModelCatalogEntry } from "../../widgets";
 import { resolveSpawnEffortItems, resolveSpawnModelItems } from "./spawnSlashMenu";
@@ -26,6 +26,18 @@ export function catalogEffortLevels(entry: ModelCatalogEntry | undefined): strin
   }
   if (entry.supportsReasoning === false) return NO_EFFORT_LEVELS;
   return null;
+}
+
+// Match llm.NormalizeReasoningEffort before applying llm.ClampReasoningEffort.
+// Only model-reported levels can limit a tier, never the picker's fallback.
+export function configuredEffortPreview(requested: string, levels: string[] | null): string {
+  const normalized = requested.trim().toLowerCase();
+  if (["none", "null", "off", "false", "0"].includes(normalized)) return "none";
+  const rank = EFFORT_TIERS.indexOf(normalized);
+  if (rank < 0 || levels === null) return normalized;
+  const advertised = levels.map((level) => level.trim().toLowerCase());
+  const supported = EFFORT_TIERS.filter((tier) => advertised.includes(tier));
+  return supported.find((tier) => EFFORT_TIERS.indexOf(tier) >= rank) ?? supported.at(-1) ?? normalized;
 }
 
 export interface SpawnLaunchScalars {

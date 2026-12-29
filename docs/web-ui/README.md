@@ -705,19 +705,16 @@ trigger, including after a selection.
 
 ## Reasoning-effort control
 
-The effort control beside the model picker shows the effort the session runs
-at. A session that follows its model's default shows the tier that default
-resolves to (the thread's `defaultReasoningEffort`, replaced on every model
-switch), the same way it shows a tier the user picked. Opened, the list keeps
-the unset option as `<tier> (default)`, so following the default stays distinct
-from pinning that tier. When the daemon or the model's row cannot resolve the
-tier, or when the model's dialect would not carry it, the session control
-reads `(default)`: the provider's own default is not a tier evener can name.
-A dialect drops the resolved tier when the provider's API can only spell an
-effort name the row's ladder does not vouch for, and the enable-only dialects
-carry no tier at all whatever the ladder lists. The new-session form applies
-the same unset-effort labeling to the effort its launch configuration
-resolves.
+The closed effort control beside the model picker shows the tier, such as
+`high`, whether you follow the model's default or pin that tier. Open the
+picker to see which is selected: `high (default)` follows the default as it
+changes, while `high` pins the tier. The thread's `defaultReasoningEffort`
+updates on each model switch. If you follow the default and Evener can't
+resolve a tier or send one to the provider, the closed control shows
+**Effort** and the open picker shows `(default)` selected. Some APIs only
+turn reasoning on or off. Others require a tier the model lists as supported.
+The new-session form uses the same labels for the effort it inherits from
+the launch configuration.
 
 ## Directory fields
 

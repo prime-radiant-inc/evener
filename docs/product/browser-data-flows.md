@@ -422,7 +422,26 @@ for the background queue.
   provider, model and plugin discovery and directory checks follow the selected
   host. Access asks for a directory until the form has one. Choosing a
   directory starts the launch settings lookup; clearing it discards the
-  preview. A directory picked in the form targets the host it was browsed on. A
+  preview. When Advanced overrides the model, the composer picker opens on
+  that model. Dismissing the picker preserves both choices. Choosing a model
+  in the composer replaces the draft's model and clears the Advanced override.
+  The inherited effort preview leaves out any Advanced effort override.
+  Like Start, it reads `effective.reasoningEffort` first, then
+  `effective.env.EVENER_REASONING_EFFORT` if the first value is blank.
+  It ignores case and surrounding spaces, treats `off`, `null`, `false` and `0` as `none`, and
+  adjusts the level to one the model supports. Without a configured effort it
+  uses the model's `defaultReasoningEffort` from `model/list`.
+  If the model reports neither supported levels nor a default, the preview
+  shows **Effort**. It also shows **Effort** when `effective.env` sets
+  `EVENER_PROVIDERS_CONFIG`: Start can load different defaults and limits
+  than `model/list` reports. An empty value disables the user layer.
+  In both cases, explicit off stays visible and the menu still offers choices.
+  A refresh can fill in missing model limits from an
+  earlier list for the same host, harness and directory. The latest list can
+  change or withdraw the default. The form ignores results from a previous
+  selection and never copies preview values into the draft or sends them as
+  overrides on Start.
+  A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. An explicit Session spawning

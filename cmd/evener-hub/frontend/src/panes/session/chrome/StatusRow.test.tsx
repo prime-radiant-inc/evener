@@ -372,29 +372,18 @@ test("falls back to the default effort ladder when the model reasons but names n
   expect(Array.from(select.options).map((o) => o.value)).toEqual(["", "minimal", "low", "medium", "high"]);
 });
 
-// none-vs-(default): an unset reasoning effort is the model running on its own
-// default, NOT the user having picked a level. With no resolved tier (an older
-// daemon, an unresolved row) it must read "(default)", never the first ladder
-// level (which a value-"" select would otherwise display) and never a literal
-// "none".
-test("an unset reasoning effort with no resolved tier shows as (default), never the first ladder level or an explicit 'none'", () => {
-  render(
-    <StatusRow
-      sessionRef="ref_a"
-      model={testModel({ supportsReasoning: true, reasoningEffortLevels: ["low", "medium", "high"] })}
-      now={1000}
-    />,
-  );
+test("reasoning support alone keeps an unreported effort neutral and unset", () => {
+  const model = testModel({ reasoningEffortLevels: ["low", "medium", "high"] });
+  const { rerender } = render(<StatusRow sessionRef="ref_a" model={model} now={1000} />);
+  const neutral = screen.getByTestId("status-row-effort-value").textContent;
+  rerender(<StatusRow sessionRef="ref_a" model={{ ...model, supportsReasoning: true }} now={1000} />);
   const select = screen.getByRole("combobox", { name: /reasoning effort/i }) as HTMLSelectElement;
   expect(select.value).toBe("");
-  const ladder = ["low", "medium", "high"];
-  expect(select.options[select.selectedIndex]?.textContent).toBe(effortLabel("", ladder));
-  expect(select.options[select.selectedIndex]?.textContent).not.toBe(effortLabel("low", ladder));
   expect(Array.from(select.options).map((o) => o.value)).not.toContain("none");
-  // The VISIBLE readout must say the same thing - a quiet trigger whose face
-  // showed "low" while its select sat at "" would be the exact lie this rule
-  // exists to prevent.
-  expect(screen.getByTestId("status-row-effort-value").textContent).toBe(effortLabel("", ladder));
+  const face = screen.getByTestId("status-row-effort-value").textContent;
+  expect(face).toBe(neutral);
+  expect(face).toBeTruthy();
+  expect(Array.from(select.options, (option) => option.textContent)).not.toContain(face);
 });
 
 function effortOptionText(select: HTMLSelectElement, value: string): string | null | undefined {

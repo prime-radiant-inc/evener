@@ -38,11 +38,16 @@ describe("effortDefaultLabel", () => {
     expect(effortDefaultLabel("", ["low", "high"])).toBe(effortLabel("", []));
   });
 
-  test("names an unset none by the label the ladder gives none when pinned", () => {
-    // The open picker's unset option and the closed readout name one choice,
-    // so they must agree on the tier an unset effort resolves to (#6566).
-    expect(effortDefaultLabel("none", ["low", "high"])).toBe(effortLabel("none", ["low", "high"]));
-    expect(effortDefaultLabel("none", ["none", "low", "high"])).toBe(effortLabel("none", ["none", "low", "high"]));
+  test("an inherited none keeps the model's off semantics but is distinct from a pin", () => {
+    for (const levels of [
+      ["low", "high"],
+      ["none", "low", "high"],
+    ]) {
+      const inherited = effortDefaultLabel("none", levels);
+      const pinned = effortLabel("none", levels);
+      expect(inherited).toContain(pinned);
+      expect(inherited).not.toBe(pinned);
+    }
   });
 });
 

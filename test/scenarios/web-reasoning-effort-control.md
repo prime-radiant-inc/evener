@@ -45,12 +45,13 @@ For the negative check, use a model without reasoning or listed levels.
 - The changed tier survives a fresh attachment. Check `model-switch-value`
   and `status-row-effort-value` in the same pane. The latter is a
   visual readout. Use the labelled select for accessibility checks.
-- With the default selected, the closed control can display the
-  resolved tier. `none` is a separate setting. Its label depends on
-  whether the model lists it.
+- With the default selected, the closed control shows the resolved
+  level or **Effort** if unknown. Open the picker. The inherited option
+  must be distinct from pinning the same value, including `none`.
+  The label for `none` depends on whether the model lists it.
 - To trace a mismatch in `appwire-client/typescript/reasoningEffort.ts`,
-  compare the closed readout (`:39-41`) with the option values
-  (`:73-76`) and the fallback list (`:80-83`).
+  compare `effortReadout` with `effortDefaultLabel`. Check the option
+  values in `effortOptionLevels` and the fallback list in `sessionEffortLevels`.
 - With reasoning off and no levels, the effort control is absent.
   The command has no valid choices.
 

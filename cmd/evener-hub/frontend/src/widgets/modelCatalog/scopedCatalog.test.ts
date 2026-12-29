@@ -28,9 +28,25 @@ describe("catalog snapshot merging", () => {
       displayName: "GPT-5 reasoning",
       supportsReasoning: true,
       reasoningEffortLevels: ["low", "high"],
+      defaultReasoningEffort: "high",
     };
 
     expect(mergeCatalogEntry(existing, richer)).toEqual(richer);
+  });
+
+  test("a refresh can withdraw the default effort without changing the ladder", () => {
+    const entry = {
+      provider: "openai",
+      model: "gpt-5",
+      displayName: "GPT-5",
+      supportsReasoning: true,
+      reasoningEffortLevels: ["low", "high"],
+    };
+    const merged = mergeCatalogSnapshot(
+      { models: [{ ...entry, defaultReasoningEffort: "high" }], recent: [] },
+      { models: [entry], recent: [] },
+    );
+    expect(merged.models[0]?.defaultReasoningEffort).toBeUndefined();
   });
 
   test("a later response supplies warnings the visible entry lacked", () => {

@@ -18,7 +18,13 @@ export function mergeCatalogEntry(
   if (existing === undefined) return incoming;
   if (existing.provider !== incoming.provider || existing.model !== incoming.model) return incoming;
 
-  const merged: ModelCatalogEntry = { ...existing, instanceDisabled: incoming.instanceDisabled };
+  // Availability and the resolved default belong to this snapshot. Omission
+  // can withdraw a tier even when the supported levels haven't changed.
+  const merged: ModelCatalogEntry = {
+    ...existing,
+    instanceDisabled: incoming.instanceDisabled,
+    defaultReasoningEffort: incoming.defaultReasoningEffort,
+  };
   if (incoming.displayName !== "") merged.displayName = incoming.displayName;
 
   const optionalFields = [

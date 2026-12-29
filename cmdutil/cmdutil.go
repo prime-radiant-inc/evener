@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
@@ -211,10 +212,11 @@ func ListModelsFunc(client *llm.Client, instance string) func(context.Context) (
 func ModelDescriptorFromResolved(res registry.Resolved) appwire.ModelDescriptor {
 	caps := res.Caps
 	d := appwire.ModelDescriptor{
-		Provider:              res.Instance,
-		Model:                 res.ModelID,
-		ReasoningEffortLevels: append([]string(nil), caps.EffortValues...),
-		Warnings:              append([]string(nil), res.Warnings...),
+		Provider:               res.Instance,
+		Model:                  res.ModelID,
+		ReasoningEffortLevels:  append([]string(nil), caps.EffortValues...),
+		DefaultReasoningEffort: agent.DefaultReasoningEffort(res),
+		Warnings:               append([]string(nil), res.Warnings...),
 	}
 	if caps.ContextWindow != nil {
 		d.ContextWindow = new(*caps.ContextWindow)

@@ -1044,7 +1044,7 @@ test.each(["advanced", "slash"] as const)(
           model: "gpt-5",
           instanceDisabled: true,
           supportsReasoning: true,
-          reasoningEffortLevels: ["low"],
+          reasoningEffortLevels: ["low", "max"],
         },
         {
           provider: "anthropic",
@@ -1068,7 +1068,7 @@ test.each(["advanced", "slash"] as const)(
     await user.click(await screen.findByRole("switch", { name: "openai" }));
     await user.click(screen.getByRole("switch", { name: "anthropic" }));
     await waitFor(() => expect(modelValue().textContent).toContain("openai/gpt-5"));
-    expect(screen.getByTestId("spawn-effort-value").textContent).not.toContain("high");
+    await waitFor(() => expect(screen.getByTestId("spawn-effort-value").textContent).toBe("max"));
     await waitForStartReady();
     const params = await submitAndReadStart(user, fake);
     expect(params).toMatchObject({ model: "openai/gpt-5" });
