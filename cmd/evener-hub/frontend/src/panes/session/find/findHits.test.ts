@@ -534,6 +534,12 @@ test("a suppressed action row is not searched, because it renders nothing", () =
 // A tool call is searched by the three texts its row can paint: the intent
 // line (always on screen), the summary line (behind its own disclosure), and
 // the body - output, error, and the arguments a body renders.
+test("Find searches the displayed free answer without its wire prefix", () => {
+  const rows = turnRows("t", [message("u", '[answers]\n1. [Timing] → free text: "Before\\nmidnight"', "userMessage")]);
+  expect(findHits(rows, "midnight")).toHaveLength(1);
+  expect(findHits(rows, "free text:")).toHaveLength(0);
+});
+
 test("tool search indexes the original query and definitions behind the names", () => {
   const rows = turnRows("t", [
     toolCallEntry("lookup", {

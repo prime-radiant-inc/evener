@@ -1016,11 +1016,8 @@ test.each([
   fireEvent.keyDown(window, { key: "j", metaKey: true });
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:modal-late" }));
   expect(window.location.pathname).toBe("/s/local%3Amodal-late");
-  // The independent second shortcut conditionally verifies the cached page.
-  expect(held.reads).toEqual([
-    { offset: 0, limit: 50 },
-    { offset: 0, limit: 50 },
-  ]);
+  // The second shortcut uses the fresh shared page without another read.
+  expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
 });
 
 // ---------------------------------------------------------------------------

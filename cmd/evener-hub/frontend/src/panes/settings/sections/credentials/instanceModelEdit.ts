@@ -253,14 +253,14 @@ export function validateModelDraft(
   const levels = activeEffortLevels(draft, detail);
   const effort =
     draft.defaultEffort || (detail?.authored?.defaultEffort === undefined ? inherited?.defaultEffort : undefined);
-  if (reasoning === false) {
-    if (draft.defaultEffort && draft.defaultEffort !== "none") {
-      errors.defaultEffort = "Turn on reasoning or reset the default effort to Inherited or none.";
-    }
-    if (draft.effortValues?.some((level) => level !== "none")) {
-      errors.effortValues = "Turn on reasoning or reset the allowed effort levels.";
-    }
-  } else if (effort && levels.length > 0 && !levels.includes(effort) && (draft.defaultEffort || draft.effortValues)) {
+  // Reasoning can be disabled without discarding saved effort preferences.
+  if (
+    reasoning !== false &&
+    effort &&
+    levels.length > 0 &&
+    !levels.includes(effort) &&
+    (draft.defaultEffort || draft.effortValues)
+  ) {
     errors.defaultEffort = `Choose an allowed default effort or add ${effort} to the allowed levels.`;
   }
   if (draft.effortValues !== null && draft.effortValues.length === 0) {

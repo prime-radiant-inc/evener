@@ -709,6 +709,15 @@ test("a pathless pending file renders a non-interactive marker, not a button", (
   expect(screen.queryByTestId("file-attachment-button")).toBeNull();
 });
 
+test("free text keeps its line break and note in the receipt", () => {
+  const text = '[answers]\n1. [Timing] → free text: "Before\\nmidnight" — note: "Verify"';
+  render(<UserMessageView item={item({ text })} />);
+  expect(Array.from(screen.getByTestId("user-bubble").querySelectorAll("dd"), (node) => node.textContent)).toEqual([
+    "Before\nmidnight",
+    "Note · Verify",
+  ]);
+});
+
 test("answer receipts pair each choice with its question and preserve notes", () => {
   const text = '[answers]\n1. [Timing] → "Keep the cutoff" — note: "Verify midnight"\n2. [Delivery] → "Review"';
   render(<UserMessageView item={item({ text })} />);

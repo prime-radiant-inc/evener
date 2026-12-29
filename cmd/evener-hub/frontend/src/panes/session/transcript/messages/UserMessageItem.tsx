@@ -1,3 +1,4 @@
+import { answerReceiptLines } from "./answerReceipt";
 // The userMessage item renderer: the slack-lean speaker treatment
 // (docs/web-ui/specs/2026-07-29-transcript-slack-lean-messages.md, decisions
 // 1, 2, 5). Speaker identity is a one-line header - avatar tile, then "You"
@@ -106,41 +107,19 @@ function ForkFromHereButton({ sessionRef, transcriptKey, item }: ForkFromHereBut
 // intact for quoting, copying, and forking. Unrecognized lines, including
 // any free prose added beside the generated reply, go through Markdown.
 function answerReceipt(text: string): ReactNode {
-  if (!text.startsWith("[answers]\n")) return null;
-  const lines = text.slice("[answers]\n".length).split("\n");
-  const entries: ReactNode[] = [];
-  for (const line of lines) {
-    const match = /^(\d+)\. \[([^\]\n]+)\] → (.+)$/.exec(line);
-    if (!match || Number(match[1]) !== entries.length + 1) return null;
-    const [, number, header, rest] = match;
-    if (!rest || !header) return null;
-    const parts = /^(.*?)(?: — note: ("(?:[^"\\]|\\.)*"))?$/.exec(rest);
-    if (!parts?.[1]) return null;
-    const answer = parts[1];
-    entries.push(
-      <div key={number}>
-        <dt>{unquote(header)}</dt>
-        <dd>{unquote(answer)}</dd>
-        {parts[2] && <dd>Note · {unquote(parts[2])}</dd>}
-      </div>,
-    );
-  }
+  const lines = answerReceiptLines(text);
+  if (!lines) return null;
   return (
     <dl className={CLASS.answers} data-answer-receipt="">
-      {entries}
+      {lines.map(({ ordinal, header, answer, note }) => (
+        <div key={ordinal}>
+          <dt>{header}</dt>
+          <dd>{answer}</dd>
+          {note && <dd>{note}</dd>}
+        </div>
+      ))}
     </dl>
   );
-}
-
-function unquote(text: string): string {
-  if (!text.startsWith('"')) return text;
-  try {
-    const value: unknown = JSON.parse(text);
-    if (typeof value === "string" && value.trim()) return value;
-  } catch {
-    // Multiple quoted choices or a Go-specific escape retain their spelling.
-  }
-  return text;
 }
 
 export function UserMessageView({

@@ -195,12 +195,10 @@ describe("validateModelDraft", () => {
     ).toEqual({});
   });
 
-  test("reasoning off only permits inherited or explicitly off effort settings", () => {
+  test("reasoning off preserves authored effort choices", () => {
     const draft = { ...seedModelDraft(), model: "m", reasoning: false, defaultEffort: "high", effortValues: ["high"] };
-    expect(validateModelDraft(draft, null, [], "create")).toMatchObject({
-      defaultEffort: expect.any(String),
-      effortValues: expect.any(String),
-    });
+    expect(validateModelDraft(draft, null, [], "create")).toEqual({});
+    expect(validateModelDraft({ ...draft, defaultEffort: "low" }, baseDetail(), [], "edit")).toEqual({});
     expect(validateModelDraft({ ...draft, defaultEffort: "none", effortValues: ["none"] }, null, [], "create")).toEqual(
       {},
     );

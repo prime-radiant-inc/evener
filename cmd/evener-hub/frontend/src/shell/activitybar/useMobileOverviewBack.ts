@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useRef } from "react";
 import { createSecureUUID } from "../../stores/secureUUID";
 import { OVERVIEW_HISTORY_KEY } from "../routing";
+import { jobLogOwnerRef, workspaceStore } from "../workspace";
 import { activitySidebarStore } from "./activitySidebarStore";
 
 // The phone presents Overview over the existing reader. One same-URL entry
@@ -74,6 +75,19 @@ export function useMobileOverviewBack(
           window.location.href === url &&
           window.history.state?.[OVERVIEW_HISTORY_KEY] === marker
         ) {
+          // Logs opened from the transcript have no job marker. Consume
+          // just the same-URL dismissal, as the native Back handler does.
+          const { panes, focusedPaneId } = workspaceStore.getState();
+          if (!overLog && jobLogOwnerRef(panes.find((p) => p.id === focusedPaneId))) {
+            window.addEventListener(
+              "popstate",
+              (event) => {
+                if (window.location.href === url && workspaceStore.getState().focusedPaneId === focusedPaneId)
+                  event.stopImmediatePropagation();
+              },
+              { capture: true, once: true },
+            );
+          }
           window.history.back();
         }
       });

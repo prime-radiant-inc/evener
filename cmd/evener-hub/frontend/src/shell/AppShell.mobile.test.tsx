@@ -25,6 +25,7 @@ import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { initTranscriptDisplay } from "../stores/transcriptDisplay";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
+import { activitySidebarStore } from "./activitybar/activitySidebarStore";
 import {
   findShellLandmark,
   installLocation,
@@ -656,6 +657,8 @@ test("Back to an owner-backed job entry does not route straight through it to th
 });
 
 test("Opening a nested conversation's job log retains focus on the settled parent route", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  installMobileViewport();
   window.history.pushState({}, "", "/s/local:owner");
   installLocationForRoute("local:owner");
   const user = userEvent.setup();
@@ -683,6 +686,13 @@ test("Opening a nested conversation's job log retains focus on the settled paren
   await user.click(screen.getByRole("button", { name: "Open job log" }));
   const job = paneFor("job:child-run");
   expect(job).toMatchObject({ type: "transcript", slot: "secondary" });
+  expect(workspaceStore.getState().focusedPaneId).toBe(job?.id);
+  const previous = window.history.state;
+  act(() => activitySidebarStore.getState().openFor("local:child", "jobs", undefined, job?.id));
+  const hide = await screen.findByRole("button", { name: "Hide Overview" });
+  expect(window.history.state).not.toEqual(previous);
+  await user.click(hide);
+  await waitFor(() => expect(window.history.state).toEqual(previous));
   expect(workspaceStore.getState().focusedPaneId).toBe(job?.id);
 });
 
