@@ -883,6 +883,28 @@ func mustReadDocument(t *testing.T, path string) map[string]any {
 	return doc
 }
 
+// registryRace records what a re-add saw when its staged write handed the
+// commit's name to the hook that races a registry entry in.
+type registryRace struct {
+	staged bool
+	spent  HostGeneration
+}
+
+// raceRegistryAfterStage installs the staged-write hook that adds a host with
+// the raced.example address under the commit's name.
+func raceRegistryAfterStage(t *testing.T, m *hubHostManager, store *hostops.Store) *registryRace {
+	t.Helper()
+	race := &registryRace{}
+	m.testOnlyAfterStage = func(name string) {
+		race.staged = true
+		race.spent = mustRecords(t, store).Generations[name]
+		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
+			t.Errorf("race the registry: %v", err)
+		}
+	}
+	return race
+}
+
 // TestACompensationRestoresTheHostFileBeforeDroppingTheStagedRecords pins the
 // order of an un-commit: the host change being taken back already reached
 // hub.toml, so the file is restored first and the staged marker goes second. A

@@ -362,6 +362,26 @@ func newPipelineRemovalFixture(t *testing.T, entry hostreg.Host, registered bool
 	return fixture, token, preRemove
 }
 
+// captureStagedRemoval removes keep and returns the staged marker its commit
+// wrote before the removal completes.
+func captureStagedRemoval(t *testing.T, m *hubHostManager) HostStagedReceipt {
+	t.Helper()
+	var staged HostStagedReceipt
+	m.testOnlyAfterStage = func(name string) {
+		if marker, ok := m.cfg.store.stagedSnapshot()[name]; ok {
+			staged = marker
+		}
+	}
+	if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err != nil {
+		t.Fatalf("Remove(keep): %v", err)
+	}
+	m.testOnlyAfterStage = nil
+	if staged.Key == "" {
+		t.Fatal("the staged marker was not captured")
+	}
+	return staged
+}
+
 // hubTOMLCarriesIntent reports whether the fixture's hub.toml still carries a
 // pending_store_sync section for name.
 func (f *pipelineFixture) carriesIntent(t *testing.T, name string) bool {
