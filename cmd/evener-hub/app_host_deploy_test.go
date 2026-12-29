@@ -733,11 +733,7 @@ func TestHostDeployRefusesAConcurrentTerminalOperation(t *testing.T) {
 // post-operation probe proves the new process, and the record completes.
 func TestHostRestartRunsTheOperationAndCompletes(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 		restartVersion: "v1.2.3",
 		probe:          restartProbeScript(t, "v1.2.3", "v1.2.3", before, after),
@@ -824,11 +820,7 @@ func TestHostRestartPostVerifyUnhealthyClassifiesAsRestartFailed(t *testing.T) {
 // new pair opens fresh.
 func TestHostRestartIncarnationPair(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 		restartVersion: "v1.2.3",
 		probe:          restartProbeScript(t, "v1.2.3", "v1.2.3", before, after),
@@ -1059,11 +1051,7 @@ func TestHostDeployPlannedRestartReattachesUnderTheHeldGate(t *testing.T) {
 // reattaches after the restart drops that channel.
 func TestHostRestartUnattachedAttachFirstsUnderTheHeldGate(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachedState atomic.Bool
 	var attachCalls, attachFirstCalls, restartCalls atomic.Int64
 	var attachGateFree atomic.Bool
@@ -1134,11 +1122,7 @@ func TestHostRestartUnattachedAttachFirstsUnderTheHeldGate(t *testing.T) {
 // trusted from the earlier check.
 func TestHostRestartDroppedChannelAttachFirstsUnderTheHeldGate(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachState atomic.Bool
 	var clientChecks, attachCalls, attachFirstCalls atomic.Int64
 	var m *hubHostManager
@@ -1193,11 +1177,7 @@ func TestHostRestartDroppedChannelAttachFirstsUnderTheHeldGate(t *testing.T) {
 // releasing — a failed restart must never strand a live attached channel.
 func TestHostRestartAttachFirstHandsOffWhenTheRestartFails(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachedState atomic.Bool
 	var handoffCalls atomic.Int64
 	var handoffSawGateHeld atomic.Bool
@@ -1253,11 +1233,7 @@ func TestHostRestartAttachFirstHandsOffWhenTheRestartFails(t *testing.T) {
 // not many.
 func TestHostRestartReattachRetriesATransientAttachFailure(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachCalls, handedOff atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1305,11 +1281,7 @@ func TestHostRestartReattachFailsFastOnATerminalAttachFailure(t *testing.T) {
 	const terminalDetail = "fixture: host speaks another protocol"
 	terminalCause := fmt.Errorf("%w: %s", sshconn.ErrProtocolIncompatible, terminalDetail)
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachCalls atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1349,11 +1321,7 @@ func TestHostRestartReattachFailsFastOnATerminalAttachFailure(t *testing.T) {
 // window, and the last cause travels with it — never a claim of success.
 func TestHostRestartReattachReportsAnExhaustedRefreshWindow(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachCalls atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1479,11 +1447,7 @@ func (g *holderTrackingGate) effectiveHolder() hostops.Holder {
 // published channel is left unsupervised with the operation recorded failed.
 func TestHostRestartRestoresTheHolderAfterANestedEnsureDeploy(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var gate *holderTrackingGate
 	var handoffRefused atomic.Bool
 	var m *hubHostManager
@@ -1533,11 +1497,7 @@ func TestHostRestartRestoresTheHolderAfterANestedEnsureDeploy(t *testing.T) {
 // the worker presenting a holder the gate does not carry.
 func TestHostRestartRestoresTheOperationHolderBeforeTheAttach(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var gate *promotionFailingGate
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1610,11 +1570,7 @@ func (g *nthHoldAsFailingGate) HoldAs(host string, holder hostops.Holder) error 
 // without the supervisor start its handoff owns.
 func TestHostRestartKeepsThePublishedChannelsHandoffWhenTheHolderRestoreFails(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var handoffCalls atomic.Int64
 	var m *hubHostManager
 	var store *hostops.Store
@@ -1653,11 +1609,7 @@ func TestHostRestartKeepsThePublishedChannelsHandoffWhenTheHolderRestoreFails(t 
 // still decides completion.
 func TestHostRestartWithoutAnAttachSeamPreservesTheNoManagerArm(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 		restartVersion: "dev",
 		probe:          restartProbeScript(t, "dev", "dev", before, after),
@@ -1683,11 +1635,7 @@ func TestHostRestartWithoutAnAttachSeamPreservesTheNoManagerArm(t *testing.T) {
 // nil and not the dropped predecessor.
 func TestHostRestartAttachFirstProbesTheFreshlyAttachedClient(t *testing.T) {
 	entry := deployTestHost()
-	entry.Generation = 2
-	entry.IncarnationID = "inc-new"
-	configPath := deployTestConfigPath(t, entry)
-	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	after := before.Add(time.Minute)
+	entry, configPath, before, after := restartAttachFixture(t, entry)
 	var attachState atomic.Bool
 	var published atomic.Pointer[appwire.Client]
 	var probeSawStaleClient atomic.Bool
