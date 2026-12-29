@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/sandbox"
 )
@@ -183,6 +184,26 @@ func TestLoginShellPATHProbe_ReportsTimeoutDistinctly(t *testing.T) {
 	}
 	if failure == "" {
 		t.Fatal("LoginShellPATHProbe() reported no failure reason for a timed-out probe")
+	}
+}
+
+// TestLoginShellPATHFailureTextKeepsRunesWhole covers the 120-byte failure
+// window rendered into the capability preamble: a multibyte error cut at that
+// window stays valid UTF-8 and keeps its retained prefix and marker, while an
+// exact-fit error is returned unchanged.
+func TestLoginShellPATHFailureTextKeepsRunesWhole(t *testing.T) {
+	t.Parallel()
+	prefix := strings.Repeat("a", 119)
+	got := loginShellPATHFailureText(errors.New(prefix + "é"))
+	if !utf8.ValidString(got) {
+		t.Fatalf("failure text is not valid UTF-8: %q", got)
+	}
+	if !strings.HasPrefix(got, prefix) || len(got) <= len(prefix) {
+		t.Fatalf("failure text = %d bytes, want the %d-byte retained prefix and a marker", len(got), len(prefix))
+	}
+	exact := strings.Repeat("a", 117) + "世"
+	if got := loginShellPATHFailureText(errors.New(exact)); got != exact {
+		t.Fatalf("exact-fit failure text = %d bytes, want %d bytes unchanged (valid=%v)", len(got), len(exact), utf8.ValidString(got))
 	}
 }
 

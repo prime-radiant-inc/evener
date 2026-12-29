@@ -986,9 +986,7 @@ func delegatePermanentStartFailure(err error, reason string) delegateFinish {
 	if err != nil {
 		message = err.Error()
 	}
-	if len(message) > 512 {
-		message = message[:512]
-	}
+	message = cutFinishText(message)
 	raw, _ := json.Marshal(message)
 	packet := &delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: raw}
 	return delegateFinish{
