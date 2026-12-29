@@ -176,7 +176,7 @@ func (a *executionAnnouncements) releaseStartup(ctx context.Context, published b
 	} else {
 		a.startupPending = false
 	}
-	a.signalWake()
+	signalExecutionWake(a.wake)
 }
 
 // stop ends publication. A runtime stop moves deferred executions into pending
@@ -192,18 +192,13 @@ func (a *executionAnnouncements) stop() {
 		a.pending = append(a.pending, a.deferred...)
 	}
 	a.deferred = nil
-	a.signalWake()
+	signalExecutionWake(a.wake)
 }
 
-// signalWake coalesces one emitter wake without blocking. Stop and startup
-// transitions signal it under the leaf; only the observation callback runs
-// outside the lock.
-func (a *executionAnnouncements) signalWake() {
-	if a.wake == nil {
-		return
-	}
+// A nil channel means no emitter; a full one already promises a drain.
+func signalExecutionWake(wake chan<- struct{}) {
 	select {
-	case a.wake <- struct{}{}:
+	case wake <- struct{}{}:
 	default:
 	}
 }
@@ -265,10 +260,8 @@ func (s *Session) installTranscriptRecordedLocked() {
 		// buffered earlier wake drains pending, so an ID queued before staging
 		// could be emitted for a turn the history cannot read yet.
 		// Deferred records wait for their publication handoff.
-		if execution {
-			if s.announcements.queue(wake, rec.Turn.TurnID, deferred) {
-				s.announceFrontier(wake, rec.Turn.TurnID)
-			}
+		if execution && s.announcements.queue(wake, rec.Turn.TurnID, deferred) {
+			s.announceFrontier(wake, rec.Turn.TurnID)
 		}
 	})
 }
@@ -280,10 +273,7 @@ func (s *Session) announceFrontier(wake chan struct{}, turnID string) {
 	if observe := ObserveExecutionFrontierWake.Load(); observe != nil {
 		(*observe)(s.id, turnID)
 	}
-	select {
-	case wake <- struct{}{}:
-	default:
-	}
+	signalExecutionWake(wake)
 }
 
 // emitRecordedExecutions takes no append lock and releases the leaf before

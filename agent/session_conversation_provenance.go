@@ -51,12 +51,6 @@ type frontierReplacement struct {
 	durable   string
 }
 
-func cloneFrontier(node schema.ConversationFrontier) schema.ConversationFrontier {
-	node.AddedInputs = slices.Clone(node.AddedInputs)
-	node.RemovedInputs = slices.Clone(node.RemovedInputs)
-	return node
-}
-
 // restoreConversation replays canonical records, not their fold copies. The
 // latest frontier is sufficient to continue the delta chain without rewriting
 // every earlier input on the next request.
@@ -150,7 +144,7 @@ func (c *conversationState) noteTurn(turn schema.Turn, sessionID string) frontie
 	c.inputs = append(c.inputs, node.AddedInputs...)
 	slices.Sort(c.inputs)
 	c.inputs = slices.Compact(c.inputs)
-	c.frontiers = append(c.frontiers, cloneFrontier(*node))
+	c.frontiers = append(c.frontiers, *node)
 	c.frontierID = node.ID
 	return c.replaceRetractedFrontier(node.ID)
 }
@@ -187,7 +181,7 @@ func (c *conversationState) retainRetractedFrontier(node *schema.ConversationFro
 		return frontierReplacement{}
 	}
 	c.revision++
-	c.frontiers = append(c.frontiers, cloneFrontier(*node))
+	c.frontiers = append(c.frontiers, *node)
 	replacement := c.replaceRetractedFrontier(node.ID)
 	c.retractedFrontierID = node.ID
 	return replacement
