@@ -1,16 +1,21 @@
-import type { ThreadQueueChangedParams } from "@evener/appwire-client";
+import type { HistoryUpdatedParams, ThreadQueueChangedParams } from "@evener/appwire-client";
+import { flushUntil } from "@evener/appwire-client/testing/macrotask";
 import { capability } from "@evener/appwire-client/testing/navigation";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { railLiveBands } from "../../shell/rail/liveBands";
 import { railResources } from "../../shell/rail/railResources";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import type { ProjectSessionOrderPref } from "../../stores/prefs";
+import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { CACHING, createDemoClient, WAITING } from "./world";
 
 beforeEach(() => {
   vi.useFakeTimers();
 });
 afterEach(() => {
+  resetConnectionStoreForTests();
+  resetThreadsStoreForTests();
   resetNavigationStoreForTests();
   vi.useRealTimers();
 });
@@ -383,4 +388,60 @@ test("the demo's session summaries and threads share creation and activity times
   } finally {
     release();
   }
+});
+
+test("demo playback updates an open thread without rereading history for each step", async () => {
+  const client = createDemoClient();
+  connectionStore.getState().connect(client);
+  await threadsStore.getState().ensureThread(WAITING);
+  const model = threadsStore.getState().threads.get(WAITING);
+  const asked = model?.turns[0]?.items.find((item) => item.toolName === "ask_user");
+  const { questions } = JSON.parse(asked?.argumentsJSON ?? "{}");
+  const updates: HistoryUpdatedParams[] = [];
+  client.onNotification((notification) => {
+    if (notification.method === "history/updated") updates.push(notification.params);
+  });
+
+  await client.request("turn/start", {
+    ref: WAITING,
+    threadId: model?.threadId ?? "",
+    clientMutationId: "answer-0",
+    expectedInstanceId: model?.instanceId ?? "",
+    input: [{ type: "text", text: questions[0].options[0].label }],
+  });
+  await vi.runAllTimersAsync();
+
+  const reads = client.calls.filter((call) => call.method === "thread/read");
+  expect(reads).toHaveLength(1);
+  expect(updates.length).toBeGreaterThan(1);
+  expect(updates.every((update) => (update.items ?? []).length <= 1)).toBe(true);
+  const played = threadsStore.getState().threads.get(WAITING);
+  expect(played?.status.type).toBe("idle");
+  expect(played?.turns.at(-1)?.status).toBe("completed");
+  expect(played?.turns.at(-1)?.items.every((item) => item.status !== "inProgress")).toBe(true);
+});
+
+test("a real history identity change still rereads and recovers the open demo thread", async () => {
+  const client = createDemoClient();
+  connectionStore.getState().connect(client);
+  await threadsStore.getState().ensureThread(WAITING);
+  const opened = threadsStore.getState().threads.get(WAITING);
+  const readsAfterOpen = client.calls.filter((call) => call.method === "thread/read").length;
+
+  client.emitNotification({
+    method: "history/updated",
+    params: {
+      threadId: opened?.threadId ?? "",
+      ref: WAITING,
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-2", length: 1 },
+      items: [],
+    },
+  });
+  await flushUntil(() => client.calls.filter((call) => call.method === "thread/read").length > readsAfterOpen);
+  await flushUntil(() => threadsStore.getState().threads.get(WAITING)?.history?.invalidatedAtGeneration === undefined);
+
+  expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsAfterOpen + 1);
+  expect(threadsStore.getState().threads.get(WAITING)?.history?.turns.length).toBeGreaterThan(0);
 });
