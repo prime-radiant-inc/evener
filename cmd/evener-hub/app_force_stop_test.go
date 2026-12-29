@@ -297,10 +297,10 @@ func TestForceStopPreservesSuccessAfterRosterRefreshFailure(t *testing.T) {
 	}
 }
 
-// TestConfirmedStoppedShortcutRefreshesAfterStop is the Low regression: the
-// confirmed-stopped fast path returns success without running the same
-// post-stop refresh/invalidation every other successful stop path runs, so the
-// roster, inputs, and attention are left stale.
+// TestConfirmedStoppedShortcutRefreshesAfterStop pins the confirmed-stopped
+// fast path's parity: it must run the same post-stop refresh/invalidation every
+// other successful stop path runs; returning success without it leaves the
+// roster, inputs, and attention stale.
 func TestConfirmedStoppedShortcutRefreshesAfterStop(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	finish := beginForceStopRecoveryForTest(t, locks, []string{webTestSessionID}, webTestSessionID)
@@ -1666,11 +1666,12 @@ func TestForceStopExpectedDaemonRevalidationUnderLocks(t *testing.T) {
 	}
 }
 
-// TestForceStopResolvesExactIdentityAmongSameRefResidents is the M5 regression:
-// two live residents share the requested ref but are different daemons, so the
-// ref alone cannot choose between them. A request carrying the addressed
-// daemon's full rendered identity must resolve and stop exactly that daemon
-// instead of failing the ref-ambiguity check before the identity is consulted.
+// TestForceStopResolvesExactIdentityAmongSameRefResidents pins the
+// exact-identity case: two live residents share the requested ref but are
+// different daemons, so the ref alone cannot choose between them. A request
+// carrying the addressed daemon's full rendered identity must resolve and stop
+// exactly that daemon instead of failing the ref-ambiguity check before the
+// identity is consulted.
 func TestForceStopResolvesExactIdentityAmongSameRefResidents(t *testing.T) {
 	runDir := t.TempDir()
 	const shared = "shared-ref"
@@ -1705,13 +1706,13 @@ func TestForceStopResolvesExactIdentityAmongSameRefResidents(t *testing.T) {
 }
 
 // TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp pins the
-// interleaving RoboRev found: ordinary shutdown's confirmed-stopped no-op holds
-// the session's alias reservation across its final HasActiveResume check and
-// its success return, but a new explicit Resume could still register inside
-// that window (RegisterResume only took the registry mutex), wait on the held
-// alias lock, and launch after shutdown had already reported success. The no-op
-// is blocked on the reservation here, so a registration admitted while that
-// reservation is held is exactly a registration landing in that window.
+// admission barrier: ordinary shutdown's confirmed-stopped no-op holds the
+// session's alias reservation across its final HasActiveResume check and its
+// success return, so a new explicit Resume must not register inside that
+// window, wait on the held alias lock, and launch after shutdown reported
+// success. The no-op is blocked on the reservation here, so a registration
+// admitted while that reservation is held is exactly a registration landing in
+// that window.
 func TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -1762,13 +1763,12 @@ func TestConfirmedStopAdmissionBarrierDefersRegistrationDuringNoOp(t *testing.T)
 	})
 }
 
-// TestConfirmedStopNoOpInvalidatesWaitingResumeRegistration pins the admission
-// race RoboRev found: ordinary shutdown's confirmed-stopped no-op only
-// serialized with RegisterResume, so a Resume registration already waiting for
-// the alias when the no-op decided could register with its pre-decision
-// snapshot the moment the no-op released — launching after shutdown had
-// already reported success. The no-op must invalidate that snapshot as it
-// publishes the decision; the waiter then re-admits afterwards.
+// TestConfirmedStopNoOpInvalidatesWaitingResumeRegistration pins the waiting
+// registration's re-admission: ordinary shutdown's confirmed-stopped no-op
+// must invalidate the snapshot of a Resume registration already waiting for
+// the alias when the no-op decides, so that waiter re-admits after the decision
+// is published instead of launching on its pre-decision snapshot after
+// shutdown reported success.
 func TestConfirmedStopNoOpInvalidatesWaitingResumeRegistration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -1973,9 +1973,9 @@ func TestForceStopPostDiscoveryCleanupFailureIsUnavailable(t *testing.T) {
 	})
 }
 
-// TestConfirmedStoppedNoOpToleratesDiscoveryErrorWhenNotStopping pins Low 3:
-// for the ordinary shutdown caller (!stopResumes) a transient strict-discovery
-// failure must fall through to the tolerant source attempt rather than failing
+// TestConfirmedStoppedNoOpToleratesDiscoveryErrorWhenNotStopping pins the
+// ordinary shutdown caller (!stopResumes): a transient strict-discovery failure
+// must fall through to the tolerant source attempt rather than failing
 // thread/shutdown for a session whose recovery state is already
 // ResumeRequired && ExitConfirmed. The destructive stopResumes path must keep
 // blocking on the same failure.

@@ -57,8 +57,7 @@ func hostDeployRunID() string {
 	return fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 }
 
-// TestHostDeployNoEvenerE2E is the live check for the deploy slice's criteria 1
-// and 2 (docs/superpowers/specs/2026-09-22-multi-host-deploy-slice.md): a host
+// TestHostDeployNoEvenerE2E is the live check for multi-host deploy: a host
 // with no evener at the run target is given one by the controller and attaches,
 // and the binary the controller left on it reports the controller's own
 // buildinfo.Version() from `launch-check`.
@@ -167,9 +166,9 @@ func TestHostDeployNoEvenerE2E(t *testing.T) {
 // runHostDeployCase runs one deploy case end to end: it prepares a private run
 // target on the host, boots a controller hub with the case's deploy flags, adds
 // the host pointed at that private target, attaches it, and asserts the three
-// facts the criterion names — the row reports attached with the host's live
-// facts, the deployed file exists at the configured path, and the host's own
-// launch-check reports the controller's version.
+// facts — the row reports attached with the host's live facts, the deployed
+// file exists at the configured path, and the host's own launch-check reports
+// the controller's version.
 func runHostDeployCase(t *testing.T, provider *fakellm.Server, hubBin, version, dest, user, home, goos, goarch, hostName, dirName, addr string, deployArgs []string) {
 	t.Helper()
 
@@ -933,8 +932,8 @@ func proveHostListenerGone(host *hostSSH, addr, configPath, binaryPath string, p
 // not run is "cannot say", not absence. Only hostNoListenerMarker proves
 // absence; a pid, a listener-present answer, or anything unrecognized
 // (including empty output) is not absence, because treating a silent or failing
-// probe as "nothing is there" is the recognition bug that let cleanup remove a
-// live hub's directory.
+// probe as "nothing is there" is the recognition bug that would let cleanup
+// remove a live hub's directory.
 func hostListenerProbeAbsent(out []byte) bool {
 	return strings.TrimSpace(string(out)) == hostNoListenerMarker
 }
@@ -1028,15 +1027,14 @@ func TestHostHubKillCommandTargetsOnlyThisTestsHub(t *testing.T) {
 	}
 }
 
-// TestHostHubKillCommandFailsClosedWithoutAProbe pins issue #2151 item 2's
-// recognition defect in the cleanup's kill command. The command used to list
-// pids with a bare `lsof -tiTCP:<port> ... 2>/dev/null`: on a host without lsof
-// that answers with empty output and no error, which reads as "no listener", so
-// the loop kills nothing and cleanup can remove the test's directory while its
-// hub still runs from it. The pids must instead come from the shared probe that
-// falls back to ss and /proc/net/tcp, and the probe's own exit status must be
-// checked before the loop — `for pid in $(...)` discards it — so an unprobeable
-// host is a reported failure rather than a silent "nothing to kill".
+// TestHostHubKillCommandFailsClosedWithoutAProbe pins the cleanup's
+// fail-closed recognition: the pids must come from the shared probe that falls
+// back to ss and /proc/net/tcp, not a bare `lsof -tiTCP:<port> ... 2>/dev/null`
+// whose empty output on a host without lsof reads as "no listener" — the loop
+// would kill nothing and cleanup could remove the test's directory while its
+// hub still runs from it. The probe's own exit status must be checked before
+// the loop — `for pid in $(...)` discards it — so an unprobeable host is a
+// reported failure rather than a silent "nothing to kill".
 func TestHostHubKillCommandFailsClosedWithoutAProbe(t *testing.T) {
 	const addr = "127.0.0.1:19180"
 	const config = "/home/dev/evener-deploy-e2e-source/hub.toml"
@@ -1062,9 +1060,8 @@ func TestHostHubKillCommandFailsClosedWithoutAProbe(t *testing.T) {
 
 // TestHostListenerProbeAbsentOnlyOnTheMarker pins the poll's recognition without
 // a host: only the probe's no-listener marker proves the port clear. A pid, a
-// listener-present answer, and — the item-2 defect — empty or unrecognized
-// output must all read as "not absent", so a silent probe never ends the poll
-// early.
+// listener-present answer, and empty or unrecognized output must all read as
+// "not absent", so a silent probe never ends the poll early.
 func TestHostListenerProbeAbsentOnlyOnTheMarker(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1087,15 +1084,15 @@ func TestHostListenerProbeAbsentOnlyOnTheMarker(t *testing.T) {
 	}
 }
 
-// TestStopHostListenerIgnoresProbeStderr pins the roborev finding on PR #2413:
-// the probe's proved-empty answer is a stdout contract, but the poll read the
-// remote command's combined output. A probe tool that warns on stderr while
-// printing the marker on stdout (lsof does on some hosts) then looked like an
-// unrecognized answer, so the poll waited out its deadline and reported a hub
-// that had already stopped — a false e2e failure. The fake ssh makes the probe
-// exit 0 with the marker on stdout and a warning on stderr: a poll that reads
-// stdout alone returns at once, while one that reads combined output runs the
-// full ten-second deadline and fails.
+// TestStopHostListenerIgnoresProbeStderr pins that the poll reads the probe's
+// stdout contract alone, not the remote command's combined output: the
+// proved-empty answer is the no-listener marker on stdout, and a probe tool
+// that warns on stderr while printing the marker on stdout (lsof does on some
+// hosts) is still a proved-empty answer. Reading combined output would treat it
+// as an unrecognized answer and wait out the deadline, reporting a hub that had
+// already stopped — a false e2e failure. The fake ssh exits 0 with the marker
+// on stdout and a warning on stderr: a poll that reads stdout alone returns at
+// once, while one that reads combined output runs the full deadline and fails.
 func TestStopHostListenerIgnoresProbeStderr(t *testing.T) {
 	dir := t.TempDir()
 	sshPath := filepath.Join(dir, "ssh")
@@ -1157,9 +1154,9 @@ func TestHostDaemonReapCommandIsScopedToThisCase(t *testing.T) {
 	// The filter reads process command lines, and the shell running the filter
 	// carries the script in its own command line. Spelling the daemon's expanded
 	// path into the script would therefore match that shell and kill the cleanup
-	// itself, which is how the first version of this failed. The directory must
-	// reach the match through the environment, so the script text holds only the
-	// unexpanded "$EVENER_REAP_DIR/bin/evener-real serve".
+	// itself. The directory must reach the match through the environment, so the
+	// script text holds only the unexpanded "$EVENER_REAP_DIR/bin/evener-real
+	// serve".
 	if strings.Contains(got, hostDir+"/bin/evener-real serve") {
 		t.Fatalf("reap command spells the expanded daemon path into its own command line, so its filter matches the shell running it: %q", got)
 	}
@@ -1167,8 +1164,8 @@ func TestHostDaemonReapCommandIsScopedToThisCase(t *testing.T) {
 		t.Fatalf("reap command does not match the daemon by absolute path from the environment: %q", got)
 	}
 	// The executable field is matched exactly. A substring match on the command
-	// line would also match the grep or awk that is doing the matching, which
-	// made the first version of this report a phantom survivor forever.
+	// line would also match the grep or awk that is doing the matching, leaving a
+	// phantom survivor.
 	if !strings.Contains(got, `$2==bin && $3=="serve"`) {
 		t.Fatalf("reap command does not exact-match the executable field: %q", got)
 	}
@@ -1193,8 +1190,3 @@ func TestHostDaemonReapCommandIsScopedToThisCase(t *testing.T) {
 		t.Fatalf("reap command treats a failed ps as an empty match: %q", got)
 	}
 }
-
-// TestHostHubKillCommandTargetsOnlyThisTestsHub pins the cleanup's precision
-// without a host: the command that stops the case's hub must gate the kill on the
-// pid's command line carrying the case's own config path, so an unrelated
-// process holding the fixed port is never signalled.

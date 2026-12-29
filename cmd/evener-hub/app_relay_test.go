@@ -81,7 +81,7 @@ func TestHubAtomicRejoinUsesRelaySessionRead(t *testing.T) {
 
 // TestHubRelayEndsWithItsServer pins who owns a relay: the AppWire server
 // that serves it. A relay outlives the thread/read that started it, but
-// Shutdown cancels the server's Lifetime, and a relay that ignored it kept
+// Shutdown cancels the server's Lifetime, so a relay that ignored it would keep
 // dialing its source until an idle tick happened to find no subscribers —
 // forever, for a subscriber the shutdown never unregisters. The idle interval
 // is an hour here so the only thing that can end the relay is the shutdown.
@@ -327,7 +327,7 @@ func TestHubRelayReconnectRoutesOneResyncThroughCanonicalListener(t *testing.T) 
 // the opposite case: nothing else will ever tell a subscriber on a read-only
 // child alias that the daemon behind its session is gone, so it reaches every
 // route the relay serves, each stamped with that route's own identity - the
-// clients act on params.ref (issue #1318).
+// clients act on params.ref.
 func TestHubRelayDaemonGoneResyncReachesEveryRouteWithItsOwnRef(t *testing.T) {
 	const (
 		rootRef  = "local:gone-root"
@@ -372,7 +372,7 @@ func TestHubRelayDaemonGoneResyncReachesEveryRouteWithItsOwnRef(t *testing.T) {
 }
 
 // TestHubRelayPublicationGuardTimeoutBroadcastsResync pins the lost-frame
-// RoboRev finding: the per-frame publication guard waits for the target's
+// compensation: the per-frame publication guard waits for the target's
 // ownership alias with a bounded timeout, and an explicit Resume can hold the
 // alias longer than the guard. A publication that times out is skipped but
 // still acknowledged, so without compensation the acknowledged frame is a
@@ -470,8 +470,7 @@ func TestHubRelayAnnouncesGoneWhenARetainedDaemonsPIDIsReused(t *testing.T) {
 // pins that), but the hub must not mistake it for its own daemon-gone
 // announcement: that one is marked as the relay's own, not recognised by an
 // absent target, so a frame like {"ref": null} reaches each route as the
-// daemon sent it, never rewritten into a valid per-route re-read (review
-// round 7 on #1325).
+// daemon sent it, never rewritten into a valid per-route re-read.
 func TestHubRelayDoesNotPromoteAMalformedDaemonResync(t *testing.T) {
 	const (
 		rootRef  = "local:malformed-root"
@@ -3227,11 +3226,11 @@ func TestHubAtomicRelayPublicationStopsAfterDeletionWins(t *testing.T) {
 	requireNothingDelivered(t, appServer, client)
 }
 
-// TestHubRelayPublicationWaitsForHeldTargetAlias pins the Medium regression: the
-// per-frame publication guard must not skip an acknowledged frame just because a
-// deletion or a long-running Resume transiently holds the target alias. It waits
-// (bounded) for the alias, then publishes. Held ownership delays the frame but
-// does not drop it.
+// TestHubRelayPublicationWaitsForHeldTargetAlias pins held-target-alias
+// publication: the per-frame publication guard must not skip an acknowledged
+// frame just because a deletion or a long-running Resume transiently holds the
+// target alias. It waits (bounded) for the alias, then publishes. Held
+// ownership delays the frame but does not drop it.
 func TestHubRelayPublicationWaitsForHeldTargetAlias(t *testing.T) {
 	store, err := hubcore.NewDeletionStore(t.TempDir())
 	if err != nil {

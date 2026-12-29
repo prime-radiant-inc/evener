@@ -769,14 +769,14 @@ func TestPeerMessagingConfig(t *testing.T) {
 	}
 }
 
-// TestHubTOMLRefusesUnknownFieldsInReservedRecordTables pins roborev round 6's
-// second finding: the reserved [host_records] and [generations] tables are
+// TestHubTOMLRefusesUnknownFieldsInReservedRecordTables pins the reserved-record
+// shape contract: the reserved [host_records] and [generations] tables are
 // decoded into typed structs and reconstructed on every rewrite, so a field this
-// build does not decode would be silently dropped by the next write. Spec 08 §6
-// is explicit that forward preservation is not offered for a reserved record
-// this build does not recognize: "a reserved value whose shape this build cannot
-// decode is refused loudly before any rewrite". Unknown keys outside the
-// reserved set stay the operator's data and still load.
+// build does not decode would be silently dropped by the next write. Forward
+// preservation is not offered for a reserved record this build does not
+// recognize: "a reserved value whose shape this build cannot decode is refused
+// loudly before any rewrite". Unknown keys outside the reserved set stay the
+// operator's data and still load.
 func TestHubTOMLRefusesUnknownFieldsInReservedRecordTables(t *testing.T) {
 	const host = "[[hosts]]\nname = \"alpha\"\nssh = \"alpha.example\"\n"
 	refusals := map[string]string{
@@ -813,10 +813,10 @@ func TestHubTOMLRefusesUnknownFieldsInReservedRecordTables(t *testing.T) {
 }
 
 // TestLoadConfig_HostProbeAndFreeSpaceKnobs pins the two owner-adjustable
-// deploy-pipeline knobs (deploy pipeline 08b §6 step 2's probe timeout, §10's
-// minimum-free-space floor): the documented defaults ship when the file does
-// not mention them, explicit values stick, and a non-positive value floors back
-// to the default rather than disarming the check.
+// deploy-pipeline knobs (the probe timeout and the minimum-free-space floor):
+// the documented defaults ship when the file does not mention them, explicit
+// values stick, and a non-positive value floors back to the default rather than
+// disarming the check.
 func TestLoadConfig_HostProbeAndFreeSpaceKnobs(t *testing.T) {
 	t.Run("defaults when omitted", func(t *testing.T) {
 		cfg, err := LoadConfig(filepath.Join(t.TempDir(), "nope.toml"))
