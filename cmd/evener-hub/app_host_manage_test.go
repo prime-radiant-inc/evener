@@ -118,11 +118,10 @@ func TestHostManageValidationRefusalsNameTheInput(t *testing.T) {
 	}
 }
 
-// TestHostManageAddCarriesEveryEntryField pins the apply half of the wire
-// reshape: the add request's entry is stored whole — the seven HostConfig
-// fields under the wire's spellings plus the slice-1 key path — and the row
-// reports them back, so an edit dialog prefilled from a row sees what the host
-// actually is.
+// TestHostManageAddCarriesEveryEntryField pins the apply contract: the add
+// request's entry is stored whole — the seven HostConfig fields under the
+// wire's spellings plus the key path — and the row reports them back, so an
+// edit dialog prefilled from a row sees what the host actually is.
 func TestHostManageAddCarriesEveryEntryField(t *testing.T) {
 	m := testHostManager(nil, nil)
 	entry := appwire.HostEntry{
@@ -294,8 +293,8 @@ func TestHostManageStatusUnknownIsInvalidParams(t *testing.T) {
 
 // TestHostManageRemoveRefusals pins that remove accepts every live host — a
 // host declared in hub.toml at boot is as removable as a UI-added one (the
-// machine-managed file is the hub's store, registry spec 08 §6/§19) — and
-// refuses unknown names, removing nothing in the refusal case.
+// machine-managed file is the hub's store) — and refuses unknown names,
+// removing nothing in the refusal case.
 func TestHostManageRemoveRefusals(t *testing.T) {
 	m := testHostManager([]hostreg.Host{{Name: "m4", SSH: "m4.example"}}, nil)
 	if _, err := m.Remove(context.Background(), removeRequestFor("ghost", 1, "no-such-incarnation")); err == nil {
@@ -343,13 +342,10 @@ func TestHostManageRemoveThenReAdd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List = %v", err)
 	}
-	// Registry spec 08 §15 (S11) changes this assertion's contract: a removed
-	// host is retained as a TOMBSTONE row — `removed: true` plus its
+	// A removed host is retained as a TOMBSTONE row — `removed: true` plus its
 	// retained-row count, rendered from the removed entry's effective config —
-	// so its last-known sessions survive as stale in the tree. The old
-	// "not listed at all" expectation predates tombstones; the row's absence
-	// from the registry, source set, and store is asserted above and is
-	// unchanged.
+	// so its last-known sessions survive as stale in the tree. The row's absence
+	// from the registry, source set, and store is asserted above.
 	var tombstone *appwire.HostRow
 	for i, r := range list.Hosts {
 		if r.Name == "side" {
@@ -402,7 +398,7 @@ func (detachRefusingRunner) Run(_ context.Context, _ []string, _ io.Reader) ([]b
 // so Add inserts the entry the manager consults and Remove's manager-owned
 // teardown drops it from that same registry. The manager here carries no live
 // channel (the refusing runner never dials), so this pins the registry/
-// source/sidecar cleanup plus RemoveHost's unattached path; the attached
+// source/store cleanup plus RemoveHost's unattached path; the attached
 // channel teardown is pinned by TestRemoveHostTearsDownChannel in the sshconn
 // package.
 func TestHostManageRemoveDetachesManager(t *testing.T) {
@@ -442,11 +438,11 @@ func TestHostManageRemoveDetachesManager(t *testing.T) {
 	}
 }
 
-// TestHostManageNotForwarded pins the spec's negative requirement: the
+// TestHostManageNotForwarded pins the controller-local rule: the
 // host-management methods (add/list/status/remove/update) are controller-local
-// and MUST NOT be added to the AppWire host-request catalog — otherwise the proxy would
-// forward them to a remote hub instead of acting on the controller's own
-// config.
+// and MUST NOT be added to the AppWire host-request catalog — otherwise the
+// proxy would forward them to a remote hub instead of acting on the
+// controller's own config.
 func TestHostManageNotForwarded(t *testing.T) {
 	for _, name := range []string{
 		appwire.MethodEvenerHostAdd,
@@ -590,12 +586,12 @@ func TestHostManageRemovePersists(t *testing.T) {
 	}
 }
 
-// TestHostManageRefusesRemoteOrigin pins HIGH 3's controller-local rule from
-// the request side: a bridge-originated request (a peer hub calling over its
-// attach bridge) may not add, list, status, remove, or update the controller's
-// hosts. Every method fails InvalidParams and none of them mutates or exposes
-// host data; the same calls from a local origin succeed, so the guard is
-// origin-keyed rather than broken.
+// TestHostManageRefusesRemoteOrigin pins the controller-local rule from the
+// request side: a bridge-originated request (a peer hub calling over its attach
+// bridge) may not add, list, status, remove, or update the controller's hosts.
+// Every method fails InvalidParams and none of them mutates or exposes host
+// data; the same calls from a local origin succeed, so the guard is origin-keyed
+// rather than broken.
 func TestHostManageRefusesRemoteOrigin(t *testing.T) {
 	m := testHostManager([]hostreg.Host{{Name: "m4", SSH: "m4.example"}}, nil)
 	ctx := withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge)
@@ -683,10 +679,10 @@ func (r *dialRecordingRunner) Start(_ context.Context, argv []string, _ io.Write
 	return nil, errors.New("test runner never dials")
 }
 
-// TestHostManageAddWiresAttachableSource pins HIGH 2: a host added at runtime
-// is attachable without a restart. The manager and the host surface share one
-// live registry, so the added name validates on the attach path and the dial
-// the attach triggers is the SSH manager's — carrying the entry's key path in
+// TestHostManageAddWiresAttachableSource pins that a host added at runtime is
+// attachable without a restart. The manager and the host surface share one live
+// registry, so the added name validates on the attach path and the dial the
+// attach triggers is the SSH manager's — carrying the entry's key path in
 // front of the destination terminator — and the registered source carries the
 // manager-backed seams (it reports offline while nothing is attached).
 func TestHostManageAddWiresAttachableSource(t *testing.T) {
@@ -810,15 +806,14 @@ func TestHostManageRowsThreadTheHandlerContext(t *testing.T) {
 	}
 }
 
-// TestHostManageRuntimeSourceMatchesStartupNilOnlineSignal pins the round-3
-// medium: with RemoteHostOnline nil (embedders, tests), every startup source
-// fails open — newHubSourceRegistry installs "cfg.RemoteHostOnline == nil ||
-// signal", the pre-06 default — but the runtime-added source's signal returned
-// false, leaving an explicitly attached runtime host unusable by every
-// source-mediated call (the host admin proxy and the notification fan-out both
-// gate on Online()). The runtime signal must match startup's semantics, while
-// hostRow's attached-client guard keeps status truthful: no live client behind
-// the fail-open signal keeps a row offline.
+// TestHostManageRuntimeSourceMatchesStartupNilOnlineSignal pins the runtime
+// source's online signal: with RemoteHostOnline nil (embedders, tests), every
+// startup source fails open — newHubSourceRegistry installs
+// "cfg.RemoteHostOnline == nil || signal" — and the runtime-added source
+// carries that same signal, so an explicitly attached runtime host stays usable
+// by every source-mediated call (the host admin proxy and the notification
+// fan-out both gate on Online()). hostRow's attached-client guard keeps status
+// truthful: no live client behind the fail-open signal keeps a row offline.
 func TestHostManageRuntimeSourceMatchesStartupNilOnlineSignal(t *testing.T) {
 	client, calls, _ := newScriptedAdminClient(t, func(method string, _ json.RawMessage) hostAdminReply {
 		if method != appwire.MethodEvenerInstanceList {
@@ -1043,10 +1038,10 @@ func TestHostManageSaveFailureCommitsNothing(t *testing.T) {
 	}
 }
 
-// TestHostManageAddRollsHubTOMLBackWhenLiveInsertFails pins the round-4 L2
-// finding: the durable-first commit writes hub.toml before the live insert, so
-// a failed insert used to leave the entry in the file — the API reported
-// failure, but the next start resurrected the add. The post-failure rollback
+// TestHostManageAddRollsHubTOMLBackWhenLiveInsertFails pins the durable-first
+// rollback: the commit writes hub.toml before the live insert, so a failed
+// insert must not leave the entry in the file, where the API would report
+// failure and the next start would resurrect the add. The post-failure rollback
 // re-persists the pre-add contents, so the durable state never keeps a change
 // the API reported as failed.
 func TestHostManageAddRollsHubTOMLBackWhenLiveInsertFails(t *testing.T) {
@@ -1081,7 +1076,7 @@ func TestHostManageAddRollsHubTOMLBackWhenLiveInsertFails(t *testing.T) {
 	}
 }
 
-// TestHostManageListStatusSerializeWithCommit pins the round-2 LOW: List and
+// TestHostManageListStatusSerializeWithCommit pins the serialization: List and
 // Status hold the same mutation mutex Add commits under, so no concurrent
 // reader can observe the window between a registry insert and the store row
 // and source registration that finish it. Every row a reader sees is fully
@@ -1175,12 +1170,11 @@ func TestHostEntryFieldMapsInvalidKeyPath(t *testing.T) {
 	}
 }
 
-// TestHostManageTransientProbeFailureKeepsLastKnownFacts pins the round-5 M1
-// finding: an attached row's handshake or facts read can fail transiently
-// while the channel stays up, and the failed read must not overwrite the
-// last-known facts offline rows later render — every attached read used to
-// record all fact fields, so the empty values the failed probes left behind
-// blanked the retained identity. The attached row itself still renders the
+// TestHostManageTransientProbeFailureKeepsLastKnownFacts pins retention under
+// transient probes: an attached row's handshake or facts read can fail while
+// the channel stays up, and the failed read must not overwrite the last-known
+// facts offline rows later render — recording empty fields from failed probes
+// would blank the retained identity. The attached row itself still renders the
 // failed reads honestly (the live channel is an attached row's only facts
 // authority); only the retention is per-lookup.
 func TestHostManageTransientProbeFailureKeepsLastKnownFacts(t *testing.T) {
@@ -1232,12 +1226,12 @@ func TestHostManageTransientProbeFailureKeepsLastKnownFacts(t *testing.T) {
 	}
 }
 
-// TestHostManageRetainedFactsFollowPerLookupValidity pins the per-lookup half
-// of the round-5 M1 fix: the handshake seam owns the server identity pair and
-// the facts seam the hub/os/arch triple, and only a successful lookup replaces
-// its own fields — a failed one keeps the previously retained pair/triple,
-// and a later success updates only its own. The offline row renders exactly
-// the mix of the last successful lookups, never a transient failure's empties.
+// TestHostManageRetainedFactsFollowPerLookupValidity pins per-lookup validity:
+// the handshake seam owns the server identity pair and the facts seam the
+// hub/os/arch triple, and only a successful lookup replaces its own fields — a
+// failed one keeps the previously retained pair/triple, and a later success
+// updates only its own. The offline row renders exactly the mix of the last
+// successful lookups, never a transient failure's empties.
 func TestHostManageRetainedFactsFollowPerLookupValidity(t *testing.T) {
 	live := &appwire.Client{}
 	var handshakeOK, factsOK bool
@@ -1311,7 +1305,7 @@ func writeSideHostConfig(t *testing.T, configPath string) *hostreg.Registry {
 	return hosts
 }
 
-// TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails pins spec 08 §6's
+// TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails pins the
 // commit-point rule: with a manager that can never complete the teardown
 // (RemoveHost refuses with no registry), the removal is COMMITTED — the
 // tombstone and the receipt are durable, the row is gone, and the response is
@@ -1325,7 +1319,7 @@ func writeSideHostConfig(t *testing.T, configPath string) *hostreg.Registry {
 // never the registry's current values. This test also pins the remnant's
 // durability: a boot over the file the failed removal wrote reads the same
 // open remnant back, with its pinned target and cleanup handle intact — "the
-// disk wins" (spec §6).
+// disk wins".
 func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "hub.toml")
@@ -1441,16 +1435,15 @@ func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	}
 }
 
-// TestHostManageListStatusReleaseLockDuringRowReads pins the round-7 M4 fix:
-// List, Status, and Add used to hold the mutation mutex across hostRow, whose
-// facts read runs on the network — one slow or hung host facts read blocked
-// every concurrent Add and Remove commit and serialized concurrent lists. The
-// mutex now covers only the snapshot (registry rows plus sidecar origins), so
-// a reader parked mid-row no longer holds it: the concurrent Add below must
-// commit while the reader is parked. The snapshot keeps the round-2 guarantee
-// the parked-reader test used to pin — the reader never observes a
-// half-committed host — because the snapshot and the commit serialize on the
-// same mutex; the reader sees the pre-commit state, all of it or none.
+// TestHostManageListStatusReleaseLockDuringRowReads pins the row-read lock
+// scope: List and Status hold the mutation mutex only across their host
+// snapshot and release it before hostRow reads facts over the network; Add
+// holds the same mutation mutex through its commit and releases it before its
+// own hostRow read. A reader parked mid-row therefore holds no mutation mutex,
+// so the concurrent Add below commits while the reader is parked. The snapshot
+// keeps the reader from observing a half-committed host because the snapshot
+// and the commit serialize on the same mutex; the reader sees the pre-commit
+// state, all of it or none.
 func TestHostManageListStatusReleaseLockDuringRowReads(t *testing.T) {
 	// gate blocks the first online-seam call and lets every later one through
 	// immediately — a sync.Once would park later callers (the Add's own row
@@ -1542,13 +1535,12 @@ type removeOutcome struct {
 // parkedRemoval is one removal held in its post-commit teardown window: the
 // manager's test-only park seam (testOnlyParkPostCommit) holds the removal after
 // its durable commit, with the mutation mutex released and its per-host gate
-// reservation still held (spec 08 §4's "gate released last"), and immediately
-// before the manager teardown — which runs under that reservation. That is the
-// window in which the commit has landed, the mark fences the name, and no gate
-// waiter can enter; it stays open until release. The seam replaces the old
-// parked-Ensure technique, which no longer reaches this window: the guarded
-// remove try-acquires the gate before its commit, so a gate holder now refuses
-// the removal busy instead of parking it.
+// reservation still held, and immediately before the manager teardown — which
+// runs under that reservation. That is the window in which the commit has
+// landed, the mark fences the name, and no gate waiter can enter; it stays open
+// until release. A gate holder refuses the guarded remove busy before its
+// commit instead of parking it, so the seam parks the post-commit window
+// directly.
 type parkedRemoval struct {
 	m          *hubHostManager
 	sources    *appsource.Registry
@@ -1556,7 +1548,7 @@ type parkedRemoval struct {
 	release    func()
 	removeDone chan removeOutcome
 	// parked reports the removal reached its released window, and returned
-	// reports it left it — the same two moments the old runner flags reported.
+	// reports it left it.
 	parked   atomic.Bool
 	returned atomic.Bool
 	// drainOnce guards the one read of removeDone, so the test's own call and
@@ -1605,7 +1597,7 @@ func startParkedRemoval(t *testing.T, name string) *parkedRemoval {
 		// The flag is published BEFORE the channel close the test waits on: the
 		// close is the happens-before edge, so a reader that has received from
 		// `entered` must observe `parked` as true. Publishing it after the close
-		// let a loaded runner read a stale false and fail the window assertion.
+		// would let a reader see a stale false and fail the window assertion.
 		pr.parked.Store(true)
 		parkOnce.Do(func() { close(entered) })
 		<-releaseCh
@@ -1697,23 +1689,24 @@ func (pr *parkedRemoval) waitRemovalDone(t *testing.T) removeOutcome {
 	return pr.outcome
 }
 
-// TestHostManageRemoveReleasesLockDuringTeardown pins the round-8 finding:
-// Remove used to hold the mutation mutex across the manager teardown, whose
-// RemoveHost blocks on the per-host gate a supervisor's reconnect/ensure
-// cycle holds — and on the ssh child's exit — so one host's slow or hung
-// removal froze every concurrent host/list, host/status, and host/add for
-// every host (the Settings hosts pane polls host/list every two seconds).
-// The teardown now runs mutex-free: while the removal below is parked inside
-// its released window — the park seam holds it after the commit and the gate
-// release, before RemoveHost — List and Status keep serving, and the
-// mid-removal row still renders its hub.toml origin. Every park is a channel
-// the test holds open, never a timed sleep.
+// TestHostManageRemoveReleasesLockDuringTeardown pins the teardown's lock
+// scope: Remove releases the mutation mutex after its commit and keeps the
+// host's per-host gate reservation through the manager teardown, whose
+// RemoveHostUnderGate runs under that reservation and blocks on the ssh child's
+// exit. That keeps one host's slow or hung removal from freezing concurrent
+// host/list, host/status, and host/add for every host (the Settings hosts pane
+// polls host/list every two seconds). While the removal below is parked inside
+// its released window — the park seam holds it after the commit and the
+// mutation-mutex release, before RemoveHost, with the per-host reservation
+// still held — List and Status keep serving, and the mid-removal row still
+// renders its hub.toml origin. Every park is a channel the test holds open,
+// never a timed sleep.
 func TestHostManageRemoveReleasesLockDuringTeardown(t *testing.T) {
 	pr := startParkedRemoval(t, "side")
 
-	// Liveness, the finding itself: host/list must serve while the removal
-	// is parked in its teardown. Pre-fix this deadlocked — Remove held the
-	// mutation mutex across the parked RemoveHost.
+	// Liveness: host/list must serve while the removal is parked before its
+	// manager teardown — a mutation mutex held across the parked RemoveHost
+	// would deadlock.
 	var list appwire.HostListResponse
 	if err := served(t, "host/list", func() error {
 		resp, err := pr.m.List(context.Background(), appwire.EmptyParams{})
@@ -1728,7 +1721,7 @@ func TestHostManageRemoveReleasesLockDuringTeardown(t *testing.T) {
 		t.Fatal("the parked teardown finished before host/list served; the test did not hold the window open")
 	}
 	// The mid-removal row is fully committed, never half-gone: the registry
-	// entry still lists, under its sidecar origin — the removal mark stands
+	// entry still lists, under its hub.toml origin — the removal mark stands
 	// in for the store row the commit already dropped.
 	if len(list.Hosts) != 2 {
 		t.Fatalf("list during the removal = %d rows, want keep + side: %+v", len(list.Hosts), list.Hosts)
@@ -1760,8 +1753,8 @@ func TestHostManageRemoveReleasesLockDuringTeardown(t *testing.T) {
 	if !done.row.Removed {
 		t.Fatalf("remove row = %+v, want Removed", done.row)
 	}
-	// The end state is the pre-fix one: gone from the registry, the sources,
-	// the sidecar store, and the durable file.
+	// The end state: gone from the registry, the sources, the store, and the
+	// durable file.
 	if _, ok := pr.m.cfg.hosts.Get("side"); ok {
 		t.Fatal("removed host still in the registry")
 	}
@@ -1776,10 +1769,10 @@ func TestHostManageRemoveReleasesLockDuringTeardown(t *testing.T) {
 
 // TestHostManageRemoveWindowFencesTheNameAndKeepsConcurrentCommits pins the
 // correctness the released window needs: while a removal is parked in its
-// mutex-free teardown, a concurrent Add and a second Remove of the same name
-// refuse with the typed conflict and commit nothing (no re-exposed host, no
-// double teardown, no hub.toml write), while an Add of a different name
-// commits — and its save must not resurrect the entry the removal already
+// mutex-free post-commit window, a concurrent Add and a second Remove of the
+// same name refuse with the typed conflict and commit nothing (no re-exposed
+// host, no double teardown, no hub.toml write), while an Add of a different
+// name commits — and its save must not resurrect the entry the removal already
 // committed, because the removal dropped its store row with its save. The
 // reloaded manager proves the durable outcome: the removed host stays gone
 // across a restart and the concurrently added host survives it. The fence
@@ -1845,10 +1838,10 @@ func TestHostManageRemoveWindowFencesTheNameAndKeepsConcurrentCommits(t *testing
 		names = append(names, row.Name)
 	}
 	slices.Sort(names)
-	// Registry spec 08 §15 (S11): the removed host stays as a tombstone ROW,
-	// so the reload lists it with `removed: true` while the durable [[hosts]]
-	// set (asserted just above) holds only the two live names. A resurrected
-	// live row would fail the Removed check below.
+	// The removed host stays as a tombstone ROW, so the reload lists it with
+	// `removed: true` while the durable [[hosts]] set (asserted just above)
+	// holds only the two live names. A resurrected live row would fail the
+	// Removed check below.
 	byName := make(map[string]appwire.HostRow, len(list.Hosts))
 	for _, row := range list.Hosts {
 		if _, duplicate := byName[row.Name]; duplicate {
@@ -1882,12 +1875,11 @@ func wireData(err error) any {
 	return wireErr.Data
 }
 
-// TestHostManageAddRefusalKeepsRetainedState pins roborev round 8's low
-// finding: Add reset the name's retained attach state before it stamped the
-// entry, so a stamp refusal — the generation counter at its maximum — rejected
-// the add but dropped the retained state anyway, and a refused mutation must
-// commit nothing. The sweep is now a detach, and every refusal path restores
-// it, so a refused add leaves the retained state exactly as it was.
+// TestHostManageAddRefusalKeepsRetainedState pins the retained-state rollback
+// on a refused add: Add detaches the name's retained attach state before it
+// stamps the entry, and when stamping fails — the generation counter at its
+// maximum — Add restores the detached record, so the refused add leaves the
+// retained state exactly as it was.
 func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 	f := newUpdateFixture(t)
 	// Retained state for a name the fixture does not hold live: the facts of a
@@ -1896,7 +1888,7 @@ func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 		Name: "fresh", Attached: true, ServerName: "remote-hub", ServerVersion: "0.1.0",
 	}, hostFactsValidity{handshake: true}, 1)
 	// The generation counter at its maximum: the add's Stamp cannot mint an
-	// identity, so the add is refused before anything may change.
+	// identity, so Add restores the detached retained state and commits nothing.
 	f.m.cfg.hosts.SeedHighWater(map[string]hostreg.HighWater{"exhausted": {Generation: math.MaxUint64}})
 	_, err := f.m.Add(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "fresh", Address: "fresh.example"},
@@ -1912,7 +1904,7 @@ func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 	}
 }
 
-// TestHostManageAddRefusesAHeldGateWithTheTypedBusyError pins §5's order and
+// TestHostManageAddRefusesAHeldGateWithTheTypedBusyError pins the order and
 // busy rendering through the Add handler: the manager's AddHost try-acquires
 // the name's gate (it is called while the mutation mutex is held, so it must
 // never wait), a held gate arrives as the typed busy envelope, and the failed
@@ -1963,7 +1955,7 @@ func TestHostManageAddRefusesAHeldGateWithTheTypedBusyError(t *testing.T) {
 // notify contract: one sink, registered once, fired at each durable host-set
 // commit (add, update, remove) — and only there. Replays return recorded
 // receipts without committing, and refusals commit nothing, so neither
-// re-notifies; the per-handler err==nil gates they replace over-notified both.
+// re-notifies.
 func TestHostMutationsNotifyTheOneRegisteredSink(t *testing.T) {
 	f := newUpdateFixture(t)
 	fired := 0
