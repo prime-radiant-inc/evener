@@ -61,7 +61,7 @@ import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { withMissingDetail } from "../spawn/startThread";
 import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
 import { MobileAgentBar } from "../zoom/SiblingControls";
-import { ACPPermissionCard } from "./ACPPermissionCard";
+import { useACPPermissionCard } from "./ACPPermissionCard";
 import { SessionChrome } from "./chrome/SessionChrome";
 import { TopNotesPanel } from "./chrome/TopNotesPanel";
 import { ColdStartSkeleton, useColdStartSkeleton } from "./coldStart";
@@ -371,7 +371,7 @@ function LiveConversationBody({
   // transcript's trailing row below (scrollable content, not the footer).
   const askPending = useAskDockPending(ref);
   const askEpoch = useAskDockActivationEpoch(ref);
-  const acpPermission = model?.pendingAcpPermissions?.[0];
+  const acpPermission = useACPPermissionCard(ref, model?.pendingAcpPermissions?.[0]);
   const approvalPending = (model?.pendingEscalations.length ?? 0) > 0;
   // Editing is an in-progress IME composition, reported by the composer.
   // Editor focus never hides the floating control: a session open autofocuses
@@ -490,9 +490,7 @@ function LiveConversationBody({
             <>
               <CanSkipDecision.Provider value={canSkip}>
                 {approvalPending && <SandboxEscalationRail sessionRef={ref} />}
-                {acpPermission && (
-                  <ACPPermissionCard key={`${ref}:${acpPermission.requestId}`} sessionRef={ref} card={acpPermission} />
-                )}
+                {acpPermission}
                 {askPending && <AskDock ref={ref} paneId={seat.viewFallbackId} />}
               </CanSkipDecision.Provider>
               {pendingRowsVisible && <PendingRowStack ref={ref} paneId={seat.viewFallbackId} />}

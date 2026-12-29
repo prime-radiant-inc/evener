@@ -1115,3 +1115,75 @@ test("Next needs you lists an awaited answer as needing you", async ({ onTestFin
   const listed = screen.getAllByTestId("next-needs-you-row").find((item) => item.getAttribute("data-ref") === "ref_b");
   expect(listed?.getAttribute("data-reason")).toBe("awaitingAnswer");
 });
+
+test("an ACP choice stays pending across transcript virtualization and a rejection allows retry", async () => {
+  const geometry = installTranscriptGeometry(() => ({
+    width: 760,
+    viewportHeight: 400,
+    rowHeights: Array(100).fill(100),
+  }));
+  try {
+    const fake = connectReadyFakeClient();
+    const ref = "host:workspace";
+    const pane = attentionSession("acp", ref);
+    const read = versionedReadResponse(ref, {
+      turns: Array.from({ length: 32 }, (_, i) => ({
+        id: `turn_${i}`,
+        status: "completed" as const,
+        itemsView: "full" as const,
+        items: [
+          {
+            id: `item_${i}`,
+            turnId: `turn_${i}`,
+            type: "agentMessage" as const,
+            text: String(i),
+            status: "completed" as const,
+          },
+        ],
+      })),
+    });
+    const deny = { optionId: "deny", name: "Deny", kind: "reject_once" };
+    const allow = { optionId: "allow", name: "Allow", kind: "allow_once" };
+    const permission = { requestId: "boot.17", title: "Save report", options: [deny, allow] };
+    fake.on("thread/read", () => read);
+    const reply = deferred<void>();
+    const choices: unknown[] = [];
+    fake.on("evener/acp/permission/resolve", async (params) => {
+      choices.push(params);
+      if (choices.length === 1) await reply.promise;
+      return {};
+    });
+    workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+    renderAttentionSession(fake, pane);
+    const port = (await screen.findByTestId("transcript-virtual-list")).firstElementChild as HTMLElement;
+    act(() =>
+      fake.emitNotification({
+        method: "evener/acp/permissions/changed",
+        params: { ref, threadId: `thr_${ref}`, permissions: [permission] },
+      }),
+    );
+    const scroll = async (top: number) => {
+      await act(async () => {
+        port.scrollTop = top;
+        geometry.notify();
+      });
+    };
+    await scroll(port.scrollHeight);
+    const button = await screen.findByRole("button", { name: deny.name });
+    fireEvent.click(button);
+    await waitFor(() => expect(choices).toHaveLength(1));
+    await scroll(0);
+    await waitFor(() => expect(button.isConnected).toBe(false));
+    await scroll(port.scrollHeight);
+    const other = (await screen.findByRole("button", { name: allow.name })) as HTMLButtonElement;
+    expect(other.disabled).toBe(true);
+    fireEvent.click(other);
+    expect(choices).toHaveLength(1);
+    await act(async () => reply.reject(new Error("failed")));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: deny.name }));
+    await waitFor(() => expect(choices).toHaveLength(2));
+  } finally {
+    geometry.restore();
+  }
+});

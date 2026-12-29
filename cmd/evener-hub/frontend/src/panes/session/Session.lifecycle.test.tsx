@@ -225,8 +225,7 @@ test("mounting a ready session subscribes once and reads its transcript once", a
   await waitFor(() => {
     const reads = fake.calls.filter((c) => c.method === "thread/read");
     expect(reads.map((call) => call.params)).toEqual([
-      expect.objectContaining({ includeTurns: false, subscribe: true }),
-      expect.objectContaining({ includeTurns: true, subscribe: false }),
+      expect.objectContaining({ includeTurns: true, subscribe: true }),
     ]);
   });
 });
@@ -906,9 +905,7 @@ test("replaces stale item cursor content with a fresh read without a retry row",
   fake.on("thread/turns/list", () => {
     throw new WireError("cursor was replaced", -32001, { evenerErrorInfo: "transcriptItemCursorStale" });
   });
-  fake.on("thread/read", ({ includeTurns }) => {
-    // The initial metadata subscription has no transcript or cursor.
-    if (!includeTurns) return readResponse("ref_a");
+  fake.on("thread/read", () => {
     reads += 1;
     return {
       ...readResponse("ref_a", {

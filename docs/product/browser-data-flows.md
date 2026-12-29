@@ -563,7 +563,9 @@ for the background queue.
   [took that row back](session-questions.md#an-answer-that-is-taken-back)
   before it left the browser, or that the hub refused it for good.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
-  decisions resolve the named request directly. The session owns pending state.
+  decisions resolve the named request directly. The conversation keeps the
+  pending choice and any submission error when the card scrolls out of view.
+  A failed submission re-enables the choices for that request.
   An older daemon's status frames
   [leave out what the session waits for](session-questions.md#live-ownership).
   The thread store then reads that session once when it starts to wait, and once

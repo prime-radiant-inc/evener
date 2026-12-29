@@ -6,20 +6,55 @@ import { Button, InlineNotice } from "../../widgets";
 import { SkipDecision } from "./SkipDecision";
 import styles from "./session.module.css";
 
-export function ACPPermissionCard({ sessionRef, card }: { sessionRef: string; card: ACPPermission }) {
+// The conversation stays mounted while the virtual list recycles the card.
+// A late failure can only update the request that initiated it.
+export function useACPPermissionCard(sessionRef: string, card: ACPPermission | undefined) {
+  const [decision, setDecision] = useState<{ sessionRef: string; requestId: string; sent: boolean; error: string }>();
+  if (!card) return null;
+  const current = decision?.sessionRef === sessionRef && decision.requestId === card.requestId ? decision : undefined;
+  return (
+    <ACPPermissionCard
+      key={card.requestId}
+      sessionRef={sessionRef}
+      card={card}
+      sent={current?.sent ?? false}
+      error={current?.error}
+      onSend={() => setDecision({ sessionRef, requestId: card.requestId, sent: true, error: "" })}
+      onError={(error) =>
+        setDecision((prior) =>
+          prior?.sessionRef === sessionRef && prior.requestId === card.requestId
+            ? { ...prior, sent: false, error }
+            : prior,
+        )
+      }
+    />
+  );
+}
+
+function ACPPermissionCard({
+  sessionRef,
+  card,
+  sent,
+  error,
+  onSend,
+  onError,
+}: {
+  sessionRef: string;
+  card: ACPPermission;
+  sent: boolean;
+  error: string | undefined;
+  onSend(): void;
+  onError(error: string): void;
+}) {
   const client = useClient();
   const ready = useConnectionStore((state) => state.state === "ready");
-  const [sent, setSent] = useState(false);
-  const [error, setError] = useState("");
   async function select(optionId: string) {
     if (!ready || sent) return;
-    setSent(true);
-    setError("");
+    onSend();
     try {
       await client.request("evener/acp/permission/resolve", { ref: sessionRef, requestId: card.requestId, optionId });
     } catch (err) {
-      setSent(false);
-      setError(sessionActionError("Could not send permission choice", err));
+      onError(sessionActionError("Could not send permission choice", err));
     }
   }
   return (
