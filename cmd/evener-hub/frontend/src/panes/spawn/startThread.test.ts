@@ -189,6 +189,50 @@ test("a marker-less prompt reaches the wire byte-identical, untrimmed (kata 6nmz
   });
 });
 
+test.each([
+  {
+    name: "translates the prompt's [image N] markers to prose at send",
+    prompt: "[image 1]Describe the attached image",
+    attachments: [{ marker: 1, mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" }],
+    input: [
+      { type: "text", text: "(attached image 1: shot.png)Describe the attached image" },
+      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } },
+    ],
+  },
+  {
+    name: "an unnamed attachment's marker translates without a dangling name separator",
+    prompt: "look: [image 1]",
+    attachments: [{ marker: 1, mediaType: "image/png", data: "QkFTRTY0" }],
+    input: [
+      { type: "text", text: "look: (attached image 1)" },
+      { type: "image", mediaType: "image/png", data: "QkFTRTY0", metadata: { marker: "1" } },
+    ],
+  },
+  {
+    name: "a marker-less prompt reaches the wire byte-identical, untrimmed",
+    prompt: "  keep\n  every\n  byte  ",
+    attachments: [{ marker: 1, mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" }],
+    input: [
+      { type: "text", text: "  keep\n  every\n  byte  " },
+      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } },
+    ],
+  },
+])("$name", async ({ prompt, attachments, input }) => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/start", () => startResponse("local:r"));
+
+  await startThread(fake, {
+    cwd: "/tmp/p",
+    prompt,
+    attachments,
+  });
+
+  expect(fake.calls[0]?.params).toEqual({
+    cwd: "/tmp/p",
+    input,
+  });
+});
+
 test("merges the access mode into launchOverrides.sandbox (floor §1.8)", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:r"));
