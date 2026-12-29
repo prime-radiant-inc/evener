@@ -7,9 +7,8 @@ import (
 
 // preparedModelCall carries one round's complete model-call inputs by value so
 // a later preparation cannot replace the source, priced route, or projected
-// request another round still holds. The fallback source keeps the unprojected
-// prompt and expanded history, plus the round's priced route and pending tool
-// previews. Only a fallback needs to assemble those messages.
+// request another round still holds. The primary and fallback targets share
+// the system prompt, but each projects the captured turns for its own model.
 type preparedModelCall struct {
 	profile         *provider.Profile
 	systemPrompt    string
@@ -18,8 +17,4 @@ type preparedModelCall struct {
 	fullHistory     []llm.Message
 	reasoningEffort string
 	fallbackSource  roundFallbackSource
-	// fallbackSourceSet reports that the unprojected history snapshot came from
-	// a real preparation. Direct callers supply only a route and keep their
-	// own full-history shadow.
-	fallbackSourceSet bool
 }

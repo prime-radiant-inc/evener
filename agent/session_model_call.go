@@ -476,11 +476,8 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// --- Phase: RequestBuild ---
 	tPhaseStart = s.sclock().Now()
 
-	// The expanded history keeps the target-policy thinking and every
-	// tool-result payload so the fallback chain can apply each target's own
-	// replay and media policy; the primary request is projected for the
-	// primary's wire before it is built and budgeted (#4563, #4217).
-	untrimmedHistory := history
+	// Project for the primary before budgeting. Fallback targets expand the
+	// captured turns separately so they can apply their own replay policy.
 	history = projectThinkingForTarget(profile, history)
 	history = s.projectToolResultMediaFor(profile, history)
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
@@ -503,14 +500,11 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			fullHistory:     fullHistory,
 			reasoningEffort: reasoningEffort,
 			fallbackSource: roundFallbackSource{
-				system:   sys,
-				history:  untrimmedHistory,
 				turns:    presentedTurns,
 				scope:    scope,
 				route:    route,
 				previews: unfoldedPreviews,
 			},
-			fallbackSourceSet: true,
 		}, err
 	}
 	var budget llm.TokenBudget
@@ -621,16 +615,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 				return false, nil
 			}
 		}
-		// The appended turns land after both boundaries and project as-is;
-		// append them rather than re-running the delegate claim.
+		// The notifications land after both boundaries. Extend the primary
+		// messages and the fallback turns without re-running the delegate claim.
 		for _, notification := range appended {
-			// The appended turns carry no replay-sensitive thinking or
-			// tool-result media; both the dispatched history and the unprojected
-			// fallback source take them so a fallback sees the reloaded
-			// instructions too (#4563, #4217).
-			message := scope.projectTurnMessage(notification, true)
-			history = append(history, message)
-			untrimmedHistory = append(untrimmedHistory, message)
+			history = append(history, scope.projectTurnMessage(notification, true))
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
@@ -1691,17 +1679,14 @@ func isProviderTerminalError(err error) bool {
 	return strings.HasPrefix(err.Error(), "provider error: ") && ok
 }
 
-// roundFallbackSource is the round's unprojected request input: the system
-// prompt and expanded history before the primary's projection, kept unbuilt so
-// a round that never falls back pays for no slice (#6442). Its turns and scope
-// re-expand under the fallback's own policy.
+// roundFallbackSource captures the turns the round actually presents, before
+// the primary's replay and media projections. Each fallback expands those
+// turns under its own policy.
 //
 // It carries the round's priced route as well, so the round has one handoff
 // rather than two: route is the resolved row admission decides against with the
 // byte count of the tool list it emits, measured once during preparation.
 type roundFallbackSource struct {
-	system   string
-	history  []llm.Message
 	turns    []schema.Turn
 	scope    replayScope
 	route    roundRoute
@@ -2580,12 +2565,6 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 		return withPreviews(modelResp), req, attempt, usedProfile, err
 	}
 	if err != nil && len(fallbacks) > 0 && modelFallbackEligible(err, policy) {
-		// Project the original messages only when a fallback runs. Direct
-		// callers without an unprojected source supply their own full history.
-		fallbackHistory := fullHistory
-		if prepared.fallbackSourceSet {
-			fallbackHistory = s.requestMessages(fallbackSource.system, fallbackSource.history)
-		}
 		// requestedEffort is the snapshot taken under lock in prepareModelRequestWithError,
 		// before it was clamped to the primary model. Using the snapshot (rather
 		// than re-reading live session config) keeps a concurrent runtime effort
@@ -2605,15 +2584,16 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 					fmt.Sprintf("model_fallbacks entry %q could not be resolved; skipping it", fbModel), resolveErr))
 				continue
 			}
-			// Re-lay it out: the primary's expansion dropped this row's reasoning. A
-			// test that seeds no turns keeps the round's history.
+			// The primary's expansion may have dropped this target's reasoning.
+			// Without captured turns, use the full-history shadow or full request.
 			fbBaseReq := req
+			fallbackHistory := fullHistory
 			if len(fallbackSource.turns) > 0 {
 				scope := fallbackSource.scope
 				scope.Instance, scope.Model, scope.WireID, scope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
 				scope.canonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
 				fallbackTurns := expandHistory(fallbackSource.turns, scope)
-				fallbackHistory = s.requestMessages(fallbackSource.system,
+				fallbackHistory = s.requestMessages(prepared.systemPrompt,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
 				fbBaseReq.UncachedTailMessages = 0
 			}

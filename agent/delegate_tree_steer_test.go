@@ -459,6 +459,8 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 	c.live[lease.delegateID].binding.runtime = runtime
 	c.mu.Unlock()
 
+	const input = "input before steering"
+	runtime.appendTurn(schema.TurnUserInput, llm.User(input))
 	// The steer's durable append lands while its persistence is in flight:
 	// the turn a request bound before the append filters out.
 	steerClaim, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), lease.delegateID)
@@ -481,10 +483,10 @@ func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
 		t.Fatalf("the bound request presented the deferred steer %d times, want 0", got)
 	}
 	source := prepared.fallbackSource
-	if !prepared.fallbackSourceSet {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
+	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope))
+	if got := countMessageText(fallbackHistory, input); got != 1 {
+		t.Fatalf("the fallback source presented the initial input %d times, want 1", got)
 	}
-	fallbackHistory := runtime.requestMessages(source.system, expandHistory(source.turns, source.scope))
 	if got := countMessageText(fallbackHistory, parentMessageAttribution+deferred); got != 0 {
 		t.Fatalf("the fallback source presented the deferred steer %d times, want 0", got)
 	}

@@ -1,12 +1,8 @@
 package agent
 
-// The fallback chain used to receive a message slice built eagerly on every
-// round, whether or not a fallback ever ran (#6442). It now receives the
-// round's unprojected source (system prompt plus expanded history) and lays its
-// messages out when a fallback actually runs. These tests pin the two halves of
-// that equivalence: the layout it produces is the slice the eager build
-// produced, and preparing one round leaves another's source, priced route and
-// projected request untouched.
+// Each fallback lays out its own messages from the prepared round's turns.
+// Preparing another round must leave those turns, the priced route and the
+// primary request untouched.
 
 import (
 	"context"
@@ -117,15 +113,16 @@ func TestCompletedRoundLeavesNoFallbackSource(t *testing.T) {
 			t.Fatalf("ProcessInput(%q): %v", input, err)
 		}
 	}
-	for _, req := range adapter.Requests() {
-		if req.Model == "fallback" {
-			if countMessageText(req.Messages, first) != 1 || countMessageText(req.Messages, second) != 1 {
-				t.Fatal("fallback did not receive both inputs exactly once")
-			}
-			return
-		}
+	reqs := adapter.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("got %d requests, want two primaries and one fallback", len(reqs))
 	}
-	t.Fatal("second input did not reach the fallback")
+	if reqs[0].Model != "primary" || reqs[1].Model != "primary" || reqs[2].Model != "fallback" {
+		t.Fatalf("unexpected model order: %q, %q, %q", reqs[0].Model, reqs[1].Model, reqs[2].Model)
+	}
+	if countMessageText(reqs[2].Messages, first) != 1 || countMessageText(reqs[2].Messages, second) != 1 {
+		t.Fatal("fallback did not receive both inputs exactly once")
+	}
 }
 
 // TestRoundWithoutFallbackRecordsNoSource pins independent preparations: two
@@ -171,10 +168,11 @@ func TestRoundWithoutFallbackRecordsNoSource(t *testing.T) {
 		t.Fatalf("second prepared request model = %q, want %q", second.request.Model, secondProfile.Model())
 	}
 
-	if got := countMessageText(first.fallbackSource.history, "first preparation history"); got != 1 {
+	firstHistory := expandHistory(first.fallbackSource.turns, first.fallbackSource.scope)
+	if got := countMessageText(firstHistory, "first preparation history"); got != 1 {
 		t.Fatalf("first fallback source lost its own history: got %d matching messages, want 1", got)
 	}
-	if got := countMessageText(first.fallbackSource.history, "second preparation history"); got != 0 {
+	if got := countMessageText(firstHistory, "second preparation history"); got != 0 {
 		t.Fatalf("second preparation replaced the first fallback source: got %d second-history messages, want 0", got)
 	}
 	if got := countMessageText(first.request.Messages, "first preparation history"); got != 1 {
@@ -183,7 +181,8 @@ func TestRoundWithoutFallbackRecordsNoSource(t *testing.T) {
 	if got := countMessageText(first.request.Messages, "second preparation history"); got != 0 {
 		t.Fatalf("second preparation replaced the first projected request: got %d second-history messages, want 0", got)
 	}
-	if got := countMessageText(second.fallbackSource.history, "second preparation history"); got != 1 {
+	secondHistory := expandHistory(second.fallbackSource.turns, second.fallbackSource.scope)
+	if got := countMessageText(secondHistory, "second preparation history"); got != 1 {
 		t.Fatalf("second fallback source carried its own history %d times, want 1", got)
 	}
 	if got := countMessageText(second.request.Messages, "second preparation history"); got != 1 {

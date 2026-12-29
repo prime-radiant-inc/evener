@@ -351,10 +351,7 @@ func TestRequestMeasurementFollowsTheDelegateSnapshot(t *testing.T) {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
 	source := prepared.fallbackSource
-	if !prepared.fallbackSourceSet {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
-	if got := countMessageText(runtime.requestMessages(source.system, expandHistory(source.turns, source.scope)), marker); got != 1 {
+	if got := countMessageText(runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope)), marker); got != 1 {
 		t.Fatalf("the projected request presents the between-snapshots turn %d times, want 1: the fixture never exercised the delegate snapshot", got)
 	}
 	if got, want := capturedMeasurementLen(t, runtime), len(source.turns); got != want {
@@ -383,9 +380,6 @@ func TestRequestMeasurementFollowsASkillRebuild(t *testing.T) {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 	source := prepared.fallbackSource
-	if !prepared.fallbackSourceSet {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
 	carried := false
 	for _, turn := range source.turns {
 		if turn.SkillState == nil {

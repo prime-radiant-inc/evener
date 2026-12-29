@@ -126,10 +126,7 @@ func TestDelegateRebuildWithholdsSteerAppendedAfterSnapshot(t *testing.T) {
 		t.Fatalf("the rebuilt request presented a steer appended after the snapshot %d times, want 0: %#v", got, history)
 	}
 	source := prepared.fallbackSource
-	if !prepared.fallbackSourceSet {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
-	fallbackHistory := runtime.requestMessages(source.system, expandHistory(source.turns, source.scope))
+	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope))
 	if got := countMessageText(fallbackHistory, parentMessageAttribution+marker); got != 0 {
 		t.Fatalf("the fallback source presented a steer appended after the snapshot %d times, want 0", got)
 	}
