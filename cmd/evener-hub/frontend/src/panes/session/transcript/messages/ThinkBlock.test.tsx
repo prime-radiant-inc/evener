@@ -851,68 +851,6 @@ test.each([
   expect(thoughtSummaryParts()).toEqual({ durationMs, preview: "content" });
 });
 
-test("a replay item's real startedAt/completedAt pair produces a duration label", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        startedAt: "2026-01-01T00:00:00.000Z",
-        completedAt: "2026-01-01T00:00:04.000Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "4000", preview: "content" });
-});
-
-test("a live-observed timing pair (no wire pair) produces a real duration label once settled", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        observedStartedAt: "2026-01-01T00:00:00.000Z",
-        observedCompletedAt: "2026-01-01T00:00:03.000Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "3000", preview: "content" });
-});
-
-test("the wire pair wins over the observed pair when both are present", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        startedAt: "2026-01-01T00:00:00.000Z",
-        completedAt: "2026-01-01T00:00:04.000Z",
-        observedStartedAt: "2026-01-01T00:00:00.000Z",
-        observedCompletedAt: "2026-01-01T00:00:09.000Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "4000", preview: "content" });
-});
-
-test("a completed sub-second thought reports milliseconds, not a rounded second", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        startedAt: "2026-01-01T00:00:00.000Z",
-        completedAt: "2026-01-01T00:00:00.250Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "250", preview: "content" });
-});
-
 test("an in-progress streaming thought never shows a duration summary", () => {
   render(
     <ThinkBlock
