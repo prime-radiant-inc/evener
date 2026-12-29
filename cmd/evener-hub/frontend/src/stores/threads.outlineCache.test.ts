@@ -637,7 +637,6 @@ describe("cached outline open", () => {
           return responseFixture({
             snapshot,
             response: {
-              requestGeneration: params.requestGeneration,
               deltaOnly: true,
               changes: { items: rows.slice(40) },
             },
@@ -752,16 +751,16 @@ describe("cached outline open", () => {
       let client!: FakeClient;
       await act(async () => {
         client = connectOutlineClient((fake) => {
-          fake.on("thread/read", (params) =>
+          fake.on("thread/read", () =>
             mode === "replace"
               ? responseFixture({
                   snapshot: { incarnation: INCARNATION, length: keys.length },
-                  response: { requestGeneration: params.requestGeneration, replacedHeldHistory: true },
+                  response: { replacedHeldHistory: true },
                   turns: [turnFixture("turn", [itemFixture({ id: "replacement", turnId: "turn" })])],
                 })
               : responseFixture({
                   snapshot: { incarnation: INCARNATION, length: keys.length },
-                  response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items: [] } },
+                  response: { deltaOnly: true, changes: { items: [] } },
                 }),
           );
         });
@@ -788,13 +787,12 @@ describe("cached outline open", () => {
             ...(params.heldSnapshot
               ? {
                   response: {
-                    requestGeneration: params.requestGeneration,
                     deltaOnly: true,
                     changes: { items: [edited] },
                   },
                 }
               : {
-                  response: { requestGeneration: params.requestGeneration },
+                  response: {},
                   turns: turnsFromRows(keys.map((_, entry) => (entry === 2 ? edited : outlineRow(entry)))),
                 }),
           });
@@ -1967,10 +1965,10 @@ describe("cached outline open", () => {
       expect(saved).toBe("applied");
       const readDelta = (length: number, items: ThreadItem[]) =>
         act(async () => {
-          client.on("thread/read", (params) =>
+          client.on("thread/read", () =>
             responseFixture({
               snapshot: { incarnation: INCARNATION, length },
-              response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items, turns: [] } },
+              response: { deltaOnly: true, changes: { items, turns: [] } },
             }),
           );
           await threadsStore.getState().refreshThread(REF);
@@ -2085,17 +2083,15 @@ describe("cached outline open", () => {
         params: { ref: REF, threadId: THREAD_ID, status: { type: "active" } },
       });
       emitHistory(client, { length: 4, items: rows.slice(3, 4) });
-      const requestGeneration = asked?.requestGeneration;
       answer.resolve(
         mode === "delta"
           ? responseFixture({
               snapshot: snapshot(3),
-              response: { requestGeneration, deltaOnly: true, changes: { items: rows.slice(2, 3), turns: [] } },
+              response: { deltaOnly: true, changes: { items: rows.slice(2, 3), turns: [] } },
             })
           : responseFixture({
               snapshot: snapshot(3),
               turns: turnsFromRows(rows.slice(0, 3)),
-              response: { requestGeneration },
             }),
       );
       await refreshed;
@@ -2223,11 +2219,10 @@ describe("cached outline open", () => {
       const appended = Array.from({ length: count }, (_, i) => row(85 + i));
       const replacement = [...rows, ...appended].slice(-40);
       if (owner === "replaced") {
-        client.on("thread/read", (params) =>
+        client.on("thread/read", () =>
           responseFixture({
             turns: turnsFromRows(replacement),
             response: {
-              requestGeneration: params.requestGeneration,
               replacedHeldHistory: true,
               olderCursor: "earlier",
             },
@@ -2460,9 +2455,9 @@ describe("cached outline open", () => {
   it("retires an outstanding older page when a refresh keeps the same cursor", async () => {
     const late = deferred<ThreadTurnsListResponse>();
     const client = connectOutlineClient((fake) => {
-      fake.on("thread/read", ({ requestGeneration }) =>
+      fake.on("thread/read", () =>
         responseFixture({
-          response: { olderCursor: "first", requestGeneration },
+          response: { olderCursor: "first" },
           turns: turnsFromRows([outlineRow(2)]),
         }),
       );
@@ -2776,7 +2771,7 @@ describe("cached outline open", () => {
         const snapshot = { incarnation: INCARNATION, length };
         const items = rows.filter((row) => row.position.entry >= (start ?? 0) && row.position.entry < length);
         const turn = { ...turnFixture("turn_1", []), version: length, status: "inProgress" };
-        const response = { requestGeneration: params.requestGeneration, overlay: [] };
+        const response = { overlay: [] };
         return start === undefined
           ? responseFixture({ snapshot, response, turns: [{ ...turn, items }] })
           : responseFixture({
@@ -2842,8 +2837,8 @@ describe("cached outline open", () => {
     if (!pending) await preview;
     const cut = deferred<void>();
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", ({ requestGeneration }) => ({
-        ...responseFixture({ response: { requestGeneration, deltaOnly: true } }),
+      client.on("thread/read", (params) => ({
+        ...responseFixture({ response: { requestGeneration: params.requestGeneration, deltaOnly: true } }),
         get olderCursor() {
           cut.resolve();
           return undefined;
@@ -2866,12 +2861,12 @@ describe("cached outline open", () => {
     expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[1]?.text).toBe(newer.text);
   });
 
-  function previewResponse(answer: string, requestGeneration: number | undefined, newer: ThreadItem) {
+  function previewResponse(answer: string, newer: ThreadItem) {
     return responseFixture({
       snapshot: { incarnation: answer === "other-incarnation" ? "inc-2" : INCARNATION, length: 40 },
       turns: [turnFixture("turn_1", [newer])],
       response: {
-        requestGeneration,
+        bootGeneration: "1",
         ...(answer === "authoritative"
           ? { servedFrom: "live-daemon" }
           : { servedFrom: "saved-index", fallbackReason: "live-read-failed", bootGeneration: "daemonless" }),
@@ -2894,10 +2889,10 @@ describe("cached outline open", () => {
     const wire = deferred<void>();
     const client = connectFakeClient(state, (fake) => {
       fake.scriptHandshake(outlineFeatureInitialize() as never);
-      fake.on("thread/read", async ({ requestGeneration }) => {
+      fake.on("thread/read", async () => {
         await wire.promise;
         const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
-        return previewResponse(answer, requestGeneration, newer);
+        return previewResponse(answer, newer);
       });
     });
     gated.holdGate();
@@ -2963,7 +2958,7 @@ describe("cached outline open", () => {
     ]);
     expect((await port.getSessionByRef(HUB, REF)).session).toBeUndefined();
 
-    fake.on("thread/read", ({ requestGeneration }) => responseFixture({ response: { requestGeneration } }));
+    fake.on("thread/read", () => responseFixture());
     fake.emitNotification({ method: "evener/thread/resync", params: { ref: REF, threadId: THREAD_ID } });
     await settleEntryTranscriptForTests(REF);
     expect((await port.getSessionByRef(HUB, alias)).session?.meta.requestedRefs).toEqual(requestedRefs);
@@ -3127,9 +3122,9 @@ describe("cached outline open", () => {
       const reads: unknown[] = [];
       const newer = itemFixture({ id: "newer", turnId: "turn_1", position: { entry: 9, item: 0 } });
       connectOutlineClient((client) => {
-        client.on("thread/read", ({ heldSnapshot, requestGeneration }) => {
+        client.on("thread/read", ({ heldSnapshot }) => {
           reads.push(heldSnapshot);
-          return previewResponse(answer, requestGeneration, newer);
+          return previewResponse(answer, newer);
         });
       });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -5847,7 +5842,6 @@ describe("outline review regressions", () => {
         return responseFixture({
           snapshot,
           response: {
-            requestGeneration: params.requestGeneration,
             deltaOnly: true,
             changes: { items: reply === "delta" ? [added] : [] },
           },

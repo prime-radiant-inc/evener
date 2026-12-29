@@ -96,7 +96,7 @@ beforeEach(async () => {
   requests = [];
   images = [];
   client = new FakeClient("ready");
-  client.on("thread/read", (params) => ({ thread: thread(cwd), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", () => ({ thread: thread(cwd) }));
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
   answer = (_request, response) => {
@@ -320,18 +320,16 @@ test("loading placeholder while HTTP response is deferred", async () => {
 });
 test("restored document hydrates its exact serialized session, not focused navigation, and releases its lease", async () => {
   let hydrate: ((response: ThreadReadResponse) => void) | undefined;
-  const readResponse = (requestGeneration?: number): ThreadReadResponse => ({
+  const readResponse = (): ThreadReadResponse => ({
     thread: thread(),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration,
   });
-  client.on("thread/read", async (params) => ({
+  client.on("thread/read", async () => ({
     ...(await new Promise<ThreadReadResponse>((resolve) => {
       hydrate = resolve;
     })),
-    requestGeneration: params.requestGeneration,
   }));
   const serialized = JSON.stringify([
     { id: "p1", params: { paneType: "session", paneParams: { ref: "local:unrelated" } } },
@@ -604,7 +602,7 @@ test("image reopen and Reload retain healthy image until load, cwd replacement c
 
 test("unbound restored read waits for ready before one owning lease and releases it on close", async () => {
   client = new FakeClient("connecting");
-  client.on("thread/read", (params) => ({ thread: thread(), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", () => ({ thread: thread() }));
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
   const view = renderDoc("plan.md", "file", false);
@@ -629,9 +627,8 @@ test("unbound restored read waits for ready before one owning lease and releases
 // snapshot advertises.
 test("a restored artifacts document reads the same retained file again", async () => {
   const artifactsDir = "/state/projects/example/sessions/sess_owner/artifacts";
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, artifactsDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("retained report body");
   const relativePath = "docs-quality-repairs.md";
@@ -684,9 +681,8 @@ test("a restored snapshot document reads its display instead of the file rendere
 test("a restored artifacts document does not adopt a replacement session's same-named file", async () => {
   const oldDir = "/state/projects/example/sessions/sess_owner/artifacts";
   const newDir = "/state/projects/example/sessions/sess_replacement/artifacts";
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, artifactsDir: newDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("replacement report body");
   workspaceStore.getState().openPane("doc", {
@@ -717,9 +713,8 @@ test("a restored artifacts document does not adopt a replacement session's same-
 // directory the thread snapshot advertises.
 test("a restored scratch document reads the same scratch file again", async () => {
   const scratchDir = "/tmp/evener-1000/scratch/sess_owner/sess_owner";
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, scratchDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("scratch notes body");
   const relativePath = "scratch-notes.md";
@@ -748,9 +743,8 @@ test("a restored scratch document reads the same scratch file again", async () =
 test("a restored scratch document does not adopt a replacement session's same-named file", async () => {
   const oldDir = "/tmp/evener-1000/scratch/sess_owner/sess_owner";
   const newDir = "/tmp/evener-1000/scratch/sess_replacement/sess_replacement";
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: { ...thread(cwd), evener: { ...thread(cwd).evener, scratchDir: newDir } },
-    requestGeneration: params.requestGeneration,
   }));
   respond("replacement scratch body");
   workspaceStore.getState().openPane("doc", {
@@ -800,9 +794,8 @@ test("same-named reports in different artifact directories are different documen
 // pane must say the file is unavailable then, not wait on a skeleton for a read
 // that will never run.
 test("a restored artifacts document says unavailable when the snapshot advertises no root", async () => {
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread(cwd),
-    requestGeneration: params.requestGeneration,
   }));
   respond("should not be read");
   workspaceStore.getState().openPane("doc", {

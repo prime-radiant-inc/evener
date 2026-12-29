@@ -139,7 +139,7 @@ test("a banner retry swaps the client useClient consumers call", async () => {
 // actual wire demand: one additive thread membership read (subscribe:true) per
 // discovered Live ref, released on the owner's lifetime end.
 function currentThreadRead(params: { ref?: string; requestGeneration?: number }) {
-  return { ...currentRead(params.ref ?? "local:s1"), requestGeneration: params.requestGeneration };
+  return { ...currentRead(params.ref ?? "local:s1") };
 }
 
 function membershipReads(client: FakeClient): number {

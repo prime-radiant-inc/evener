@@ -2255,7 +2255,7 @@ test("reload after a failed restart write reconciles persisted uncertainty with 
   setMutationStorageForTests(reloadedStorage);
   const reloaded = connectFakeClient("connecting");
   let resumed = false;
-  reloaded.on("thread/read", (params) => ({
+  reloaded.on("thread/read", () => ({
     ...readResponse("ref_a", {
       status: { type: resumed ? "idle" : "notLoaded" },
       evener: {
@@ -2268,7 +2268,6 @@ test("reload after a failed restart write reconciles persisted uncertainty with 
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: params.requestGeneration ?? 1,
   }));
   reloaded.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
   reloaded.emitReady();

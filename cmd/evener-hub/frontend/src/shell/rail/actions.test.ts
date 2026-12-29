@@ -381,10 +381,10 @@ describe("delete response fences", () => {
       client.on("evener/project/delete", () => deletionResponse.promise);
       const readStarted = deferred<void>();
       const finishRead = deferred<void>();
-      client.on("thread/read", async (params) => {
+      client.on("thread/read", async () => {
         readStarted.resolve();
         await finishRead.promise;
-        return { ...currentRead("local:gone"), requestGeneration: params.requestGeneration };
+        return { ...currentRead("local:gone") };
       });
       connectionStore.getState().connect(client);
       const hydration = threadsStore.getState().ensureThread("local:gone");

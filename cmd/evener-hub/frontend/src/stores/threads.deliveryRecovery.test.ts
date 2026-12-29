@@ -380,7 +380,7 @@ for (const status of ["active", "idle"]) {
     setMutationStorageForTests(storage);
     const fake = connectFakeClient("connecting");
     let snapshot = readResponse("ref_a", { status: { type: "restartRequired" } });
-    fake.on("thread/read", (params) => ({ ...snapshot, requestGeneration: params.requestGeneration }));
+    fake.on("thread/read", () => ({ ...snapshot }));
     fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
     fake.emitReady();
     await threadsStore.getState().ensureThread("ref_a");
@@ -438,7 +438,7 @@ async function loseStop(opened = liveRead()) {
   setMutationStorageForTests(storage);
   const fake = connectFakeClient("connecting");
   let snapshot = opened;
-  fake.on("thread/read", (params) => ({ ...snapshot, requestGeneration: params.requestGeneration }));
+  fake.on("thread/read", () => ({ ...snapshot }));
   fake.on("turn/interrupt", () => {
     throw new RequestTimeoutError("no answer");
   });
@@ -699,7 +699,7 @@ async function loseEditAnswer() {
   setMutationStorageForTests(new MutationOutboxIndexedDB());
   const fake = connectFakeClient("connecting");
   let snapshot = readResponse("ref_a", { status: { type: "active" } });
-  fake.on("thread/read", (params) => ({ ...snapshot, requestGeneration: params.requestGeneration }));
+  fake.on("thread/read", () => ({ ...snapshot }));
   fake.on("turn/cancelQueued", () => {
     throw new RequestTimeoutError("no answer");
   });
@@ -1496,7 +1496,7 @@ test.each(["active", "idle"])(
     setMutationStorageForTests(storage);
     const fake = connectFakeClient("connecting");
     let snapshot = readResponse("ref_a", { status: { type: "restartRequired" } });
-    fake.on("thread/read", (params) => ({ ...snapshot, requestGeneration: params.requestGeneration }));
+    fake.on("thread/read", () => ({ ...snapshot }));
     const delivered = deferred<void>();
     fake.on("turn/queue", (params) => {
       delivered.resolve();
@@ -1531,7 +1531,7 @@ test.each(["active", "idle"])(
     setMutationStorageForTests(storage);
     const fake = connectFakeClient("connecting");
     let snapshot = readResponse("ref_a", { status: { type: "restartRequired" } });
-    fake.on("thread/read", (params) => ({ ...snapshot, requestGeneration: params.requestGeneration }));
+    fake.on("thread/read", () => ({ ...snapshot }));
     const delivered = deferred<void>();
     fake.on("turn/queue", (params) => {
       delivered.resolve();

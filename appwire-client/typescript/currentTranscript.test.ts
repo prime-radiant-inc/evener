@@ -31,6 +31,7 @@ function readWithItems(ref: string, items: ThreadItem[]) {
   const read = currentRead(ref);
   return {
     ...read,
+    requestGeneration: 1,
     thread: {
       ...read.thread,
       turns: [{ id: "turn_1", status: "completed", itemsView: "full" as const, items }],

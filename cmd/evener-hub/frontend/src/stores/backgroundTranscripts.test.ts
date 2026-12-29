@@ -201,10 +201,10 @@ function connectFake(capabilityVersion = 1, outline = false): FakeClient {
   const client = new FakeClient("ready");
   if (outline) client.scriptHandshake(outlineInitialize() as never);
   client.on("evener/navigation/read", navigationRead);
-  client.on("thread/read", (params) => ({
-    ...currentRead(params.ref ?? "local:root"),
-    requestGeneration: params.requestGeneration,
-  }));
+  client.on("thread/read", (params) => {
+    const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? "local:root");
+    return response;
+  });
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
   initNavigation(client, {

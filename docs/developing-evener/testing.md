@@ -1030,14 +1030,18 @@ hand-written `setState`, and wire a ready fake with `connectReadyFakeClient()`
 Five contracts that repeatedly bite store-test authors, none of them visible
 from the assertion that fails:
 
-- A store fixture's `thread/read` handler must echo the request generation
-  (`requestGeneration: params.requestGeneration ?? …`), or the response is
-  thrown away: `readDisposition` (appwire-client/typescript/transcriptHistory.ts)
+- A `thread/read` handler registered on a `FakeClient` leaves
+  `requestGeneration` out, because the fake stamps each response with its own
+  request's generation. A response fixture a handler returns carries no
+  `requestGeneration` of its own for the same reason, and a test that models a
+  specific generation sets it where it builds its response. A response whose
+  properties are getters that the test reads for their side effect keeps an
+  explicit `requestGeneration`, because the fake returns a response that
+  already carries a generation untouched and does not spread it. A handler on
+  another fake (for example a `FakeSocket`) echoes the generation itself,
+  because `readDisposition` (appwire-client/typescript/transcriptHistory.ts)
   discards a latest-window response whose `requestGeneration` is older than
-  the held history's `issuedGeneration`, so a handler returning a static
-  fixture with a stale default generation turns the read into a silent no-op
-  — issued on the wire, never applied to the model. Assert on wire request
-  counts when only issuance matters.
+  the held history's `issuedGeneration`.
 - `holdNextWriteTransaction(stores)`
   (src/stores/testing/stalledIndexedDB.ts) matches the next readwrite
   transaction opened over exactly that store set, not the cache method that

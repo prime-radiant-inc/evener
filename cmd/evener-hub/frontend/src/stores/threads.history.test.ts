@@ -147,7 +147,7 @@ describe("versioned history: resync", () => {
     // Echo the generation this re-read was issued with: a resync re-read can
     // carry any generation (a model seeded across tests issues the next one,
     // not a fresh 1), and a stale hardcoded answer is dropped as superseded.
-    fake.on("thread/read", (params) => read("after-resync", { epoch: 1, requestGeneration: params.requestGeneration }));
+    fake.on("thread/read", () => read("after-resync", { epoch: 1 }));
     fake.emitNotification({
       method: "evener/thread/resync",
       params: { threadId: THREAD_ID, ref: REF, bootGeneration: "1", epoch: 1 },
@@ -225,7 +225,7 @@ describe("versioned history: below-floor held snapshot", () => {
       if (params.heldSnapshot !== undefined) {
         throw new WireError("stale", -32000, { evenerErrorInfo: "transcriptItemCursorStale" });
       }
-      return read("recovered", { length: 300, requestGeneration: params.requestGeneration });
+      return read("recovered", { length: 300 });
     });
     await threadsStore.getState().refreshThread(REF);
 
@@ -265,7 +265,7 @@ describe("versioned history: below-floor held snapshot", () => {
       if (params.heldSnapshot !== undefined) {
         throw new WireError("stale", -32000, { evenerErrorInfo: "transcriptItemCursorStale" });
       }
-      return withWaiting(read("recovered", { length: 300, requestGeneration: params.requestGeneration }), {
+      return withWaiting(read("recovered", { length: 300 }), {
         waitingInputUnknown: true,
       });
     });
@@ -300,7 +300,7 @@ describe("versioned history: below-floor held snapshot", () => {
       if (params.heldSnapshot !== undefined) {
         throw new WireError("stale", -32000, { evenerErrorInfo: "transcriptItemCursorStale" });
       }
-      return read("recovered", { length: 300, requestGeneration: params.requestGeneration });
+      return read("recovered", { length: 300 });
     });
     await threadsStore.getState().refreshThread(REF);
 

@@ -43,10 +43,10 @@ afterEach(() => {
 function connectClient(): FakeClient {
   const fake = new FakeClient("ready");
   fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
-  fake.on("thread/read", (params) => ({
-    ...currentRead(params.ref ?? REF),
-    requestGeneration: params.requestGeneration,
-  }));
+  fake.on("thread/read", (params) => {
+    const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? REF);
+    return response;
+  });
   fake.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(fake);
   return fake;

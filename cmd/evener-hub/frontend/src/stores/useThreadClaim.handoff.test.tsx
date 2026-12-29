@@ -70,7 +70,7 @@ function SourceObservation() {
 
 async function mountedConversation() {
   const client = new FakeClient("ready");
-  client.on("thread/read", (params) => ({ ...response(), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", () => ({ ...response() }));
   client.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(client);
   const pane: OpenPaneRecord = { id: "claim-pane", type: "session", params: { ref }, slot: "main" };
@@ -300,7 +300,7 @@ async function rejectedConversation(prepareBeforeRejection = false) {
 
 async function survivingReader(readView?: ReturnType<typeof retainedTranscriptReadView>) {
   const client = new FakeClient("ready");
-  client.on("thread/read", (params) => ({ ...response(), requestGeneration: params.requestGeneration }));
+  client.on("thread/read", () => ({ ...response() }));
   client.on("thread/unsubscribe", () => ({}));
   act(() => connectionStore.getState().connect(client));
   const survivor = render(<RejectionProbe readView={readView} />);

@@ -26,11 +26,11 @@ for (const bufferedRevision of [1, 2, 3, undefined]) {
     const replacement = deferred<ThreadReadResponse>();
     let reads = 0;
     let generation = 0;
-    const initial = currentRead(ref);
+    const { requestGeneration: _generation, ...initial } = currentRead(ref);
     initial.thread.evener.queue = { revision: 0 };
     fake.on("thread/read", (params) => {
       reads++;
-      if (reads === 1) return { ...initial, requestGeneration: params.requestGeneration };
+      if (reads === 1) return { ...initial };
       generation = params.requestGeneration ?? 0;
       return replacement.promise;
     });
@@ -48,8 +48,7 @@ for (const bufferedRevision of [1, 2, 3, undefined]) {
       });
       expect(pendingThreadHydrationUpdatesForTests()).toHaveLength(1);
     }
-    const response = currentRead(ref);
-    response.requestGeneration = generation;
+    const { requestGeneration: _responseGeneration, ...response } = currentRead(ref);
     response.thread.name = "replacement";
     response.thread.evener.queue = { revision: 2, preview: ["snapshot"] };
     replacement.resolve(response);
@@ -66,8 +65,7 @@ for (const bufferedVersion of [0, 2]) {
   test(`ordinary opening keeps response recorded input over a pre-cut version ${bufferedVersion}`, async () => {
     const fake = new FakeClient("ready");
     const read = deferred<ThreadReadResponse>();
-    let generation: number | undefined;
-    const response = currentRead(ref);
+    const { requestGeneration: _generation, ...response } = currentRead(ref);
     const item = {
       id: "item_before_cut",
       turnId: "turn_before_cut",
@@ -81,8 +79,7 @@ for (const bufferedVersion of [0, 2]) {
     response.snapshot = { incarnation: "inc-1", length: 1 };
     response.overlay = [];
     response.thread.turns = [{ id: "turn_before_cut", status: "completed", itemsView: "full", items: [item] }];
-    fake.on("thread/read", (params) => {
-      generation = params.requestGeneration;
+    fake.on("thread/read", () => {
       return read.promise;
     });
     fake.on("thread/unsubscribe", () => ({}));
@@ -102,7 +99,6 @@ for (const bufferedVersion of [0, 2]) {
       },
     });
     expect(pendingThreadHydrationUpdatesForTests()).toHaveLength(1);
-    response.requestGeneration = generation;
     read.resolve(response);
     await opening;
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
@@ -118,9 +114,8 @@ for (const authority of ["absent", "absent-with-delta", "response-owned", "recor
   test(`ordinary opening keeps the response cut over a pre-cut overlay slot, authority ${authority}`, async () => {
     const fake = new FakeClient("ready");
     const read = deferred<ThreadReadResponse>();
-    let generation: number | undefined;
     let readEntered = false;
-    const response = currentRead(ref);
+    const { requestGeneration: _generation, ...response } = currentRead(ref);
     response.thread.turns = [];
     response.overlay = [];
     response.snapshot = { incarnation: "inc-1", length: 0 };
@@ -163,8 +158,7 @@ for (const authority of ["absent", "absent-with-delta", "response-owned", "recor
         },
       ];
     }
-    fake.on("thread/read", (params) => {
-      generation = params.requestGeneration;
+    fake.on("thread/read", () => {
       readEntered = true;
       return read.promise;
     });
@@ -182,7 +176,6 @@ for (const authority of ["absent", "absent-with-delta", "response-owned", "recor
       });
       expect(pendingThreadHydrationUpdatesForTests()).toHaveLength(2);
     }
-    response.requestGeneration = generation;
     read.resolve(response);
     await opening;
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);

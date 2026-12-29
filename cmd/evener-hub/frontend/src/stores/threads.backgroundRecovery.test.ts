@@ -31,7 +31,7 @@ function connectOutlineFake(selected: string, text: string): FakeClient {
   const fake = connectReadyFakeClient((client) => {
     client.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
     client.on("thread/read", (params) => {
-      const response = currentRead(params.ref ?? selected);
+      const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? selected);
       response.snapshot = { incarnation: "inc-1", length: 1 };
       response.thread.turns = [
         {
@@ -52,7 +52,7 @@ function connectOutlineFake(selected: string, text: string): FakeClient {
           ],
         },
       ];
-      return { ...response, requestGeneration: params.requestGeneration };
+      return { ...response };
     });
     client.on("thread/unsubscribe", () => ({}));
   });
@@ -95,9 +95,9 @@ describe("background transcript recovery", () => {
       // No cached seed may hide the foreground transport failure.
       await cache.clear(HUB);
       let reads = 0;
-      fake.on("thread/read", (params) => {
+      fake.on("thread/read", () => {
         if (++reads === 1) throw new Error("transient foreground read failure");
-        return { ...currentRead(ref), requestGeneration: params.requestGeneration };
+        return (({ requestGeneration: _generation, ...response }) => response)(currentRead(ref));
       });
       const opening = threadsStore
         .getState()
@@ -285,7 +285,7 @@ describe("accepted-copy journal replay", () => {
       const fake = new FakeClient("ready");
       fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
       fake.on("thread/read", (params) => {
-        const response = currentRead(params.ref ?? selected);
+        const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? selected);
         response.snapshot = { incarnation: "inc-1", length: 1 };
         response.thread.evener.mutationStateAuthoritative = true;
         response.thread.turns = [
@@ -306,7 +306,7 @@ describe("accepted-copy journal replay", () => {
             ],
           },
         ];
-        return { ...response, requestGeneration: params.requestGeneration };
+        return { ...response };
       });
       fake.on("thread/unsubscribe", () => ({}));
       let queueCalls = 0;
@@ -418,7 +418,7 @@ describe("accepted-copy journal replay", () => {
       const fake = new FakeClient("ready");
       fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
       fake.on("thread/read", (params) => {
-        const response = currentRead(params.ref ?? selected);
+        const { requestGeneration: _generation, ...response } = currentRead(params.ref ?? selected);
         response.snapshot = { incarnation: "inc-1", length: 1 };
         response.thread.evener.mutationStateAuthoritative = true;
         // The daemon now presents the REPLACEMENT instance.
@@ -441,7 +441,7 @@ describe("accepted-copy journal replay", () => {
             ],
           },
         ];
-        return { ...response, requestGeneration: params.requestGeneration };
+        return { ...response };
       });
       fake.on("thread/unsubscribe", () => ({}));
       connectionStore.getState().connect(fake);
