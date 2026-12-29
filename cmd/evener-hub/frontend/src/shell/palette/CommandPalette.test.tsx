@@ -1124,7 +1124,7 @@ test("/help updates a sequence with repeated presses when it is rebound live", a
   expect(pressed).toEqual(["Ctrl", "W", "Ctrl", "X"]);
 });
 
-test("/help lists the UX-fix chords the old table never had", async () => {
+test("/help lists the Mod+B, Mod+I, Mod+J, Mod+' and arrow chords once each", async () => {
   const user = userEvent.setup();
   await openHelpFromCommand(user);
 
