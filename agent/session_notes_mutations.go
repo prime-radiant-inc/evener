@@ -252,7 +252,7 @@ func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
 func (s *Session) snapshotSessionURLsLocked() []schema.SessionURL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]schema.SessionURL(nil), s.sessionURLs...)
+	return append([]schema.SessionURL(nil), s.notes.urls...)
 }
 
 // restoreSessionURLsLocked replaces the session URL list. Callers hold
@@ -260,7 +260,7 @@ func (s *Session) snapshotSessionURLsLocked() []schema.SessionURL {
 func (s *Session) restoreSessionURLsLocked(urls []schema.SessionURL) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessionURLs = append([]schema.SessionURL(nil), urls...)
+	s.notes.urls = append([]schema.SessionURL(nil), urls...)
 }
 
 // mutateAgentNoteSerialized stores the agent note, persists it, and emits
@@ -279,7 +279,7 @@ func (s *Session) mutateAgentNoteSerialized(note string) (stored string, changed
 	stored, changed = s.stageAgentNote(note)
 	if err = s.persistNotesMetaLocked(); err != nil {
 		s.mu.Lock()
-		s.agentNote = prevAgent
+		s.notes.agent = prevAgent
 		s.mu.Unlock()
 		s.metaSaveMu.Unlock()
 		return stored, changed, "", "", err
@@ -396,7 +396,7 @@ func (s *Session) HumanNoteForTest() string {
 func (s *Session) SessionURLsForTest() []schema.SessionURL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]schema.SessionURL(nil), s.sessionURLs...)
+	return append([]schema.SessionURL(nil), s.notes.urls...)
 }
 
 // The literal framing shared-notes blocks are rendered with. Kept as constants

@@ -313,23 +313,15 @@ type Session struct {
 	envContextState *envctx.State
 
 	launchEnvBaseline envctx.Snapshot // the runtime facts the launch prompt printed
-	// notesLastProjected is the last shared-notes block
-	// maybeAppendNotesContext appended as a NOTES_CONTEXT turn. The
-	// projection appends only when the rendered block differs from this
-	// record, so consecutive rounds with no notes change append once rather
-	// than re-emitting a limit-sized block every round. Cleared by
-	// resetNotesProjectionAfterCompaction when compaction folds history away
-	// (the model must re-see the current state), and seeded from restored
-	// history on resume (see below). Guarded by mu.
-	notesLastProjected string
-	// notesEverProjected reports whether this process has ever projected a
-	// non-empty notes block. It distinguishes the transition-to-empty case
-	// (append the explicit cleared marker so the next model request
-	// reflects the cleared list) from the never-populated case (project
-	// nothing, keeping a fresh session's history byte-identical). Seeded
-	// from restored history on resume alongside notesLastProjected.
-	// Guarded by mu.
-	notesEverProjected bool
+	// notes owns the shared-notes store: the staged agent note and URL list
+	// (mutators write them before their metadata save and roll them back
+	// when it fails), the committed cut every reader observes, and the
+	// last-projected NOTES_CONTEXT record. The staged fields and the record
+	// are guarded by mu; the committed cut is an atomic load. Session keeps
+	// notesUpdateMu, the metadata save and event publication, and the
+	// mutation store stays the authority for the committed human note. See
+	// notes_state.go.
+	notes notesState
 	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
 	// until the next consuming assistant turn settles. Guarded by mu.
 	pendingToolPreviews map[string]string
@@ -1258,21 +1250,8 @@ type Session struct {
 	// operation persisted on the skill lifecycle snapshot
 	// (skillLifecycle.PendingCompaction), which applyPendingForceCompact reads
 	// for instructions and resumeSkillCompaction re-arms after a restart.
-	pinnedNoteText string // note awaiting handoff at the next compaction (agent- or elicitor-authored); injected verbatim then cleared
-	pinnedNoteGen  uint64 // bumped on every pinnedNoteText set/clear/claim; lets a fold's publication claim consume exactly the note it captured, never a newer one pinned mid-fold. Guarded by mu.
-	// shared-notes state (human/agent whiteboards plus URL list)
-	agentNote   string              // agent's session whiteboard (a short capsule in lines); persisted via Meta().AgentNote. Guarded by mu.
-	sessionURLs []schema.SessionURL // agent-curated session URL list; persisted via Meta().SessionURLs. Guarded by mu.
-	// notesCommitted is the last committed notes cut — human note, agent note,
-	// URL list, and ever-projected flag installed together. Readers (Meta, the
-	// projection snapshot, notes_read) take one atomic load, so they never
-	// straddle a mutation and never observe a value whose metadata save has not
-	// landed. Publishers store a new cut only at commit points: session
-	// construction/restore, after a notes mutation's metadata save returns nil,
-	// when SetHumanNote commits, and when a projection marks the store as ever
-	// projected. The live fields above remain the staging store for mutators;
-	// this pointer is the readers' view. The value is never mutated in place.
-	notesCommitted                    atomic.Pointer[committedNotesState]
+	pinnedNoteText                    string // note awaiting handoff at the next compaction (agent- or elicitor-authored); injected verbatim then cleared
+	pinnedNoteGen                     uint64 // bumped on every pinnedNoteText set/clear/claim; lets a fold's publication claim consume exactly the note it captured, never a newer one pinned mid-fold. Guarded by mu.
 	pendingInstructions               string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
 	forceRequested                    bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
 	nudgedSinceCompact                bool   // warning-nudge latch; reset on any compaction

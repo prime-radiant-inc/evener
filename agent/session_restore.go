@@ -985,8 +985,8 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// Strip rather than normalize: the persisted value already carries the write
 	// path's collapse and clamp, and re-normalizing could reshape it (a clamped
 	// note can end in a space that a second collapse would drop).
-	s.agentNote = runetrim.StripTextControls(meta.AgentNote)
-	s.sessionURLs = sanitizeRestoredURLs(meta.SessionURLs)
+	s.notes.agent = runetrim.StripTextControls(meta.AgentNote)
+	s.notes.urls = sanitizeRestoredURLs(meta.SessionURLs)
 	// Seed the notes-projection record from the raw form captured above, so the
 	// change-gated projection (maybeAppendNotesContext) does not re-emit a
 	// snapshot the model already saw: the last NOTES_CONTEXT turn in the resumed
@@ -994,8 +994,8 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// the store as having been projected (the transition-to-empty rule), even
 	// when the current store is empty — in that case the next projection after
 	// new content still emits, and a still-empty store stays silent.
-	s.notesLastProjected = restoredNotesBlock
-	s.notesEverProjected = notesEverProjected
+	s.notes.lastProjected = restoredNotesBlock
+	s.notes.everProjected = notesEverProjected
 	s.restoreMemoryProjection(s.history)
 }
 
