@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
@@ -632,7 +633,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 func (s *Session) dispatchToolCall(ctx context.Context, call llm.ToolCallData, prevalidated bool) tool.ExecResult {
 	toolStart := s.sclock().Now()
 	var readPath string
-	var readBefore readStamp
+	var readBefore readhistory.Stamp
 	trackRepeat := false
 	if call.Name == "read_file" {
 		if path, ok := s.readFilePath(call.Arguments); ok {
@@ -1398,13 +1399,20 @@ func (s *Session) hasTranscriptWriter() bool {
 	return s.transcript != nil
 }
 
-// trackReadFile records that a file has been read in this session.
-func (s *Session) trackReadFile(path string) { s.recordFileState(path, false, false) }
+// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
+// and clearPriorReads takes readFilesMu under s.mu.
+func (s *Session) trackReadFile(path string) {
+	abs := s.resolveFilePath(path)
+	stamp, ok := statReadStamp(abs)
+	s.readFilesMu.Lock()
+	s.readHistory.RecordRead(abs, stamp, ok)
+	s.readFilesMu.Unlock()
+}
 
 func (s *Session) wasFileReadIn(env execenv.ExecutionEnvironment, path string) bool {
 	abs := resolvePathIn(env, path)
 	s.readFilesMu.RLock()
-	_, seen := s.readFiles[abs]
+	seen := s.readHistory.WasRead(abs)
 	s.readFilesMu.RUnlock()
 	return seen
 }
@@ -1419,60 +1427,23 @@ func (s *Session) clearSubtreeReadStateIn(env execenv.ExecutionEnvironment, path
 	if abs == "" {
 		return
 	}
-	prefix := abs
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
-	}
 	s.readFilesMu.Lock()
 	defer s.readFilesMu.Unlock()
-	delete(s.readFiles, abs)
-	delete(s.priorReads, abs)
-	delete(s.fileStamps, abs)
-	for k := range s.readFiles {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.readFiles, k)
-		}
-	}
-	for k := range s.priorReads {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.priorReads, k)
-		}
-	}
-	for k := range s.fileStamps {
-		if strings.HasPrefix(k, prefix) {
-			delete(s.fileStamps, k)
-		}
-	}
+	s.readHistory.DropSubtree(abs)
 }
 
-func (s *Session) recordFileState(path string, invalidateReads, deleted bool) {
-	// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
-	// and clearPriorReads takes readFilesMu under s.mu.
+func (s *Session) trackFileChange(path string, deleted bool) {
 	abs := s.resolveFilePath(path)
-	stamp, hasStamp := readStamp{}, false
-	if !deleted {
-		stamp, hasStamp = statReadStamp(abs)
+	if deleted {
+		s.readFilesMu.Lock()
+		s.readHistory.RecordDelete(abs)
+		s.readFilesMu.Unlock()
+		return
 	}
+	stamp, ok := statReadStamp(abs)
 	s.readFilesMu.Lock()
-	defer s.readFilesMu.Unlock()
-	if invalidateReads {
-		delete(s.priorReads, abs)
-	}
-	if !deleted {
-		s.readFiles[abs] = true
-	}
-	if hasStamp {
-		s.setFileStampLocked(abs, stamp)
-	} else {
-		delete(s.fileStamps, abs)
-	}
-}
-
-func (s *Session) setFileStampLocked(abs string, stamp readStamp) {
-	if s.fileStamps == nil {
-		s.fileStamps = map[string]readStamp{}
-	}
-	s.fileStamps[abs] = stamp
+	s.readHistory.RecordWrite(abs, stamp, ok)
+	s.readFilesMu.Unlock()
 }
 
 // patchFileState compares path's current on-disk stamp against the session's
@@ -1480,12 +1451,12 @@ func (s *Session) setFileStampLocked(abs string, stamp readStamp) {
 func (s *Session) patchFileState(path string) tool.PatchFileState {
 	abs := s.resolveFilePath(path)
 	s.readFilesMu.RLock()
-	recorded, seen := s.fileStamps[abs]
+	recorded, seen := s.readHistory.Stamp(abs)
 	s.readFilesMu.RUnlock()
 	if !seen {
 		return tool.PatchFileStateUnknown
 	}
-	if current, ok := statReadStamp(abs); ok && sameReadStamp(recorded, current) {
+	if current, ok := statReadStamp(abs); ok && readhistory.SameStamp(recorded, current) {
 		return tool.PatchFileStateUnchanged
 	}
 	return tool.PatchFileStateChanged

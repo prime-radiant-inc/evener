@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -144,9 +145,23 @@ func (s *Session) nameSessionFromCompactionTurn(ctx context.Context, turn schema
 	return s.nameSessionFromCompactionTurnGated(ctx, turn, ungatedFoldRevision)
 }
 
-func (s *Session) readMemoryIndex(scope string) memoryProjection {
+func (s *Session) readMemoryIndex(scope string) memoryview.Projection {
 	p, _ := s.readMemoryScope(context.Background(), scope, nil)
 	return p
+}
+
+// memoryBaselineFor returns the index the session already knows for scope.
+func (s *Session) memoryBaselineFor(scope string) (memoryview.Baseline, bool) {
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
+	return s.memoryView.Baseline(scope)
+}
+
+// memoryFlightOf returns the scope's index read in flight, or nil. Callers
+// hold memoryMu.
+func (s *Session) memoryFlightOf(scope string) *memoryview.IndexFlight {
+	flight, _ := s.memoryView.Flight(scope)
+	return flight
 }
 
 // cliMCPToolNamesSnapshot returns the excluded CLI-only tool names under the

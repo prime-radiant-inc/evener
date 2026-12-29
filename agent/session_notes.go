@@ -362,7 +362,7 @@ func (s *Session) setAgentNote(note string) (stored string, changed bool) {
 func (s *Session) stageAgentNote(note string) (stored string, changed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ApplyAgentNote(&s.agentNote, note)
+	return ApplyAgentNote(&s.notes.agent, note)
 }
 
 // addSessionURL validates url plus label, canonicalizes the URL, appends it to
@@ -400,7 +400,7 @@ func (s *Session) stageSessionURLAdd(rawURL, label string) (schema.SessionURL, e
 	if artifactsDir, err := schema.SessionArtifactsDir(s.stateDir, s.id); err == nil {
 		extraRoots = append(extraRoots, artifactsDir)
 	}
-	return ApplySessionURLAdd(&s.sessionURLs, rawURL, label, cwd, extraRoots, s.sclock().Now().UTC().Unix())
+	return ApplySessionURLAdd(&s.notes.urls, rawURL, label, cwd, extraRoots, s.sclock().Now().UTC().Unix())
 }
 
 // removeSessionURL deletes the entry with id, reporting whether one was found,
@@ -421,7 +421,7 @@ func (s *Session) removeSessionURL(id string) bool {
 func (s *Session) stageSessionURLRemove(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ApplySessionURLRemove(&s.sessionURLs, id)
+	return ApplySessionURLRemove(&s.notes.urls, id)
 }
 
 // publishStandaloneNotesCommit publishes the live store after a direct-commit

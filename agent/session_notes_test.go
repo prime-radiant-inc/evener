@@ -25,7 +25,7 @@ func newTestNotesSession(t *testing.T, cwd string) *Session {
 func (s *Session) sessionURLsForTest() []schema.SessionURL {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]schema.SessionURL(nil), s.sessionURLs...)
+	return append([]schema.SessionURL(nil), s.notes.urls...)
 }
 
 func TestNormalizeLabelCollapsesWhitespaceAndClamps(t *testing.T) {

@@ -21,94 +21,59 @@ func clientMutationCommittedHumanNote(store *mutationstore.Store) string {
 	return ""
 }
 
-// notesSnapshot reads the committed human and agent notes.
-func (s *Session) notesSnapshot() (human, agentNote string) {
-	human, agentNote, _ = s.notesSnapshotAll()
-	return human, agentNote
-}
-
-// committedNotesState is one committed notes cut: every notes value a reader
-// may observe, installed together through Session.notesCommitted.
-//
-// The human note carries no presence flag. Every reader surface (Meta,
-// notesSnapshot, notesSnapshotAll, the projection renderer) collapses
-// "authority not established" and "saved clear" to "", exactly as the reads did
-// before this cut existed, so no consumer distinguishes them;
-// ReadCanonicalHumanNote still reports presence from disk for callers that act
-// on it.
-type committedNotesState struct {
-	human         string
-	agent         string
-	urls          []schema.SessionURL
-	everProjected bool
-}
-
-// committedNotesBaseLocked builds the next published cut from the live store,
-// carrying the previously published human note forward unless humanOverride is
-// non-nil. Callers hold notesUpdateMu (construction is single-threaded and runs
-// before the session is shared), which serializes every publisher, so the
-// carried value cannot move underneath them.
-func (s *Session) committedNotesBaseLocked(humanOverride *string) committedNotesState {
+// commitNotesLocked commits the staged store as the committed cut. Callers hold
+// notesUpdateMu and call it only at a durability point: after a notes mutator's
+// metadata save returned nil, or at construction. The failure paths (a
+// rolled-back mutation, a rolled-back URL removal) never commit, so a value a
+// reader observed is never retracted.
+func (s *Session) commitNotesLocked(humanOverride *string) {
 	s.mu.Lock()
-	next := committedNotesState{
-		agent:         s.agentNote,
-		urls:          append([]schema.SessionURL(nil), s.sessionURLs...),
-		everProjected: s.notesEverProjected,
-	}
+	cut := s.notes.staged()
 	s.mu.Unlock()
-	if published := s.notesCommitted.Load(); published != nil {
-		next.human = published.human
-	}
-	if humanOverride != nil {
-		next.human = *humanOverride
-	}
-	return next
+	s.notes.commit(cut, humanOverride)
 }
 
-// publishCommittedNotesLocked publishes the live store as the committed cut.
-// Callers hold notesUpdateMu and call it only at a durability point: after a
-// notes mutator's metadata save returned nil, or when a projection records the
-// ever-projected flag. The failure paths (a rolled-back mutation, a rolled-back
-// URL removal) never call it, so a value a reader observed is never retracted;
-// restoreSessionURLsLocked deliberately has no publish of its own.
+// publishCommittedNotesLocked publishes the staged store as the committed cut
+// after a notes mutator's metadata save returned nil.
 func (s *Session) publishCommittedNotesLocked() {
-	next := s.committedNotesBaseLocked(nil)
-	s.notesCommitted.Store(&next)
+	s.commitNotesLocked(nil)
 }
 
 // publishCommittedHumanNoteLocked publishes the mutation store's committed
-// canonical human note as the cut's human field, carrying the agent note, URL
-// list, and ever-projected flag forward. SetHumanNote is the only writer of the
-// committed human note, and every notes publisher holds notesUpdateMu, so the
-// carried fields cannot move underneath this publish.
+// canonical human note as the cut's human field. SetHumanNote is the only writer
+// of the committed human note, and every notes publisher holds notesUpdateMu, so
+// the carried fields cannot move underneath this publish.
 func (s *Session) publishCommittedHumanNoteLocked() {
 	human := clientMutationCommittedHumanNote(s.clientMutations)
-	next := s.committedNotesBaseLocked(&human)
-	s.notesCommitted.Store(&next)
+	s.commitNotesLocked(&human)
 }
 
 // seedCommittedNotes installs the first published cut during session
-// construction: the restored (or empty) live store plus the mutation store's
+// construction: the restored (or empty) staged store plus the mutation store's
 // committed human note. It runs before the session serves any reader, so it
 // needs no publisher lock.
 func (s *Session) seedCommittedNotes() {
 	human := clientMutationCommittedHumanNote(s.clientMutations)
-	next := s.committedNotesBaseLocked(&human)
-	s.notesCommitted.Store(&next)
+	s.commitNotesLocked(&human)
 }
 
-// notesLiveSnapshot reads the notes store as staged: the live agent note, URL
-// list, and ever-projected flag, plus the mutation store's committed human
-// note. The metadata write uses it, because that write is the durability point
-// for a mutation whose value is still staged; readers take the published
-// committed cut instead (notesProjectionSnapshot).
+// notesLiveSnapshot reads the notes store as staged: the agent note, URL list,
+// and ever-projected flag, plus the mutation store's committed human note. The
+// metadata write uses it, because that write is the durability point for a
+// mutation whose value is still staged; readers take the published committed
+// cut instead (notesProjectionSnapshot).
 func (s *Session) notesLiveSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
 	s.mu.Lock()
-	agent, everProjected = s.agentNote, s.notesEverProjected
-	urls = append([]schema.SessionURL(nil), s.sessionURLs...)
+	cut := s.notes.staged()
 	s.mu.Unlock()
 	human = clientMutationCommittedHumanNote(s.clientMutations)
-	return human, agent, urls, everProjected
+	return human, cut.agent, cut.urls, cut.everProjected
+}
+
+// notesSnapshot reads the committed human and agent notes.
+func (s *Session) notesSnapshot() (human, agentNote string) {
+	human, agentNote, _ = s.notesSnapshotAll()
+	return human, agentNote
 }
 
 // notesSnapshotAll reads the committed human note, agent note, and URL list as
@@ -121,41 +86,23 @@ func (s *Session) notesSnapshotAll() (human, agent string, urls []schema.Session
 // notesProjectionSnapshot returns one committed notes cut: the human note,
 // agent note, URL list, and ever-projected flag all come from a single atomic
 // load of the published cut, so a concurrent mutation can no longer make the
-// result a mix of pre- and post-mutation values — and a mutation that is still
-// inside its metadata save is not visible at all until that save lands.
-//
-// The fallback covers a session that was never built through NewSession or
-// RestoreSessionFromMetaWithConfig: tests construct &Session{} directly and seed the live
-// fields, and those sessions have no published cut. It reads the live store
-// exactly as every reader did before the cut existed.
+// result a mix of pre- and post-mutation values, and a mutation that is still
+// inside its metadata save is not visible at all until that save lands. The
+// staged fallback covers a session built without NewSession or
+// RestoreSessionFromMetaWithConfig.
 func (s *Session) notesProjectionSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
-	if published := s.notesCommitted.Load(); published != nil {
-		return published.human, published.agent, append([]schema.SessionURL(nil), published.urls...), published.everProjected
+	if cut, ok := s.notes.snapshot(); ok {
+		return cut.human, cut.agent, cut.urls, cut.everProjected
 	}
-	s.mu.Lock()
-	agent, everProjected = s.agentNote, s.notesEverProjected
-	urls = append([]schema.SessionURL(nil), s.sessionURLs...)
-	s.mu.Unlock()
-	human = clientMutationCommittedHumanNote(s.clientMutations)
-	return human, agent, urls, everProjected
+	return s.notesLiveSnapshot()
 }
 
 // maybeAppendNotesContext records a NOTES_CONTEXT turn carrying the current
-// shared-notes block. It runs beside the goal continuation-prompt rendering
-// at turn start and on resume, and before the next round when a note event
-// landed, so human URL removals reach the agent even though the wire pushes
-// travel hub-ward. The persisted note is the source of truth; this turn is
-// its per-turn projection.
-//
-// The projection appends only when the rendered block differs from the last
-// projected block (a per-session last-projected record under mu): unchanged
-// state across consecutive rounds appends nothing, bounding the steady-state
-// cost that re-rendering a limit-sized block every round would impose. A
-// transition to empty still appends the explicit cleared marker (M3), so the
-// next model request reflects the cleared list instead of the stale snapshot.
-// resetNotesProjectionAfterCompaction clears the record when compaction folds
-// history away, so the next projection re-emits the full current state the
-// model can no longer see (the resume/compaction guarantee).
+// shared-notes block. It runs beside the goal continuation-prompt rendering at
+// turn start and on resume, and before the next round when a note event landed,
+// so human URL removals reach the agent even though the wire pushes travel
+// hub-ward. The persisted note is the source of truth; this turn is its per-turn
+// projection.
 func (s *Session) maybeAppendNotesContext() {
 	// Render under the same update lock that serializes every notes store
 	// mutation: a note/URL commit landing between a lock-free render and the
@@ -173,12 +120,10 @@ func (s *Session) maybeAppendNotesContext() {
 	// straddle a notes change; the escaped copy is what the model reads.
 	modelBlock := s.notesContextBlockForModel()
 	s.mu.Lock()
-	if block == s.notesLastProjected {
+	if !s.notes.recordProjection(block) {
 		s.mu.Unlock()
 		return
 	}
-	s.notesLastProjected = block
-	s.notesEverProjected = true
 	// appendTurn takes the history lock itself; holding s.mu across it would
 	// invert the mu-before-history order the lifecycle path relies on. The
 	// record above is set before the append: a concurrent projection attempt
@@ -187,30 +132,23 @@ func (s *Session) maybeAppendNotesContext() {
 	body := llm.UserMachinery(block)
 	modelBody := llm.UserMachinery(modelBlock)
 	s.mu.Unlock()
-	// The ever-projected transition is part of the committed cut: readers use it
-	// to decide whether an empty store renders the explicit cleared marker, so
-	// publish it before the turn that records the projection. It publishes from
-	// the cut already published rather than re-reading the live staging store, so
-	// the transition can never carry a value a mutator has staged but not yet
-	// saved — even if a future caller reaches this without notesUpdateMu.
-	if published := s.notesCommitted.Load(); published != nil && !published.everProjected {
-		next := *published
-		next.everProjected = true
-		s.notesCommitted.Store(&next)
-	}
+	// Readers use the ever-projected flag to decide whether an empty store
+	// renders the explicit cleared marker, so publish it before the turn that
+	// records the projection.
+	s.notes.publishProjected()
 	s.appendTurnWithTranscriptMessage(turn, modelBody, body)
 }
 
 // resetNotesProjectionAfterCompaction clears the last-projected notes record
 // when a CHECKPOINT/SUMMARY turn replaces history: compaction folds away any
 // previously appended NOTES_CONTEXT turns, so the model loses whatever state
-// was last projected. Clearing forces the next maybeAppendNotesContext call
-// to re-emit the full current block rather than staying silent on state the
-// model can no longer see.
+// was last projected. Clearing forces the next maybeAppendNotesContext call to
+// re-emit the full current block rather than staying silent on state the model
+// can no longer see.
 func (s *Session) resetNotesProjectionAfterCompaction() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.notesLastProjected = ""
+	s.notes.resetAfterCompaction()
 }
 
 // lastNotesProjection returns the raw block of the last NOTES_CONTEXT turn in a

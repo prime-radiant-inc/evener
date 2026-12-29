@@ -22,8 +22,10 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -311,49 +313,30 @@ type Session struct {
 	envContextState *envctx.State
 
 	launchEnvBaseline envctx.Snapshot // the runtime facts the launch prompt printed
-	// notesLastProjected is the last shared-notes block
-	// maybeAppendNotesContext appended as a NOTES_CONTEXT turn. The
-	// projection appends only when the rendered block differs from this
-	// record, so consecutive rounds with no notes change append once rather
-	// than re-emitting a limit-sized block every round. Cleared by
-	// resetNotesProjectionAfterCompaction when compaction folds history away
-	// (the model must re-see the current state), and seeded from restored
-	// history on resume (see below). Guarded by mu.
-	notesLastProjected string
-	// notesEverProjected reports whether this process has ever projected a
-	// non-empty notes block. It distinguishes the transition-to-empty case
-	// (append the explicit cleared marker so the next model request
-	// reflects the cleared list) from the never-populated case (project
-	// nothing, keeping a fresh session's history byte-identical). Seeded
-	// from restored history on resume alongside notesLastProjected.
-	// Guarded by mu.
-	notesEverProjected bool
+	// notes owns the shared-notes store: the staged agent note and URL list
+	// (mutators write them before their metadata save and roll them back
+	// when it fails), the committed cut every reader observes, and the
+	// last-projected NOTES_CONTEXT record. The staged fields and the record
+	// are guarded by mu; the committed cut is an atomic load. Session keeps
+	// notesUpdateMu, the metadata save and event publication, and the
+	// mutation store stays the authority for the committed human note. See
+	// notes_state.go.
+	notes notesState
 	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
 	// until the next consuming assistant turn settles. Guarded by mu.
 	pendingToolPreviews map[string]string
 
 	// Memory environments are independent of workspace policy and cwd.
-	memoryMu            sync.Mutex
-	memoryEnvs          map[string]*execenv.LocalExecutionEnvironment
-	memoryRoots         map[string]*execenv.ConfinedFileRoot
-	memoryEnvUsers      map[*execenv.LocalExecutionEnvironment]int
-	memoryEnvFlights    map[string]*memoryEnvironmentFlight
-	memoryClosed        bool
-	memoryLastProjected map[string]memoryProjection
-	memoryEverProjected map[string]bool
-	// memoryBaseline holds, per scope, the index the session already knows: the
-	// last current one projected to it, or the one it wrote or deleted itself.
-	// Compaction and any non-current projection clear it; a resumed session
-	// starts without one.
-	memoryBaseline map[string]memoryIndexBaseline
-	// memoryReadPages holds, per scope and page path, what the session last
-	// knew of each page it read with memory_read; only these pages get change
-	// notices. Compaction keeps them; a resumed session starts without any.
-	memoryReadPages map[string]map[string]memoryPageRecord
-	// memoryReadPageOrder lists, per scope, the tracked pages from least to
-	// most recently read with memory_read; it bounds memoryReadPages.
-	memoryReadPageOrder map[string][]string
-	memoryIndexFlights  map[string]*memoryIndexFlight
+	memoryMu         sync.Mutex
+	memoryEnvs       map[string]*execenv.LocalExecutionEnvironment
+	memoryRoots      map[string]*execenv.ConfinedFileRoot
+	memoryEnvUsers   map[*execenv.LocalExecutionEnvironment]int
+	memoryEnvFlights map[string]*memoryEnvironmentFlight
+	memoryClosed     bool
+	// memoryView is what the session already knows of its memory, per scope:
+	// the index baselines, the read pages, the last projections and the
+	// freshness of the index reads in flight.
+	memoryView memoryview.View
 	// The sole automatic reader per scope owns cleanup until it returns.
 	// Admission and retirement share memoryMu, including the pre-read window.
 	memoryIndexReaders map[string]*execenv.LocalExecutionEnvironment
@@ -1166,17 +1149,11 @@ type Session struct {
 	projectDocs          []ProjectDoc
 	projectDocsTruncated bool
 
-	// read-before-write guardrail
-	readFiles   map[string]bool
+	// readHistory holds the read-before-write markers, the last observed
+	// stamp per resolved path and the line ranges already read from each
+	// read_file path. Guarded by readFilesMu.
 	readFilesMu tracedRWMutex
-	// fileStamps records the last observed (size, mtime) stamp per resolved
-	// path from a successful read or write in this session. Guarded by
-	// readFilesMu.
-	fileStamps map[string]readStamp
-	// priorReads remembers the line ranges already read from each read_file
-	// path, with the file's state and the turn of each read. Guarded by
-	// readFilesMu.
-	priorReads map[string][]priorReadSpan
+	readHistory readhistory.History
 
 	// SESSION_END deduplication: emitted exactly once across ProcessInput and Close.
 	// Guarded by mu; read and written only in session_end.go.
@@ -1273,21 +1250,8 @@ type Session struct {
 	// operation persisted on the skill lifecycle snapshot
 	// (skillLifecycle.PendingCompaction), which applyPendingForceCompact reads
 	// for instructions and resumeSkillCompaction re-arms after a restart.
-	pinnedNoteText string // note awaiting handoff at the next compaction (agent- or elicitor-authored); injected verbatim then cleared
-	pinnedNoteGen  uint64 // bumped on every pinnedNoteText set/clear/claim; lets a fold's publication claim consume exactly the note it captured, never a newer one pinned mid-fold. Guarded by mu.
-	// shared-notes state (human/agent whiteboards plus URL list)
-	agentNote   string              // agent's session whiteboard (a short capsule in lines); persisted via Meta().AgentNote. Guarded by mu.
-	sessionURLs []schema.SessionURL // agent-curated session URL list; persisted via Meta().SessionURLs. Guarded by mu.
-	// notesCommitted is the last committed notes cut — human note, agent note,
-	// URL list, and ever-projected flag installed together. Readers (Meta, the
-	// projection snapshot, notes_read) take one atomic load, so they never
-	// straddle a mutation and never observe a value whose metadata save has not
-	// landed. Publishers store a new cut only at commit points: session
-	// construction/restore, after a notes mutation's metadata save returns nil,
-	// when SetHumanNote commits, and when a projection marks the store as ever
-	// projected. The live fields above remain the staging store for mutators;
-	// this pointer is the readers' view. The value is never mutated in place.
-	notesCommitted                    atomic.Pointer[committedNotesState]
+	pinnedNoteText                    string // note awaiting handoff at the next compaction (agent- or elicitor-authored); injected verbatim then cleared
+	pinnedNoteGen                     uint64 // bumped on every pinnedNoteText set/clear/claim; lets a fold's publication claim consume exactly the note it captured, never a newer one pinned mid-fold. Guarded by mu.
 	pendingInstructions               string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
 	forceRequested                    bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
 	nudgedSinceCompact                bool   // warning-nudge latch; reset on any compaction

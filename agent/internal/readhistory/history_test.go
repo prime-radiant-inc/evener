@@ -1,0 +1,296 @@
+package readhistory
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"testing"
+	"time"
+)
+
+func testStamp(size int64) Stamp {
+	return Stamp{Size: size, ModTime: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+}
+
+func hashOf(s string) [sha256.Size]byte { return sha256.Sum256([]byte(s)) }
+
+func textRead(start, end int, content string) Read {
+	return Read{StartLine: start, EndLine: end, Content: hashOf(content)}
+}
+
+// firstRead records read at turn 7 against a stamp and fails when the history
+// reports it as a repeat.
+func firstRead(t *testing.T, h *History, path string, read Read) {
+	t.Helper()
+	if unchanged, note := h.NoteRead(path, testStamp(10), 7, read); unchanged != nil || note != "" {
+		t.Fatalf("first read reported a repeat: turn=%v note=%q", unchanged, note)
+	}
+}
+
+// A read is a repeat only when an earlier span covers its range from a file
+// whose stamp still matches. A subset of a span is covered regardless of its
+// bytes; an exact range is covered only when its bytes match, because those
+// are the bytes the model already holds.
+func TestNoteReadMarksOnlyCoveredRangesFromTheSameFileState(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/notes.txt"
+	firstRead(t, &h, path, textRead(1, 10, "whole"))
+
+	unchanged, note := h.NoteRead(path, testStamp(10), 9, textRead(2, 4, "subset"))
+	if unchanged == nil || *unchanged != 7 {
+		t.Fatalf("subset read: unchanged turn %v, want the first read's turn 7", unchanged)
+	}
+	if note == "" {
+		t.Fatal("a covered read carries a repeat note")
+	}
+
+	// An exact repeat of the range with the same bytes is covered.
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 10, "whole")); unchanged == nil || *unchanged != 7 {
+		t.Fatalf("exact repeat of the same bytes: unchanged turn %v, want 7", unchanged)
+	}
+	// The same range with different bytes under the same stamp is fresh: an
+	// atomic same-size, same-mtime rewrite changed what the model would see.
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 10, "rewritten")); unchanged != nil {
+		t.Fatal("an exact range whose bytes changed must not be a repeat")
+	}
+	// A different size or mtime means the file changed on disk, so every span
+	// recorded against the old state is stale, even for a subset range.
+	changed := testStamp(11)
+	if unchanged, _ := h.NoteRead(path, changed, 9, textRead(2, 4, "subset")); unchanged != nil {
+		t.Fatal("a subset read after the file changed on disk must not be a repeat")
+	}
+	if unchanged, _ := h.NoteRead(path, changed, 11, textRead(2, 4, "subset")); unchanged == nil || *unchanged != 9 {
+		t.Fatalf("re-read in the new file state: unchanged turn %v, want the first read in that state's turn 9", unchanged)
+	}
+}
+
+// Adjacent and overlapping text spans coalesce into one union, so a read
+// crossing their boundary is covered and is attributed to the earliest read.
+func TestNoteReadCoalescesAdjacentSpansToTheEarliestTurn(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/log.txt"
+	firstRead(t, &h, path, textRead(1, 5, "head"))
+	if _, note := h.NoteRead(path, testStamp(10), 8, textRead(6, 10, "tail")); note != "" {
+		t.Fatalf("second read adjacent to the first recorded a repeat: %q", note)
+	}
+	unchanged, _ := h.NoteRead(path, testStamp(10), 12, textRead(4, 7, "middle"))
+	if unchanged == nil || *unchanged != 7 {
+		t.Fatalf("read crossing the coalesced boundary: unchanged turn %v, want 7", unchanged)
+	}
+}
+
+// Media reads carry no line range. A PDF page selector is covered by the same
+// selector from the same file state; a whole-document media read is covered
+// only when its bytes match.
+func TestNoteReadCoversMediaReadsByPagesOrBytes(t *testing.T) {
+	t.Parallel()
+	t.Run("pdf-pages", func(t *testing.T) {
+		t.Parallel()
+		var h History
+		const path = "/w/doc.pdf"
+		firstRead(t, &h, path, Read{Pages: "1-2", Content: hashOf("sliced-a")})
+		unchanged, _ := h.NoteRead(path, testStamp(10), 9, Read{Pages: "1-2", Content: hashOf("sliced-b")})
+		if unchanged == nil || *unchanged != 7 {
+			t.Fatalf("same pages from the same file state: unchanged turn %v, want 7", unchanged)
+		}
+		if unchanged, _ := h.NoteRead(path, testStamp(10), 9, Read{Pages: "3"}); unchanged != nil {
+			t.Fatal("a page range never read must not be a repeat")
+		}
+	})
+	t.Run("whole-bytes", func(t *testing.T) {
+		t.Parallel()
+		var h History
+		const path = "/w/pixel.png"
+		firstRead(t, &h, path, Read{Content: hashOf("red")})
+		unchanged, _ := h.NoteRead(path, testStamp(10), 9, Read{Content: hashOf("red")})
+		if unchanged == nil || *unchanged != 7 {
+			t.Fatalf("same media bytes: unchanged turn %v, want 7", unchanged)
+		}
+		if unchanged, _ := h.NoteRead(path, testStamp(10), 9, Read{Content: hashOf("blue")}); unchanged != nil {
+			t.Fatal("different media bytes under the same stamp must not be a repeat")
+		}
+	})
+}
+
+// The repeat note strengthens once a span has been repeated three times.
+func TestNoteReadNoteStrengthensAfterThreeRepeats(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/notes.txt"
+	firstRead(t, &h, path, textRead(1, 3, "whole"))
+	var notes []string
+	for i := range 4 {
+		_, note := h.NoteRead(path, testStamp(10), 8, textRead(1, 3, "whole"))
+		if note == "" {
+			t.Fatalf("repeat %d carries no note", i+1)
+		}
+		notes = append(notes, note)
+	}
+	if notes[0] != notes[1] {
+		t.Fatal("the first two repeats of one span carry the same note")
+	}
+	if notes[2] == notes[1] || notes[3] == notes[2] {
+		t.Fatal("from the third repeat on the note must strengthen with the count")
+	}
+}
+
+// A path keeps at most a bounded number of spans, dropping the oldest.
+func TestNoteReadCapsSpansPerPathDroppingTheOldest(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/pixel.png"
+	for i := range maxSpansPerPath + 1 {
+		firstRead(t, &h, path, Read{Content: hashOf(fmt.Sprintf("image-%d", i))})
+	}
+	oldest := Read{Content: hashOf("image-0")}
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, oldest); unchanged != nil {
+		t.Fatal("the oldest span beyond the cap must have been dropped")
+	}
+	newest := Read{Content: hashOf(fmt.Sprintf("image-%d", maxSpansPerPath))}
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, newest); unchanged == nil {
+		t.Fatal("the newest span within the cap must still be recorded")
+	}
+}
+
+// Compaction drops the repeat ranges, because the earlier reads left the
+// context, and keeps the read marker and stamp that prove the session has
+// seen the file.
+func TestClearSpansDropsRepeatRangesAndKeepsReadEvidence(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/notes.txt"
+	h.RecordRead(path, testStamp(10), true)
+	firstRead(t, &h, path, textRead(1, 10, "whole"))
+
+	h.ClearSpans()
+
+	if !h.WasRead(path) {
+		t.Fatal("compaction dropped the read marker")
+	}
+	if stamp, ok := h.Stamp(path); !ok || !SameStamp(stamp, testStamp(10)) {
+		t.Fatalf("compaction dropped the file stamp: stamp=%+v ok=%t", stamp, ok)
+	}
+	unchanged, _ := h.NoteRead(path, testStamp(10), 20, textRead(1, 10, "whole"))
+	if unchanged != nil {
+		t.Fatalf("compaction left a repeat range: unchanged since turn %d", *unchanged)
+	}
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 21, textRead(1, 10, "whole")); unchanged == nil || *unchanged != 20 {
+		t.Fatalf("read after compaction: unchanged turn %v, want the first post-compaction read's turn 20", unchanged)
+	}
+}
+
+// A write invalidates prior ranges even when size and mtime are unchanged.
+func TestForgetSpansKeepsReadMarkerAndStamp(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/notes.txt"
+	firstRead(t, &h, path, textRead(1, 10, "whole"))
+
+	h.RecordWrite(path, testStamp(10), true)
+
+	if !h.WasRead(path) {
+		t.Fatal("invalidating repeat ranges dropped the read marker")
+	}
+	if stamp, ok := h.Stamp(path); !ok || !SameStamp(stamp, testStamp(10)) {
+		t.Fatal("invalidating repeat ranges dropped the file stamp")
+	}
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 5, "subset")); unchanged != nil {
+		t.Fatal("an invalidated range must not read as a repeat")
+	}
+}
+
+func TestPatchDeletePreservesReadEvidenceButDropsStampAndRanges(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path = "/w/file.txt"
+	h.RecordRead(path, testStamp(10), true)
+	firstRead(t, &h, path, textRead(1, 10, "whole"))
+	h.RecordRead(path, Stamp{}, false)
+	if _, ok := h.Stamp(path); ok || !h.WasRead(path) {
+		t.Fatal("a successful read without a stat must keep only the read evidence and ranges")
+	}
+	if turn, _ := h.NoteRead(path, testStamp(10), 8, textRead(1, 5, "subset")); turn == nil {
+		t.Fatal("a read invalidated earlier ranges")
+	}
+	h.RecordDelete(path)
+	if _, ok := h.Stamp(path); ok || !h.WasRead(path) {
+		t.Fatal("patch deletion must keep the read marker alone")
+	}
+	if turn, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 5, "subset")); turn != nil {
+		t.Fatal("patch deletion left a repeat range")
+	}
+}
+
+// Removing a file through the filesystem forgets every record for that path.
+func TestDropForgetsEveryRecordForOnePath(t *testing.T) {
+	t.Parallel()
+	var h History
+	const path, other = "/w/notes.txt", "/w/other.txt"
+	for _, p := range []string{path, other} {
+		h.RecordRead(p, testStamp(10), true)
+		firstRead(t, &h, p, textRead(1, 10, "whole"))
+	}
+
+	h.DropSubtree(path)
+
+	if h.WasRead(path) {
+		t.Fatal("the path is still marked read after a drop")
+	}
+	if _, ok := h.Stamp(path); ok {
+		t.Fatal("the path kept a stamp after a drop")
+	}
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 5, "subset")); unchanged != nil {
+		t.Fatal("the path kept a repeat range after a drop")
+	}
+	assertTrackedAfterDrop(t, &h, other)
+}
+
+// Deleting a directory forgets the directory itself and every path under it,
+// and nothing else: a sibling whose name merely shares the directory's name as
+// a string prefix keeps all of its records.
+func TestDropSubtreeForgetsOnlyRecordsWithinIt(t *testing.T) {
+	t.Parallel()
+	var h History
+	const dir = "/w/dir"
+	const (
+		within  = "/w/dir/a.txt"
+		nested  = "/w/dir/sub/b.txt"
+		sibling = "/w/dir2/c.txt"
+		outside = "/w/other.txt"
+	)
+	for _, p := range []string{dir, within, nested, sibling, outside} {
+		h.RecordRead(p, testStamp(10), true)
+		firstRead(t, &h, p, textRead(1, 10, "whole"))
+	}
+
+	h.DropSubtree(dir)
+
+	for _, p := range []string{dir, within, nested} {
+		if h.WasRead(p) {
+			t.Errorf("%s is still marked read after its subtree was dropped", p)
+		}
+		if _, ok := h.Stamp(p); ok {
+			t.Errorf("%s kept a stamp after its subtree was dropped", p)
+		}
+		if unchanged, _ := h.NoteRead(p, testStamp(10), 9, textRead(1, 5, "subset")); unchanged != nil {
+			t.Errorf("%s kept a repeat range after its subtree was dropped: unchanged since turn %d", p, *unchanged)
+		}
+	}
+	for _, p := range []string{sibling, outside} {
+		assertTrackedAfterDrop(t, &h, p)
+	}
+}
+
+func assertTrackedAfterDrop(t *testing.T, h *History, path string) {
+	t.Helper()
+	if !h.WasRead(path) {
+		t.Errorf("%s lost its read marker to a drop outside it", path)
+	}
+	if _, ok := h.Stamp(path); !ok {
+		t.Errorf("%s lost its stamp to a drop outside it", path)
+	}
+	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 5, "subset")); unchanged == nil || *unchanged != 7 {
+		t.Errorf("%s lost its repeat range to a drop outside it: unchanged turn %v, want 7", path, unchanged)
+	}
+}
