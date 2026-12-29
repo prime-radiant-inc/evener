@@ -373,7 +373,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
   };
   if (!options.observeOnSubscribe) start();
 
-  const demand = async (serial: number): Promise<void> => {
+  const demand = async (serial: number): Promise<string | undefined> => {
     const state = navigationStore.getState();
     // Navigation reads only exist once the store has a client. An activation
     // before the first connection (an eager Mod+J, a restored shortcut) has
@@ -400,8 +400,10 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     } catch {
       // loadSection records the failure on the resource itself. Nothing here
       // may reject: activations are void-ed by their callers.
+      return;
     }
     if (disposed || serial !== actionSerial) return;
+    return keyID({ kind: "section", section: "needs_you", offset, limit });
   };
   // Hover, focus and an open menu reserve the visible destination for
   // keyboard cycling too. A different reader cannot inherit the reservation.
@@ -433,12 +435,19 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
       })
     ) {
       if (state.mode === "unknown" || state.mode === "error" || needsYouCanDemand(state)) {
-        await demand(serial);
+        const loadedKey = await demand(serial);
         state = navigationStore.getState();
         if (disposed || serial !== actionSerial) return;
         if (sourceIdentity() !== sourceAtStart || routeSerial !== routeAtStart || snapshot.blocked) return;
         nextRef = destination(state);
-        if (!nextRef && selectSectionRemaining("needs_you", state) > 0) return;
+        // Recent activity can put the entire new page before the reader.
+        // Advance within that page without changing the picker order.
+        if (!nextRef && loadedKey && !preferred) {
+          const previous = new Set(rows.map((row) => row.ref));
+          nextRef =
+            orderedNeedsYouRows(state).find((row) => !previous.has(row.ref) && rowPageKey(row.ref, state) === loadedKey)
+              ?.ref ?? null;
+        }
       }
     }
     if (!nextRef || sourceIdentity() !== sourceAtStart || routeSerial !== routeAtStart || snapshot.blocked) return;

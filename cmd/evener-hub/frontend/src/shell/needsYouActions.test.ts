@@ -13,6 +13,7 @@ import "../panes/session";
 import "../panes/transcript";
 import "../panes/zoom";
 import { enterAgentCascade, popAgentCascade, reconcileCascadeBinding } from "../panes/zoom/actions";
+import { prefsStore } from "../stores/prefs";
 import { activityDelegate } from "../stores/sessionActivityTestUtils";
 import { chromeStore, resetChromeStoreForTests } from "./chromeStore";
 import { focusedSessionRef } from "./focusedSession";
@@ -410,6 +411,40 @@ test("next and select navigate the exact server-ordered reader while More leaves
     historyLength: window.history.length,
   }).toEqual(beforeMore);
   controller.dispose();
+});
+
+test("Next advances when the new page sorts before the reader with more pages remaining", async () => {
+  const row = (name: string, day: number) => ({
+    ...needsYouRow(`local:${name}`),
+    updated_at: `2026-05-0${day}T00:00:00Z`,
+  });
+  const { client, offsets } = needsYouClient(
+    {
+      0: { sessions: [row("a", 1)], remaining: 3 },
+      1: { sessions: [row("b", 2), row("c", 3)], remaining: 1 },
+    },
+    { generationId: "recent-wrap", count: 4 },
+  );
+  navigationStore.init(client, capability("recent-wrap"));
+  await whenSectionSettled();
+  window.history.replaceState({}, "", "/s/local%3Aa");
+  workspaceStore.getState().openPane("session", { ref: "local:a" });
+  const oldOrder = prefsStore.getState().liveSessionOrder;
+  prefsStore.setState({ liveSessionOrder: "lastActivity" });
+  const controller = createNeedsYouController();
+  try {
+    await controller.next();
+    expect(offsets).toEqual([0, 1]);
+    expect(window.location.pathname).toBe("/s/local%3Ac");
+    expect(controller.getSnapshot().choices.map((choice) => choice.summary.ref)).toEqual([
+      "local:c",
+      "local:b",
+      "local:a",
+    ]);
+  } finally {
+    controller.dispose();
+    prefsStore.setState({ liveSessionOrder: oldOrder });
+  }
 });
 
 test("an incomplete last-loaded row demands one page before any wrap", async () => {

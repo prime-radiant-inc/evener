@@ -2531,7 +2531,9 @@ test("a hidden setup row is configurable instead of read-only", async () => {
   expect(screen.getByRole("dialog", { name: "New connection" })).toBeTruthy();
   expect(document.querySelector('[data-state="writes-refused"]')).toBeNull();
   const endpoint = screen.getByLabelText("Endpoint URL");
+  expect(screen.getByLabelText("API key")).toHaveProperty("disabled", true);
   await enterText(user, endpoint, "https://team.azure.example/v1");
+  expect(screen.getByLabelText("API key")).toHaveProperty("disabled", false);
 
   const created: InstanceEntry = {
     ...hidden.setup!,

@@ -1877,7 +1877,7 @@ function SelectedConnection({
           type="password"
           autoComplete="off"
           required={required}
-          disabled={busy}
+          disabled={busy || !newBaseUrl.trim()}
           fill
           aria-describedby={missingCredential ? "provider-credential-error" : undefined}
           value={value}
