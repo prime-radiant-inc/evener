@@ -8,7 +8,7 @@
 default_order = [
   "anthropic", "openai-codex", "github-copilot", "openai", "google", "groq", "zai", "deepseek", "openrouter", "xai", "mistral",
   "cerebras", "togetherai", "moonshotai", "kimi-for-coding", "minimax", "zai-coding-plan",
-  "google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama",
+  "google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama", "trustedrouter",
 ]
 
 # ---------------------------------------------------------------------------
@@ -551,13 +551,13 @@ reasoning_controls = ["toggle"]
 thinking_always_on = true
 reasoning_field = "reasoning_details"
 
-# Left out of default_order, so it is the automatic default only when no other
-# instance can be.
+# api_key_env is cleared: the instance exists once a key is saved for it, never
+# from an environment variable.
 [providers.trustedrouter]
 implicit = true
+api_key_env = []
 base_url = "{BASE_URL}"
 vars = { "BASE_URL" = "https://api.trustedrouter.com/v1" }
-vars_env = { "BASE_URL" = "TRUSTEDROUTER_BASE_URL" }
 default_model = "anthropic/claude-opus-5"
 cheap_model = "google/gemini-2.5-flash-lite"
 tool_choice_forcing = false

@@ -2,9 +2,7 @@ package registry
 
 import (
 	"bytes"
-	"maps"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -12,14 +10,10 @@ import (
 var specImplicitOrder = []string{
 	"anthropic", "openai-codex", "github-copilot", "openai", "google", "groq", "zai", "deepseek", "openrouter", "xai", "mistral",
 	"cerebras", "togetherai", "moonshotai", "kimi-for-coding", "minimax", "zai-coding-plan",
-	"google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama",
+	"google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama", "trustedrouter",
 }
 
 var pseudoProviders = []string{"openai-compatible", "anthropic-compatible", "google-compatible"}
-
-// unrankedProviders are implicit vendors that yield the automatic default to
-// every other instance.
-var unrankedProviders = []string{"trustedrouter"}
 
 func loadOverlay(t *testing.T) *Layer {
 	t.Helper()
@@ -59,7 +53,7 @@ func TestCuratedOverlay_ImplicitListIsDefaultOrder(t *testing.T) {
 				pseudo = true
 			}
 		}
-		if implicit && !inOrder[id] && !pseudo && !slices.Contains(unrankedProviders, id) {
+		if implicit && !inOrder[id] && !pseudo {
 			t.Errorf("%s is implicit but not in default_order", id)
 		}
 		if pseudo && !implicit {
@@ -399,7 +393,7 @@ func TestCuratedOverlay_GoogleAndVertexCapabilities(t *testing.T) {
 // gives its vendor models their own instruction files and tool set.
 func TestCuratedOverlay_TrustedRouter(t *testing.T) {
 	t.Parallel()
-	r, err := Load(WithStateRoot(t.TempDir()), WithEnv(mapEnv(map[string]string{"TRUSTEDROUTER_API_KEY": "k"})), WithNoUserLayer(), WithOffline(true))
+	r, err := Load(WithStateRoot(t.TempDir()), WithEnv(mapEnv(nil)), WithCredentials(fakeCreds{"trustedrouter": "k"}), WithNoUserLayer(), WithOffline(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,8 +404,8 @@ func TestCuratedOverlay_TrustedRouter(t *testing.T) {
 		"trustedrouter/openai/gpt-oss-120b":          SurfaceGeneric,
 	} {
 		res := mustResolve(t, r, ref)
-		if res.Surface != surface || res.Protocol != ProtocolOpenAIChat || res.Credential.Source != "env:TRUSTEDROUTER_API_KEY" {
-			t.Errorf("%s: surface = %q, protocol = %q, credential = %q", ref, res.Surface, res.Protocol, res.Credential.Source)
+		if res.Surface != surface || res.Protocol != ProtocolOpenAIChat || res.Credential.Source != "store" || res.Transport.BaseURL != "https://api.trustedrouter.com/v1" {
+			t.Errorf("%s: surface = %q, protocol = %q, credential = %q, base URL = %q", ref, res.Surface, res.Protocol, res.Credential.Source, res.Transport.BaseURL)
 		}
 		if got, want := StringValue(res.Caps.CacheControl) == "anthropic", surface == SurfaceAnthropic; got != want {
 			t.Errorf("%s: anthropic cache markers = %v, want %v", ref, got, want)
@@ -419,36 +413,27 @@ func TestCuratedOverlay_TrustedRouter(t *testing.T) {
 	}
 }
 
-// A TrustedRouter key yields the automatic default to every instance the user
-// already has, and takes it only when nothing else can.
-func TestDefaultInstance_TrustedRouterYields(t *testing.T) {
+// Only a saved key adds TrustedRouter. A key variable in the environment, which
+// models.dev names, does not.
+func TestCuratedOverlay_TrustedRouterIgnoresEnvironmentKey(t *testing.T) {
 	t.Parallel()
-	custom := Provider{Base: "openai-compatible", APIKey: "k", DefaultModel: "m", Transport: Transport{BaseURL: "http://localhost:9/v1"}}
 	for _, tc := range []struct {
-		name      string
-		env       map[string]string
-		instances map[string]Provider
-		want      string
+		name  string
+		env   map[string]string
+		creds fakeCreds
+		want  bool
 	}{
-		{"only provider", nil, nil, "trustedrouter"},
-		{"vendor key", map[string]string{"GROQ_API_KEY": "k"}, nil, "groq"},
-		{"ollama with a default model", nil, map[string]Provider{"ollama": {DefaultModel: "qwen3"}}, "ollama"},
-		{"custom gateway", nil, map[string]Provider{"zz-gateway": custom}, "zz-gateway"},
+		{"environment key", map[string]string{"TRUSTEDROUTER_API_KEY": "k"}, nil, false},
+		{"saved key", nil, fakeCreds{"trustedrouter": "k"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env := map[string]string{"TRUSTEDROUTER_API_KEY": "k"}
-			maps.Copy(env, tc.env)
-			opts := []Option{WithStateRoot(t.TempDir()), WithEnv(mapEnv(env)), WithNoUserLayer(), WithOffline(true)}
-			if tc.instances != nil {
-				opts = append(opts, WithInstances(tc.instances))
-			}
-			r, err := Load(opts...)
+			r, err := Load(WithStateRoot(t.TempDir()), WithEnv(mapEnv(tc.env)), WithCredentials(tc.creds), WithNoUserLayer(), WithOffline(true))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, _, err := r.DefaultInstance(); err != nil || got != tc.want {
-				t.Fatalf("default = %q, %v; want %q", got, err, tc.want)
+			if _, got := r.Instance("trustedrouter"); got != tc.want {
+				t.Fatalf("instance present = %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -64,7 +64,7 @@ An **instance** is a named, usable provider: every `[providers.<name>]` entry in
 | `amazon-bedrock` | `AWS_BEARER_TOKEN_BEDROCK` | from `AWS_REGION` | `anthropic.claude-opus-5` / `anthropic.claude-haiku-4-5` |
 | `azure` | `AZURE_API_KEY` | needs `AZURE_RESOURCE_NAME` | none: address as `azure/<deployment>` |
 | `ollama` | `OLLAMA_API_KEY`, optional | `OLLAMA_HOST` (default `localhost`) or `OLLAMA_BASE_URL`, which wins | none, and it is never the automatic default |
-| `trustedrouter` | `TRUSTEDROUTER_API_KEY` | `TRUSTEDROUTER_BASE_URL` (`https://api.trustedrouter.com/v1`) | `anthropic/claude-opus-5` / `google/gemini-2.5-flash-lite` |
+| `trustedrouter` | saved key only | none (`https://api.trustedrouter.com/v1`) | `anthropic/claude-opus-5` / `google/gemini-2.5-flash-lite` |
 
 `kimi-for-coding` sends a fixed `User-Agent` that its endpoint requires. For local models and their context length, see `use_skill(skill_name="operating-evener", doc="references/ollama.md")`.
 
@@ -82,7 +82,7 @@ Ambient `GITHUB_TOKEN`, `HF_TOKEN` or `DATABRICKS_TOKEN` never create an instanc
 
 ### Default instance
 
-`default` in `providers.toml` when set; otherwise the first instance with a default model, in the table's order above (from `anthropic` to `ollama`), then other custom instances by name, then `trustedrouter`. An entry that shadows a built-in id keeps that id's rank, except that a `trustedrouter` entry ranks by name with the custom instances. `openai-codex` ranks before `openai`, so signing in can change which instance is picked.
+`default` in `providers.toml` when set; otherwise the first instance with a default model, in the table's order above (with `ollama`, then `trustedrouter`, last), then other custom instances by name. An entry that shadows a built-in id keeps that id's rank. `openai-codex` ranks before `openai`, so signing in can change which instance is picked.
 
 A `default` naming an unknown id is a load error. A `default` naming a built-in whose credential is missing here is a warning and falls back to the ranking.
 

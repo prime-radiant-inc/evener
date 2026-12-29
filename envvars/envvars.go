@@ -130,8 +130,6 @@ var (
 	MinimaxBaseURL       = Var{Name: "MINIMAX_BASE_URL", Summary: "MiniMax API base URL override.", Visibility: Public}
 	OpenRouterAPIKey     = Var{Name: "OPENROUTER_API_KEY", Summary: "OpenRouter API key.", Secret: true, Visibility: Public}
 	OpenRouterBaseURL    = Var{Name: "OPENROUTER_BASE_URL", Summary: "OpenRouter API base URL.", Visibility: Public}
-	TrustedRouterAPIKey  = Var{Name: "TRUSTEDROUTER_API_KEY", Summary: "TrustedRouter API key.", Secret: true, Visibility: Public}
-	TrustedRouterBaseURL = Var{Name: "TRUSTEDROUTER_BASE_URL", Summary: "TrustedRouter API base URL.", Visibility: Public}
 	OllamaAPIKey         = Var{Name: "OLLAMA_API_KEY", Summary: "Optional API key for authenticated Ollama proxies or Ollama Cloud.", Secret: true, Visibility: Public}
 	OllamaBaseURL        = Var{Name: "OLLAMA_BASE_URL", Summary: "Ollama base URL; wins over OLLAMA_HOST.", Visibility: Public}
 	OllamaHost           = Var{Name: "OLLAMA_HOST", Summary: "Ollama canonical host; used when OLLAMA_BASE_URL is unset.", Visibility: Public}
@@ -272,8 +270,6 @@ var allVars = []Var{
 	MinimaxBaseURL,
 	OpenRouterAPIKey,
 	OpenRouterBaseURL,
-	TrustedRouterAPIKey,
-	TrustedRouterBaseURL,
 	OllamaAPIKey,
 	OllamaBaseURL,
 	OllamaHost,
