@@ -1273,19 +1273,7 @@ func TestBootRestoreReversesTheHostRemovedMarks(t *testing.T) {
 	// Capture the commit's staged marker as the staged write leaves it, then run
 	// the removal: the crash window below re-installs it, so this boot must deal
 	// with an open compensation AND a staged marker for the same name.
-	var staged HostStagedReceipt
-	m.testOnlyAfterStage = func(name string) {
-		if marker, ok := m.cfg.store.stagedSnapshot()[name]; ok {
-			staged = marker
-		}
-	}
-	if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err != nil {
-		t.Fatalf("Remove(keep): %v", err)
-	}
-	m.testOnlyAfterStage = nil
-	if staged.Key == "" {
-		t.Fatal("the staged marker was not captured")
-	}
+	staged := captureStagedRemoval(t, m)
 	// The crash window: the commit's intent is still carried, the marker is
 	// staged, the record is armed, and the purged row's preimage is captured.
 	// The stash goes down with the arm: the boot prune removes an orphan, and no
@@ -1437,19 +1425,7 @@ func TestBootFinalizesTheMarkerWhenTheCompensationClearsWithoutRestoring(t *test
 	entry := pipelineEntry("keep", 2)
 	fixture, _, _ := newPipelineRemovalFixture(t, entry, true)
 	m := fixture.legacyManager(t)
-	var staged HostStagedReceipt
-	m.testOnlyAfterStage = func(name string) {
-		if marker, ok := m.cfg.store.stagedSnapshot()[name]; ok {
-			staged = marker
-		}
-	}
-	if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err != nil {
-		t.Fatalf("Remove(keep): %v", err)
-	}
-	m.testOnlyAfterStage = nil
-	if staged.Key == "" {
-		t.Fatal("the staged marker was not captured")
-	}
+	staged := captureStagedRemoval(t, m)
 	// The old build mirrored the removed incarnation's boundary behind its
 	// commit; the recorded teardown resolves its handle through it.
 	removed := tombstoneFor(t, m, "keep")
@@ -1519,19 +1495,7 @@ func TestBootCompensationOwnsTheStagedMarker(t *testing.T) {
 	entry := pipelineEntry("keep", 2)
 	fixture, _, preRemove := newPipelineRemovalFixture(t, entry, true)
 	m := fixture.legacyManager(t)
-	var staged HostStagedReceipt
-	m.testOnlyAfterStage = func(name string) {
-		if marker, ok := m.cfg.store.stagedSnapshot()[name]; ok {
-			staged = marker
-		}
-	}
-	if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err != nil {
-		t.Fatalf("Remove(keep): %v", err)
-	}
-	m.testOnlyAfterStage = nil
-	if staged.Key == "" {
-		t.Fatal("the staged marker was not captured")
-	}
+	staged := captureStagedRemoval(t, m)
 	token := pipelineToken(t, fixture.store, "keep", 2)
 	fixture.appendTOML(t, "[pending_store_sync.keep]\ngeneration = 2\ntoken_values = [\""+token.Value+"\"]\n")
 	stash := hubTOMLStashPath(fixture.configPath, "mutation-crash/keep/remove/2/inc-keep")

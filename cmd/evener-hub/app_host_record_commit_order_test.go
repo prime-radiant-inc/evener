@@ -914,11 +914,7 @@ func raceRegistryAfterStage(t *testing.T, m *hubHostManager, store *hostops.Stor
 func TestACompensationRestoresTheHostFileBeforeDroppingTheStagedRecords(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
 	m, store := hub.boot(t, false)
-	m.testOnlyAfterStage = func(name string) {
-		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
-			t.Errorf("race the registry: %v", err)
-		}
-	}
+	raceRegistryAfterStage(t, m, store)
 	var fileRestored, markerStillStaged bool
 	hostFileFirstSeam = func() error {
 		for _, h := range mustLoadConfig(t, hub.configPath).Hosts {
@@ -950,12 +946,8 @@ func TestACompensationRestoresTheHostFileBeforeDroppingTheStagedRecords(t *testi
 // as a committed one.
 func TestACompensationWhoseStoreWriteFailsStillSettlesTheManagersRecords(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
-	m, _ := hub.boot(t, false)
-	m.testOnlyAfterStage = func(name string) {
-		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
-			t.Errorf("race the registry: %v", err)
-		}
-	}
+	m, store := hub.boot(t, false)
+	raceRegistryAfterStage(t, m, store)
 	hostFileFirstSeam = func() error { return errors.New("injected store outage") }
 	t.Cleanup(func() { hostFileFirstSeam = nil })
 	params := appwire.HostAddParams{Entry: appwire.HostEntry{Name: "new", Address: "new.example"}, MutationID: "failed-add"}
@@ -1036,11 +1028,7 @@ func TestAnUnlandedRemovalIsJudgedByItsOwnHostNotItsSiblings(t *testing.T) {
 func TestACompensationWhoseDirectorySyncFailsStillSettlesTheManagersRecords(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
 	m, store := hub.boot(t, false)
-	m.testOnlyAfterStage = func(name string) {
-		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
-			t.Errorf("race the registry: %v", err)
-		}
-	}
+	raceRegistryAfterStage(t, m, store)
 	flakyHubTOMLDirSync(t, func(call int) bool { return call == 2 })
 	params := appwire.HostAddParams{Entry: appwire.HostEntry{Name: "new", Address: "new.example"}, MutationID: "failed-add"}
 
@@ -1139,11 +1127,7 @@ func TestNoSingleReadFailureAtBootFinalizesARemovalThatNeverLanded(t *testing.T)
 func TestAnUnsyncedCompensationKeepsTheStagedRecordsThroughLaterWrites(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
 	m, store := hub.boot(t, false)
-	m.testOnlyAfterStage = func(name string) {
-		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
-			t.Errorf("race the registry: %v", err)
-		}
-	}
+	raceRegistryAfterStage(t, m, store)
 	syncFails := true
 	flakyHubTOMLDirSync(t, func(call int) bool { return call >= 2 && syncFails })
 	params := appwire.HostAddParams{Entry: appwire.HostEntry{Name: "new", Address: "new.example"}, MutationID: "failed-add"}
@@ -1533,15 +1517,7 @@ func TestAReAddRefusedAfterStagingKeepsTheRemovedHostsHistory(t *testing.T) {
 	if _, tombstoned := before.Tombstones["side"]; !tombstoned {
 		t.Fatal("the removal left no tombstone")
 	}
-	staged := false
-	var spent HostGeneration
-	m.testOnlyAfterStage = func(name string) {
-		staged = true
-		spent = mustRecords(t, store).Generations[name]
-		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
-			t.Errorf("race the registry: %v", err)
-		}
-	}
+	race := raceRegistryAfterStage(t, m, store)
 
 	if _, err := m.AddResult(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "side", Address: "again.example"}, MutationID: "re-add-side",
@@ -1549,7 +1525,7 @@ func TestAReAddRefusedAfterStagingKeepsTheRemovedHostsHistory(t *testing.T) {
 		t.Fatal("the re-add succeeded although its registration failed")
 	}
 
-	if !staged {
+	if !race.staged {
 		t.Fatal("the re-add refused before it staged")
 	}
 	after := mustRecords(t, store)
@@ -1568,8 +1544,8 @@ func TestAReAddRefusedAfterStagingKeepsTheRemovedHostsHistory(t *testing.T) {
 	if len(after.MutationReceipts) < len(before.MutationReceipts) {
 		t.Fatalf("the refused re-add lost receipts: %d before, %d after", len(before.MutationReceipts), len(after.MutationReceipts))
 	}
-	if after.Generations["side"].Generation < spent.Generation || after.Generations["side"].PresenceEpoch < spent.PresenceEpoch || spent.PresenceEpoch <= before.Generations["side"].PresenceEpoch {
-		t.Fatalf("the refused re-add forgot the counters it spent: %+v, it spent %+v after %+v", after.Generations["side"], spent, before.Generations["side"])
+	if after.Generations["side"].Generation < race.spent.Generation || after.Generations["side"].PresenceEpoch < race.spent.PresenceEpoch || race.spent.PresenceEpoch <= before.Generations["side"].PresenceEpoch {
+		t.Fatalf("the refused re-add forgot the counters it spent: %+v, it spent %+v after %+v", after.Generations["side"], race.spent, before.Generations["side"])
 	}
 }
 
@@ -1632,15 +1608,9 @@ func TestALandedRemovalRecoveredAfterItsRetentionStillMarksTheRemovedHost(t *tes
 	if err != nil {
 		t.Fatalf("hostops.Open: %v", err)
 	}
-	doc := hostBootDocument(mustLoadConfig(t, hub.configPath).Config, legacyRecordsOf(t, hub.configPath), reopened)
-	hosts, err := hostreg.NewSeeded(doc.Hosts, doc.Records.highWaterMarks())
-	if err != nil {
-		t.Fatalf("hostreg.NewSeeded: %v", err)
-	}
-	newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostOpsStore: reopened, RemoteHostConfigPath: hub.configPath,
-		HostTombstoneRetention: time.Nanosecond,
-	}, hub.configPath, hosts, testLogger(t))
+	restartOver(t, hub.configPath, reopened, func(cfg *hubcore.WebConfig) {
+		cfg.HostTombstoneRetention = time.Nanosecond
+	})
 
 	if _, ok := reopened.OutstandingToken("side"); ok {
 		t.Fatal("the removed host's token row survived a recovery past its retention window")
@@ -1703,15 +1673,9 @@ func TestAShortRetentionDoesNotExpireAStagedRemovalsTombstone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hostops.Open: %v", err)
 	}
-	doc := hostBootDocument(mustLoadConfig(t, hub.configPath).Config, legacyRecordsOf(t, hub.configPath), store)
-	hosts, err := hostreg.NewSeeded(doc.Hosts, doc.Records.highWaterMarks())
-	if err != nil {
-		t.Fatalf("hostreg.NewSeeded: %v", err)
-	}
-	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostOpsStore: store, RemoteHostConfigPath: hub.configPath,
-		HostTombstoneRetention: time.Nanosecond,
-	}, hub.configPath, hosts, testLogger(t))
+	m := restartOver(t, hub.configPath, store, func(cfg *hubcore.WebConfig) {
+		cfg.HostTombstoneRetention = time.Nanosecond
+	})
 	params := removeRequest(t, m, "side")
 	armCut(m, cutStaged)
 	runUntilCrash(t, func() { _, _ = m.RemoveResult(context.Background(), params) })
@@ -1760,11 +1724,7 @@ func TestARolledBackReAddsBoundaryOutlivesTheTombstoneExpiry(t *testing.T) {
 	if _, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side")); err != nil {
 		t.Fatalf("remove side: %v", err)
 	}
-	m.testOnlyAfterStage = func(name string) {
-		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
-			t.Errorf("race the registry: %v", err)
-		}
-	}
+	raceRegistryAfterStage(t, m, store)
 	if _, err := m.AddResult(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "side", Address: "again.example"}, MutationID: "re-add-side",
 	}); err == nil {
@@ -1780,15 +1740,9 @@ func TestARolledBackReAddsBoundaryOutlivesTheTombstoneExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hostops.Open: %v", err)
 	}
-	doc := hostBootDocument(mustLoadConfig(t, hub.configPath).Config, legacyRecordsOf(t, hub.configPath), reopened)
-	hosts, err := hostreg.NewSeeded(doc.Hosts, doc.Records.highWaterMarks())
-	if err != nil {
-		t.Fatalf("hostreg.NewSeeded: %v", err)
-	}
-	expiring := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostOpsStore: reopened, RemoteHostConfigPath: hub.configPath,
-		HostTombstoneRetention: time.Nanosecond,
-	}, hub.configPath, hosts, testLogger(t))
+	expiring := restartOver(t, hub.configPath, reopened, func(cfg *hubcore.WebConfig) {
+		cfg.HostTombstoneRetention = time.Nanosecond
+	})
 	if _, err := expiring.AddResult(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "other", Address: "other.example"}, MutationID: "add-other",
 	}); err != nil {
@@ -1966,11 +1920,7 @@ func TestAReAddRefusedAfterItsFlipGivesBackThePrunedMarkersItEvicted(t *testing.
 		t.Fatalf("commit the filled family: %v", err)
 	}
 	m, store = hub.boot(t, true)
-	m.testOnlyAfterStage = func(name string) {
-		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
-			t.Errorf("race the registry: %v", err)
-		}
-	}
+	raceRegistryAfterStage(t, m, store)
 
 	if _, err := m.AddResult(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "side", Address: "again.example"}, MutationID: "re-add-side",
@@ -1995,15 +1945,9 @@ func TestSpentCountersOfAnExpiredNameReachTheManagerAfterARefusal(t *testing.T) 
 	if err != nil {
 		t.Fatalf("hostops.Open: %v", err)
 	}
-	doc := hostBootDocument(mustLoadConfig(t, hub.configPath).Config, legacyRecordsOf(t, hub.configPath), store)
-	hosts, err := hostreg.NewSeeded(doc.Hosts, doc.Records.highWaterMarks())
-	if err != nil {
-		t.Fatalf("hostreg.NewSeeded: %v", err)
-	}
-	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostOpsStore: store, RemoteHostConfigPath: hub.configPath,
-		HostTombstoneRetention: time.Nanosecond,
-	}, hub.configPath, hosts, testLogger(t))
+	m := restartOver(t, hub.configPath, store, func(cfg *hubcore.WebConfig) {
+		cfg.HostTombstoneRetention = time.Nanosecond
+	})
 	if _, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side")); err != nil {
 		t.Fatalf("remove side: %v", err)
 	}
@@ -2095,15 +2039,9 @@ func TestAReAddAfterTheTombstoneExpiredKeepsItsSpentCountersWhenStagingIsUnconfi
 	if err != nil {
 		t.Fatalf("hostops.Open: %v", err)
 	}
-	doc := hostBootDocument(mustLoadConfig(t, hub.configPath).Config, legacyRecordsOf(t, hub.configPath), store)
-	hosts, err := hostreg.NewSeeded(doc.Hosts, doc.Records.highWaterMarks())
-	if err != nil {
-		t.Fatalf("hostreg.NewSeeded: %v", err)
-	}
-	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostOpsStore: store, RemoteHostConfigPath: hub.configPath,
-		HostTombstoneRetention: time.Nanosecond,
-	}, hub.configPath, hosts, testLogger(t))
+	m := restartOver(t, hub.configPath, store, func(cfg *hubcore.WebConfig) {
+		cfg.HostTombstoneRetention = time.Nanosecond
+	})
 	if _, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side")); err != nil {
 		t.Fatalf("remove side: %v", err)
 	}
