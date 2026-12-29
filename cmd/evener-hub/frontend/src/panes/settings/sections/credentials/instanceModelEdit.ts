@@ -253,8 +253,18 @@ export function validateModelDraft(
   const levels = activeEffortLevels(draft, detail);
   const effort =
     draft.defaultEffort || (detail?.authored?.defaultEffort === undefined ? inherited?.defaultEffort : undefined);
+  // Existing models may rely on the runtime clamping an out-of-range default.
+  // Preserve that configuration until an edit affects effort resolution.
+  const original = initial ?? seedModelDraft(detail);
+  const effortChanged =
+    mode === "create" ||
+    original.defaultEffort !== draft.defaultEffort ||
+    original.reasoning !== draft.reasoning ||
+    original.aliasOf.trim() !== alias ||
+    !sameStringArrayOrNull(original.effortValues, draft.effortValues);
   // Reasoning can be disabled without discarding saved effort preferences.
   if (
+    effortChanged &&
     reasoning !== false &&
     effort &&
     levels.length > 0 &&

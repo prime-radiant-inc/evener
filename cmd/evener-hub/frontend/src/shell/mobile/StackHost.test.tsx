@@ -3406,6 +3406,22 @@ test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New 
   }
 });
 
+test("Escape in mobile Notes returns focus to the same conversation", async () => {
+  const ref = "remote:mobile-notes-focus";
+  const { host, scroller, restore } = await mountMobileNotes({ ref, scrollHeight: 2400 });
+  try {
+    act(() => topNotesStore.getState().openAndFocus(ref));
+    const editor = await screen.findByRole("textbox", { name: "Human note" });
+    act(() => editor.focus());
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(screen.queryByTestId("top-notes-panel")).toBeNull();
+    await waitFor(() => expect(document.activeElement === scroller.parentElement).toBe(true));
+  } finally {
+    host.unmount();
+    restore();
+  }
+});
+
 test("mobile Notes appear at the top of About and leave the reader clear on dismissal", async () => {
   const ref = "remote:mobile-notes";
   const { host, restore } = await mountMobileNotes({ ref, scrollHeight: 2400 });

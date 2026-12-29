@@ -175,6 +175,16 @@ describe("toggleEffortValue and toggleInputModality", () => {
 describe("validateModelDraft", () => {
   const existing: InstanceModelEntry[] = [{ id: "deepseek/deepseek-4.1-flash" }, { id: "gpt-5.5" }];
 
+  test("unrelated edits preserve a preexisting effort mismatch", () => {
+    const detail = baseDetail({ authored: { reasoning: true, defaultEffort: "high", effortValues: ["low"] } });
+    const initial = seedModelDraft(detail);
+    const draft = { ...initial, maxOutputTokens: "32K" };
+    expect(validateModelDraft(draft, detail, [], "edit", initial)).toEqual({});
+    expect(
+      validateModelDraft({ ...draft, effortValues: ["medium"] }, detail, [], "edit", initial).defaultEffort,
+    ).toBeDefined();
+  });
+
   test("checks effort defaults against selected and inherited levels without applying stale overrides", () => {
     const draft = { ...seedModelDraft(), model: "m", defaultEffort: "high", effortValues: ["low"] };
     expect(validateModelDraft(draft, null, [], "create").defaultEffort).toBeDefined();

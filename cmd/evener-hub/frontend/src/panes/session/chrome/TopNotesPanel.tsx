@@ -181,6 +181,7 @@ export function TopNotesPanel({ sessionRef, model, sourcePaneId }: TopNotesPanel
     // also close, without stopping the event from being seen (OverlayPanel's
     // rule).
     event.preventDefault();
+    const conversation = rootRef.current?.parentElement;
     collapseNotes(sessionRef);
     // Hand focus to the trigger AFTER the body has unmounted, never before:
     // focusing it while the editor still exists blurs the editor, and a blur
@@ -190,7 +191,11 @@ export function TopNotesPanel({ sessionRef, model, sourcePaneId }: TopNotesPanel
     // moves focus away without a blur, and the frame below then puts it on the
     // disclosure instead of leaving it on the document body.
     requestAnimationFrame(() => {
-      rootRef.current?.querySelector("summary")?.focus();
+      // Mobile removes the whole notes panel, including its trigger.
+      const target =
+        rootRef.current?.querySelector("summary") ??
+        conversation?.querySelector<HTMLElement>("[data-reading-scroll-host]");
+      target?.focus({ preventScroll: true });
     });
   };
 
