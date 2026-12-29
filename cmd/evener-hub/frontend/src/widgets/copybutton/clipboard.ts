@@ -4,7 +4,7 @@
 // hub, where navigator.clipboard is undefined entirely). Every step runs on
 // the document that owns the button: Dockview pops a pane into its own
 // document, where the opener's document and clipboard are the wrong ones.
-function copyViaExecCommand(text: string, doc: Document): boolean {
+function withSelectedTextarea(text: string, doc: Document, action: () => boolean): boolean {
   // Focusing the textarea moves focus out of a dialog; an Escape afterwards
   // would no longer reach the dialog's handler. Remember what had focus and
   // give it back once the textarea is gone.
@@ -20,7 +20,7 @@ function copyViaExecCommand(text: string, doc: Document): boolean {
   textarea.select();
   let ok = false;
   try {
-    ok = doc.execCommand("copy");
+    ok = action();
   } catch {
     ok = false;
   } finally {
@@ -34,6 +34,10 @@ function copyViaExecCommand(text: string, doc: Document): boolean {
   return ok;
 }
 
+function copyViaExecCommand(text: string, doc: Document): boolean {
+  return withSelectedTextarea(text, doc, () => doc.execCommand("copy"));
+}
+
 function copyRichViaExecCommand(html: string, text: string, doc: Document): boolean {
   let wroteRich = false;
   const onCopy = (event: ClipboardEvent) => {
@@ -44,15 +48,11 @@ function copyRichViaExecCommand(html: string, text: string, doc: Document): bool
     wroteRich = true;
   };
   doc.addEventListener("copy", onCopy);
-  let ok = false;
   try {
-    ok = doc.execCommand("copy");
-  } catch {
-    ok = false;
+    return withSelectedTextarea(text, doc, () => doc.execCommand("copy") && wroteRich);
   } finally {
     doc.removeEventListener("copy", onCopy);
   }
-  return ok && wroteRich;
 }
 
 /** Writes text to the clipboard, reporting whether either path succeeded.
@@ -72,8 +72,7 @@ export async function copyText(text: string, doc: Document = document): Promise<
 }
 
 /** Writes rich HTML plus its plain-text fallback to the clipboard, reporting
- * whether either path succeeded. The fallback needs a live selection in `doc`
- * so the browser fires a copy event for the rich types. */
+ * whether either path succeeded. */
 export async function copyRichText(html: string, text: string, doc: Document = document): Promise<boolean> {
   const view = doc.defaultView;
   const clipboard = view?.navigator.clipboard;

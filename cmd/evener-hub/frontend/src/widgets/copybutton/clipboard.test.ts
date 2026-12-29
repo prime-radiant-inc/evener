@@ -148,6 +148,31 @@ describe("copyRichText", () => {
     expect(setData).toHaveBeenCalledWith("text/plain", "hi");
   });
 
+  test("rich fallback uses a temporary textarea and works without an existing selection", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    Object.defineProperty(window, "ClipboardItem", { value: undefined, configurable: true });
+    window.getSelection()?.removeAllRanges();
+    const setData = vi.fn();
+    document.execCommand = vi.fn(() => {
+      const textarea = document.querySelector("textarea");
+      expect(textarea).not.toBeNull();
+      expect(document.activeElement).toBe(textarea);
+      const event = new Event("copy", { cancelable: true }) as Event & {
+        clipboardData?: { setData: typeof setData };
+      };
+      event.clipboardData = { setData };
+      document.dispatchEvent(event);
+      return true;
+    });
+
+    const ok = await copyRichText("<strong>hi</strong>", "hi");
+
+    expect(ok).toBe(true);
+    expect(setData).toHaveBeenCalledWith("text/html", "<strong>hi</strong>");
+    expect(setData).toHaveBeenCalledWith("text/plain", "hi");
+    expect(document.querySelector("textarea")).toBeNull();
+  });
+
   test("reports failure when neither the Clipboard API nor the fallback succeeds", async () => {
     Object.defineProperty(navigator, "clipboard", {
       value: { write: vi.fn().mockRejectedValue(new Error("no")) },

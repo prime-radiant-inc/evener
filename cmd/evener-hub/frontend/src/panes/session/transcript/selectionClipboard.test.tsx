@@ -1,9 +1,7 @@
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { render } from "@testing-library/react";
+import { expect, test } from "vitest";
 import { Markdown } from "../../../widgets";
 import { selectionFormats } from "./selectionClipboard";
-
-afterEach(cleanup);
 
 function withFixture(markup: string, run: (root: Element, messageRoot: Element) => void): void {
   const host = document.createElement("div");
@@ -153,4 +151,85 @@ test("falls back to the selected text when the range has no DOM fragment", () =>
   } as unknown as Range;
   const formats = selectionFormats(sparseRange, null, "a < b");
   expect(formats).toEqual({ text: "a < b", html: "a &lt; b", markdown: "a < b" });
+});
+
+test("keeps the original number of a partially selected ordered list", () => {
+  withFixture("<ol><li>one</li><li>two</li><li>three</li></ol>", (root, messageRoot) => {
+    const second = root.querySelectorAll("li")[1]?.firstChild;
+    if (!second) throw new Error("fixture has no second item");
+    const formats = selectionFormats(selectRange(second, 0, second, 3), messageRoot);
+    expect(formats.markdown).toBe("2. two");
+    expect(formats.html).toBe('<ol start="2"><li>two</li></ol>');
+  });
+});
+
+test("keeps the original number when selecting a later item of a started list", () => {
+  withFixture('<ol start="3"><li>three</li><li>four</li></ol>', (root, messageRoot) => {
+    const second = root.querySelectorAll("li")[1]?.firstChild;
+    if (!second) throw new Error("fixture has no second item");
+    const formats = selectionFormats(selectRange(second, 0, second, 4), messageRoot);
+    expect(formats.markdown).toBe("4. four");
+    expect(formats.html).toBe('<ol start="4"><li>four</li></ol>');
+  });
+});
+
+test("renumbers an ordered list when the selection continues past its end", () => {
+  withFixture("<ol><li>one</li><li>two</li><li>three</li></ol><p>after list</p>", (root, messageRoot) => {
+    const second = root.querySelectorAll("li")[1]?.firstChild;
+    const after = root.querySelector("p")?.firstChild;
+    if (!second || !after) throw new Error("fixture has no selection endpoints");
+    const formats = selectionFormats(selectRange(second, 0, after, 5), messageRoot);
+    expect(formats.markdown).toBe("2. two\n3. three\n\nafter");
+  });
+});
+
+test("does not prepend an outer marker when only nested list items are selected", () => {
+  withFixture("<ul><li>outer<ul><li>one</li><li>two</li></ul></li></ul>", (root, messageRoot) => {
+    const items = root.querySelectorAll("li");
+    const first = items[1]?.firstChild;
+    const last = items[2]?.firstChild;
+    if (!first || !last) throw new Error("fixture has no nested items");
+    const formats = selectionFormats(selectRange(first, 0, last, 3), messageRoot);
+    expect(formats.markdown).toBe("- one\n- two");
+  });
+});
+
+test("preserves blank lines inside a selected code fence", () => {
+  const { container } = render(
+    <div data-message-body="">
+      <Markdown source={"```js\na\n\n\nb\n```"} />
+    </div>,
+  );
+  const messageRoot = container.querySelector("[data-message-body]");
+  const code = messageRoot?.querySelector("code");
+  if (!messageRoot || !code?.firstChild) throw new Error("fixture has no code block");
+  const formats = selectionFormats(
+    selectRange(code.firstChild, 0, code.firstChild, code.textContent?.length ?? 0),
+    messageRoot,
+  );
+  expect(formats.markdown).toBe("```js\na\n\n\nb\n```");
+});
+
+test("escapes literal Markdown characters and link labels", () => {
+  withFixture(
+    '<p>Use **bold** and &lt;tag&gt; and <a href="https://example.com">a ] b</a></p>',
+    (root, messageRoot) => {
+      const paragraph = root.querySelector("p");
+      if (!paragraph) throw new Error("fixture has no paragraph");
+      const formats = selectionFormats(selectRange(paragraph, 0, paragraph, paragraph.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("Use \\*\\*bold\\*\\* and \\<tag\\> and [a \\] b](https://example.com)");
+    },
+  );
+});
+
+test("does not invent a table header when only body cells are selected", () => {
+  withFixture(
+    "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
+    (root, messageRoot) => {
+      const cell = root.querySelector("td")?.firstChild;
+      if (!cell) throw new Error("fixture has no body cell");
+      const formats = selectionFormats(selectRange(cell, 0, cell, 1), messageRoot);
+      expect(formats.markdown).toBe("1");
+    },
+  );
 });

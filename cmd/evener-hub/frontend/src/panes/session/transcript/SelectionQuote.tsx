@@ -45,7 +45,8 @@ import styles from "./selectionquote.module.css";
 export interface SelectionAction {
   label: string;
   icon?: ReactNode;
-  onInvoke: (selectedText: string, selection: SelectionFormats) => void | Promise<void>;
+  keyboardShortcut?: boolean;
+  onInvoke: (selection: SelectionFormats) => void | Promise<void>;
 }
 
 export interface SelectionQuoteProps {
@@ -98,10 +99,10 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
 
-  // Mod+' invokes the bar's first action (Quote in reply) directly against
-  // the currently captured selection - the same code path a click on the
-  // bar's own button takes (actions[0].onInvoke below), just reachable
-  // without a pointer. A no-op with nothing captured. The chord is the
+  // Mod+' invokes the action marked `keyboardShortcut` (Quote in reply) directly
+  // against the currently captured selection - the same code path a click on
+  // the bar's own button takes, just reachable without a pointer. A no-op when
+  // nothing is captured or no action claims the shortcut. The chord is the
   // keybindings dispatcher's; its binding (keybindings/defaults.ts's
   // selection.quote) carries this listener's old policy: strict modifiers
   // (AltGr, reported as ctrlKey+altKey, does not misfire the chord - see
@@ -131,8 +132,9 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
     // the rest.
     return keybindingsRegistry.getState().registerAction(ACTIONS.selectionQuote, () => {
       const current = selectionRef.current;
-      if (!current || actionsRef.current.length === 0) return false;
-      actionsRef.current[0]?.onInvoke(current.text, current);
+      const shortcut = actionsRef.current.find((action) => action.keyboardShortcut);
+      if (!current || !shortcut) return false;
+      shortcut.onInvoke(current);
       setSelection(null);
       return true;
     });
@@ -254,7 +256,7 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
           icon={action.icon}
           onClick={() => {
             if (closing) return;
-            action.onInvoke(shown.selection.text, shown.selection);
+            action.onInvoke(shown.selection);
             setSelection(null);
           }}
         >

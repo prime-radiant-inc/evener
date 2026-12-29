@@ -78,6 +78,10 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function escapeMarkdownText(value: string): string {
+  return value.replace(/([\\`*_{}[\]<>#~])/g, "\\$1").replace(/&(?=#?\w+;)/g, "\\&");
+}
+
 function normalizeInlineText(value: string): string {
   return value.replace(/\s+/g, " ");
 }
@@ -99,6 +103,16 @@ function visibleText(node: Node): string {
   return text;
 }
 
+function validListStart(element: Element): string | null {
+  const start = element.getAttribute("start");
+  return start !== null && /^\d+$/.test(start) ? start : null;
+}
+
+function listStartNumber(element: Element): number {
+  const start = validListStart(element);
+  return start === null ? 1 : Number.parseInt(start, 10);
+}
+
 function wrapSelection(fragment: DocumentFragment, range: Range, messageRoot: Element | null): Node {
   const common = range.commonAncestorContainer;
   const commonElement = isElement(common) ? common : common.parentElement;
@@ -114,6 +128,27 @@ function wrapSelection(fragment: DocumentFragment, range: Range, messageRoot: El
     element = element.parentElement;
   }
   return current;
+}
+
+function applySelectedListStarts(container: Element, range: Range, messageRoot: Element | null): void {
+  if (!messageRoot) return;
+  const originalLists = Array.from(messageRoot.querySelectorAll("ol"))
+    .map((list) => ({
+      list,
+      firstSelected: Array.from(list.children)
+        .filter((child) => tagOf(child) === "LI")
+        .findIndex((item) => range.intersectsNode(item)),
+    }))
+    .filter((entry) => entry.firstSelected >= 0);
+  const clonedLists = Array.from(container.querySelectorAll("ol"));
+  if (originalLists.length !== clonedLists.length) return;
+  originalLists.forEach(({ list, firstSelected }, index) => {
+    const clone = clonedLists[index];
+    if (!clone) return;
+    if (validListStart(list) !== null || firstSelected > 0) {
+      clone.setAttribute("start", String(listStartNumber(list) + firstSelected));
+    }
+  });
 }
 
 function htmlFromNode(node: Node): string {
@@ -146,10 +181,7 @@ function htmlFromNode(node: Node): string {
     case "A":
     case "SPAN": {
       const href = node.getAttribute("href") ?? node.getAttribute("data-entity-href");
-      if (tag === "A" || href) {
-        return href ? `<a href="${escapeHtml(href)}">${children()}</a>` : children();
-      }
-      return children();
+      return href ? `<a href="${escapeHtml(href)}">${children()}</a>` : children();
     }
     case "H1":
     case "H2":
@@ -167,8 +199,8 @@ function htmlFromNode(node: Node): string {
     case "TR":
       return `<${tag.toLowerCase()}>${children()}</${tag.toLowerCase()}>`;
     case "OL": {
-      const start = node.getAttribute("start");
-      const startAttr = start !== null && /^\d+$/.test(start) ? ` start="${start}"` : "";
+      const start = validListStart(node);
+      const startAttr = start === null ? "" : ` start="${start}"`;
       return `<ol${startAttr}>${children()}</ol>`;
     }
     case "TH":
@@ -190,11 +222,15 @@ function wrapInline(marker: string, content: string): string {
   return `${leading}${marker}${inner}${marker}${trailing}`;
 }
 
+function longestBacktickRun(value: string): number {
+  let longest = 0;
+  for (const run of value.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+  return longest;
+}
+
 function inlineCode(content: string): string {
   if (content === "") return "";
-  let longestRun = 0;
-  for (const run of content.match(/`+/g) ?? []) longestRun = Math.max(longestRun, run.length);
-  const fence = `${"`".repeat(longestRun + 1)}`;
+  const fence = "`".repeat(longestBacktickRun(content) + 1);
   const needsPadding =
     content.startsWith("`") ||
     content.endsWith("`") ||
@@ -204,20 +240,25 @@ function inlineCode(content: string): string {
 
 function markdownLink(label: string, href: string | null, title: string | null): string {
   if (!href) return label;
-  const text = label.trim() || href;
-  const destination = /[\s()<>]/.test(href) ? `<${href.replace(/>/g, "%3E")}>` : href;
-  const titlePart = title ? ` "${title.replace(/"/g, '\\"')}"` : "";
+  const text = label.trim() || escapeMarkdownText(href);
+  const destination = /[\s()<>]/.test(href) ? `<${href.replace(/</g, "%3C").replace(/>/g, "%3E")}>` : href;
+  const titlePart = title ? ` "${title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : "";
   return `[${text}](${destination}${titlePart})`;
 }
 
 function markdownCodeBlock(element: Element): string {
   const content = visibleText(element);
   const language = (element.getAttribute("data-code-language") ?? "").trim();
-  let longestRun = 0;
-  for (const run of content.match(/`+/g) ?? []) longestRun = Math.max(longestRun, run.length);
-  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));
   const body = content.endsWith("\n") ? content : `${content}\n`;
   return `${fence}${language}\n${body}${fence}\n\n`;
+}
+
+function tableCells(row: Element): Element[] {
+  return Array.from(row.children).filter((cell) => {
+    const tag = tagOf(cell);
+    return tag === "TH" || tag === "TD";
+  });
 }
 
 function tableCellMarkdown(cell: Element): string {
@@ -235,12 +276,12 @@ function tableAlignment(element: Element): string {
 function markdownTable(table: Element): string {
   const rows = Array.from(table.querySelectorAll("tr")).filter((row) => !shouldSkip(row));
   if (rows.length === 0) return "";
-  const header = table.querySelector("thead tr") ?? rows[0];
-  if (!header) return "";
-  const headerCells = Array.from(header.children).filter((cell) => {
-    const tag = tagOf(cell);
-    return tag === "TH" || tag === "TD";
-  });
+  const header =
+    table.querySelector("thead tr") ?? rows.find((row) => tableCells(row).some((cell) => tagOf(cell) === "TH")) ?? null;
+  if (!header) {
+    return `${rows.map((row) => tableCells(row).map(tableCellMarkdown).join(" | ")).join("\n")}\n\n`;
+  }
+  const headerCells = tableCells(header);
   if (headerCells.length === 0) return "";
   const bodyRows = rows.filter((row) => row !== header);
   const lines = [
@@ -248,13 +289,7 @@ function markdownTable(table: Element): string {
     `| ${headerCells.map(tableAlignment).join(" | ")} |`,
   ];
   for (const row of bodyRows) {
-    const cells = Array.from(row.children)
-      .filter((cell) => {
-        const tag = tagOf(cell);
-        return tag === "TH" || tag === "TD";
-      })
-      .map(tableCellMarkdown);
-    lines.push(`| ${cells.join(" | ")} |`);
+    lines.push(`| ${tableCells(row).map(tableCellMarkdown).join(" | ")} |`);
   }
   return `${lines.join("\n")}\n\n`;
 }
@@ -263,9 +298,13 @@ function renderListItem(item: Element, marker: string, indent: string): string[]
   const continuation = `${indent}${" ".repeat(marker.length)}`;
   const chunks: string[] = [];
   let inline = "";
+  let hasInline = false;
   const flushInline = () => {
     const trimmed = inline.trim();
-    if (trimmed !== "") chunks.push(trimmed);
+    if (trimmed !== "") {
+      chunks.push(trimmed);
+      hasInline = true;
+    }
     inline = "";
   };
   for (const child of Array.from(item.childNodes)) {
@@ -277,6 +316,10 @@ function renderListItem(item: Element, marker: string, indent: string): string[]
     }
   }
   flushInline();
+  if (!hasInline) {
+    const nested = chunks.join("\n").replace(/^\n+|\n+$/g, "");
+    return nested === "" ? [] : nested.split("\n");
+  }
   const content = chunks.join("\n").replace(/^\n+|\n+$/g, "");
   const contentLines = content.split("\n");
   const first = contentLines[0] ?? "";
@@ -289,8 +332,7 @@ function renderListItem(item: Element, marker: string, indent: string): string[]
 
 function renderList(list: Element, indent: string): string {
   const ordered = tagOf(list) === "OL";
-  const startAttr = list.getAttribute("start");
-  const start = startAttr !== null && /^\d+$/.test(startAttr) ? Number.parseInt(startAttr, 10) : 1;
+  const start = listStartNumber(list);
   const lines: string[] = [];
   let itemIndex = 0;
   for (const child of Array.from(list.children)) {
@@ -314,7 +356,7 @@ function markdownBlockquote(element: Element): string {
 function markdownFromNode(node: Node): string {
   if (node.nodeType === 3) {
     if (whitespaceBetweenBlocks(node as Text)) return "";
-    return normalizeInlineText(node.nodeValue ?? "");
+    return escapeMarkdownText(normalizeInlineText(node.nodeValue ?? ""));
   }
   if (!isElement(node) || shouldSkip(node)) return "";
   const tag = tagOf(node);
@@ -360,25 +402,44 @@ function markdownFromNode(node: Node): string {
     case "UL":
     case "OL":
       return `${renderList(node, "")}\n\n`;
-    case "LI":
-      return children();
     case "BLOCKQUOTE":
       return markdownBlockquote(node);
     case "TABLE":
       return markdownTable(node);
-    case "THEAD":
-    case "TBODY":
-    case "TR":
-    case "TD":
-    case "TH":
-      return children();
     default:
       return children();
   }
 }
 
 function tidyMarkdown(value: string): string {
-  return value.replace(/\n{3,}/g, "\n\n").trim();
+  const lines = value.split("\n");
+  const kept: string[] = [];
+  let fence: string | null = null;
+  let blankLines = 0;
+  for (const line of lines) {
+    if (fence !== null) {
+      kept.push(line);
+      const closing = line.trim().match(/^(`{3,})\s*$/);
+      if (closing?.[1] && closing[1].length >= fence.length) fence = null;
+      continue;
+    }
+    const opening = line.match(/^\s*(`{3,})/);
+    if (opening?.[1]) {
+      fence = opening[1];
+      blankLines = 0;
+      kept.push(line);
+      continue;
+    }
+    if (line === "") {
+      blankLines += 1;
+      if (blankLines > 1) continue;
+      kept.push(line);
+      continue;
+    }
+    blankLines = 0;
+    kept.push(line);
+  }
+  return kept.join("\n").trim();
 }
 
 /** Reads a live selection range into plain, rich HTML, and Markdown forms.
@@ -397,6 +458,7 @@ export function selectionFormats(
     const fragment = range.cloneContents();
     const container = doc.createElement("div");
     container.appendChild(wrapSelection(fragment, range, messageRoot));
+    applySelectedListStarts(container, range, messageRoot);
     const html = htmlFromNode(container) || escapeHtml(text);
     const markdown = tidyMarkdown(markdownFromNode(container)) || text;
     return { text, html, markdown };

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { createRef } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { SelectionQuote } from "./SelectionQuote";
+import type { SelectionFormats } from "./selectionClipboard";
 
 // jsdom's window.getSelection() exists but performs no real layout/range
 // geometry (SelectionQuote.tsx's own header comment), so every test here
@@ -47,7 +48,7 @@ function installFakeSelection(options: { text: string; anchorNode: Node; rect?: 
 // so containment tests can select text under each and assert different
 // outcomes. Returns the container ref SelectionQuote is given, plus both
 // target text nodes to use as a fake selection's anchorNode.
-function renderHarness(onInvoke: (text: string) => void) {
+function renderHarness(onInvoke: (selection: SelectionFormats) => void) {
   const containerRef = createRef<HTMLDivElement>();
   render(
     <div ref={containerRef} data-testid="transcript-container">
@@ -57,7 +58,10 @@ function renderHarness(onInvoke: (text: string) => void) {
       <div data-view-anchor-message="false" data-testid="chrome-node">
         turn separator chrome
       </div>
-      <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote in reply", onInvoke }]} />
+      <SelectionQuote
+        containerRef={containerRef}
+        actions={[{ label: "Quote in reply", keyboardShortcut: true, onInvoke }]}
+      />
     </div>,
   );
   const messageNode = screen.getByTestId("message-node").firstChild as Text;
@@ -139,7 +143,6 @@ test("clicking the action invokes it with the captured selected text, then clear
   fireEvent.click(screen.getByRole("button", { name: "Quote in reply" }));
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
-    "quoted prose",
     expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
   );
   expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
@@ -173,7 +176,6 @@ test("each action in the bar can be clicked independently", () => {
 
   expect(first).not.toHaveBeenCalled();
   expect(second).toHaveBeenCalledExactlyOnceWith(
-    "quoted prose",
     expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
   );
 });
@@ -210,7 +212,6 @@ test("captures rendered markdown formats for the selected range", () => {
   fireEvent.click(screen.getByRole("button", { name: "Custom action" }));
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
-    "bold",
     expect.objectContaining({ text: "bold", html: "<p><strong>bold</strong></p>", markdown: "**bold**" }),
   );
 });
@@ -275,7 +276,6 @@ test("Mod+' invokes the first action directly with the captured selection, then 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
-    "quoted prose",
     expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
   );
   expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
@@ -292,7 +292,6 @@ test("Mod+' with ctrlKey also invokes the first action", () => {
   fireEvent.keyDown(document, { key: "'", ctrlKey: true });
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
-    "quoted prose",
     expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
   );
 });
@@ -356,7 +355,10 @@ test("Mod+' invokes the action exactly once under React.StrictMode (no impure do
         <div data-view-anchor-message="true" data-testid="message-node">
           selectable message prose
         </div>
-        <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote in reply", onInvoke }]} />
+        <SelectionQuote
+          containerRef={containerRef}
+          actions={[{ label: "Quote in reply", keyboardShortcut: true, onInvoke }]}
+        />
       </div>
     </StrictMode>,
   );
@@ -370,7 +372,6 @@ test("Mod+' invokes the action exactly once under React.StrictMode (no impure do
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
-    "quoted prose",
     expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
   );
 });
@@ -406,14 +407,17 @@ test("mousedown on the bar is prevented, so clicking its action never collapses 
 // shared registry can break it: the LAST-registered instance clobbering the
 // one holding the selection, and an instance's unmount deadening the chord
 // for every remaining instance.
-function renderInstance(label: string, onInvoke: (text: string) => void) {
+function renderInstance(label: string, onInvoke: (selection: SelectionFormats) => void) {
   const containerRef = createRef<HTMLDivElement>();
   const rendered = render(
     <div ref={containerRef} data-testid={`${label}-container`}>
       <div data-view-anchor-message="true" data-testid={`${label}-message`}>
         selectable message prose
       </div>
-      <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote in reply", onInvoke }]} />
+      <SelectionQuote
+        containerRef={containerRef}
+        actions={[{ label: "Quote in reply", keyboardShortcut: true, onInvoke }]}
+      />
     </div>,
   );
   return {
@@ -436,7 +440,6 @@ test("two mounted instances: the one holding the selection handles Mod+', not th
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
   expect(onInvokeA).toHaveBeenCalledExactlyOnceWith(
-    "quoted prose",
     expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
   );
   expect(onInvokeB).not.toHaveBeenCalled();
@@ -456,7 +459,29 @@ test("unmounting the last-registered instance does not deaden Mod+' for the rema
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
   expect(onInvokeA).toHaveBeenCalledExactlyOnceWith(
-    "quoted prose",
     expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
   );
+});
+
+test("Mod+' does nothing when no action claims the keyboard shortcut", () => {
+  const onInvoke = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true" data-testid="message-node">
+        selectable message prose
+      </div>
+      <SelectionQuote containerRef={containerRef} actions={[{ label: "Copy", onInvoke }]} />
+    </div>,
+  );
+  const messageNode = screen.getByTestId("message-node").firstChild as Text;
+  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  act(() => {
+    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+
+  fireEvent.keyDown(document, { key: "'", metaKey: true });
+
+  expect(onInvoke).not.toHaveBeenCalled();
+  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
 });

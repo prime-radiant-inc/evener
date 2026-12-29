@@ -14,24 +14,24 @@
 // reliably shows the bar.)
 import Copy from "lucide-react/icons/copy";
 import { useEffect, useRef } from "react";
-import { SelectionQuote } from "../../panes/session/transcript/SelectionQuote";
+import { type SelectionAction, SelectionQuote } from "../../panes/session/transcript/SelectionQuote";
 import { copyRichText, copyText } from "../../widgets/copybutton/clipboard";
 import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { GallerySection } from "../GallerySection";
 import styles from "../gallery-section.module.css";
 
-const SELECTION_ACTIONS = [
-  { label: "Quote in reply", onInvoke: () => {} },
+const SELECTION_ACTIONS: SelectionAction[] = [
+  { label: "Quote in reply", keyboardShortcut: true, onInvoke: () => {} },
   {
     label: "Copy",
     icon: <Copy size={12} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />,
-    onInvoke: (_selectedText: string, selection: { html: string; text: string }) => {
+    onInvoke: (selection) => {
       void copyRichText(selection.html, selection.text);
     },
   },
   {
     label: "Copy Markdown",
-    onInvoke: (_selectedText: string, selection: { markdown: string }) => {
+    onInvoke: (selection) => {
       void copyText(selection.markdown);
     },
   },

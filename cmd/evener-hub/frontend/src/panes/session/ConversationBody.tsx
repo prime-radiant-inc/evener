@@ -97,6 +97,7 @@ import { useTranscriptScrollKeys } from "./transcript/flow/useTranscriptScrollKe
 import { HeldSteerAnnouncements } from "./transcript/messages/HeldSteerAnnouncements";
 import { PendingRowStack, useHeldSteerEpoch } from "./transcript/messages/PendingRowStack";
 import { SelectionQuote } from "./transcript/SelectionQuote";
+import type { SelectionFormats } from "./transcript/selectionClipboard";
 import { createStreamSettlementMap } from "./transcript/stableEntryKey";
 import {
   TranscriptBody,
@@ -786,37 +787,35 @@ function LiveConversationBody({
     <div className={styles.transcript} ref={transcriptContainerRef}>
       <SelectionQuote
         containerRef={transcriptContainerRef}
-        actions={
-          recoveryOwnerRef === undefined
+        actions={[
+          ...(recoveryOwnerRef === undefined
             ? [
                 {
                   label: "Quote in reply",
-                  onInvoke: (selectedText) => {
-                    const quoted = formatQuoteBlock(selectedText);
+                  keyboardShortcut: true,
+                  onInvoke: (selection: SelectionFormats) => {
+                    const quoted = formatQuoteBlock(selection.text);
                     if (quoted !== "") requestQuoteInsert(ref, quoted, "append", seat.viewFallbackId);
                   },
                 },
-                {
-                  label: "Copy",
-                  icon: <SelectionCopyIcon />,
-                  onInvoke: async (_selectedText, selection) => {
-                    const ok = await copyRichText(selection.html, selection.text, ownerDocument);
-                    pushToast(
-                      ok ? "success" : "error",
-                      ok ? "Copied as formatted text" : "Couldn't copy to clipboard.",
-                    );
-                  },
-                },
-                {
-                  label: "Copy Markdown",
-                  onInvoke: async (_selectedText, selection) => {
-                    const ok = await copyText(selection.markdown, ownerDocument);
-                    pushToast(ok ? "success" : "error", ok ? "Copied as Markdown" : "Couldn't copy to clipboard.");
-                  },
-                },
               ]
-            : []
-        }
+            : []),
+          {
+            label: "Copy",
+            icon: <SelectionCopyIcon />,
+            onInvoke: async (selection: SelectionFormats) => {
+              const ok = await copyRichText(selection.html, selection.text, ownerDocument);
+              pushToast(ok ? "success" : "error", ok ? "Copied as formatted text" : "Couldn't copy to clipboard.");
+            },
+          },
+          {
+            label: "Copy Markdown",
+            onInvoke: async (selection: SelectionFormats) => {
+              const ok = await copyText(selection.markdown, ownerDocument);
+              pushToast(ok ? "success" : "error", ok ? "Copied as Markdown" : "Couldn't copy to clipboard.");
+            },
+          },
+        ]}
       />
       <TranscriptBody
         model={hydratedModel ?? model}
