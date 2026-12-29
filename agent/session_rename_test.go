@@ -7,10 +7,10 @@ import "testing"
 // overwrite it afterward (round-2 A8). No ShouldNameFromCompactionForTest seam
 // exists, so this asserts the suppression directly against the two real gates:
 // shouldNameFromCompaction (the compaction-namer launch gate) and
-// shouldApplySessionName (the locked shouldApplySessionNameLocked predicate's
-// self-locking wrapper, gating the actual name write in nameSessionFromText).
-// Both already reject any source that is not "prompt"/"compaction", so a
-// "user" source falls out as suppressed for free.
+// shouldApplySessionName (the self-locking wrapper around the name state's
+// acceptsSource precedence predicate that gates the name write in
+// nameSessionFromText). Both already reject any source that is not
+// "prompt"/"compaction", so a "user" source falls out as suppressed for free.
 func TestRenameSetsUserSourceAndSurvivesCompaction(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)

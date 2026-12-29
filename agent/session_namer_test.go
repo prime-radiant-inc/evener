@@ -584,8 +584,8 @@ func TestShouldApplySessionNameLockedPrecedence(t *testing.T) {
 	} {
 		s := &Session{}
 		s.naming.value, s.naming.source = tc.value, tc.source
-		if got := s.shouldApplySessionNameLocked(tc.incoming); got != tc.want {
-			t.Errorf("%s: shouldApplySessionNameLocked = %v, want %v", tc.name, got, tc.want)
+		if got := s.naming.acceptsSource(tc.incoming); got != tc.want {
+			t.Errorf("%s: acceptsSource = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -602,6 +602,88 @@ func TestApplySessionNameResultKeepsAUserTitle(t *testing.T) {
 	}
 	if s.naming.value != "manual" || s.naming.source != sessionNameSourceUser {
 		t.Fatalf("naming = %q from %q, want the user title kept", s.naming.value, s.naming.source)
+	}
+}
+
+// TestSessionNameOwnerKeepsUserRenameBeforeGeneratedResults pins precedence on
+// the naming state: once a user rename has landed, a pending prompt or
+// compaction result offered afterward is refused and the user title remains.
+func TestSessionNameOwnerKeepsUserRenameBeforeGeneratedResults(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
+	var n sessionName
+	if !n.acceptsSource(sessionNameSourcePrompt) || !n.acceptsSource(sessionNameSourceCompaction) {
+		t.Fatal("untitled naming state must accept both generated sources")
+	}
+	n.applyUser("User Chosen Title", now)
+	for _, source := range []string{sessionNameSourcePrompt, sessionNameSourceCompaction} {
+		if n.acceptsSource(source) {
+			t.Fatalf("user rename must refuse a later %s result", source)
+		}
+	}
+	if n.value != "User Chosen Title" || n.source != sessionNameSourceUser || !n.set || !n.updated.Equal(now) {
+		t.Fatalf("naming state = %q from %q set=%v updated=%v, want the user rename", n.value, n.source, n.set, n.updated)
+	}
+}
+
+// TestSessionNameOwnerDropsGeneratedResultForNewerCompaction pins the complete
+// generated-name acceptance decision: source precedence and the fold
+// publication staleness gate apply together at completion.
+func TestSessionNameOwnerDropsGeneratedResultForNewerCompaction(t *testing.T) {
+	t.Parallel()
+	var n sessionName
+	now := time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
+	n.applyGenerated(sessionNameResult{Name: "Prompt Title", Source: sessionNameSourcePrompt}, now)
+	if !n.acceptsGeneratedName(sessionNameSourceCompaction, 5, 5) {
+		t.Fatal("current prompt title must accept the newest compaction refresh")
+	}
+	if n.acceptsGeneratedName(sessionNameSourceCompaction, 4, 5) {
+		t.Fatal("result from an older fold must be dropped after a newer compaction published")
+	}
+	if n.acceptsGeneratedName(sessionNameSourcePrompt, ungatedFoldRevision, 5) {
+		t.Fatal("ungated result must still obey prompt-over-prompt precedence")
+	}
+	if !n.acceptsGeneratedName(sessionNameSourceCompaction, ungatedFoldRevision, 5) {
+		t.Fatal("ungated compaction refresh must pass the revision check when precedence allows it")
+	}
+	n.applyUser("User Chosen Title", now)
+	if n.acceptsGeneratedName(sessionNameSourceCompaction, 5, 5) {
+		t.Fatal("user rename must reject even the newest compaction refresh")
+	}
+	if n.acceptsGeneratedName(sessionNameSourcePrompt, ungatedFoldRevision, 5) {
+		t.Fatal("user rename must reject an ungated prompt result")
+	}
+}
+
+// TestSessionNameOwnerTracksPendingAttemptsAndQuota pins the pending-attempt
+// bookkeeping and quota-exhaustion latch the Session consults at launch and
+// failure-completion points.
+func TestSessionNameOwnerTracksPendingAttemptsAndQuota(t *testing.T) {
+	t.Parallel()
+	var n sessionName
+	if !n.beginPromptAttempt() {
+		t.Fatal("untitled naming state must accept an initial prompt attempt")
+	}
+	if n.beginPromptAttempt() {
+		t.Fatal("in-flight prompt attempt must refuse another")
+	}
+	if n.pending != 1 || !n.promptPending || !n.hasPendingAttempt() {
+		t.Fatalf("pending state = %d promptPending=%v, want one in-flight attempt", n.pending, n.promptPending)
+	}
+	n.endAttempt()
+	if n.pending != 0 || n.hasPendingAttempt() {
+		t.Fatalf("pending = %d after finish, want none registered", n.pending)
+	}
+	n.clearPromptPendingAfterAttempt(errors.New("naming failed"))
+	if n.promptPending {
+		t.Fatal("failed prompt attempt left promptPending set")
+	}
+	if !n.quotaAllowsAttempt() || !n.suppressQuotaExhausted() || n.suppressQuotaExhausted() || n.quotaAllowsAttempt() {
+		t.Fatal("quota latch did not suppress once and stay latched")
+	}
+	n.clearQuotaSuppression()
+	if !n.quotaAllowsAttempt() {
+		t.Fatal("cleared quota latch still refused attempts")
 	}
 }
 
