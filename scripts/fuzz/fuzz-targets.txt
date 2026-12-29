@@ -353,8 +353,8 @@ native:agent:./internal/transcriptview:FuzzArTruncRunes
 native:agent:./internal/transcriptview:FuzzArFirstLineClamp
 native:agent:.:FuzzArMakeSnippet
 native:agent:./internal/transcriptview:FuzzArTruncateBody
-native:agent:.:FuzzArParseMakefileTargets
-native:agent:.:FuzzArParsePackageJsonScripts
+native:agent:./internal/workspace:FuzzArParseMakefileTargets
+native:agent:./internal/workspace:FuzzArParsePackageJsonScripts
 native:agent:./internal/transcriptview:FuzzArJobResultBody
 native:agent:./doctor:FuzzArRenderTranscript
 native:agent:./execenv:FuzzBuildRipgrepArgs
