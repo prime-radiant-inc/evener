@@ -13,10 +13,10 @@ import (
 // not staged here: the mutation store stays its authority, and the caller hands
 // its committed value to commit and snapshot.
 //
-// Session holds notesUpdateMu around every staging, rollback, commit and
-// projection-record write, and mu around each method, so a commit always builds
-// its cut from the previous published cut while holding the update lock.
-// Readers never take either lock: snapshot loads the published cut.
+// Session.mu guards the staged store and the projection record; notesUpdateMu
+// serializes every published writer outside construction, so a commit always
+// builds its cut from the previous published cut while holding the update
+// lock. Readers take neither: snapshot loads the published cut.
 type notesState struct {
 	// agent and urls are the live store a mutator writes before its save and
 	// restores when the save fails. everProjected and lastProjected record what
@@ -61,7 +61,7 @@ func (n *notesState) staged() committedNotesState {
 // when the mutation store has written one, and otherwise the previously
 // published human note carried forward: the mutation store alone writes that
 // note, so an agent-note or link commit must not disturb it. Callers hold
-// notesUpdateMu, which serializes every commit, and mu.
+// notesUpdateMu, which serializes every commit.
 func (n *notesState) commit(staged committedNotesState, humanOverride *string) {
 	if humanOverride != nil {
 		staged.human = *humanOverride

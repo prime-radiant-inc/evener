@@ -28,8 +28,9 @@ func clientMutationCommittedHumanNote(store *mutationstore.Store) string {
 // reader observed is never retracted.
 func (s *Session) commitNotesLocked(humanOverride *string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.notes.commit(s.notes.staged(), humanOverride)
+	cut := s.notes.staged()
+	s.mu.Unlock()
+	s.notes.commit(cut, humanOverride)
 }
 
 // publishCommittedNotesLocked publishes the staged store as the committed cut
