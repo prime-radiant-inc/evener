@@ -305,14 +305,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// when the reply settles: a fold or repair that publishes while the reply
 	// streams rewrites history, and a turn accepted after this point was never
 	// sent. recordResponseUsage validates and records against this capture.
-	s.requestMeasurement = requestMeasurement{
-		ok:           true,
-		length:       len(historyTurns),
-		anchor:       contextmgr.PrefixAnchor(historyTurns, len(historyTurns)),
-		revision:     s.historyRevision,
-		systemPrompt: sys,
-		toolDefsGen:  toolDefsGen,
-	}
+	s.requestMeasurement.capture(historyTurns, s.historyRevision, sys, toolDefsGen)
 	// A request's coverage belongs to its history snapshot. A later fold may
 	// replace a retracted frontier before this request stages its inputs.
 	historyCoverage := s.conversation.snapshotCoverage(historyTurns)
@@ -429,7 +422,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		// prefix; a rewrite in between refuses the move, and settlement then
 		// drops the pre-rewrite count.
 		s.mu.Lock()
-		s.advanceRequestMeasurementLocked(presentedBoundary)
+		s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
 		s.mu.Unlock()
 		// A test can land a steer between the completed claim and the rebuild (#7205).
 		s.mu.Lock()
@@ -564,7 +557,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// request: left on the pre-rebuild prefix, the reader prices them a
 			// second time as a delta. A rewrite since the capture refuses the
 			// move, and settlement drops the count instead.
-			s.advanceRequestMeasurementLocked(presentedBoundary)
+			s.requestMeasurement.advance(s.history, s.historyRevision, presentedBoundary)
 		}
 		historyTurns = append([]schema.Turn{}, s.history...)
 		s.mu.Unlock()
@@ -2071,7 +2064,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		// clear.
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		hLen, anchor, ok := s.settleRequestMeasurementLocked()
+		hLen, anchor, ok := s.requestMeasurement.settle(s.history, s.historyRevision, s.cachedSystemPrompt, s.toolAdvert.generation)
 		if !ok {
 			return
 		}
@@ -2096,56 +2089,69 @@ type requestMeasurement struct {
 	toolDefsGen  int
 }
 
-// advanceRequestMeasurementLocked moves the pending capture forward to a later
-// resident prefix the request now presents, whose turns the provider's count
+// capture records the history and request shape a model request is built from.
+// Callers hold s.mu across the snapshot so the capture and its history
+// snapshot cannot diverge.
+func (m *requestMeasurement) capture(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) {
+	length := len(history)
+	*m = requestMeasurement{
+		ok:           true,
+		length:       length,
+		anchor:       contextmgr.PrefixAnchor(history, length),
+		revision:     revision,
+		systemPrompt: systemPrompt,
+		toolDefsGen:  toolDefsGen,
+	}
+}
+
+// advance moves the pending capture forward to a later resident prefix the
+// request now presents, whose turns the provider's count
 // will cover. It refuses unless the captured history is still the one it
 // captured — the revision is unchanged and the captured prefix still holds at
 // its length — leaving the stale capture for settlement to drop. Callers hold
 // s.mu.
-func (s *Session) advanceRequestMeasurementLocked(to int) {
-	m := s.requestMeasurement
-	if !m.ok || to < m.length || to > len(s.history) || !s.measurementHoldsLocked(m) {
+func (m *requestMeasurement) advance(history []schema.Turn, revision, to int) {
+	if !m.ok || to < m.length || to > len(history) || !m.holds(history, revision) {
 		return
 	}
 	m.length = to
-	m.anchor = contextmgr.PrefixAnchor(s.history, to)
-	s.requestMeasurement = m
+	m.anchor = contextmgr.PrefixAnchor(history, to)
 }
 
-// measurementHoldsLocked reports whether the captured history is still the one
+// holds reports whether the captured history is still the one
 // the capture describes: no rewrite since it was taken (same revision) and the
 // captured prefix still holds at its length. Callers hold s.mu.
-func (s *Session) measurementHoldsLocked(m requestMeasurement) bool {
-	if m.revision != s.historyRevision || len(s.history) < m.length {
+func (m requestMeasurement) holds(history []schema.Turn, revision int) bool {
+	if m.revision != revision || len(history) < m.length {
 		return false
 	}
-	return m.length == 0 || contextmgr.PrefixAnchor(s.history, m.length) == m.anchor
+	return m.length == 0 || contextmgr.PrefixAnchor(history, m.length) == m.anchor
 }
 
-// settleRequestMeasurementLocked returns the prefix a response's input count may
-// be recorded against. A rewrite while the reply streamed (the revision changed,
-// history shrank below the captured prefix, or the prefix itself was rewritten)
-// or a request shape that changed under it (system prompt, tool list) means the
-// count describes a request this session no longer sends, so it is dropped
-// instead of being paired with the new shape. History that only grew keeps the
-// captured prefix, and the reader prices the appended turns as a delta. A
-// session with no capture — a caller outside the round loop — measures what is
-// resident now. The caller holds s.mu across this check and the recording, so a
-// publication cannot interleave between them.
-func (s *Session) settleRequestMeasurementLocked() (length int, anchor string, ok bool) {
-	m := s.requestMeasurement
-	s.requestMeasurement = requestMeasurement{}
-	if !m.ok {
-		length = len(s.history)
-		return length, contextmgr.PrefixAnchor(s.history, length), true
+// settle returns the prefix a response's input count may be recorded against
+// and clears the pending capture. A rewrite while the reply streamed (the
+// revision changed, history shrank below the captured prefix, or the prefix
+// itself was rewritten) or a request shape that changed under it (system
+// prompt, tool list) means the count describes a request this session no
+// longer sends, so it is dropped instead of being paired with the new shape.
+// History that only grew keeps the captured prefix, and the reader prices the
+// appended turns as a delta. A session with no capture — a caller outside the
+// round loop — measures what is resident now. The caller holds s.mu across this
+// check and the recording, so a publication cannot interleave between them.
+func (m *requestMeasurement) settle(history []schema.Turn, revision int, systemPrompt string, toolDefsGen int) (length int, anchor string, ok bool) {
+	captured := *m
+	*m = requestMeasurement{}
+	if !captured.ok {
+		length = len(history)
+		return length, contextmgr.PrefixAnchor(history, length), true
 	}
-	if !s.measurementHoldsLocked(m) {
+	if !captured.holds(history, revision) {
 		return 0, "", false
 	}
-	if s.cachedSystemPrompt != m.systemPrompt || s.toolAdvert.generation != m.toolDefsGen {
+	if captured.systemPrompt != systemPrompt || captured.toolDefsGen != toolDefsGen {
 		return 0, "", false
 	}
-	return m.length, m.anchor, true
+	return captured.length, captured.anchor, true
 }
 
 // responseHasServerWebSearch reports whether a response's content includes a
