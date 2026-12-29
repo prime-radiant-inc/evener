@@ -228,6 +228,23 @@ func newWorkInstancesFixture(t *testing.T) *instancesFixture {
 	return f
 }
 
+// breakProvidersConfigWrite makes the removal's config write fail by replacing
+// providers.toml with a directory from inside the deleteAuth seam, so the
+// rename-based write fails without depending on permissions or uid.
+func breakProvidersConfigWrite(t *testing.T, f *instancesFixture) {
+	t.Helper()
+	originalDelete := f.ctl.auth.deleteAuth
+	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
+		if err := os.Remove(f.tomlPath); err != nil {
+			t.Errorf("Remove(%s): %v", f.tomlPath, err)
+		}
+		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
+			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
+		}
+		return originalDelete(dir, name)
+	}
+}
+
 // entry finds one instance in a list response.
 func entry(t *testing.T, resp appwire.InstanceListResponse, name string) appwire.InstanceEntry {
 	t.Helper()
