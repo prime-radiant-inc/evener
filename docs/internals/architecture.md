@@ -329,14 +329,14 @@ message. Delivery is the owning loop's job, done at a named boundary.
 **The three queues.** A session has three durable/in-memory mailboxes. Each has many
 appenders and exactly one drainer:
 
-- **Steering queue** (`steeringQueue`, guarded by `mu`) — runtime guidance for the next
-  round. Appended by anyone holding only `mu` (tools, `Steer`, the warning-notification
-  hook); drained by the loop at round boundaries (`drainSteering`).
-- **Job notifications** (`pendingJobNotifs`, guarded by `pendingJobNotifsMu`) — durable
-  job-completion records and watch-send wake tokens. Appended by the `jobManager`'s
-  `enqueue` upcall from observation paths (`enqueueJobNotificationAndNotify`); drained
-  by the loop in the notification-accept path (`acceptNotificationInput`,
-  `agent/session_notifications.go`).
+- **Steering queue.** Tools, `Steer`, and the warning hook append guidance to the
+  [session inbox](../../agent/inbox.go) under `mu`. The loop calls `drainSteering`
+  at round boundaries.
+- **Job notifications.** The `jobManager` calls `enqueueJobNotificationAndNotify`.
+  Under `pendingJobNotifsMu`, the [job inbox](../../agent/job_notification_inbox.go)
+  coalesces watch ticks and tracks retries. Writing a completion reminder leaves
+  delivery pending until dispatch. The [session loop](../../agent/session_notifications.go)
+  drains the inbox and records delivery. [Session](../../agent/session.go) schedules retries.
 - **Watch outbox** — the durable pending watch sends (jobstore `watch_send_pending`
   records). Appended by the `jobManager`'s observation paths (`onSessionEvent`,
   `feedJobOutputWithProvenance`, `fireProgressTick`, `armFinalizedJob`) taking only leaf locks;
@@ -348,12 +348,13 @@ Stable child-delegate attention is a durable queue in the root delegate journal
 queues or resolves a row also derives `NeedsAttention`, so no second pass can
 leave a resolved row arming a wake or a lowered flag hiding a row. Delegate,
 quiet, observer, and shell attention is still appended to the receiver
-transcript as the rendered message history a request presents; the queue rows,
-not the transcript, decide what is pending. Successful notification turns
-append exact consumed markers and journal a resolved row, failures leave the
-rows queued, and restore re-arms from the journal without constructing a
-provider runtime. Root receivers, which have no delegate aggregate, keep the
-transcript rail.
+transcript as the rendered message history a request presents. The queue rows
+decide what is pending. [Attention coverage](../../agent/attention_coverage.go)
+tracks which messages reached the model on the successful attempt of each round.
+A leased delegate resolves those rows at turn exit even if a later step failed.
+Restore re-arms pending rows from the journal without constructing a provider
+runtime. Root receivers have no delegate aggregate and write consumed markers
+to the transcript only when the turn succeeds.
 
 **Who drains where.** `drainPendingWatchSends` runs only from loop-owned boundaries:
 between tool rounds (`injectPostToolSteering`, `agent/session_tool_round.go`), at the

@@ -566,10 +566,11 @@ completion. Runtime frame headers establish job identity and event type;
 output excerpts and watch frames cannot settle completion delivery. This
 authority boundary applies to every client; S10 preserves the original
 conversation content. A completion arriving during a notification turn joins
-that turn's next model request rather than waiting for the turn to end. A
-completion settles as delivered once a request carrying it is sent to the provider; a turn
-that ends before then leaves it owed to one more wake without writing it twice.
-Watch frames settle when written, before the call.
+that turn's next model request. The [job inbox](../../agent/job_notification_inbox.go)
+counts it as delivered when that request goes to the provider. A turn that ends
+before dispatch leaves it owed to one more wake without writing it twice.
+Watch frames settle when written, before the call. [Delegate attention](../../agent/attention_coverage.go)
+requires a successful round and credits only the messages its successful request carried.
 A completion that arrives while a question is open waits for the reply's turn to
 end. If that turn fails or a hook stops it, the session wakes once for it; if the
 turn that wake starts fails too, nothing wakes the session again for it. A turn
