@@ -30,6 +30,7 @@ import {
   installSessionSuite,
   readResponse,
   renderedTurnIds,
+  renderFocusedSession,
   seedPendingSend,
   setNavigationTitle,
   stubSessionSlots,
@@ -60,11 +61,7 @@ test("mounts TopNotesPanel at the top of the session content once hydrated", asy
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => Promise.resolve(readResponse("ref_notes_top")));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_notes_top" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_notes_top");
 
   await waitFor(() => expect(screen.getByTestId("top-notes-panel")).toBeTruthy());
   // "Top" is DOM order, not just presence: the panel sits above the
@@ -82,11 +79,7 @@ test("a slow-but-alive ref keeps showing the loading placeholder, never the dele
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => new Promise<ThreadReadResponse>(() => {})); // never resolves or rejects
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await flushUntil(() => fake.calls.some((c) => c.method === "thread/read"));
   // Give the deletion probe's own microtask chain a few turns to (not) settle.
@@ -105,11 +98,7 @@ test("a loading session shows a skeleton, delays its recovery affordance, and ha
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => new Promise<ThreadReadResponse>(() => {}));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "local:ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "local:ref_a");
 
   await flushUntil(() => fake.calls.some((c) => c.method === "thread/read"));
   expect(screen.getByTestId("session-loading-skeleton")).toBeTruthy();
@@ -160,11 +149,7 @@ test("a ref whose index is being rebuilt shows a loading status that recovers wi
     });
   });
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   // The repair window: the loading surface is showing, and the pane is not
   // showing the deleted surface.
@@ -251,11 +236,7 @@ test("a deleted ref shows an honest empty state instead of loading forever, and 
   });
   window.history.pushState({}, "", "/s/local:ref_gone");
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "local:ref_gone" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "local:ref_gone");
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["deleted"]));
   // The raw ref never appears anywhere while the deleted state is showing -
@@ -278,11 +259,7 @@ test("a deleted ref shows an honest empty state instead of loading forever, and 
 test("a deletion fence after hydration replaces a cached transcript with the deleted surface", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_gone", { name: "Soon gone" }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_gone" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_gone");
   await waitFor(() => expect(screen.getByText("Soon gone")).toBeTruthy());
   expect(screen.getByTestId("pane-edge-footer")).toBeTruthy();
 
@@ -423,11 +400,7 @@ test("shows the thread's live name once hydrated, not the raw ref", async () => 
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { name: "My session" }));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(screen.getByText("My session")).toBeTruthy());
 });
@@ -448,11 +421,7 @@ test("omits the old live Detail toolbar while transcript and older-history conte
     olderCursor: "cursor_1",
   }));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   expect(await screen.findByText("hello")).toBeTruthy();
   // Idle paging is silent now (no "Older turns" banner); the row is what must
@@ -488,11 +457,7 @@ test("falls back to the raw ref as the title when the thread has no name yet", a
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(screen.getByText("ref_a")).toBeTruthy());
 });
@@ -509,11 +474,7 @@ test("opening the pane marks the session's unseen turn seen", async () => {
     navigation: { generation_id: "generation_test", targets: [] },
   }));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() =>
     expect(fake.calls.filter((call) => call.method === "evener/session/seen/set").map((call) => call.params)).toEqual([
@@ -533,11 +494,7 @@ test("falls back to the navigation location title as the header when no thread n
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(screen.getByText("Fix the flaky CI job")).toBeTruthy());
 });
@@ -546,11 +503,7 @@ test("the desktop pane header offers Find in session without Overview", async ()
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_header_actions"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_header_actions" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_header_actions");
 
   const actions = await screen.findByTestId("pane-actions");
   await waitFor(() => expect(within(actions).getByRole("button", { name: "Find in session" })).toBeTruthy());
@@ -569,11 +522,7 @@ test("a session that has never run invites the first message", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a")); // testThread's default: idle, no turns
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
   expect(emptyStateReasons(document.body)).not.toContain("awaiting-reply");
@@ -586,11 +535,7 @@ test("cold-start skeleton stays through optimistic send and user echo, then ends
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
   let clientMutationId = "";
@@ -686,11 +631,7 @@ test("cold-start skeleton stays through durable outbox settlement after an ident
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
 
   const clientMutationId = await act(async () => seedPendingSend(getMutationStorage()));
@@ -773,11 +714,7 @@ test("cold-start skeleton clears when the first turn terminates without an autho
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
   await act(async () => seedPendingSend(getMutationStorage()));
 
@@ -813,11 +750,7 @@ test("an explicitly rejected first send leaves cold-start state for durable reco
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
 
   const clientMutationId = await act(async () => seedPendingSend(getMutationStorage()));
@@ -837,11 +770,7 @@ test.each(["failed", "error", "cancelled"])(
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
     await act(async () => seedPendingSend(getMutationStorage()));
     expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
@@ -870,11 +799,7 @@ test.each(["closed", "systemError"] as const)(
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => readResponse("ref_a"));
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
     await act(async () => seedPendingSend(getMutationStorage()));
     expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
@@ -908,11 +833,7 @@ test("a later turn never gets the first-turn skeleton", async () => {
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByText("earlier")).toBeTruthy());
   await act(async () => seedPendingSend(getMutationStorage()));
 
@@ -924,11 +845,7 @@ test("cold-start skeleton is scoped to the session ref and disappears on session
   const fake = connectReadyFakeClient();
   fake.on("thread/read", ({ ref }) => readResponse(ref ?? "ref_a"));
 
-  const view = render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  const view = renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
   await act(async () => seedPendingSend(getMutationStorage(), "ref_a"));
   expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
@@ -945,11 +862,7 @@ test("a session whose first turn is still running says it is waiting, and never 
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "active" } }));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("awaiting-reply"));
   // The whole point of the branch: no imperative to send, and no claim the
@@ -972,11 +885,7 @@ test("renders turns via VirtualList/TurnBlock once hydrated", async () => {
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(screen.getAllByTestId("transcript-row").length).toBeGreaterThan(0));
   expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy();
@@ -990,11 +899,7 @@ test("places the seen divider inside the first turn that arrived after the store
     readResponse("ref_a", { turns: [turnFixture("turn_1", "first"), turnFixture("turn_2", "second")] }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(screen.getAllByTestId("seen-divider")).toHaveLength(1));
   const divider = screen.getByTestId("seen-divider");
@@ -1015,11 +920,7 @@ test("a first-ever visit shows no divider, and unmounting stores the last turn a
     readResponse("ref_a", { turns: [turnFixture("turn_1", "first"), turnFixture("turn_2", "second")] }),
   );
 
-  const { unmount } = render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  const { unmount } = renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => expect(renderedTurnIds()).toEqual(["turn_1", "turn_2"]));
   expect(screen.queryByTestId("seen-divider")).toBeNull();
@@ -1052,11 +953,7 @@ test("a phone keeps a session menu for a notLoaded remote share with no send sur
   );
   fake.on("evener/thread/activity/read", answerActivityRead);
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   await flushPendingTurnsProjectionForTests();
 
   // No composer card, no composer menu: the fallback menu is the phone's
