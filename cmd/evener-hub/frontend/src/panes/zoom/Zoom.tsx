@@ -335,7 +335,12 @@ export default function Zoom({ paneId, focused }: PaneProps<SessionZoomParams>) 
   // Keep the full ancestry for identity and navigation, but display only
   // delegates below the conversation that opened this inspector.
   const originRef = cascadeOriginRef(pane);
-  const renderedPath = renderedScopes(path.scopes, originRef);
+  // Legacy in-place readers have no separate origin pane. Include the
+  // source when selected without throwing away the descendant path.
+  const renderedPath =
+    !params.inspection && path.scopes[0]?.requestedRef === choice
+      ? path.scopes
+      : renderedScopes(path.scopes, originRef);
   const active = renderedPath.find((scope) => scope.requestedRef === choice);
   const scopes = mobile ? (active ? [active] : phoneScopes(path.scopes, renderedPath)) : renderedPath;
   const selectedRef = scopes.find((s) => s.requestedRef === choice)?.requestedRef ?? params.ref;

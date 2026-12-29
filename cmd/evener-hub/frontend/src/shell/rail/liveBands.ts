@@ -98,7 +98,25 @@ export function railUnreadClassifier(
 export function holdLiveBands<Row extends NavigationSessionSummary>(
   previous: RailLiveBands<Row>,
   next: RailLiveBands<Row>,
+  mode: "order" | "dialog" = "dialog",
 ): RailLiveBands<Row> {
+  if (mode === "order") {
+    // Keep only the order of rows still in this band. Entrants follow in
+    // live order, and departed rows never contribute to the previous count.
+    const ordered: RailLiveBands<Row> = { needsYou: [], working: [], waiting: [], idle: [] };
+    for (const band of RAIL_BAND_ORDER) {
+      const incoming = new Map(next[band].map((row) => [row.session.ref, row]));
+      for (const old of previous[band]) {
+        const row = incoming.get(old.session.ref);
+        if (row) {
+          ordered[band].push(row);
+          incoming.delete(old.session.ref);
+        }
+      }
+      ordered[band].push(...incoming.values());
+    }
+    return ordered;
+  }
   const fresh = new Map<string, RailLiveRow<Row>>();
   for (const band of RAIL_BAND_ORDER) for (const row of next[band]) fresh.set(row.session.ref, row);
   const shown = new Set<string>();

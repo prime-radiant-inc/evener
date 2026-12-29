@@ -25,7 +25,7 @@ import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition } fr
 import { ActivityBodyClock } from "../../panes/session/chrome/activityTime";
 import { popAgentCascade } from "../../panes/zoom/actions";
 import { focusAgentColumn } from "../../panes/zoom/agentName";
-import { zoomPaneCoversConversation } from "../../panes/zoom/cascadeCoverage";
+import { hasRenderedColumn, zoomPaneCoversConversation } from "../../panes/zoom/cascadeCoverage";
 import { cascadeOrigin, cascadeOriginRef } from "../../panes/zoom/inspectionOrigin";
 import { deriveCascadePath, parseZoomParams } from "../../panes/zoom/intent";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
@@ -518,7 +518,9 @@ export function ActivitySidebar({
                       return;
                     }
                     if (mobile) popAgentCascade(ownerPane.id, ancestor);
-                    else focusAgentColumn(ownerPane.id, ancestor);
+                    else if (hasRenderedColumn(ownerPane, cascadeOriginRef(ownerPane), ancestor))
+                      focusAgentColumn(ownerPane.id, ancestor);
+                    else openSessionByRef(ancestor);
                     activitySidebarStore.getState().selectOwner(ancestor);
                   }
                 : undefined

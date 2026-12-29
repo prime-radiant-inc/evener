@@ -17,7 +17,7 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../s
 import { chromeStore } from "../../shell/chromeStore";
 import { ClientProvider } from "../../shell/clientContext";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
+import { resetWorkspaceStoreForTests, selectAgentColumn, workspaceStore } from "../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { prefsStore } from "../../stores/prefs";
@@ -643,4 +643,13 @@ test("keyboard sibling navigation focuses the reading surface in the pane docume
   await user.keyboard("{Enter}");
   expect(leaf()).toBe("sibling");
   await waitFor(() => expect(doc.activeElement?.getAttribute("data-scope-ref")).toBe("sibling"));
+});
+
+test("an in-place cascade can display its selected source without losing descendants", async () => {
+  fixture().mount();
+  await conversationMounted("grandchild");
+  await act(async () => selectAgentColumn("cascade", "root"));
+  await conversationMounted("root");
+  expect(cascadeScope("root", "cascade-column")).toBeTruthy();
+  expect(leaf()).toBe("grandchild");
 });

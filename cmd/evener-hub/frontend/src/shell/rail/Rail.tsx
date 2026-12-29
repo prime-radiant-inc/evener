@@ -796,7 +796,9 @@ function NavigationRail({
   const shownLiveBands = useRef(currentLiveBands);
   const liveBands = useMemo(() => {
     const shown =
-      dialogOpen || readingList ? holdLiveBands(shownLiveBands.current, currentLiveBands) : currentLiveBands;
+      dialogOpen || readingList
+        ? holdLiveBands(shownLiveBands.current, currentLiveBands, dialogOpen ? "dialog" : "order")
+        : currentLiveBands;
     shownLiveBands.current = shown;
     return shown;
   }, [currentLiveBands, dialogOpen, readingList]);

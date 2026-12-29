@@ -1,4 +1,4 @@
-import { LOCAL_HOST, type Source } from "@evener/appwire-client";
+import type { Source } from "@evener/appwire-client";
 import { boardState, hostLabeler, stateWord, wakeFacts, whyLine } from "@evener/appwire-client/state/navigation";
 import { matchesSessionIdentity } from "../sessionIdentity";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
@@ -30,7 +30,6 @@ function hasMatch(query: string, ...values: readonly (string | undefined)[]): bo
 function matchesSession(node: SessionRailNode, ctx: RailFilterContext): boolean {
   const { session } = node;
   const { query } = ctx;
-  if (query === LOCAL_HOST) return session.host_id === LOCAL_HOST;
   const directMatch =
     matchesSessionIdentity(query, session, ctx.hostLabel, ctx.projectName, node.liveHost?.label, ctx.hostName) ||
     hasMatch(query, session.question?.text, session.tasks?.current, session.last_message, session.failure?.title) ||

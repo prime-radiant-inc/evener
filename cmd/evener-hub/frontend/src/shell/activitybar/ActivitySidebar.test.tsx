@@ -1101,14 +1101,17 @@ test("mobile Overview renders edgeGutter inside its dialog FocusScope and omits 
   }
 });
 
-test("the held column's origin crumb routes to the retained origin pane", async () => {
+test.each([
+  ["root", "origin"],
+  ["above", "outer"],
+])("a held column routes the %s crumb to the retained session pane", async (ancestor, expected) => {
   // A separated inspector: the origin conversation lives in its own pane,
   // and popAgentCascade refuses to select the origin inside the cascade
   // (selecting it there would leave an empty track). The origin crumb in a
   // held column's ancestry must route to that pane instead of doing
   // nothing.
-  const context = (ref: string) =>
-    cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "child" ? ["root"] : []);
+  const chain = ancestor === "root" ? ["root", "child", "grandchild"] : ["above", "root", "child", "grandchild"];
+  const context = (ref: string) => cascadeContext(ref, chain.slice(0, Math.max(0, chain.indexOf(ref))));
   const client = cascadeClient(context);
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
     context: context(ref),
@@ -1130,6 +1133,7 @@ test("the held column's origin crumb routes to the retained origin pane", async 
   workspaceStore.setState({
     panes: [
       { id: "origin", type: "session", params: { ref: "root" }, slot: "main" },
+      { id: "outer", type: "session", params: { ref: "above" }, slot: "secondary" },
       { id: "zoom", type: "sessionZoom", params, slot: "secondary" },
     ],
     focusedPaneId: "zoom",
@@ -1144,13 +1148,13 @@ test("the held column's origin crumb routes to the retained origin pane", async 
   mount();
   const sidebar = within(screen.getByTestId("activity-sidebar"));
   await expandCascadePath();
-  const originCrumb = await sidebar.findByRole("button", { name: "root" });
+  const originCrumb = await sidebar.findByRole("button", { name: ancestor });
   act(() => fireEvent.click(originCrumb));
-  expect(workspaceStore.getState().focusedPaneId).toBe("origin");
+  expect(workspaceStore.getState().focusedPaneId).toBe(expected);
   // The sidebar follows focus onto the origin conversation, and that read
   // settles inside the test rather than after it.
   fireEvent.click(sidebar.getByRole("tab", { name: /^Agents/ }));
-  await sidebar.findByRole("button", { name: /delegate owned by root/ });
+  await sidebar.findByRole("button", { name: new RegExp(`delegate owned by ${ancestor}`) });
 });
 
 test("activity tabs keep a named keyboard tablist without a visible heading", async () => {

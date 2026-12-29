@@ -5518,7 +5518,7 @@ describe("archived rows come from evener/archived/list", () => {
           ref: "buildbox:w1",
           host_id: "buildbox",
           session_id: "w1",
-          title: "CI runner",
+          title: "Local cache",
           project: "Beta",
           state: "active",
           running_job_intent: "Running integration matrix",
@@ -5610,7 +5610,7 @@ describe("archived rows come from evener/archived/list", () => {
         expect(document.querySelector('[data-session-ref="local:q1"]')).toBeNull();
 
         fireEvent.change(filter, { target: { value: "local" } });
-        expect(document.querySelector('[data-session-ref="buildbox:w1"]')).toBeNull();
+        expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
         expect(document.querySelector('[data-session-ref="local:q1"]')).not.toBeNull();
 
         fireEvent.change(filter, { target: { value: "INTEGRATION MATRIX" } });
