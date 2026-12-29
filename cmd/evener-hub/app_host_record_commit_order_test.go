@@ -883,26 +883,15 @@ func mustReadDocument(t *testing.T, path string) map[string]any {
 	return doc
 }
 
-// registryRace records what a re-add saw when its staged write handed the
-// commit's name to the hook that races a registry entry in.
-type registryRace struct {
-	staged bool
-	spent  HostGeneration
-}
-
 // raceRegistryAfterStage installs the staged-write hook that adds a host with
 // the raced.example address under the commit's name.
-func raceRegistryAfterStage(t *testing.T, m *hubHostManager, store *hostops.Store) *registryRace {
+func raceRegistryAfterStage(t *testing.T, m *hubHostManager) {
 	t.Helper()
-	race := &registryRace{}
 	m.testOnlyAfterStage = func(name string) {
-		race.staged = true
-		race.spent = mustRecords(t, store).Generations[name]
 		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
 			t.Errorf("race the registry: %v", err)
 		}
 	}
-	return race
 }
 
 // TestACompensationRestoresTheHostFileBeforeDroppingTheStagedRecords pins the
@@ -914,7 +903,7 @@ func raceRegistryAfterStage(t *testing.T, m *hubHostManager, store *hostops.Stor
 func TestACompensationRestoresTheHostFileBeforeDroppingTheStagedRecords(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
 	m, store := hub.boot(t, false)
-	raceRegistryAfterStage(t, m, store)
+	raceRegistryAfterStage(t, m)
 	var fileRestored, markerStillStaged bool
 	hostFileFirstSeam = func() error {
 		for _, h := range mustLoadConfig(t, hub.configPath).Hosts {
@@ -946,8 +935,8 @@ func TestACompensationRestoresTheHostFileBeforeDroppingTheStagedRecords(t *testi
 // as a committed one.
 func TestACompensationWhoseStoreWriteFailsStillSettlesTheManagersRecords(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
-	m, store := hub.boot(t, false)
-	raceRegistryAfterStage(t, m, store)
+	m, _ := hub.boot(t, false)
+	raceRegistryAfterStage(t, m)
 	hostFileFirstSeam = func() error { return errors.New("injected store outage") }
 	t.Cleanup(func() { hostFileFirstSeam = nil })
 	params := appwire.HostAddParams{Entry: appwire.HostEntry{Name: "new", Address: "new.example"}, MutationID: "failed-add"}
@@ -1028,7 +1017,7 @@ func TestAnUnlandedRemovalIsJudgedByItsOwnHostNotItsSiblings(t *testing.T) {
 func TestACompensationWhoseDirectorySyncFailsStillSettlesTheManagersRecords(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
 	m, store := hub.boot(t, false)
-	raceRegistryAfterStage(t, m, store)
+	raceRegistryAfterStage(t, m)
 	flakyHubTOMLDirSync(t, func(call int) bool { return call == 2 })
 	params := appwire.HostAddParams{Entry: appwire.HostEntry{Name: "new", Address: "new.example"}, MutationID: "failed-add"}
 
@@ -1127,7 +1116,7 @@ func TestNoSingleReadFailureAtBootFinalizesARemovalThatNeverLanded(t *testing.T)
 func TestAnUnsyncedCompensationKeepsTheStagedRecordsThroughLaterWrites(t *testing.T) {
 	hub := newCrashHub(t, []hostreg.Host{{Name: "keep", SSH: "keep.example"}})
 	m, store := hub.boot(t, false)
-	raceRegistryAfterStage(t, m, store)
+	raceRegistryAfterStage(t, m)
 	syncFails := true
 	flakyHubTOMLDirSync(t, func(call int) bool { return call >= 2 && syncFails })
 	params := appwire.HostAddParams{Entry: appwire.HostEntry{Name: "new", Address: "new.example"}, MutationID: "failed-add"}
@@ -1517,7 +1506,15 @@ func TestAReAddRefusedAfterStagingKeepsTheRemovedHostsHistory(t *testing.T) {
 	if _, tombstoned := before.Tombstones["side"]; !tombstoned {
 		t.Fatal("the removal left no tombstone")
 	}
-	race := raceRegistryAfterStage(t, m, store)
+	staged := false
+	var spent HostGeneration
+	m.testOnlyAfterStage = func(name string) {
+		staged = true
+		spent = mustRecords(t, store).Generations[name]
+		if err := m.cfg.hosts.Add(hostreg.Host{Name: name, SSH: "raced.example"}); err != nil {
+			t.Errorf("race the registry: %v", err)
+		}
+	}
 
 	if _, err := m.AddResult(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "side", Address: "again.example"}, MutationID: "re-add-side",
@@ -1525,7 +1522,7 @@ func TestAReAddRefusedAfterStagingKeepsTheRemovedHostsHistory(t *testing.T) {
 		t.Fatal("the re-add succeeded although its registration failed")
 	}
 
-	if !race.staged {
+	if !staged {
 		t.Fatal("the re-add refused before it staged")
 	}
 	after := mustRecords(t, store)
@@ -1544,8 +1541,8 @@ func TestAReAddRefusedAfterStagingKeepsTheRemovedHostsHistory(t *testing.T) {
 	if len(after.MutationReceipts) < len(before.MutationReceipts) {
 		t.Fatalf("the refused re-add lost receipts: %d before, %d after", len(before.MutationReceipts), len(after.MutationReceipts))
 	}
-	if after.Generations["side"].Generation < race.spent.Generation || after.Generations["side"].PresenceEpoch < race.spent.PresenceEpoch || race.spent.PresenceEpoch <= before.Generations["side"].PresenceEpoch {
-		t.Fatalf("the refused re-add forgot the counters it spent: %+v, it spent %+v after %+v", after.Generations["side"], race.spent, before.Generations["side"])
+	if after.Generations["side"].Generation < spent.Generation || after.Generations["side"].PresenceEpoch < spent.PresenceEpoch || spent.PresenceEpoch <= before.Generations["side"].PresenceEpoch {
+		t.Fatalf("the refused re-add forgot the counters it spent: %+v, it spent %+v after %+v", after.Generations["side"], spent, before.Generations["side"])
 	}
 }
 
@@ -1724,7 +1721,7 @@ func TestARolledBackReAddsBoundaryOutlivesTheTombstoneExpiry(t *testing.T) {
 	if _, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side")); err != nil {
 		t.Fatalf("remove side: %v", err)
 	}
-	raceRegistryAfterStage(t, m, store)
+	raceRegistryAfterStage(t, m)
 	if _, err := m.AddResult(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "side", Address: "again.example"}, MutationID: "re-add-side",
 	}); err == nil {
@@ -1920,7 +1917,7 @@ func TestAReAddRefusedAfterItsFlipGivesBackThePrunedMarkersItEvicted(t *testing.
 		t.Fatalf("commit the filled family: %v", err)
 	}
 	m, store = hub.boot(t, true)
-	raceRegistryAfterStage(t, m, store)
+	raceRegistryAfterStage(t, m)
 
 	if _, err := m.AddResult(context.Background(), appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "side", Address: "again.example"}, MutationID: "re-add-side",
