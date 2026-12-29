@@ -414,7 +414,7 @@ func TestRootDelegateAttentionCoveredAndFoldedMidTurnRestoresWhenTurnFails(t *te
 	}
 }
 
-// Stale attentionCoveredIDs from a failed turn must not suppress a still-pending
+// Stale coverage from a failed turn must not suppress a still-pending
 // attention item during an idle Compact() before the recovery turn runs.
 func TestRootDelegateAttentionFailedTurnDoesNotSuppressIdleCompact(t *testing.T) {
 	t.Parallel()
@@ -569,7 +569,7 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	}
 	sess.beginAttentionCoverageRounds()
 	sess.attentionMu.Lock()
-	sess.attentionCoveredIDs = map[string]struct{}{secondID: {}}
+	sess.attentionCov.covered = map[string]struct{}{secondID: {}}
 	sess.attentionMu.Unlock()
 
 	if err := sess.requestForceCompact(""); err != nil {
@@ -605,7 +605,7 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	}
 	sess2.beginAttentionCoverageRounds()
 	sess2.attentionMu.Lock()
-	sess2.attentionCoveredIDs = map[string]struct{}{firstID: {}}
+	sess2.attentionCov.covered = map[string]struct{}{firstID: {}}
 	sess2.attentionMu.Unlock()
 	if err := sess2.requestForceCompact(""); err != nil {
 		t.Fatal(err)
@@ -642,7 +642,7 @@ func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *t
 	seedNumberedSessionHistory(t, sess3, 12)
 	sess3.beginAttentionCoverageRounds()
 	sess3.attentionMu.Lock()
-	sess3.attentionCoveredIDs = map[string]struct{}{secondID: {}}
+	sess3.attentionCov.covered = map[string]struct{}{secondID: {}}
 	sess3.attentionMu.Unlock()
 	if err := sess3.requestForceCompact(""); err != nil {
 		t.Fatal(err)
@@ -689,8 +689,8 @@ func TestPresentedTriggerStaysCoveredAcrossMidTurnCompaction(t *testing.T) {
 	defer sess.endAttentionCoverageRounds()
 	presentAttentionForTest(t, sess, attentionID)
 	sess.attentionMu.Lock()
-	_, covered := sess.attentionCoveredIDs[attentionID]
-	_, merged := sess.attentionCausesMergedIDs[attentionID]
+	_, covered := sess.attentionCov.covered[attentionID]
+	_, merged := sess.attentionCov.causesMerged[attentionID]
 	sess.attentionMu.Unlock()
 	if !covered {
 		t.Error("the presented trigger left the covered set; a mid-turn fold would restore it as fresh steering")
@@ -752,7 +752,7 @@ func TestRetainPendingAttentionTurnsSkipsCoveredTrigger(t *testing.T) {
 	sess.beginAttentionCoverageRounds()
 	defer sess.endAttentionCoverageRounds()
 	sess.attentionMu.Lock()
-	sess.attentionCoveredIDs = map[string]struct{}{aID: {}}
+	sess.attentionCov.covered = map[string]struct{}{aID: {}}
 	sess.attentionMu.Unlock()
 
 	// Mid-turn compaction folds A in (already presented) and restores B, which

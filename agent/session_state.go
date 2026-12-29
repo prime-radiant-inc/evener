@@ -287,8 +287,8 @@ func (s *Session) pendingDelegateUpdateAttentionIDs() []string {
 }
 
 // presentedDelegateUpdateAttentionIDs lists the updates the turn that just ran
-// showed the model: the ones its settled requests credited
-// (attentionCoveredIDs). An update that arrived after the turn's last request
+// showed the model: the ones its settled requests credited as coverage. An
+// update that arrived after the turn's last request
 // is not among them. Coverage alone answers, with no transcript read to fail,
 // so an update already marked consumed may be listed too.
 func (s *Session) presentedDelegateUpdateAttentionIDs() []string {
@@ -296,7 +296,7 @@ func (s *Session) presentedDelegateUpdateAttentionIDs() []string {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	var updates []string
-	for id := range s.attentionCoveredIDs {
+	for _, id := range s.attentionCov.coveredIDs() {
 		if keepAll || isDelegateUpdateAttentionID(id) {
 			updates = append(updates, id)
 		}

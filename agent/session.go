@@ -1274,64 +1274,15 @@ type Session struct {
 	// finishRootDelegateAttentionTurn); a delivery or a model switch ends
 	// the episode. Guarded by attentionMu.
 	rootAttentionPaused bool
-	// attentionCoveredIDs is the running turn's coverage set. Stage it per
-	// round, promote it on settle, and read it at turn finish; the contract
-	// lives on stagePresentedAttentionCoverage and unionCoveredAttention.
-	// Reset at each turn start.
-	attentionCoveredIDs map[string]struct{}
-	// attentionCoverageActive marks that the session is inside a turn's model
-	// round loop, so mid-turn compactions suppress attentionCoveredIDs while
-	// idle between-turn compactions keep still-pending turns intact. Guarded by
-	// attentionMu.
-	attentionCoverageActive bool
-	// attentionFoldedCovered holds pending attention turns that a mid-turn
-	// compaction suppressed from re-injection because a settled round of this
-	// turn already presented them (attentionCoveredIDs). If any remain
-	// durably unconsumed when the turn exits, settleFoldedCoveredAttention
-	// restores them into history so the retry wake still sees their content.
-	// Guarded by attentionMu; reset with attentionCoveredIDs at turn start.
-	attentionFoldedCovered []foldedCoveredAttentionTurn
-	// attentionStagedIDs is one round's candidate coverage: the attention
-	// the round's built request presents. The round loop promotes it into
-	// attentionCoveredIDs only when the round's call settles, so a failed
-	// or filtered round never credits an item the model saw in no settled
-	// call. Every request build re-stages it.
-	attentionStagedIDs map[string]struct{}
-	// attentionStagedInlineDeliveries is one round's candidate coverage for
-	// delegate results its request presented inline: the delivery ids named by
-	// the presented tool-results turns' DelegateDeliveryCommits. A reply that
-	// carried a held result as earlier_results consumes it with no attention
-	// turn, so its id is the only trace of what the round presented. Promoted
-	// and reset with attentionStagedIDs. Guarded by attentionMu.
-	attentionStagedInlineDeliveries map[string]struct{}
-	// attentionStagedDeltaInlineDeliveries is the subset of
-	// attentionStagedInlineDeliveries whose tool-results turn the planned
-	// responses-continuation delta carries. A delta presents only turns after
-	// its anchor, so an inline delivery staged from an earlier turn was not
-	// presented by this call and must not be adopted as if it were. Promoted
-	// and reset with the other staged sets. Guarded by attentionMu.
-	attentionStagedDeltaInlineDeliveries map[string]struct{}
-	// attentionCausesMergedIDs names the attention items whose causes have
-	// already joined the running turn's lineage: promoteStagedAttentionCoverage
-	// merges an item's cause at the first settled request that presents it, so
-	// a later request of the same turn re-presenting the item merges nothing.
-	// Reset at each turn start. Guarded by attentionMu.
-	attentionCausesMergedIDs map[string]struct{}
-	// attentionAcceptedID is the trigger of an accepted attention generation
-	// that no settled request has presented yet. The row stays in
-	// delegatestore until it is presented and consumed, so this latch only
-	// records which row the generation carries. Guarded by attentionMu.
-	attentionAcceptedID string
-	// attentionAcceptedCause is the cause of attentionAcceptedID, kept for the
-	// request that presents it (promoteStagedAttentionCoverage). Guarded by
-	// attentionMu.
-	attentionAcceptedCause *provenance.Causal
-	// attentionAwaitingResolution names the rows a settled request of an
-	// earlier turn presented whose journal resolution append failed. The model
-	// already read them, so they must not trigger another model request; a
-	// paced retry resolves them in delegatestore, and only then may the row
-	// leave PendingAttention. Guarded by attentionMu.
-	attentionAwaitingResolution map[string]struct{}
+	// attentionCov owns what the running turn's settled requests presented:
+	// the coverage each request build stages, the credit a settled call
+	// takes, the accepted trigger's latch, the rows awaiting a durable
+	// resolution, and the turns a mid-turn compaction folded as presented.
+	// Stage it per round, promote it on settle, and read it at turn finish;
+	// the contracts live on stagePresentedAttentionCoverage,
+	// promoteStagedAttentionCoverage and unionCoveredAttention. Guarded by
+	// attentionMu; reset at each turn start.
+	attentionCov attentionCoverage
 
 	// turnNameRetryMu guards turnNameRetry alone. The paced wake it schedules
 	// runs while the session goroutine is mid-stand-down, so it must not queue

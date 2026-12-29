@@ -42,7 +42,7 @@ func drainingDelegateWithUpdate(t *testing.T, configure func(*SessionConfig)) (s
 func creditUpdate(sess *Session, updateID string) {
 	sess.attentionMu.Lock()
 	defer sess.attentionMu.Unlock()
-	sess.attentionCoveredIDs = map[string]struct{}{updateID: {}}
+	sess.attentionCov.covered = map[string]struct{}{updateID: {}}
 }
 
 func pendingUpdateCount(t *testing.T, c *delegateTreeController, delegateID string) int {
@@ -145,9 +145,9 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 	)
 	coverAttention := func(sess *Session, ids ...string) {
 		sess.attentionMu.Lock()
-		sess.attentionCoveredIDs = make(map[string]struct{}, len(ids))
+		sess.attentionCov.covered = make(map[string]struct{}, len(ids))
 		for _, id := range ids {
-			sess.attentionCoveredIDs[id] = struct{}{}
+			sess.attentionCov.covered[id] = struct{}{}
 		}
 		sess.attentionMu.Unlock()
 	}

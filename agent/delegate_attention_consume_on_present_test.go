@@ -49,7 +49,7 @@ func acceptedTriggerForTest(t *testing.T, sess *Session) string {
 	t.Helper()
 	sess.attentionMu.Lock()
 	defer sess.attentionMu.Unlock()
-	return sess.attentionAcceptedID
+	return sess.attentionCov.acceptedID
 }
 
 // presentAttentionForTest drives the exact production promotion step: the
@@ -58,13 +58,13 @@ func acceptedTriggerForTest(t *testing.T, sess *Session) string {
 func presentAttentionForTest(t *testing.T, sess *Session, attentionID string) {
 	t.Helper()
 	sess.attentionMu.Lock()
-	sess.attentionAcceptedID = attentionID
-	sess.attentionAcceptedCause = nil
-	sess.attentionStagedIDs = map[string]struct{}{attentionID: {}}
+	sess.attentionCov.acceptedID = attentionID
+	sess.attentionCov.acceptedCause = nil
+	sess.attentionCov.staged = map[string]struct{}{attentionID: {}}
 	sess.attentionMu.Unlock()
 	sess.promoteStagedAttentionCoverage(llm.Request{})
 	sess.attentionMu.Lock()
-	_, covered := sess.attentionCoveredIDs[attentionID]
+	_, covered := sess.attentionCov.covered[attentionID]
 	sess.attentionMu.Unlock()
 	if !covered {
 		t.Fatalf("attention %q was not marked covered by its settled request", attentionID)

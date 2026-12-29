@@ -3009,7 +3009,7 @@ func TestRootDelegateAttention_CoverageIncludesAttentionArmedBeforeTurnBegin(t *
 	}
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
 	root.attentionMu.Lock()
-	staged := maps.Clone(root.attentionStagedIDs)
+	staged := maps.Clone(root.attentionCov.staged)
 	root.attentionMu.Unlock()
 	for _, id := range []string{preTurnID, midTurnID, unarmedID} {
 		if _, ok := staged[id]; !ok {
@@ -3019,7 +3019,7 @@ func TestRootDelegateAttention_CoverageIncludesAttentionArmedBeforeTurnBegin(t *
 	// Staging is candidacy, not credit: only a settled round promotes.
 	root.promoteStagedAttentionCoverage(llm.Request{})
 	root.attentionMu.Lock()
-	covered := root.attentionCoveredIDs
+	covered := root.attentionCov.covered
 	root.attentionMu.Unlock()
 	for _, id := range []string{preTurnID, midTurnID, unarmedID} {
 		if _, ok := covered[id]; !ok {
@@ -3055,7 +3055,7 @@ func rootWithMidTurnAttention(t *testing.T, attentionID, content string) (*Sessi
 func rootCoveredAttention(root *Session) map[string]struct{} {
 	root.attentionMu.Lock()
 	defer root.attentionMu.Unlock()
-	return maps.Clone(root.attentionCoveredIDs)
+	return maps.Clone(root.attentionCov.covered)
 }
 
 // A responses-continuation delta request carries only new items; older
@@ -3154,11 +3154,11 @@ func TestRootDelegateAttention_CoverageCreditsOnlySettledRounds(t *testing.T) {
 	// consume: the model never saw it in a settled call.
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
 	root.attentionMu.Lock()
-	if _, ok := root.attentionStagedIDs[attentionID]; !ok {
+	if _, ok := root.attentionCov.staged[attentionID]; !ok {
 		root.attentionMu.Unlock()
 		t.Fatal("built request did not stage the presented attention")
 	}
-	if len(root.attentionCoveredIDs) != 0 {
+	if len(root.attentionCov.covered) != 0 {
 		root.attentionMu.Unlock()
 		t.Fatal("staging alone credited coverage before any call settled")
 	}
@@ -3281,7 +3281,7 @@ func TestRootDelegateAttention_PanicUnwindDoesNotConsumeCoverage(t *testing.T) {
 		t.Fatalf("append attention: %v", err)
 	}
 	root.attentionMu.Lock()
-	root.attentionCoveredIDs = map[string]struct{}{attentionID: {}}
+	root.attentionCov.covered = map[string]struct{}{attentionID: {}}
 	root.attentionMu.Unlock()
 	panicErr := errors.New("injected turn panic")
 	ctx := context.WithValue(context.Background(), sessionLifecycleFaultsKey{}, map[string]error{"panic": panicErr})
@@ -3379,7 +3379,7 @@ func TestRootDelegateAttention_FailedTurnWithSnapshotSkipsFoldRead(t *testing.T)
 	}
 	root.attentionMu.Lock()
 	root.rootAttentionWakeIDs = map[string]struct{}{snapshotID: {}, coveredID: {}}
-	root.attentionCoveredIDs = map[string]struct{}{coveredID: {}}
+	root.attentionCov.covered = map[string]struct{}{coveredID: {}}
 	root.attentionMu.Unlock()
 
 	var foldReads int
@@ -3418,7 +3418,7 @@ func TestRootDelegateAttention_FailedEmptySnapshotTurnStillReadsFold(t *testing.
 	}
 	root.attentionMu.Lock()
 	root.rootAttentionWakeIDs = map[string]struct{}{coveredID: {}}
-	root.attentionCoveredIDs = map[string]struct{}{coveredID: {}}
+	root.attentionCov.covered = map[string]struct{}{coveredID: {}}
 	root.attentionMu.Unlock()
 
 	var foldReads int
@@ -3694,7 +3694,7 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 	recovered := root.delegateController.live[fixture.delegateID].binding.runtime
 	root.delegateController.mu.Unlock()
 	recovered.attentionMu.Lock()
-	heldTrigger := recovered.attentionAcceptedID
+	heldTrigger := recovered.attentionCov.acceptedID
 	recovered.attentionMu.Unlock()
 	if heldTrigger != owedID {
 		t.Fatalf("recovered generation holds trigger %q before its first request settles, want %q", heldTrigger, owedID)

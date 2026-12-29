@@ -919,7 +919,7 @@ func (s *Session) pendingDelegateAttentionIDsLocked() ([]string, error) {
 		return nil, nil
 	}
 	if s.owningDelegateID != "" && s.delegateController != nil {
-		return s.dropAwaitingAttentionResolutionLocked(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID)), nil
+		return s.attentionCov.dropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID)), nil
 	}
 	fold, err := s.delegateAttentionFoldLocked()
 	if err != nil {
@@ -954,7 +954,7 @@ func (s *Session) automaticDelegateAttentionIDs() ([]string, error) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	ids := s.dropAwaitingAttentionResolutionLocked(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
+	ids := s.attentionCov.dropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -973,21 +973,15 @@ func (s *Session) automaticDelegateAttentionIDs() ([]string, error) {
 // last compaction marker, so a row recorded before that marker has no turn in
 // history even though the store still lists it pending; the drive would claim
 // the row and attach a request with no report. ids is the caller's selectable
-// list, in arrival order, so held rows stay out; a row already in
-// attentionCoveredIDs was presented by a settled request of this turn, and
+// list, in arrival order, so held rows stay out; a row already in the covered
+// set was presented by a settled request of this turn, and
 // restoring it would re-inject a report the model already read. A resident turn
 // keeps the position it already has, but still anchors a restored row that
 // arrived before it, or a later row would read as current. The caller holds
 // attentionMu.
 func (s *Session) retainPendingAttentionTurnsLocked(fold delegateAttentionFold, ids []string) error {
 	resident := s.residentAttentionTurnIDsLocked()
-	uncovered := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if _, covered := s.attentionCoveredIDs[id]; !covered {
-			uncovered = append(uncovered, id)
-		}
-	}
-	return s.restoreAttentionTurns(fold.turnsForArriving(uncovered), resident)
+	return s.restoreAttentionTurns(fold.turnsForArriving(s.attentionCov.uncovered(ids)), resident)
 }
 
 // restorePendingDelegateAttentionTurns puts back the turns of the delegate's
@@ -1094,14 +1088,15 @@ func (s *Session) pendingAttentionTurnsLocked() ([]schema.Turn, error) {
 		return nil, err
 	}
 	if s.owningDelegateID == "" || s.delegateController == nil {
-		return fold.pendingTurns(s.attentionAcceptedID), nil
+		trigger, _ := s.attentionCov.acceptedTrigger()
+		return fold.pendingTurns(trigger), nil
 	}
 	// A presented row whose resolution is still awaiting retry stays out: the
 	// model already read it, and re-injecting it would replay a message the
 	// next request must not present again.
-	ids := s.dropAwaitingAttentionResolutionLocked(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
-	if s.attentionAcceptedID != "" {
-		ids = appendUniqueStrings(ids, s.attentionAcceptedID)
+	ids := s.attentionCov.dropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
+	if trigger, _ := s.attentionCov.acceptedTrigger(); trigger != "" {
+		ids = appendUniqueStrings(ids, trigger)
 	}
 	return fold.turnsForArriving(ids), nil
 }
@@ -1146,11 +1141,7 @@ func (s *Session) holdAcceptedTrigger(attentionID string) {
 		cause = s.delegateController.attentionCauses.union([]string{attentionID})
 	}
 	s.attentionMu.Lock()
-	if cause == nil && s.attentionAcceptedID == attentionID {
-		cause = s.attentionAcceptedCause
-	}
-	s.attentionAcceptedID = attentionID
-	s.attentionAcceptedCause = cause
+	s.attentionCov.holdAccepted(attentionID, cause)
 	s.attentionMu.Unlock()
 }
 
@@ -1171,8 +1162,7 @@ func (s *Session) clearAcceptedDelegateTrigger() {
 		return
 	}
 	s.attentionMu.Lock()
-	s.attentionAcceptedID = ""
-	s.attentionAcceptedCause = nil
+	s.attentionCov.clearAccepted()
 	s.attentionMu.Unlock()
 }
 
@@ -1286,7 +1276,7 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
 // NeedsAttention and the queue can never diverge:
 //
 //   - A successful turn forgets every row its settled requests presented; a
-//     presented trigger stays in attentionCoveredIDs until the turn exits.
+//     presented trigger stays covered until the turn exits.
 //   - A presented-then-aborted generation (mid-round stop, hook stop,
 //     tool-round exhaustion, provider failure) forgets what its settled
 //     requests presented: the model read the report, so a successor must not
@@ -1308,9 +1298,8 @@ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
 	if turnErr == nil {
 		// The trigger's latch is spent by a successful turn even when a delta
 		// request settled it; a presented trigger already rides
-		// attentionCoveredIDs.
-		s.attentionAcceptedID = ""
-		s.attentionAcceptedCause = nil
+		// the covered set.
+		s.attentionCov.clearAccepted()
 	}
 	s.attentionMu.Unlock()
 	covered := s.unionCoveredAttention(ids)
@@ -1320,7 +1309,7 @@ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
 	// The queue is the durable authority for this turn, and the row must leave
 	// while the generation still runs or the root keeps counting it as owed
 	// work. A failed append is a warning, not a turn failure: the row stays
-	// pending, and the ids join attentionAwaitingResolution so no later drive
+	// pending, and the ids join the awaiting-resolution set so no later drive
 	// presents attention the model already read. A paced retry
 	// (flushAwaitingDelegateAttentionResolutions) resolves them once the
 	// journal recovers.
@@ -1345,12 +1334,7 @@ func (s *Session) noteAttentionAwaitingResolution(ids []string) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if s.attentionAwaitingResolution == nil {
-		s.attentionAwaitingResolution = make(map[string]struct{}, len(ids))
-	}
-	for _, id := range ids {
-		s.attentionAwaitingResolution[id] = struct{}{}
-	}
+	s.attentionCov.noteAwaitingResolution(ids)
 }
 
 // clearAttentionAwaitingResolution ends the retry episode for ids whose
@@ -1361,25 +1345,7 @@ func (s *Session) clearAttentionAwaitingResolution(ids []string) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	for _, id := range ids {
-		delete(s.attentionAwaitingResolution, id)
-	}
-}
-
-// dropAwaitingAttentionResolutionLocked removes the presented-but-unresolved
-// ids from a selectable list. Callers hold attentionMu; unheld rows that were
-// never presented stay in the list, so a plain retry still presents them.
-func (s *Session) dropAwaitingAttentionResolutionLocked(ids []string) []string {
-	if len(s.attentionAwaitingResolution) == 0 {
-		return ids
-	}
-	kept := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if _, awaiting := s.attentionAwaitingResolution[id]; !awaiting {
-			kept = append(kept, id)
-		}
-	}
-	return kept
+	s.attentionCov.clearAwaitingResolution(ids)
 }
 
 // flushAwaitingDelegateAttentionResolutions retries the journal resolution of
@@ -1393,13 +1359,10 @@ func (s *Session) flushAwaitingDelegateAttentionResolutions() error {
 		return nil
 	}
 	s.attentionMu.Lock()
-	if len(s.attentionAwaitingResolution) == 0 {
+	awaiting := s.attentionCov.awaitingResolutionIDs()
+	if len(awaiting) == 0 {
 		s.attentionMu.Unlock()
 		return nil
-	}
-	awaiting := make([]string, 0, len(s.attentionAwaitingResolution))
-	for id := range s.attentionAwaitingResolution {
-		awaiting = append(awaiting, id)
 	}
 	s.attentionMu.Unlock()
 	slices.Sort(awaiting)
@@ -1428,13 +1391,12 @@ func (s *Session) settleUnpresentedDelegateTrigger(quietAt uint64, holdAttention
 		return
 	}
 	s.attentionMu.Lock()
-	trigger := s.attentionAcceptedID
+	trigger, _ := s.attentionCov.acceptedTrigger()
 	if trigger != "" && holdAttentionID != "" && !finishBatchLanded {
 		s.attentionMu.Unlock()
 		return
 	}
-	s.attentionAcceptedID = ""
-	s.attentionAcceptedCause = nil
+	s.attentionCov.clearAccepted()
 	s.attentionMu.Unlock()
 	if trigger == "" || quietAt == 0 || holdAttentionID != "" {
 		return
@@ -1453,7 +1415,8 @@ func (s *Session) acceptedDelegateAttentionTriggerID() string {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	return s.attentionAcceptedID
+	trigger, _ := s.attentionCov.acceptedTrigger()
+	return trigger
 }
 
 // finishRootDelegateAttentionTurn consumes the exact selected IDs only after a
@@ -1650,64 +1613,9 @@ func (s *Session) stagePresentedAttentionCoverage(ctx context.Context, presented
 	if !s.coversPresentedAttention(ctx) {
 		return
 	}
-	deltaInline := deltaInlineDeliveryIDs(deltaTurns)
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	var staged map[string]struct{}
-	var inline map[string]struct{}
-	var inlineInDelta map[string]struct{}
-	for _, turn := range presentedTurns {
-		if turn.AttentionID != "" {
-			if staged == nil {
-				staged = make(map[string]struct{})
-			}
-			staged[turn.AttentionID] = struct{}{}
-		}
-		// A delegate result a reply carried inline spends its delivery here
-		// rather than in an attention turn: its commit on this turn is the
-		// only record that the round presented it.
-		for _, commit := range turn.DelegateDeliveryCommits {
-			if commit.DeliveryID == "" {
-				continue
-			}
-			if inline == nil {
-				inline = make(map[string]struct{})
-			}
-			attentionID := delegateAttentionID(commit.DeliveryID)
-			inline[attentionID] = struct{}{}
-			if _, carried := deltaInline[commit.DeliveryID]; carried {
-				if inlineInDelta == nil {
-					inlineInDelta = make(map[string]struct{})
-				}
-				inlineInDelta[attentionID] = struct{}{}
-			}
-		}
-	}
-	s.attentionStagedIDs = staged
-	s.attentionStagedInlineDeliveries = inline
-	s.attentionStagedDeltaInlineDeliveries = inlineInDelta
-}
-
-// deltaInlineDeliveryIDs returns the delivery ids of the tool-results turns in
-// deltaTurns, the turns a responses-continuation delta carries. nil deltaTurns
-// reports no delta at all, so nothing is scoped in.
-func deltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
-	if len(deltaTurns) == 0 {
-		return nil
-	}
-	var ids map[string]struct{}
-	for _, turn := range deltaTurns {
-		for _, commit := range turn.DelegateDeliveryCommits {
-			if commit.DeliveryID == "" {
-				continue
-			}
-			if ids == nil {
-				ids = make(map[string]struct{})
-			}
-			ids[commit.DeliveryID] = struct{}{}
-		}
-	}
-	return ids
+	s.attentionCov.stage(presentedTurns, deltaTurns)
 }
 
 // promoteStagedAttentionCoverage credits the staged set of a round whose
@@ -1725,139 +1633,28 @@ func deltaInlineDeliveryIDs(deltaTurns []schema.Turn) map[string]struct{} {
 // carried every staged turn.
 func (s *Session) promoteStagedAttentionCoverage(settled llm.Request) {
 	s.attentionMu.Lock()
-	staged := s.attentionStagedIDs
-	inline := s.attentionStagedInlineDeliveries
-	inlineInDelta := s.attentionStagedDeltaInlineDeliveries
-	s.attentionStagedIDs = nil
-	s.attentionStagedInlineDeliveries = nil
-	s.attentionStagedDeltaInlineDeliveries = nil
-	if settled.HistoryMode == llm.HistoryModeResponsesDelta {
-		// What a delta presents that a steering turn cannot carry: the inline
-		// deliveries whose tool-results turn rode it. Only the ones the delta
-		// actually carried count: a delivery staged from a turn before the
-		// continuation anchor was not presented by this call, so adopting its
-		// cause would credit something the model never saw and forget the cause
-		// for good.
-		s.attentionMu.Unlock()
-		if len(inlineInDelta) != 0 {
-			s.adoptInlineAttentionCauses(inlineInDelta)
-		}
-		return
-	}
-	if len(staged) == 0 && len(inline) == 0 {
-		s.attentionMu.Unlock()
-		return
-	}
-	var acceptedCause *provenance.Causal
-	presentedID := ""
-	if _, presented := staged[s.attentionAcceptedID]; presented && s.attentionAcceptedID != "" {
-		// A settled full-history request carried the accepted trigger to the
-		// model. The row stays durably queued until the turn's exit rule
-		// consumes it (finishAttentionTurn, or the finalize tail on an abort).
-		// It stays in the covered set so a mid-turn compaction treats it as
-		// already presented instead of restoring its still-queued row as fresh
-		// steering; that set is what the exit rule consumes.
-		presentedID = s.attentionAcceptedID
-		s.attentionAcceptedID = ""
-		acceptedCause, s.attentionAcceptedCause = s.attentionAcceptedCause, nil
-	}
-	covered := s.attentionCoveredIDs
-	if covered == nil {
-		covered = make(map[string]struct{}, len(staged))
-	}
-	merged := s.attentionCausesMergedIDs
-	if merged == nil {
-		merged = make(map[string]struct{}, len(staged))
-	}
-	// The presented trigger's cause joined the turn through acceptedCause above;
-	// marking it merged keeps the staged sweep below from adopting it twice.
-	if presentedID != "" {
-		merged[presentedID] = struct{}{}
-	}
-	// Each item's cause joins the turn at the first settled request that
-	// presents it; a later request of the same turn re-presenting the item
-	// merges nothing.
-	var fresh []string
-	for id := range staged {
-		if _, done := merged[id]; done {
-			continue
-		}
-		merged[id] = struct{}{}
-		fresh = append(fresh, id)
-	}
-	// An inline result is consumed by the turn that presented it, so its cause
-	// joins the turn and then leaves the registry: nothing else will resolve it,
-	// and a cause no attention can still arrive for would outlive its item.
-	inlineFresh, spent := joinInlineDeliveries(merged, inline)
-	fresh = append(fresh, inlineFresh...)
-	maps.Copy(covered, staged)
-	s.attentionCoveredIDs = covered
-	s.attentionCausesMergedIDs = merged
+	credit := s.attentionCov.promote(settled)
 	s.attentionMu.Unlock()
 	// The model has now seen these items, so what the turn does next descends
 	// from what caused them. This is where every attention item's cause joins
 	// a turn once: a trigger the accept already resolved, an item presented
 	// at turn start, and one that arrived mid-turn or inline alike.
-	s.unionActiveProvenance(acceptedCause)
-	if s.delegateController != nil && len(fresh) > 0 {
-		s.unionActiveProvenance(s.delegateController.attentionCauses.union(fresh))
-		s.delegateController.attentionCauses.forget(spent...)
+	s.unionActiveProvenance(credit.acceptedCause)
+	if s.delegateController != nil && len(credit.fresh) > 0 {
+		s.unionActiveProvenance(s.delegateController.attentionCauses.union(credit.fresh))
+		s.delegateController.attentionCauses.forget(credit.spent...)
 	}
-}
-
-// joinInlineDeliveries marks each inline delivery in merged as joining this
-// turn, skipping any an earlier settled request of the turn already merged, and
-// returns the ones that joined plus the same ids as spent: an inline result is
-// consumed by the turn that presented it, so nothing else will resolve it. The
-// caller holds attentionMu.
-func joinInlineDeliveries(merged, inline map[string]struct{}) (fresh, spent []string) {
-	for id := range inline {
-		if _, done := merged[id]; done {
-			continue
-		}
-		merged[id] = struct{}{}
-		fresh = append(fresh, id)
-		spent = append(spent, id)
-	}
-	return fresh, spent
-}
-
-// adoptInlineAttentionCauses joins the causes of inline deliveries a settled
-// delta presented, and forgets each: the reply that carried the result spent
-// it, so no attention turn will ever resolve it. Steering items are untouched —
-// the delta did not carry them, so their coverage stays owed. The caller holds
-// no lock.
-func (s *Session) adoptInlineAttentionCauses(inline map[string]struct{}) {
-	s.attentionMu.Lock()
-	merged := s.attentionCausesMergedIDs
-	if merged == nil {
-		merged = make(map[string]struct{}, len(inline))
-	}
-	fresh, spent := joinInlineDeliveries(merged, inline)
-	s.attentionCausesMergedIDs = merged
-	s.attentionMu.Unlock()
-	if s.delegateController == nil || len(fresh) == 0 {
-		return
-	}
-	s.unionActiveProvenance(s.delegateController.attentionCauses.union(fresh))
-	s.delegateController.attentionCauses.forget(spent...)
-}
-
-type foldedCoveredAttentionTurn struct {
-	turn    schema.Turn
-	earlier []string
-	later   []schema.Turn
 }
 
 func (s *Session) beginAttentionCoverageRounds() {
 	s.attentionMu.Lock()
-	s.attentionCoverageActive = true
+	s.attentionCov.beginRounds()
 	s.attentionMu.Unlock()
 }
 
 func (s *Session) endAttentionCoverageRounds() {
 	s.attentionMu.Lock()
-	s.attentionCoverageActive = false
+	s.attentionCov.endRounds()
 	s.attentionMu.Unlock()
 }
 
@@ -1867,11 +1664,7 @@ func (s *Session) hasPresentedAttentionInActiveTurn(attentionID string) bool {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if !s.attentionCoverageActive {
-		return false
-	}
-	_, covered := s.attentionCoveredIDs[attentionID]
-	return covered
+	return s.attentionCov.hasPresented(attentionID)
 }
 
 // resetAttentionCoverage clears the per-turn coverage at turn start. It runs
@@ -1879,54 +1672,8 @@ func (s *Session) hasPresentedAttentionInActiveTurn(attentionID string) bool {
 // turn's coverage.
 func (s *Session) resetAttentionCoverage() {
 	s.attentionMu.Lock()
-	s.attentionCoveredIDs = nil
-	s.attentionStagedIDs = nil
-	s.attentionStagedInlineDeliveries = nil
-	s.attentionStagedDeltaInlineDeliveries = nil
-	s.attentionCausesMergedIDs = nil
-	s.attentionFoldedCovered = nil
+	s.attentionCov.reset()
 	s.attentionMu.Unlock()
-}
-
-// restoreUncoveredAttentionLocked restores to published the attention turns it
-// does not already hold, skipping any turn already presented in a settled round
-// of the active turn (attentionCoveredIDs while attentionCoverageActive). Full
-// arrival-ordered attention[i+1:] anchors every insertion so an older uncovered
-// turn still lands ahead of a newer covered turn that survived in published.
-// Suppressed covered turns absent from published are recorded in
-// attentionFoldedCovered for restoration if they remain unconsumed when the
-// turn exits. Caller holds attentionMu and s.mu.
-func (s *Session) restoreUncoveredAttentionLocked(published, attention []schema.Turn) (_ []schema.Turn, restoredAt []int) {
-	for i, turn := range attention {
-		alreadyHeld := slices.ContainsFunc(published, func(held schema.Turn) bool {
-			return held.AttentionID == turn.AttentionID
-		})
-		if s.attentionCoverageActive {
-			if _, covered := s.attentionCoveredIDs[turn.AttentionID]; covered {
-				if !alreadyHeld && !slices.ContainsFunc(s.attentionFoldedCovered, func(existing foldedCoveredAttentionTurn) bool {
-					return existing.turn.AttentionID == turn.AttentionID
-				}) {
-					earlier := make([]string, 0, i)
-					for _, prev := range attention[:i] {
-						earlier = append(earlier, prev.AttentionID)
-					}
-					s.attentionFoldedCovered = append(s.attentionFoldedCovered, foldedCoveredAttentionTurn{
-						turn:    turn,
-						earlier: earlier,
-						later:   slices.Clone(attention[i+1:]),
-					})
-				}
-				continue
-			}
-		}
-		if alreadyHeld {
-			continue
-		}
-		var at int
-		published, at = insertAttentionTurn(published, turn, attention[i+1:])
-		restoredAt = append(restoredAt, at)
-	}
-	return published, restoredAt
 }
 
 // settleFoldedCoveredAttention clears mid-turn folded covered attention turns
@@ -1938,22 +1685,8 @@ func (s *Session) restoreUncoveredAttentionLocked(published, attention []schema.
 func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if len(s.attentionFoldedCovered) == 0 {
-		return
-	}
-	folded := s.attentionFoldedCovered
-	s.attentionFoldedCovered = nil
-	resolved := make(map[string]struct{}, len(*resolvedIDs))
-	for _, id := range *resolvedIDs {
-		resolved[id] = struct{}{}
-	}
-	unresolved := make(map[string]foldedCoveredAttentionTurn)
-	for _, item := range folded {
-		if _, ok := resolved[item.turn.AttentionID]; !ok {
-			unresolved[item.turn.AttentionID] = item
-		}
-	}
-	if len(unresolved) == 0 {
+	settlement := s.attentionCov.settleFolded(*resolvedIDs)
+	if settlement.empty() {
 		return
 	}
 	pendingTurns, err := s.pendingAttentionTurnsLocked()
@@ -1961,34 +1694,13 @@ func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 		s.mu.Lock()
 		resident := attentionTurns(s.history)
 		s.mu.Unlock()
-		earlierIDs := make(map[string]struct{})
-		for i, item := range folded {
-			for _, id := range item.earlier {
-				earlierIDs[id] = struct{}{}
-			}
-			if _, ok := unresolved[item.turn.AttentionID]; !ok {
-				earlierIDs[item.turn.AttentionID] = struct{}{}
-				continue
-			}
-			later := slices.Clone(item.later)
-			for _, next := range folded[i+1:] {
-				later = append(later, next.turn)
-			}
-			for _, resTurn := range resident {
-				if resTurn.AttentionID == item.turn.AttentionID {
-					continue
-				}
-				if _, wasEarlier := earlierIDs[resTurn.AttentionID]; !wasEarlier {
-					later = append(later, resTurn)
-				}
-			}
-			_ = s.retainDelegateAttentionTurn(item.turn, later...)
-			earlierIDs[item.turn.AttentionID] = struct{}{}
+		for _, restore := range settlement.restoresBehind(resident) {
+			_ = s.retainDelegateAttentionTurn(restore.turn, restore.later...)
 		}
 		return
 	}
 	for i, durable := range pendingTurns {
-		if _, needRestore := unresolved[durable.AttentionID]; !needRestore {
+		if !settlement.owed(durable.AttentionID) {
 			continue
 		}
 		_ = s.retainDelegateAttentionTurn(durable, pendingTurns[i+1:]...)
@@ -2010,20 +1722,14 @@ func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 func (s *Session) unionCoveredAttention(ids []string) []string {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if len(s.attentionCoveredIDs) == 0 {
+	if !s.attentionCov.hasCoverage() {
 		return ids
 	}
 	pending, err := s.pendingDelegateAttentionIDsLocked()
 	if err != nil {
 		return ids
 	}
-	out := slices.Clone(ids)
-	for _, id := range pending {
-		if _, ok := s.attentionCoveredIDs[id]; ok {
-			out = appendUniqueStrings(out, id)
-		}
-	}
-	return out
+	return appendUniqueStrings(slices.Clone(ids), s.attentionCov.coveredAmong(pending)...)
 }
 
 // beginAttentionCallback retains local ownership even when the process
