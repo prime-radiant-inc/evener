@@ -1429,6 +1429,23 @@ describe("remote search results", () => {
     vi.useRealTimers();
   });
 
+  test("host-only search opens a loaded remote session even when Hub search returns nothing", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const ref = "buildbox:invoice";
+    setNeedsYouRows([
+      sessionSummary({ ref, host_id: "buildbox", session_id: "invoice", title: "Invoice currency", state: "awaiting" }),
+    ]);
+    scriptSearch({ live: [], past: [] });
+    renderCommandPalette();
+    openedPalette();
+    await user.type(screen.getByRole("combobox"), "buildbox");
+    await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+    const row = paletteRowsOfKind("live")[0]!;
+    expect(row.textContent).toContain("Invoice currency");
+    await user.click(row);
+    expect(decodeURIComponent(window.location.pathname)).toBe(`/s/${ref}`);
+  });
+
   test("search mode renders Live and Past sections from AppWire with highlighting", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     setNeedsYouRows(

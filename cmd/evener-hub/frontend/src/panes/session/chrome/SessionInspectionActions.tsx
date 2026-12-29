@@ -5,6 +5,7 @@ import { create } from "zustand";
 import {
   activitySidebarOpenFor,
   activitySidebarStore,
+  paneOwnsOverview,
   useActivitySidebarOpenFor,
   useActivitySidebarStore,
 } from "../../../shell/activitybar/activitySidebarStore";
@@ -76,6 +77,12 @@ export function DesktopOverviewButton({
   const visible = usePaneVisible() && paneDocument === document;
   const secondary = useWorkspaceStore((s) => s.panes.find((p) => p.id === paneId)?.slot === "secondary");
   const { main, inspector } = useInspectorHeader();
+  // A companion file can temporarily unmount the inspected column's header.
+  const retainedPaneId = useWorkspaceStore((state) =>
+    !secondary && ownerRef && ownerRef !== sessionRef && ownerRef !== inspector?.sessionRef
+      ? state.panes.find((pane) => pane.slot === "secondary" && paneOwnsOverview(pane, ownerRef))?.id
+      : undefined,
+  );
   useLayoutEffect(() => {
     if (!visible || !paneId) return;
     if (!secondary) {
@@ -94,8 +101,9 @@ export function DesktopOverviewButton({
   // The dock focuses the main pane on pointer-down, before this control
   // receives its click. Use the explicit conversation selection instead.
   const primary = { sessionRef, paneId, ownerName };
-  const split = inspector && !secondary && inspector.sessionRef !== sessionRef;
-  const target = split && ownerRef !== sessionRef ? inspector : primary;
+  const companion = retainedPaneId && ownerRef ? { paneId: retainedPaneId, sessionRef: ownerRef } : inspector;
+  const split = companion && !secondary && companion.sessionRef !== sessionRef;
+  const target = split && ownerRef !== sessionRef ? companion : primary;
   const title = (entry: { sessionRef: string; ownerName?: string }) =>
     entry.ownerName && entry.ownerName !== entry.sessionRef ? entry.ownerName : entry === primary ? "Session" : "Agent";
   const name = title(target);

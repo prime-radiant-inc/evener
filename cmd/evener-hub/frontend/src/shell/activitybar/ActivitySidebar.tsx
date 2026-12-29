@@ -49,7 +49,7 @@ import { EdgeResizeHandle } from "../EdgeResizeHandle";
 import { useMobileOverlayPortalHost } from "../mobileOverlayPortal";
 import { openSessionByRef } from "../sessionPlacement";
 import { ScopeCrumbs } from "../statusbar/ScopeCrumbs";
-import { deriveScope, type ScopeCounts } from "../statusbar/statusScope";
+import { deriveScope } from "../statusbar/statusScope";
 import { useActivityTasks } from "../statusbar/useActivityScope";
 import { isMobileViewport } from "../useIsMobile";
 import { useWorkspaceStore, workspaceStore } from "../workspace";
@@ -608,7 +608,14 @@ export function ActivitySidebar({
                 );
               })}
             </div>
-            {tab !== "about" && tab !== "links" && <ActivitySummary tab={tab} counts={bodyScope.counts} />}
+            {tab === "tasks" && bodyScope.counts.tasksSettled != null && !!bodyScope.counts.tasksTotal && (
+              <progress
+                className={styles.taskProgress}
+                aria-label="Tasks settled"
+                value={bodyScope.counts.tasksSettled}
+                max={bodyScope.counts.tasksTotal}
+              />
+            )}
             <DisclosurePersistenceContext.Provider value={JSON.stringify([inspectedRef, tab])}>
               <ActivityBodyClock>
                 {(now) => (
@@ -645,26 +652,5 @@ export function ActivitySidebar({
         ) : null}
       </ReducedMotionPresence>
     </>
-  );
-}
-
-function ActivitySummary({ tab, counts }: { tab: "agents" | "jobs" | "watches" | "tasks"; counts: ScopeCounts }) {
-  const [amount, total, state] = (
-    {
-      agents: [counts.activeSubagents, counts.delegatesTotal, "active"],
-      jobs: [counts.runningJobs, counts.jobsTotal, "running"],
-      watches: [counts.armedWatches, counts.watchesTotal, "armed"],
-      tasks: [counts.tasksSettled, counts.tasksTotal, "settled"],
-    } as const
-  )[tab];
-  if (amount == null || !total) return null;
-  return (
-    <div className={styles.summary}>
-      <span>
-        {tab === "agents" && "All agents · "}
-        <strong>{amount}</strong> of {total} {state}
-      </span>
-      {tab === "tasks" && <progress aria-label="Tasks settled" value={amount} max={total} />}
-    </div>
   );
 }

@@ -1,6 +1,6 @@
 import { type SessionDelegate, statedIntentOf } from "@evener/appwire-client";
 import { ArrowLeftRight, ArrowUp, ListPlus, Users } from "lucide-react";
-import type { KeyboardEvent, ReactNode } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { canUseAgentShortcut } from "../../keybindings/dispatcher";
 import { activitySidebarStore } from "../../shell/activitybar/activitySidebarStore";
 import { selectSessionSummary } from "../../stores/navigation/selectors";
@@ -56,9 +56,9 @@ export function useSiblingControls(
     });
   }
 
-  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
+  function onKeyDown(event: ReactKeyboardEvent<HTMLElement> | KeyboardEvent) {
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !["[", "]"].includes(event.key)) return;
-    if (!brackets || !canUseAgentShortcut(event.nativeEvent)) return;
+    if (!brackets || !canUseAgentShortcut("nativeEvent" in event ? event.nativeEvent : event)) return;
     const target = event.key === "[" ? previous : next;
     if (!target) return;
     event.preventDefault();
@@ -130,8 +130,16 @@ export function MobileAgentBar({
   const parentTitle = useNavigationStore((state) => selectSessionSummary(parentRef, state)?.title);
   const name = parentName || parentTitle || "Parent";
   const { controls, onKeyDown } = useSiblingControls(paneId, parentRef, sessionRef, canonicalRef, openTranscript);
+  const navigation = useRef<HTMLElement>(null);
+  // The transcript and footer are separate slots of this phone conversation.
+  useEffect(() => {
+    const pane = navigation.current?.closest<HTMLElement>("[data-pane-scaffold-root]");
+    if (!pane || !onKeyDown) return;
+    pane.addEventListener("keydown", onKeyDown);
+    return () => pane.removeEventListener("keydown", onKeyDown);
+  }, [onKeyDown]);
   return (
-    <nav className={styles.mobileSiblings} aria-label="Agent navigation" onKeyDown={onKeyDown}>
+    <nav ref={navigation} className={styles.mobileSiblings} aria-label="Agent navigation">
       <Button
         variant="quiet"
         data-agent-parent=""

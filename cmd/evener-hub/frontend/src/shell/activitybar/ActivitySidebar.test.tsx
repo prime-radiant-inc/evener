@@ -1182,7 +1182,7 @@ test("activity tabs keep a named keyboard tablist without a visible heading", as
   expect(activitySidebarStore.getState().tab).toBe("agents");
 });
 
-test("six labelled tabs expose counts through accessible names and the active summary", async () => {
+test("six labelled tabs expose counts through accessible names without a duplicate summary", async () => {
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
@@ -1197,6 +1197,7 @@ test("six labelled tabs expose counts through accessible names and the active su
   expect(tabs.map((tab) => tab.textContent)).toEqual(["About", "Links", "Agents", "Jobs", "Watches", "Tasks"]);
   expect(tabs[2]?.getAttribute("aria-label")).toMatch(/\d+ of \d+ active/);
   expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("activity-sidebar").textContent).not.toContain("1 of 1 active");
   expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tabs[2]?.id);
 });
 

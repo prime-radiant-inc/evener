@@ -11,7 +11,7 @@ import { focusedActivityScopeRef, useFocusedActivityScopeRef } from "../focusedS
 import { refParam } from "../routing";
 import type { ActivityTab } from "../statusbar/statusScope";
 import { isMobileViewport } from "../useIsMobile";
-import { currentSessionRef, jobLogOwnerRef, presentedPanes, workspaceStore } from "../workspace";
+import { currentSessionRef, jobLogOwnerRef, type OpenPaneRecord, presentedPanes, workspaceStore } from "../workspace";
 
 export const ACTIVITY_VIEW_STORAGE_KEY = "evener.activity-sidebar.v1";
 export const ACTIVITY_VIEW_LIMIT = 100;
@@ -334,6 +334,14 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
   };
 });
 
+export function paneOwnsOverview(pane: OpenPaneRecord, ref: string): boolean {
+  return (
+    (pane.type === "sessionZoom" && zoomPaneCoversConversation(pane, ref)) ||
+    (pane.type === "session" && refParam(pane.params) === ref) ||
+    jobLogOwnerRef(pane) === ref
+  );
+}
+
 workspaceStore.subscribe((state, previous) => {
   const main = state.panes.find((p) => p.slot === "main");
   const previousMain = previous.panes.find((p) => p.slot === "main");
@@ -361,10 +369,7 @@ workspaceStore.subscribe((state, previous) => {
     }
     const owner = sidebar.ref;
     if (!owner || state.panes === previous.panes) return;
-    const owns = (p: (typeof state.panes)[number]) =>
-      (p.type === "sessionZoom" && zoomPaneCoversConversation(p, owner)) ||
-      (p.type === "session" && refParam(p.params) === owner) ||
-      jobLogOwnerRef(p) === owner;
+    const owns = (pane: OpenPaneRecord) => paneOwnsOverview(pane, owner);
     if (!previous.panes.some(owns) || state.panes.some(owns)) return;
     const parent = refParam(main?.params);
     if (parent) {

@@ -194,7 +194,10 @@ export function TopNotesPanel({ sessionRef, model, sourcePaneId }: TopNotesPanel
       // Mobile removes the whole notes panel, including its trigger.
       const target =
         rootRef.current?.querySelector("summary") ??
-        conversation?.querySelector<HTMLElement>("[data-reading-scroll-host]");
+        conversation?.querySelector<HTMLElement>("[data-reading-scroll-host]") ??
+        conversation
+          ?.closest("[data-agent-pane], [data-pane-scaffold-root]")
+          ?.querySelector<HTMLElement>('[data-composer] [role="textbox"]');
       target?.focus({ preventScroll: true });
     });
   };

@@ -584,6 +584,29 @@ test("the main header keeps the only desktop Overview toggle when an inspector o
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child" });
 });
 
+test("a file covering an agent keeps its Jobs tab available from the session toggle", async () => {
+  const user = userEvent.setup();
+  const params: SessionZoomParams = {
+    ref: "child",
+    source: { type: "session", params: { ref: "parent" } },
+    edges: [{ ownerRef: "parent", childRef: "child", delegateId: "d1" }],
+  };
+  workspaceStore.setState({
+    focusedPaneId: "file",
+    panes: [
+      { id: "parent-pane", type: "session", params: { ref: "parent" }, slot: "main" },
+      { id: "child-pane", type: "sessionZoom", params, slot: "secondary" },
+      { id: "file", type: "doc", params: {}, slot: "secondary" },
+    ],
+  });
+  activitySidebarStore.getState().openFor("child", "jobs", undefined, "child-pane");
+  render(<DesktopOverviewButton sessionRef="parent" paneId="parent-pane" />);
+  const toggle = screen.getByRole("button", { name: /Hide Overview/ });
+  await user.click(toggle);
+  await user.click(toggle);
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child", tab: "jobs" });
+});
+
 test("the phone header pairs Command-K Search with Overview opening the tabbed inspector directly on About", async ({
   onTestFinished,
 }) => {

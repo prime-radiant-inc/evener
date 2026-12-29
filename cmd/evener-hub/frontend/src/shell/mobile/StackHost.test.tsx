@@ -1067,10 +1067,16 @@ test.each(["Hide", "Escape", "Browser Back"])(
       // Closing a sheet via history does not change the owner. A sibling
       // picked next must put this child on the Back stack, even though the
       // preceding history step was a trusted browser navigation.
-      await user.selectOptions(
-        screen.getByRole("combobox", { name: "Switch agent" }),
-        screen.getByRole("option", { name: /Review taxes/ }),
-      );
+      if (dismiss === "Escape") {
+        const reader = document.querySelector<HTMLElement>(`[data-pane-scaffold="session:${child}"]`);
+        if (!reader) throw new Error("Missing child conversation");
+        fireEvent.keyDown(reader, { key: "]", code: "BracketRight" });
+      } else {
+        await user.selectOptions(
+          screen.getByRole("combobox", { name: "Switch agent" }),
+          screen.getByRole("option", { name: /Review taxes/ }),
+        );
+      }
       await waitFor(() => expect(workspaceStore.getState().focusedPaneId).not.toBe(before.focusedPaneId));
       await user.click(screen.getByRole("button", { name: "Back" }));
       await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(before.focusedPaneId));
@@ -2814,7 +2820,15 @@ async function mountScrollPane({
   }
 }
 
-async function mountMobileNotes({ ref, scrollHeight }: { ref: string; scrollHeight: number | (() => number) }) {
+async function mountMobileNotes({
+  ref,
+  scrollHeight,
+  empty = false,
+}: {
+  ref: string;
+  scrollHeight: number | (() => number);
+  empty?: boolean;
+}) {
   vi.stubGlobal("ResizeObserver", StubResizeObserver);
   window.history.replaceState({}, "", "/");
   const restoreViewport = installMobileViewport();
@@ -2827,7 +2841,7 @@ async function mountMobileNotes({ ref, scrollHeight }: { ref: string; scrollHeig
     const client = activityClient();
     client.on("thread/read", ({ ref }) => {
       const result = activityDetailsThread(ref, {
-        turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
+        turns: empty ? [] : [{ id: "t", status: "completed", itemsView: "full", items: [] }],
       });
       result.thread.evener.capabilities.sharedNotes = true;
       return result;
@@ -2842,6 +2856,10 @@ async function mountMobileNotes({ ref, scrollHeight }: { ref: string; scrollHeig
     await screen.findByTestId("topbar");
     const bar = screen.getByTestId("topbar");
     Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
+    if (empty) {
+      const composer = await screen.findByRole("textbox", { name: /^message$/i });
+      return { host, bar, scroller: null, composer, restore };
+    }
     const scroller = document.querySelector("[data-reading-scroll-host] > *");
     if (!(scroller instanceof HTMLElement)) throw new Error("missing transcript scroller");
     if (typeof scrollHeight === "function") {
@@ -3415,7 +3433,22 @@ test("Escape in mobile Notes returns focus to the same conversation", async () =
     act(() => editor.focus());
     fireEvent.keyDown(editor, { key: "Escape" });
     expect(screen.queryByTestId("top-notes-panel")).toBeNull();
-    await waitFor(() => expect(document.activeElement === scroller.parentElement).toBe(true));
+    await waitFor(() => expect(document.activeElement === scroller?.parentElement).toBe(true));
+  } finally {
+    host.unmount();
+    restore();
+  }
+});
+
+test("Escape in an empty mobile session returns focus to its composer", async () => {
+  const ref = "remote:empty-notes";
+  const { host, composer, restore } = await mountMobileNotes({ ref, scrollHeight: 0, empty: true });
+  try {
+    act(() => topNotesStore.getState().openAndFocus(ref));
+    const editor = await screen.findByRole("textbox", { name: "Human note" });
+    act(() => editor.focus());
+    fireEvent.keyDown(editor, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement === composer).toBe(true));
   } finally {
     host.unmount();
     restore();
@@ -3454,6 +3487,7 @@ test("a reversal that arrives with a measurement height change leaves the sessio
     ref,
     scrollHeight: () => extent,
   });
+  if (!scroller) throw new Error("missing transcript scroller");
   try {
     fireEvent.wheel(scroller, { deltaY: 240 });
     dispatchScroll(scroller, 0);

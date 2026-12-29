@@ -135,8 +135,7 @@ function numbersIn(text: string | null | undefined): number[] {
   return (text?.match(/\d+/g) ?? []).map(Number);
 }
 
-// The tab announces counts even when empty. Nonempty lists present the
-// same counts once beside the progress bar above the body.
+// The tab announces counts. Nonempty lists also show a progress bar.
 function expectTabCounts(settled: number, total: number) {
   const tab = screen.getByRole("tab", { selected: true });
   const progress = screen.queryByRole("progressbar", { name: "Tasks settled" });
@@ -145,7 +144,7 @@ function expectTabCounts(settled: number, total: number) {
   } else {
     expect(progress?.getAttribute("value")).toBe(String(settled));
     expect(progress?.getAttribute("max")).toBe(String(total));
-    expect(progress?.parentElement?.textContent).toBe(`${settled} of ${total} settled`);
+    expect(progress?.parentElement?.textContent).not.toContain(`${settled} of ${total} settled`);
   }
   expect(tab.getAttribute("aria-label") ?? "").toMatch(new RegExp(`\\b${settled}\\b\\D+\\b${total}\\b`));
 }

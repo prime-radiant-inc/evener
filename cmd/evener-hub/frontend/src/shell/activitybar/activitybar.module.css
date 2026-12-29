@@ -428,19 +428,10 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
   .tabs button svg { display: block; }
   .tabs button span { display: none; }
 }
-.summary {
+.taskProgress {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 18px 0;
-  font: 500 var(--font-size-ui)/1.45 var(--font-sans);
-  color: var(--ink-mid);
-  font-variant-numeric: tabular-nums;
-}
-.summary strong {color: var(--ink-hi);font-weight: 650}
-.summary progress {
-  flex: 1;
+  margin: var(--space-3) 18px 0;
+  width: auto;
   height: 5px;
   min-width: 0;
   border: 0;
@@ -449,5 +440,5 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--edge);
   accent-color: var(--accent);
 }
-.summary progress::-webkit-progress-bar {background: var(--edge)}
-.summary progress::-webkit-progress-value {background: var(--accent)}
+.taskProgress::-webkit-progress-bar {background: var(--edge)}
+.taskProgress::-webkit-progress-value {background: var(--accent)}

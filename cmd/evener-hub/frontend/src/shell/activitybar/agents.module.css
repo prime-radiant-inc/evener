@@ -86,11 +86,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Use the panel's existing gutter for the status dot. Text clears the
-   sidebar edge by 16px and shifts 9px per generation. */
-.tree[data-agent-tree] {
-  margin-inline-start: -16px;
-}
+/* Keep status dots and selection highlights inside the panel gutter. */
 .tree[data-agent-tree] button[data-agent-depth],
 .tree[data-agent-tree] [data-agent-depth] > button {
   padding-inline-start: 2px;
