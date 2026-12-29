@@ -1,4 +1,5 @@
 import { activitySidebarStore } from "../../shell/activitybar/activitySidebarStore";
+import { chromeStore } from "../../shell/chromeStore";
 import { activeAgentColumn, selectAgentColumn, workspaceStore } from "../../shell/workspace";
 import { useSessionActivitySelector } from "../../stores/sessionActivity";
 
@@ -21,17 +22,16 @@ export function focusAgentColumn(paneId: string, ref: string): void {
 }
 
 export function focusReadingSurface(paneId: string, ref: string, restoring = false): void {
-  if (typeof requestAnimationFrame === "undefined") return;
-  requestAnimationFrame(() => {
-    const target = document.activeElement;
-    if (restoring && target && target !== document.body && !target.closest('[data-testid="rail"] [role="treeitem"]'))
-      return;
+  const doc = chromeStore.getState().paneDocuments.get(paneId) ?? document;
+  doc.defaultView?.requestAnimationFrame?.(() => {
+    const target = doc.activeElement;
+    if (restoring && target && target !== doc.body && !target.closest('[data-testid="rail"] [role="treeitem"]')) return;
     const state = workspaceStore.getState();
     const pane = state.panes.find((item) => item.id === paneId);
     if (!pane || state.focusedPaneId !== paneId || activeAgentColumn(pane) !== ref) return;
-    const surface = Array.from(document.querySelectorAll<HTMLElement>("[data-agent-pane]")).find(
+    const surface = Array.from(doc.querySelectorAll<HTMLElement>("[data-agent-pane]")).find(
       (column) => column.dataset.agentPane === paneId && column.dataset.scopeRef === ref,
     );
-    if (surface && !surface.contains(document.activeElement)) surface.focus({ preventScroll: true });
+    if (surface && !surface.contains(doc.activeElement)) surface.focus({ preventScroll: true });
   });
 }

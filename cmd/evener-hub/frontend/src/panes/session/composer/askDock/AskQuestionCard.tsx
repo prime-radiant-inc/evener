@@ -23,7 +23,7 @@
 
 import type { AskQuestionRef, AskResolution } from "@evener/appwire-client";
 import { type ReactNode, useEffect, useId, useRef } from "react";
-import { VisuallyHidden } from "../../../../widgets";
+import { Textarea, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { AskOptionCopy } from "../../AskOptionCopy";
 import optionStyles from "../../askoptioncopy.module.css";
@@ -41,7 +41,6 @@ const CLASS = {
   optionControl: requireClass(styles.optionControl, "askquestioncard.module.css", "optionControl"),
   optionCopy: requireClass(optionStyles.optionCopy, "askoptioncopy.module.css", "optionCopy"),
   optionLead: requireClass(optionStyles.optionLead, "askoptioncopy.module.css", "optionLead"),
-  textInput: requireClass(styles.textInput, "askquestioncard.module.css", "textInput"),
   noteRow: requireClass(styles.noteRow, "askquestioncard.module.css", "noteRow"),
 };
 
@@ -249,10 +248,10 @@ export function AskQuestionCard({
         <VisuallyHidden>
           <span id={noteLabelId}>note</span>
         </VisuallyHidden>
-        <textarea
+        <Textarea
           ref={noteInputRef}
-          rows={1}
-          className={CLASS.textInput}
+          autoGrow
+          minLines={freeActive ? 3 : 1}
           disabled={disabled}
           placeholder={freeActive ? "Type your answer" : "Add a note (optional)"}
           aria-labelledby={freeActive ? `${freeLabelId} ${headerId} ${textId}` : `${headerId} ${textId} ${noteLabelId}`}

@@ -293,6 +293,13 @@ test.each(summaryCases)("$name", ({ args, raw, summary }) => {
 
 const summaryTextCases: TextCase[] = [
   {
+    name: "progress only watch on an already completed job never implies a scan",
+    args: { operation: "create", progress_interval_ms: 60000 },
+    raw: { watching: false, terminal_catchup: true, fired: false, status: "completed" },
+    contains: ["Did not fire", "completed"],
+    missing: ["No match"],
+  },
+  {
     name: "create condition summary names source, pattern and cadence without raw milliseconds",
     args: { operation: "create" },
     raw: CONDITION_RAW,

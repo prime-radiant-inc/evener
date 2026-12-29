@@ -14,11 +14,13 @@ import { MotionProvider } from "../../motion";
 import { ActivitySidebar } from "../../shell/activitybar/ActivitySidebar";
 import { ActivityBoundaryObserver } from "../../shell/activitybar/activityPagingTestUtils";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
+import { chromeStore } from "../../shell/chromeStore";
 import { ClientProvider } from "../../shell/clientContext";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { prefsStore } from "../../stores/prefs";
 import { activityDelegate, activitySummary, activityThread } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../stores/transcriptDisplay";
@@ -589,6 +591,14 @@ test("sibling navigation leaves configured brackets to the dispatcher", async ()
   await conversationMounted("grandchild");
   const button = await scope("grandchild").findByRole("button", { name: /Next sibling/ });
   const event = { key: "]", code: "BracketRight" };
+  const saved = prefsStore.getState().characterKeyTriggers;
+  try {
+    act(() => prefsStore.setState({ characterKeyTriggers: false }));
+    fireEvent.keyDown(button, event);
+    expect(leaf()).toBe("grandchild");
+  } finally {
+    act(() => prefsStore.setState({ characterKeyTriggers: saved }));
+  }
   const registry = keybindingsRegistry.getState();
   registry.registerBinding({ id: "custom-sibling", actionId: "jump", chord: "BracketRight" });
   try {
@@ -601,4 +611,36 @@ test("sibling navigation leaves configured brackets to the dispatcher", async ()
     fireEvent.keyDown(button, event);
   });
   expect(leaf()).toBe("sibling");
+});
+
+test("keyboard sibling navigation focuses the reading surface in the pane document", async ({ onTestFinished }) => {
+  const f = fixture();
+  f.client.on("evener/thread/delegates/list", ({ ref, scope }) => {
+    const page = f.delegatesPage(ref, scope);
+    return {
+      ...page,
+      delegates: [
+        activityDelegate({ ownerRef: ref, childRef: "grandchild", delegateId: "edge-grandchild" }),
+        ...page.delegates,
+      ],
+    };
+  });
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const doc = frame.contentDocument!;
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  chromeStore.getState().setPaneDocumentFor("cascade", doc);
+  const view = render(f.contents(), { container: host });
+  onTestFinished(() => {
+    view.unmount();
+    chromeStore.getState().setPaneDocumentFor("cascade", null);
+    frame.remove();
+  });
+  const button = await within(host).findByRole("button", { name: /Next sibling/ });
+  const user = userEvent.setup({ document: doc });
+  button.focus();
+  await user.keyboard("{Enter}");
+  expect(leaf()).toBe("sibling");
+  await waitFor(() => expect(doc.activeElement?.getAttribute("data-scope-ref")).toBe("sibling"));
 });

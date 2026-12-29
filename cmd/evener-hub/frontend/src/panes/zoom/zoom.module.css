@@ -390,32 +390,6 @@
   font-size: var(--font-size-activity);
   min-height: 34px;
 }
-.pathPicker {
-  white-space: nowrap;
-  display: inline-flex;
-  position: relative;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  min-height: 34px;
-  cursor: pointer;
-  font-weight: 550;
-}
-.pathPicker select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
-  cursor: pointer;
-}
-.pathPicker:hover {
-  color: var(--accent-ink);
-}
-.pathPicker:focus-within {
-  outline: var(--focus-ring);
-  outline-offset: -2px;
-}
-
 /* The selected column can be phone-width in a full desktop workspace.
  * Keep its actual name and runtime visible. Let the picker label yield
  * before the title or the fixed-size panel controls. */

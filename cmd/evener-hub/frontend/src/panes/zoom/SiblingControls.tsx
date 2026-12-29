@@ -5,6 +5,7 @@ import { canUseAgentShortcut } from "../../keybindings/dispatcher";
 import { activitySidebarStore } from "../../shell/activitybar/activitySidebarStore";
 import { selectSessionSummary } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
+import { usePrefsStore } from "../../stores/prefs";
 import { useSessionActivity } from "../../stores/sessionActivity";
 import { Button, Chevron, IconButton, Select } from "../../widgets";
 import { openTranscript } from "../session/transcript/openTranscript";
@@ -27,6 +28,7 @@ export function useSiblingControls(
   navigate?: (ref: string, parent: string) => void,
 ) {
   const { snapshot } = useSessionActivity(parentRef, "session", "delegates");
+  const brackets = usePrefsStore((s) => s.characterKeyTriggers);
   const collection = snapshot?.delegates;
   const rows = collection?.rows ?? [];
   const index = rows.findIndex((row) => row.childRef === ref || row.childRef === canonicalRef);
@@ -45,7 +47,7 @@ export function useSiblingControls(
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !["[", "]"].includes(event.key)) return;
-    if (!canUseAgentShortcut(event.nativeEvent)) return;
+    if (!brackets || !canUseAgentShortcut(event.nativeEvent)) return;
     event.preventDefault();
     open(event.key === "[" ? previous : next);
   }
@@ -56,8 +58,8 @@ export function useSiblingControls(
         variant="quiet"
         size="sm"
         label={`Previous sibling: ${label(previous)}`}
-        aria-keyshortcuts="["
-        title={`Previous sibling · ${label(previous)}  [`}
+        aria-keyshortcuts={brackets ? "[" : undefined}
+        title={`Previous sibling · ${label(previous)}${brackets ? "  [" : ""}`}
         onClick={() => open(previous)}
         icon={<Chevron direction="left" size={16} />}
       />
@@ -81,8 +83,8 @@ export function useSiblingControls(
         variant="quiet"
         size="sm"
         label={`Next sibling: ${label(next)}`}
-        aria-keyshortcuts="]"
-        title={`Next sibling · ${label(next)}  ]`}
+        aria-keyshortcuts={brackets ? "]" : undefined}
+        title={`Next sibling · ${label(next)}${brackets ? "  ]" : ""}`}
         onClick={() => open(next)}
         icon={<Chevron direction="right" size={16} />}
       />

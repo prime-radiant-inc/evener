@@ -104,31 +104,9 @@
   outline-offset: -1px;
 }
 
-.textInput {
+.noteRow > textarea {
   min-width: 0;
   flex: 1;
-  font-family: var(--font-sans);
-  font-size: max(var(--font-size-control), var(--font-size-body));
-  line-height: var(--line-height-ui);
-  color: var(--ink-hi);
-  min-height: var(--tap-min, 38px);
-  background: var(--paper);
-  field-sizing: content;
-  resize: vertical;
-  max-height: min(12rem, 42dvh);
-  border: 1px solid var(--edge);
-  border-radius: var(--radius-control);
-  padding: var(--space-2) var(--space-3);
-}
-
-.textInput::placeholder {
-  color: var(--ink-low);
-}
-
-.textInput:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-bg);
 }
 
 .noteRow {
@@ -148,15 +126,6 @@
     min-height: var(--tap-min);
   }
 
-  .textInput {
-    font-size: max(16px, var(--font-size-control));
-  }
-}
-
-@supports (field-sizing: content) {
-  .textInput {
-    resize: none;
-  }
 }
 
 @container ask-batch (max-width: 408px) {
@@ -166,7 +135,7 @@
   }
 
   .noteRow > button,
-  .textInput {
+  .noteRow > textarea {
     width: 100%;
     flex: none;
   }
@@ -214,14 +183,6 @@
     margin-top: 0;
   }
 
-  .textInput {
-    min-height: max(40px, var(--tap-min, 0px));
-    background: var(--surface-1);
-    font-size: var(--font-size-activity);
-    padding: 9px var(--space-3);
-    min-width: 0;
-  }
-
   .noteRow > button {
     height: max(40px, var(--tap-min, 0px));
     color: var(--surface-1);
@@ -234,7 +195,7 @@
       flex-direction: column;
     }
 
-    .textInput,
+    .noteRow > textarea,
     .noteRow > button {
       width: 100%;
       flex: none;
@@ -246,10 +207,6 @@
   }
 }
 
-
-.textInput[data-ask-free-input] {
-  min-height: 4.7rem;
-}
 
 .answerHint {
   color: var(--ink-mid);
@@ -271,7 +228,7 @@
   align-items: center;
 }
 
-.noteRow:has(> [data-skip-decision]) .textInput {
+.noteRow:has(> [data-skip-decision]) > textarea {
   flex: 1 0 100%;
 }
 

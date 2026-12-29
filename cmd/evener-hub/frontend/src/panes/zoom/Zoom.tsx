@@ -1,4 +1,3 @@
-import { ChevronDown } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -16,7 +15,7 @@ import { navigationStore } from "../../stores/navigation/store";
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
 import { useThreadsStore } from "../../stores/threads";
 import { useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
-import { Button, Loader, PaneScaffold, Skeleton } from "../../widgets";
+import { Button, Loader, PaneScaffold, Select, Skeleton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import {
   ConversationBody,
@@ -368,19 +367,17 @@ export default function Zoom({ paneId, focused }: PaneProps<SessionZoomParams>) 
             paneId={paneId}
             leading={
               (detached || compact) && scopes.length > 1 ? (
-                <label className={styles.pathPicker}>
-                  Branch
-                  <ChevronDown size={14} aria-hidden />
-                  <select
-                    aria-label="Choose a level in this branch"
-                    value={selectedRef}
-                    onChange={(event) => focusAgentColumn(paneId, event.currentTarget.value)}
-                  >
-                    {scopes.map((scope) => (
-                      <AgentPathOption key={scope.requestedRef} scope={scope} />
-                    ))}
-                  </select>
-                </label>
+                <Select
+                  variant="quiet"
+                  readout="Branch"
+                  ariaLabel="Choose a level in this branch"
+                  value={selectedRef}
+                  onChange={(event) => focusAgentColumn(paneId, event.currentTarget.value)}
+                >
+                  {scopes.map((scope) => (
+                    <AgentPathOption key={scope.requestedRef} scope={scope} />
+                  ))}
+                </Select>
               ) : (
                 <span>
                   Agent {scopes.findIndex((s) => s.requestedRef === selectedRef) + 1} of {scopes.length}

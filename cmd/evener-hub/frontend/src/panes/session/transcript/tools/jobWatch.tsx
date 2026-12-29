@@ -760,7 +760,8 @@ function watchSummary(item: ItemModel): string {
   const status = strField(raw, "status");
   const outcome = status && jobStatusDisplay(status, strField(raw, "reason"));
   const result = outcome === status ? `Job ${status}` : outcome;
-  const action = boolField(raw, "fired") ? "Triggered" : "No match";
+  const match = conditionSpec(raw, asJsonObject(parseArgs(item.argumentsJSON)))?.outputMatch;
+  const action = boolField(raw, "fired") ? "Triggered" : match ? "No match" : "Did not fire";
   return status ? `${action} · ${result}` : action;
 }
 
