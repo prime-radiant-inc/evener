@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/readhistory"
@@ -334,27 +335,16 @@ type Session struct {
 	pendingToolPreviews map[string]string
 
 	// Memory environments are independent of workspace policy and cwd.
-	memoryMu            sync.Mutex
-	memoryEnvs          map[string]*execenv.LocalExecutionEnvironment
-	memoryRoots         map[string]*execenv.ConfinedFileRoot
-	memoryEnvUsers      map[*execenv.LocalExecutionEnvironment]int
-	memoryEnvFlights    map[string]*memoryEnvironmentFlight
-	memoryClosed        bool
-	memoryLastProjected map[string]memoryProjection
-	memoryEverProjected map[string]bool
-	// memoryBaseline holds, per scope, the index the session already knows: the
-	// last current one projected to it, or the one it wrote or deleted itself.
-	// Compaction and any non-current projection clear it; a resumed session
-	// starts without one.
-	memoryBaseline map[string]memoryIndexBaseline
-	// memoryReadPages holds, per scope and page path, what the session last
-	// knew of each page it read with memory_read; only these pages get change
-	// notices. Compaction keeps them; a resumed session starts without any.
-	memoryReadPages map[string]map[string]memoryPageRecord
-	// memoryReadPageOrder lists, per scope, the tracked pages from least to
-	// most recently read with memory_read; it bounds memoryReadPages.
-	memoryReadPageOrder map[string][]string
-	memoryIndexFlights  map[string]*memoryIndexFlight
+	memoryMu         sync.Mutex
+	memoryEnvs       map[string]*execenv.LocalExecutionEnvironment
+	memoryRoots      map[string]*execenv.ConfinedFileRoot
+	memoryEnvUsers   map[*execenv.LocalExecutionEnvironment]int
+	memoryEnvFlights map[string]*memoryEnvironmentFlight
+	memoryClosed     bool
+	// memoryView is what the session already knows of its memory, per scope:
+	// the index baselines, the read pages, the last projections and the
+	// freshness of the index reads in flight.
+	memoryView memoryview.View
 	// The sole automatic reader per scope owns cleanup until it returns.
 	// Admission and retirement share memoryMu, including the pre-read window.
 	memoryIndexReaders map[string]*execenv.LocalExecutionEnvironment

@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/frontmatter"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/memorypages"
 )
@@ -372,7 +373,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 	}
 	defer release()
 	if memorypages.IsIndexPath(file) {
-		var rendered memoryProjection
+		var rendered memoryview.Projection
 		if err := s.renderMemoryScope(ctx, env, &rendered); err != nil {
 			return nil, err
 		}
@@ -405,7 +406,9 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 		// Keyed as the scope lists the page, so a write naming it in another
 		// case finds this record.
 		listed := filepath.FromSlash(memorypages.ListedPagePath(env, filepath.ToSlash(file)))
-		s.recordMemoryContent(scope, listed, raw, recordErr, true)
+		s.memoryMu.Lock()
+		s.memoryView.RecordContent(scope, listed, raw, recordErr, true)
+		s.memoryMu.Unlock()
 		// A long page gets a note pointing at what a page should be.
 		if size > memoryPageSizeLimit {
 			note := memoryPageSizeNote(size, s.memoryGardeningSkillAvailable())

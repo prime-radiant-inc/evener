@@ -1106,9 +1106,9 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 				}
 				<-healthyStarted
 				s.memoryMu.Lock()
-				healthyFlight := s.memoryIndexFlights["project"]
+				healthyFlight := s.memoryFlightOf("project")
 				s.memoryMu.Unlock()
-				<-healthyFlight.done
+				<-healthyFlight.Done
 				armed := make(chan struct{})
 				go func() { clk.BlockUntil(1); close(armed) }()
 				select {
@@ -1137,10 +1137,10 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 			}
 			// The completion barrier is the actual flight, not the pre-read hook.
 			s.memoryMu.Lock()
-			flight := s.memoryIndexFlights["personal"]
+			flight := s.memoryFlightOf("personal")
 			s.memoryMu.Unlock()
 			unblock()
-			<-flight.done
+			<-flight.Done
 			// The late read completed, so recovery publishes it rather than
 			// reading again.
 			want = "current"
@@ -1186,7 +1186,7 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 			<-started
 			<-started
 			s.memoryMu.Lock()
-			personal, project := s.memoryIndexFlights["personal"], s.memoryIndexFlights["project"]
+			personal, project := s.memoryFlightOf("personal"), s.memoryFlightOf("project")
 			var heldEnvs []*execenv.LocalExecutionEnvironment
 			if mode == "close-index_read" {
 				for _, env := range s.memoryEnvs {
@@ -1228,8 +1228,8 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 				t.Fatalf("contexts=%d want=%d", got, want)
 			}
 			unblock()
-			<-personal.done
-			<-project.done
+			<-personal.Done
+			<-project.Done
 			if got := memoryContextCount(s); got != want {
 				t.Fatalf("worker appended late context=%d", got)
 			}
@@ -1242,7 +1242,7 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 				}
 			}
 			if mode == "close-index_read" {
-				if personal.projection.Status != "current" || personal.projection.Content != wantPersonal || project.projection.Status != "current" || project.projection.Content != wantProject {
+				if personal.Projection.Status != "current" || personal.Projection.Content != wantPersonal || project.Projection.Status != "current" || project.Projection.Content != wantProject {
 					t.Fatal("Close interrupted an admitted read instead of leaving it responsible for retirement")
 				}
 				if len(heldEnvs) != 2 {

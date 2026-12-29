@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -77,22 +78,22 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 		}
 		return items[0]
 	}
-	project := func(p memoryProjection) memoryContextSection { return s.memoryProjectionSection(p) }
+	project := func(p memoryview.Projection) memoryContextSection { return s.memoryProjectionSection(p) }
 
 	// Session start: both scopes' full indexes arrive in one message.
 	startTurn, startItems := capture("start",
-		project(memoryProjection{Scope: "personal", Status: "current", Content: "- [a note](a-note.md) — opaque-personal-index\n"}),
-		project(memoryProjection{Scope: "project", Status: "current", Content: "opaque-project-index-1\n"}))
+		project(memoryview.Projection{Scope: "personal", Status: "current", Content: "- [a note](a-note.md) — opaque-personal-index\n"}),
+		project(memoryview.Projection{Scope: "project", Status: "current", Content: "opaque-project-index-1\n"}))
 	if len(startItems) != 2 {
 		t.Fatalf("start: projected %d items, want 2", len(startItems))
 	}
 
 	// An empty current index differs from the seed above, so the transition
 	// emits where a first, empty observation would be suppressed.
-	_, emptyItems := capture("empty", project(memoryProjection{Scope: "project", Status: "current", Content: ""}))
-	_, missingItems := capture("missing", project(memoryProjection{Scope: "project", Status: "missing"}))
-	_, revokedItems := capture("revoked", project(memoryProjection{Scope: "project", Status: "revoked"}))
-	_, unavailableItems := capture("unavailable", project(memoryProjection{Scope: "project", Status: "unavailable"}))
+	_, emptyItems := capture("empty", project(memoryview.Projection{Scope: "project", Status: "current", Content: ""}))
+	_, missingItems := capture("missing", project(memoryview.Projection{Scope: "project", Status: "missing"}))
+	_, revokedItems := capture("revoked", project(memoryview.Projection{Scope: "project", Status: "revoked"}))
+	_, unavailableItems := capture("unavailable", project(memoryview.Projection{Scope: "project", Status: "unavailable"}))
 
 	var overflow []memorypages.Page
 	for i := range 200 {
@@ -104,9 +105,9 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 			Description: "opaque-description " + strings.Repeat("x", 64), HasDescription: true, Tags: tags, Updated: "2026-10-01"})
 	}
 	partial, full, truncated := memorypages.ProjectIndex(overflow, memorypages.ProjectionCap)
-	_, truncatedItems := capture("truncated", project(memoryProjection{Scope: "project", Status: "current", Truncated: truncated, Content: partial, Index: full}))
+	_, truncatedItems := capture("truncated", project(memoryview.Projection{Scope: "project", Status: "current", Truncated: truncated, Content: partial, Index: full}))
 
-	quotedTurn, quotedItems := capture("quoted", project(memoryProjection{Scope: "project", Status: "current", Content: "Line one\nLine \"two\" \u2014 caf\u00e9\tend"}))
+	quotedTurn, quotedItems := capture("quoted", project(memoryview.Projection{Scope: "project", Status: "current", Content: "Line one\nLine \"two\" \u2014 caf\u00e9\tend"}))
 
 	// Malformed: the producer's own valid bytes, corrupted so extraction must
 	// fail. The recorded text is preserved and no raw is fabricated.
@@ -119,21 +120,19 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 	// added lines and the page notice, which names only the changed page and
 	// carries no contents. The removals are not reported.
 	s.memoryMu.Lock()
-	s.memoryReadPages = map[string]map[string]memoryPageRecord{"project": {
-		"opaque-notice-changed.md": {sum: sha256.Sum256([]byte("opaque-notice-before"))},
-		"opaque-notice-removed.md": {sum: sha256.Sum256([]byte("opaque-notice-gone"))},
-	}}
+	s.memoryView.RecordContent("project", "opaque-notice-changed.md", []byte("opaque-notice-before"), nil, true)
+	s.memoryView.RecordContent("project", "opaque-notice-removed.md", []byte("opaque-notice-gone"), nil, true)
 	s.memoryMu.Unlock()
 	personalChanged := "- [a note](a-note.md) — opaque-personal-index\n- [added](added.md) — opaque-personal-added\n"
-	projectBaseline := memoryIndexBaseline{status: "current", index: "- opaque-change-kept\n- opaque-change-removed\n"}
+	projectBaseline := memoryview.Baseline{Status: "current", Index: "- opaque-change-kept\n- opaque-change-removed\n"}
 	projectChanged := "- opaque-change-kept\n- opaque-change-added\n"
 	changedTurn, changedItems := capture("changed",
-		s.knownMemoryIndexSection(memoryIndexBaseline{status: "current", index: "- [a note](a-note.md) — opaque-personal-index\n"},
-			memoryProjection{Scope: "personal", Status: "current", Content: personalChanged, Index: personalChanged}),
-		s.knownMemoryIndexSection(projectBaseline, memoryProjection{Scope: "project", Status: "current", Content: projectChanged, Index: projectChanged}),
-		s.memoryPageChangesSection("project", map[string]memoryPageRecord{
-			"opaque-notice-changed.md": {sum: sha256.Sum256([]byte("opaque-notice-after"))},
-			"opaque-notice-removed.md": {absent: true},
+		s.knownMemoryIndexSection(memoryview.Baseline{Status: "current", Index: "- [a note](a-note.md) — opaque-personal-index\n"},
+			memoryview.Projection{Scope: "personal", Status: "current", Content: personalChanged, Index: personalChanged}),
+		s.knownMemoryIndexSection(projectBaseline, memoryview.Projection{Scope: "project", Status: "current", Content: projectChanged, Index: projectChanged}),
+		s.memoryPageChangesSection("project", map[string]memoryview.PageRecord{
+			"opaque-notice-changed.md": {Sum: sha256.Sum256([]byte("opaque-notice-after"))},
+			"opaque-notice-removed.md": {Absent: true},
 		}))
 	if len(changedItems) != 3 {
 		t.Fatalf("changed: projected %d items, want 3", len(changedItems))
