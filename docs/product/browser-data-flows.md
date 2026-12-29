@@ -647,7 +647,11 @@ for the background queue.
   `unsupported` means the provider has no way to run the check.
   A model switch sends `evener/instance/setModelDisabled` immediately,
   separately from saving connection edits. Refreshing the model list uses
-  `evener/instance/refreshModels`. Each control shows its own errors inline.
+  `evener/instance/refreshModels`. If the requests overlap, the refresh
+  determines which models appear and their details. The browser keeps the
+  saved setting for each affected model still listed, whichever reply
+  arrives first. An alias and its target on the same connection share a
+  switch setting. Each control shows its own errors inline.
   A successful retry clears that control's error. Replacing the connection
   clears its errors and discards its late replies.
 - **[Dictation](../../cmd/evener-hub/frontend/src/panes/settings/sections/hubSpeech.tsx).**

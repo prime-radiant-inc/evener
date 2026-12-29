@@ -1969,48 +1969,50 @@ describe("credential merge races", () => {
     ]);
   });
 
-  test("a refresh cannot overwrite a toggle that landed while it was in flight", async () => {
-    const { store, fake } = connectedStore();
-    const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
-      instances: [{ ...WORK, models }],
-      availableProviders: [],
-    });
-    fake.on("evener/instance/list", () => withModels([{ id: "m1" }, { id: "m2" }]));
-    await store.getState().fetch();
+  test.each([true, false])(
+    "a refresh keeps live rows and the saved switch when it reports disabled=%s",
+    async (disabled) => {
+      const { store, fake } = connectedStore();
+      const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
+        instances: [{ ...WORK, models }],
+        availableProviders: [],
+      });
+      const initial = [{ id: "alias" }, { id: "m1" }, { id: "m2" }, { id: "other" }];
+      fake.on("evener/instance/list", () => withModels(initial));
+      await store.getState().fetch();
 
-    // The toggle starts first and is still out when the refresh starts, so
-    // the refresh's guard has to catch a write that LANDS during its flight —
-    // not one that starts after it.
-    let finishToggle!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/setModelDisabled",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishToggle = resolve;
-        }),
-    );
-    const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
-    await Promise.resolve();
-    let finishRefresh!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/refreshModels",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishRefresh = resolve;
-        }),
-    );
-    const refresh = store.getState().refreshModels("work");
-    await Promise.resolve();
+      // Refresh starts while the switch is still saving. Its live inventory
+      // may have been read before or after the hub recorded the switch.
+      const save = deferred<InstanceListResponse>();
+      const live = deferred<InstanceListResponse>();
+      fake.on("evener/instance/setModelDisabled", () => save.promise);
+      fake.on("evener/instance/refreshModels", () => live.promise);
+      const toggle = store.getState().setModelDisabled({ name: "work", model: "alias", disabled: true });
+      const refresh = store.getState().refreshModels("work");
 
-    finishToggle(withModels([{ id: "m1", disabled: true }, { id: "m2" }]));
-    await toggle;
-    // The refresh's snapshot predates the toggle: applying it would flip the
-    // switch back.
-    finishRefresh(withModels([{ id: "m1" }, { id: "m2" }]));
-    await refresh;
+      // A same-instance alias writes its target. Both switches move together.
+      save.resolve(
+        withModels([{ id: "alias", disabled: true }, { id: "m1", disabled: true }, { id: "m2" }, { id: "other" }]),
+      );
+      await toggle;
+      live.resolve(
+        withModels([
+          { id: "alias", disabled },
+          { id: "m1", disabled, contextWindow: 128_000 },
+          { id: "other", disabled: true },
+          { id: "live-new" },
+        ]),
+      );
+      await refresh;
 
-    expect(store.getState().instances[0]?.models).toEqual([{ id: "m1", disabled: true }, { id: "m2" }]);
-  });
+      expect(store.getState().instances[0]?.models).toEqual([
+        { id: "alias", disabled: true },
+        { id: "m1", disabled: true, contextWindow: 128_000 },
+        { id: "other", disabled: true },
+        { id: "live-new" },
+      ]);
+    },
+  );
 
   test("a read cannot revert a toggle that landed while it was in flight", async () => {
     const { store, fake } = connectedStore();
@@ -2377,41 +2379,43 @@ describe("credential merge races", () => {
     expect(store.getState().instances).toEqual([{ ...WORK, baseUrl: "https://edited" }]);
   });
 
-  test("a toggle cannot discard live rows a refresh landed while it was in flight", async () => {
+  test.each([
+    {
+      live: [
+        { id: "m1", contextWindow: 128_000 },
+        { id: "alias" },
+        { id: "other", disabled: true },
+        { id: "live-new" },
+      ],
+      expected: [
+        { id: "m1", disabled: true, contextWindow: 128_000 },
+        { id: "alias", disabled: true },
+        { id: "other", disabled: true },
+        { id: "live-new" },
+      ],
+    },
+    { live: [{ id: "live-new" }], expected: [{ id: "live-new" }] },
+    { live: undefined, expected: [] },
+  ])("a late toggle respects the refreshed inventory $live", async ({ live, expected }) => {
     const { store, fake } = connectedStore();
     const withModels = (models: InstanceEntry["models"]): InstanceListResponse => ({
       instances: [{ ...WORK, models }],
       availableProviders: [],
     });
-    fake.on("evener/instance/list", () => withModels([{ id: "m1" }]));
+    fake.on("evener/instance/list", () => withModels([{ id: "m1" }, { id: "alias" }, { id: "other" }]));
     await store.getState().fetch();
 
-    // The toggle starts first...
-    let finishToggle!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/setModelDisabled",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishToggle = resolve;
-        }),
-    );
+    const save = deferred<InstanceListResponse>();
+    fake.on("evener/instance/setModelDisabled", () => save.promise);
     const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
-    await Promise.resolve();
-
-    // ...and a refresh lands while it is out, carrying a live-only row the
-    // toggle's answer (computed before that fetch) cannot know about.
-    fake.on("evener/instance/refreshModels", () => withModels([{ id: "m1" }, { id: "live-new" }]));
+    fake.on("evener/instance/refreshModels", () => withModels(live));
     await store.getState().refreshModels("work");
-    expect(store.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["m1", "live-new"]);
+    expect(store.getState().instances[0]?.models).toEqual(live);
 
-    // The toggle's answer arrives with the pre-refresh inventory: it is
-    // authoritative for the row it wrote, not for a newer live listing.
-    finishToggle(withModels([{ id: "m1", disabled: true }]));
+    save.resolve(withModels([{ id: "m1", disabled: true }, { id: "alias", disabled: true }, { id: "other" }]));
     await toggle;
 
-    const models = store.getState().instances[0]?.models ?? [];
-    expect(models.map((model) => model.id)).toEqual(["m1", "live-new"]);
-    expect(models.find((model) => model.id === "m1")?.disabled).toBe(true);
+    expect(store.getState().instances[0]?.models ?? []).toEqual(expected);
   });
 
   test("a failed mutation releases loading from a superseded read", async () => {
