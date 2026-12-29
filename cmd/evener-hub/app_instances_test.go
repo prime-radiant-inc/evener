@@ -217,6 +217,17 @@ func newFlakyReloadFixture(t *testing.T, storedKeyFor string, fail func(load int
 	}
 }
 
+// newWorkInstancesFixture is a fresh fixture carrying the openai-codex
+// instance "work", the starting state of the removal tests.
+func newWorkInstancesFixture(t *testing.T) *instancesFixture {
+	t.Helper()
+	f := newInstancesFixture(t, nil)
+	if _, err := f.ctl.Create(appwire.InstanceCreateParams{Name: "work", Base: "openai-codex"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	return f
+}
+
 // entry finds one instance in a list response.
 func entry(t *testing.T, resp appwire.InstanceListResponse, name string) appwire.InstanceEntry {
 	t.Helper()
