@@ -580,6 +580,9 @@ func TestHostManageRemoveBlocksInFlightRefreshRepublish(t *testing.T) {
 	// captured for it: the identity generations first — exactly where the
 	// background refresher captures them, before it reads anything — then one
 	// live session row the host owns.
+	//
+	// A UI-added host, then the cache the background refresher would have
+	// populated for it: one live session row it owns.
 	var added appwire.HostRow
 	if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, &added); err != nil {
 		t.Fatalf("evener/host/add: %v", err)
@@ -604,8 +607,28 @@ func TestHostManageRemoveBlocksInFlightRefreshRepublish(t *testing.T) {
 	if !removed.Removed {
 		t.Fatalf("remove response = %+v, want removed", removed)
 	}
+	// TestHostManageRemovePrunesRemoteThreadCache pins the round-5 M2 finding
+	// end to end over the real server construction path: Remove dropped the
+	// host's source but left its last-refreshed rows in the RemoteThreadCache,
+	// and sourceOnline fail-opens for the now-unregistered source ID — so the
+	// removed host's sessions kept rendering live until the refresher's next
+	// 30-second tick rewrote the cache. Remove prunes the host's cached rows with
+	// the same commit, so the first tree render after it sees nothing.
 	if metas, live := treeRowsFor(t, web); metas != 0 || live != 0 {
 		t.Fatalf("tree rows after Remove = %d metas, %d live; want none", metas, live)
+	}
+	if metas, live := treeRowsFor(t, web); metas != 0 || live != 0 {
+		t.Fatalf("tree rows after Remove = %d metas, %d live; want none: the removed host's cached rows must go with the removal", metas, live)
+	}
+	// The cache itself carries no rows for the removed host, so no later
+	// render can resurrect them either.
+	for _, thread := range cache.Snapshot().Threads {
+		if thread.Source == "web-side" {
+			t.Fatalf("cache kept thread %q owned by the removed host", thread.ID)
+		}
+	}
+	if _, ok := cache.Snapshot().Sources["web-side"]; ok {
+		t.Fatal("cache kept a source snapshot for the removed host")
 	}
 
 	// The refresh finishes and publishes its pre-remove walk, generations
@@ -693,6 +716,34 @@ func TestHostManageRemoveDropsLastGoodThreads(t *testing.T) {
 	}
 	if threads := web.lastGoodThreadsForSource("m4"); len(threads) != 1 || threads[0].ID != "c1" {
 		t.Fatalf("lastGoodThreads for the configured host = %+v, want its retained row untouched", threads)
+	}
+	// TestHostManageRemoveChurnBoundedLastGoodThreads pins the bounded-retention
+	// half of the round-9 M1 finding: each removed host's lastGoodThreads entry
+	// goes with the removal, so cycling distinct host names through add → walk
+	// retention → remove leaves the map holding only the live sources instead of
+	// one entry (and its thread rows) per name ever added.
+	const churn = 3
+	for i := range churn {
+		name := fmt.Sprintf("churn-%d", i)
+		if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: name, Address: "ws.example"}}, nil); err != nil {
+			t.Fatalf("evener/host/add %s: %v", name, err)
+		}
+		web.storeLastGoodThreads(name, []appwire.Thread{{ID: "t1", Source: name, CWD: "/srv/ws", Name: "session"}})
+		if err := client.Request(context.Background(), appwire.MethodEvenerHostRemove, wireRemoveRequest(t, client, name), nil); err != nil {
+			t.Fatalf("evener/host/remove %s: %v", name, err)
+		}
+	}
+	// The configured host's own entry is not counted.
+	web.lastGoodMu.Lock()
+	retainedCount := 0
+	for name := range web.lastGoodThreads {
+		if name != "m4" {
+			retainedCount++
+		}
+	}
+	web.lastGoodMu.Unlock()
+	if retainedCount != 0 {
+		t.Fatalf("lastGoodThreads holds %d entries after churning %d removed hosts; removal must not retain per-name state", retainedCount, churn)
 	}
 }
 
