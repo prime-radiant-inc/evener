@@ -2312,7 +2312,8 @@ function SpawnForm({
   let effortDefault: string | undefined;
   if (resolvedDefaults && knownEffortLevels?.length !== 0) {
     const entry = !effortDisabled && modelTriggerState !== "required" ? modelDecision.entry : undefined;
-    const configured = resolvedDefaults.reasoningEffort?.trim();
+    const configured =
+      resolvedDefaults.reasoningEffort?.trim() || resolvedDefaults.env?.EVENER_REASONING_EFFORT?.trim();
     effortDefault = configured ? configuredEffortPreview(configured, knownEffortLevels) : entry?.defaultReasoningEffort;
   }
   // The preview includes explicit access overrides. Only name it as the

@@ -423,8 +423,9 @@ for the background queue.
   host. Access asks for a directory until the form has one. Choosing a
   directory starts the launch settings lookup; clearing it discards the
   preview. The inherited effort preview leaves out any Advanced effort override.
-  It reads the configured effort as the runtime does: it ignores case and
-  surrounding spaces, treats `off`, `null`, `false` and `0` as `none`, and
+  Like Start, it reads `effective.reasoningEffort` first, then
+  `effective.env.EVENER_REASONING_EFFORT` if the first value is blank.
+  It ignores case and surrounding spaces, treats `off`, `null`, `false` and `0` as `none`, and
   adjusts the level to one the model supports. Without a configured effort it
   uses the model's `defaultReasoningEffort` from `model/list`.
   A refresh can fill in missing model limits from an

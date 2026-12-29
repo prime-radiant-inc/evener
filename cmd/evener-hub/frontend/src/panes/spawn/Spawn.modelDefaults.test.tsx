@@ -81,9 +81,16 @@ installSpawnTestHooks();
 // Spawn) - only a CONFIRMED empty default does.
 
 test.each([
-  { configured: undefined, inherited: "high" },
-  { configured: "off", inherited: "none" },
-])("the inherited model and effort ($inherited) stay out of Start", async ({ configured, inherited }) => {
+  { source: "the catalog", configured: {}, inherited: "low" },
+  { source: "project env", configured: { env: { EVENER_REASONING_EFFORT: "high" } }, inherited: "high" },
+  { source: "clamped project env", configured: { env: { EVENER_REASONING_EFFORT: " MAX " } }, inherited: "high" },
+  { source: "blank project env", configured: { env: { EVENER_REASONING_EFFORT: "  " } }, inherited: "low" },
+  {
+    source: "the dedicated setting over project env",
+    configured: { reasoningEffort: "off", env: { EVENER_REASONING_EFFORT: "high" } },
+    inherited: "none",
+  },
+])("the inherited model and effort from $source stay out of Start", async ({ configured, inherited }) => {
   const user = setupUser();
   scriptModelList([
     {
@@ -91,15 +98,11 @@ test.each([
       model: "gpt-5.5",
       supportsReasoning: true,
       reasoningEffortLevels: ["none", "low", "high"],
-      defaultReasoningEffort: "high",
+      defaultReasoningEffort: "low",
     },
   ]);
   const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", () => ({
-      effective: { model: "openai/gpt-5.5", reasoningEffort: configured },
-      layers: {},
-      provenance: {},
-    }));
+    f.on("evener/launch/resolve", resolvesTo({ model: "openai/gpt-5.5", ...configured }));
   });
   renderSpawn(fake);
   await settled();
@@ -107,8 +110,8 @@ test.each([
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
 
-  expectResolvedDefaultModel("openai/gpt-5.5");
   await waitFor(() => expectEffortDefaultNames(inherited));
+  expectResolvedDefaultModel("openai/gpt-5.5");
   expect(screen.queryByRole("alert")).toBeNull();
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 
@@ -117,6 +120,7 @@ test.each([
   expect(start.model).toBeUndefined();
   expect(start.reasoningEffort).toBeUndefined();
   expect(start.launchOverrides?.reasoningEffort).toBeUndefined();
+  expect(start.launchOverrides?.env).toBeUndefined();
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
 });
 
