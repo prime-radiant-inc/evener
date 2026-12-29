@@ -1,10 +1,6 @@
-package agent
+package worktree
 
-import (
-	"strings"
-
-	"primeradiant.com/evener/agent/internal/worktree"
-)
+import "strings"
 
 // worktreeReadOnlyGitCommands are the git commands that cannot change what
 // `git worktree list --porcelain` reports: they inspect refs, tree state, or
@@ -34,24 +30,22 @@ var worktreeReadOnlyGitCommands = map[string]bool{
 	"version":          true,
 }
 
-// cachingWorktreeRunner memoizes `git worktree list --porcelain` for the
-// lifetime of one logical operation, invalidating on any command that could
+// CachePorcelain wraps run so it memoizes `git worktree list --porcelain` for
+// the lifetime of one logical operation, invalidating on any command that could
 // change the listing.
 //
-// A close or sweep pass evaluates each lane independently, and every lane's
-// lock-state check re-ran the listing: a session with N lanes paid N full
-// `git worktree list` subprocesses to read state that had not changed between
-// them. Across the agent test suite that pattern accounted for 1066 of 3639 git
-// invocations (29%), and a real session pays the same cost per close.
+// A caller that evaluates several worktrees in one pass — a close or sweep
+// pass, for example — reads the listing once instead of once per worktree while
+// no command has changed it.
 //
 // The cache is deliberately scoped to a single runner instance — the unit
-// callers already treat as one operation (see newWorktreeGitRunner) — so it
-// cannot outlive the pass that created it or be shared across sessions. It is
-// not safe for concurrent use by design: a GitRunner belongs to one operation
-// on one goroutine, matching how every call site uses it.
+// callers already treat as one operation — so it cannot outlive the pass that
+// created it or be shared across sessions. It is not safe for concurrent use by
+// design: a GitRunner belongs to one operation on one goroutine, matching how
+// every call site uses it.
 //
 // Returns nil for a nil runner so wrapping stays transparent.
-func cachingWorktreeRunner(run worktree.GitRunner) worktree.GitRunner {
+func CachePorcelain(run GitRunner) GitRunner {
 	if run == nil {
 		return nil
 	}

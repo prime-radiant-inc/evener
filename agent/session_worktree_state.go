@@ -195,8 +195,8 @@ var safeWorktreeGitArgs = []string{
 // *gitCmdError carrying the code and stderr.
 //
 // A successful invocation whose capture tripped the per-stream cap is refused
-// only where stdout is DECODED as records (see gitOutputIsParsed): a truncated
-// porcelain listing or ref set would be parsed as if whole. A mutating
+// only where stdout is DECODED as records (see worktree.OutputIsParsed): a
+// truncated porcelain listing or ref set would be parsed as if whole. A mutating
 // subcommand's stdout is progress diagnostic nobody reads, so its success is
 // preserved even when that output truncated — failing a completed `worktree
 // add` on a verbose post-checkout hook would strand the worktree and branch it
@@ -221,7 +221,7 @@ func gitRunner(ctx context.Context, env execenv.ExecutionEnvironment) worktree.G
 		}
 		// Only a capped STDOUT poisons a parsed command: the parsed stream is
 		// stdout, so a stderr cap is the command's diagnostics, not its records.
-		if res.StdoutTruncated && gitOutputIsParsed(args) {
+		if res.StdoutTruncated && worktree.OutputIsParsed(args) {
 			return res.Stdout, fmt.Errorf("git %s: %w", strings.Join(args, " "), execenv.ErrOutputTruncated)
 		}
 		return res.Stdout, nil
@@ -259,52 +259,19 @@ func worktreeGitArgs(mainRoot string, args []string) ([]string, error) {
 // has no worktree for.
 var errNotInAWorktree = errors.New("not in a worktree of the repository")
 
-// gitWorktreeMutations are the `git worktree` subcommands that change state;
-// their stdout is progress diagnostic, not records.
-var gitWorktreeMutations = map[string]bool{
-	"add": true, "remove": true, "prune": true, "lock": true,
-	"unlock": true, "move": true, "repair": true,
-}
-
-// gitOutputIsParsed reports whether an invocation's stdout is decoded as
-// records, so a truncated capture must be refused rather than read as if whole.
-// Only the state-changing subcommands are treated as unparsed; an unknown
-// command defaults to parsed, so a new record read added later is refused by
-// default rather than silently accepted.
-func gitOutputIsParsed(args []string) bool {
-	if len(args) == 0 {
-		return true
-	}
-	if args[0] == "worktree" {
-		if len(args) < 2 {
-			return true
-		}
-		return !gitWorktreeMutations[args[1]]
-	}
-	if args[0] == "branch" {
-		for _, a := range args[1:] {
-			switch a {
-			case "-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy":
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // newWorktreeGitRunner returns the lifecycle Git boundary for this session.
 // Production uses gitRunner; package-agent tests can inject a scripted runner
 // through testConfig to exercise the real orchestration without a subprocess.
 // The returned runner memoizes `git worktree list --porcelain` for its own
-// lifetime (see cachingWorktreeRunner): a pass that evaluates several lanes
+// lifetime (see worktree.CachePorcelain): a pass that evaluates several lanes
 // reads the listing once instead of once per lane, and any command that could
 // change the listing drops the memo. Each call here mints a fresh runner, so a
 // cached listing never crosses operations.
 func (s *Session) newWorktreeGitRunner(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 	if scripted := s.cfg.testOnly.worktreeGitRunner; scripted != nil {
-		return cachingWorktreeRunner(scripted(ctx, env))
+		return worktree.CachePorcelain(scripted(ctx, env))
 	}
-	return cachingWorktreeRunner(gitRunner(ctx, env))
+	return worktree.CachePorcelain(gitRunner(ctx, env))
 }
 
 // resolveLaneMainRoot resolves the main repository root of the worktree at

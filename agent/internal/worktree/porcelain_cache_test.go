@@ -1,15 +1,14 @@
-package agent
+package worktree
 
 import (
+	"errors"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/agent/internal/worktree"
 )
 
 // recordingRunner is a GitRunner that records every argv it is handed and
 // replies with a canned porcelain listing.
-func recordingRunner(calls *[]string, porcelain string) worktree.GitRunner {
+func recordingRunner(calls *[]string, porcelain string) GitRunner {
 	return func(args ...string) (string, error) {
 		*calls = append(*calls, strings.Join(args, " "))
 		if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" {
@@ -28,11 +27,11 @@ const twoLanePorcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\n" 
 func TestPorcelainCacheReusesListingWithinAPass(t *testing.T) {
 	t.Parallel()
 	var calls []string
-	run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
+	run := CachePorcelain(recordingRunner(&calls, twoLanePorcelain))
 
 	for range 5 {
-		if _, err := worktree.ReadPorcelain(run); err != nil {
-			t.Fatalf("worktree.ReadPorcelain: %v", err)
+		if _, err := ReadPorcelain(run); err != nil {
+			t.Fatalf("ReadPorcelain: %v", err)
 		}
 	}
 
@@ -56,15 +55,15 @@ func TestPorcelainCacheInvalidatesOnMutation(t *testing.T) {
 		t.Run(strings.Join(mutation, "_"), func(t *testing.T) {
 			t.Parallel()
 			var calls []string
-			run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
+			run := CachePorcelain(recordingRunner(&calls, twoLanePorcelain))
 
-			if _, err := worktree.ReadPorcelain(run); err != nil {
+			if _, err := ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := run(mutation...); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := worktree.ReadPorcelain(run); err != nil {
+			if _, err := ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 
@@ -81,9 +80,9 @@ func TestPorcelainCacheInvalidatesOnMutation(t *testing.T) {
 func TestPorcelainCacheSurvivesReadOnlyCommands(t *testing.T) {
 	t.Parallel()
 	var calls []string
-	run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
+	run := CachePorcelain(recordingRunner(&calls, twoLanePorcelain))
 
-	if _, err := worktree.ReadPorcelain(run); err != nil {
+	if _, err := ReadPorcelain(run); err != nil {
 		t.Fatal(err)
 	}
 	for _, readOnly := range [][]string{
@@ -97,7 +96,7 @@ func TestPorcelainCacheSurvivesReadOnlyCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := worktree.ReadPorcelain(run); err != nil {
+	if _, err := ReadPorcelain(run); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,14 +120,14 @@ func TestPorcelainCacheInvalidatesOnRefMutation(t *testing.T) {
 		t.Run(mutation[0], func(t *testing.T) {
 			t.Parallel()
 			var calls []string
-			run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
-			if _, err := worktree.ReadPorcelain(run); err != nil {
+			run := CachePorcelain(recordingRunner(&calls, twoLanePorcelain))
+			if _, err := ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := run(mutation...); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := worktree.ReadPorcelain(run); err != nil {
+			if _, err := ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 			if got := listCalls(calls); got != 2 {
@@ -143,19 +142,19 @@ func TestPorcelainCacheDoesNotCacheErrors(t *testing.T) {
 	t.Parallel()
 	var calls []string
 	fail := true
-	run := cachingWorktreeRunner(func(args ...string) (string, error) {
+	run := CachePorcelain(func(args ...string) (string, error) {
 		calls = append(calls, strings.Join(args, " "))
 		if fail {
-			return "", &gitCmdError{code: 1, args: args, stderr: "boom"}
+			return "", errors.New("boom")
 		}
 		return twoLanePorcelain, nil
 	})
 
-	if _, err := worktree.ReadPorcelain(run); err == nil {
+	if _, err := ReadPorcelain(run); err == nil {
 		t.Fatal("first read succeeded, want the runner's error")
 	}
 	fail = false
-	entries, err := worktree.ReadPorcelain(run)
+	entries, err := ReadPorcelain(run)
 	if err != nil {
 		t.Fatalf("retry after failure: %v", err)
 	}
@@ -173,13 +172,13 @@ func TestPorcelainCacheReturnsSameEntriesAsUncached(t *testing.T) {
 	t.Parallel()
 	var direct, cached []string
 	plain := recordingRunner(&direct, twoLanePorcelain)
-	run := cachingWorktreeRunner(recordingRunner(&cached, twoLanePorcelain))
+	run := CachePorcelain(recordingRunner(&cached, twoLanePorcelain))
 
-	want, err := worktree.ReadPorcelain(plain)
+	want, err := ReadPorcelain(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := worktree.ReadPorcelain(run)
+	got, err := ReadPorcelain(run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,21 +190,13 @@ func TestPorcelainCacheReturnsSameEntriesAsUncached(t *testing.T) {
 			t.Fatalf("entry %d: cached %+v, uncached %+v", i, got[i], want[i])
 		}
 	}
-	// And the lock state derived from it must agree.
-	for _, p := range []string{"/repo/wt/lane-a", "/repo/wt/lane-b", "/repo"} {
-		w, _ := worktree.EntryAt(want, p)
-		g, _ := worktree.EntryAt(got, p)
-		if w.Locked != g.Locked || w.LockReason != g.LockReason {
-			t.Fatalf("%s: cached (%v,%q), uncached (%v,%q)", p, g.Locked, g.LockReason, w.Locked, w.LockReason)
-		}
-	}
 }
 
 // A nil runner must stay nil rather than becoming a non-nil wrapper that panics
 // on first use.
 func TestCachingWorktreeRunnerNilPassesThrough(t *testing.T) {
 	t.Parallel()
-	if cachingWorktreeRunner(nil) != nil {
+	if CachePorcelain(nil) != nil {
 		t.Fatal("wrapping a nil runner produced a non-nil runner")
 	}
 }
