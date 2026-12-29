@@ -417,22 +417,7 @@ test("a background job finishing during a usage-limit wait does not end the wait
   let model = hydrateThread({ thread: testThread({ status: { type: "active" } }) }, "s1", receivedAt);
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_1",
-        ref: "s1",
-        turnId: "turn_0",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: sixHours,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 1,
-        resumesAt: receivedAt + sixHours,
-      },
-    },
+    quotaRetryFrame(1, { delayMs: sixHours, resumesAt: receivedAt + sixHours }),
     receivedAt,
   );
   // A job ending mid-wait: scalar-only, so it restamps lastFrameAt and never
@@ -516,26 +501,7 @@ test("a read showing the turn resumed retires a quota retry retained from before
   const now = 1_000_000;
   const sixHours = 6 * 60 * 60_000;
   let model = hydrateThread({ thread: testThread({ status: { type: "active" } }) }, "s1", now - 5_000);
-  model = applyNotification(
-    model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_1",
-        ref: "s1",
-        turnId: "turn_0",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: sixHours,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 3,
-        resumesAt: now + sixHours,
-      },
-    },
-    now - 5_000,
-  );
+  model = applyNotification(model, quotaRetryFrame(3, { delayMs: sixHours, resumesAt: now + sixHours }), now - 5_000);
   expect(model.modelRetry?.errorClass).toBe("quota_exceeded");
 
   // The reconnect read: the same turn, still running, and NO wait - the
