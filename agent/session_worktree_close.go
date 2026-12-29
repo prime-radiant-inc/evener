@@ -143,23 +143,20 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(ctx, controlEnv)
-	metaDir, sc, scErr := s.laneRecord(lane.delegateID, lanePath)
+	metaDir, sc, scErr := worktree.LaneRecord(s.currentStateDir(), lane.delegateID, lanePath)
 	if scErr != nil {
 		return "", false
 	}
 	lane.branch = sc.BranchOrName()
 
-	locked, reason, lockErr := lockStateOf(run, lanePath)
+	entry, lockErr := worktree.ReadEntry(run, lanePath)
 	if lockErr != nil {
 		return "", false
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
-	}
+	st := entry.LockState(s.id, lane.delegateID)
 	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, controlEnv, metaDir, lanePath, sc)
 	defer doneRead()
-	collectible, evalErr := laneAutoCollectible(laneRun, lanePath, lane.branch, sc.BaseSHA, sc.MergeTarget)
+	collectible, _, evalErr := worktree.Automatic.CheckLane(laneRun, laneRun, lanePath, sc)
 	if evalErr != nil || !collectible {
 		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
 			return "", false
@@ -172,7 +169,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 			dirty = fmt.Sprintf("dirty=%t", !clean)
 		}
 		ahead := "ahead unknown"
-		if count, _, ok := laneAheadCount(laneRun, lanePath, sc.BaseSHA, lane.branch); ok {
+		if count, _, ok := worktree.AheadCount(laneRun, lanePath, sc.BaseSHA, lane.branch); ok {
 			ahead = fmt.Sprintf("%d ahead", count)
 		}
 		return fmt.Sprintf("%s at %s (branch %s, %s, %s)", lane.delegateID, lanePath, lane.branch, ahead, dirty), true
@@ -413,71 +410,21 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	metaDir, _, err := s.laneRecord(lane.delegateID, lanePath)
+	metaDir, _, err := worktree.LaneRecord(s.currentStateDir(), lane.delegateID, lanePath)
 	if err != nil {
 		return ""
 	}
 
-	locked, reason, lsErr := lockStateOf(run, lanePath)
+	entry, lsErr := worktree.ReadEntry(run, lanePath)
 	if lsErr != nil {
 		// Lock state unverifiable: still touch so the lane's grace mtime is
 		// fresh; leave the lock alone (we cannot prove it is ours to release).
 		touchSidecar(metaDir, lane.delegateID)
 		return lane.delegateID + " at " + lanePath + " (lock state unverifiable)"
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
-	}
+	st := entry.LockState(s.id, lane.delegateID)
 	s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID)
 	return lane.delegateID + " at " + lanePath
-}
-
-// laneAutoCollectible reports whether an automatic collector may remove a lane
-// and delete its branch: the checkout passes laneHeadAutoCollectible and the
-// branch, which HEAD need not reach, holds nothing unmerged either.
-func laneAutoCollectible(run worktree.GitRunner, lanePath, branch, baseSHA, mergeTarget string) (bool, error) {
-	head, ok, err := laneHeadAutoCollectible(run, lanePath, baseSHA, mergeTarget)
-	if err != nil || !ok {
-		return false, err
-	}
-	ok, _, err = judgeLaneBranch(run, branch, head, baseSHA, mergeTarget, judgeAutoCollectibleBranch)
-	return ok, err
-}
-
-// laneHeadAutoCollectible applies the D0-auto disposal predicate (spec §D0): a lane
-// is collectible when it is Unchanged (clean tree AND tip == recorded base) OR
-// clean and ancestry-merged into its LOCAL merge_target branch. It never runs
-// the cherry/patch-equivalence arm and never consults remote-tracking refs, so
-// automatic disposal (no human in the loop) never deletes commits that are not
-// reachable from a local branch. A dirty tree is never collectible. Any
-// predicate git failure is returned as err so the caller can fail safe to KEEP.
-// headSHA is the lane's HEAD when it is collectible.
-func laneHeadAutoCollectible(run worktree.GitRunner, lanePath, baseSHA, mergeTarget string) (headSHA string, collectible bool, err error) {
-	unchanged, err := worktree.Unchanged(run, lanePath, baseSHA)
-	if err != nil {
-		return "", false, err
-	}
-	if unchanged {
-		return baseSHA, true, nil
-	}
-	clean, _, err := worktree.CleanTree(run, lanePath)
-	if err != nil {
-		return "", false, err
-	}
-	if !clean {
-		return "", false, nil // a dirty lane is never auto-collectible
-	}
-	tip, err := run("-C", lanePath, "rev-parse", "HEAD")
-	if err != nil {
-		return "", false, err
-	}
-	head := strings.TrimSpace(tip)
-	m, err := worktree.MergedAncestryLocal(run, head, mergeTarget)
-	if err != nil {
-		return "", false, err
-	}
-	return head, m.Merged, nil
 }
 
 // touchSidecar rewrites the lane's sidecar in place (identical content, fresh
@@ -669,17 +616,17 @@ func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 		return
 	}
 	defer done()
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	porcelain, err := readWorktreePorcelain(run)
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", owned.createDir, err)})
+		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", owned.CreateDir, err)})
 		return
 	}
-	for _, e := range owned.entries(porcelain) {
+	for _, e := range owned.Entries(porcelain) {
 		if e.Record == nil {
 			continue
 		}
-		if err := s.releaseOwnWorktreeLock(run, e.Path, e.Locked, e.LockReason); err != nil {
+		if err := e.Occupancy(e.Path, s.id).Leave(run); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree %s at close failed: %v", e.Path, err)})
 		}
 	}

@@ -351,7 +351,7 @@ func TestDisposeKeptLane_UnreadableStateReportedUnknown(t *testing.T) {
 
 	// The dirty read at the note is a REPEAT read: the disposal predicate
 	// already ran `status` twice for this lane (worktree.Unchanged's and
-	// laneAutoCollectible's own CleanTree). Failing every `status` would make
+	// the automatic collection check's CleanTree). Failing every `status` would make
 	// the predicate bail first down the "state unverifiable" branch, so this
 	// fails from the third match onward — the shape a spent close budget has,
 	// where the predicate completed and the render-time read no longer can.
@@ -654,14 +654,11 @@ func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.
 	}
 	control := local.WithWorkingDirectory(mainRoot)
 	run := r.s.newWorktreeGitRunner(context.Background(), control)
-	locked, reason, err := lockStateOf(run, lanePath)
+	entry, err := worktree.ReadEntry(run, lanePath)
 	if err != nil {
-		t.Fatalf("lockStateOf: %v", err)
+		t.Fatalf("lock inspection: %v", err)
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, r.s.id, lane.delegateID)
-	}
+	st := entry.LockState(r.s.id, lane.delegateID)
 	return run, control, st
 }
 
@@ -810,7 +807,7 @@ func TestDisposeOneDelegateLane_MissingSidecarLeavesLane(t *testing.T) {
 }
 
 // TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane: when the git
-// call lockStateOf needs (`worktree list --porcelain`) itself fails, the lane
+// call lock inspection needs (`worktree list --porcelain`) itself fails, the lane
 // is left entirely alone rather than guessed at.
 func TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane(t *testing.T) {
 	t.Parallel()

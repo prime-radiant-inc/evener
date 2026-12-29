@@ -107,11 +107,11 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 			return err
 		}, false},
 		{"dispose", delegate, func(_ *testing.T, r *wtRepo, name, _ string) error {
-			_, err := r.s.worktreeDispose(ctx, name, disposeOptions{})
+			_, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{})
 			return err
 		}, false},
 		{"dispose keeping the branch", delegate, func(_ *testing.T, r *wtRepo, name, _ string) error {
-			_, err := r.s.worktreeDispose(ctx, name, disposeOptions{keepBranch: true})
+			_, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{KeepBranch: true})
 			return err
 		}, true},
 		{"dispose keeping the branch of a deleted folder", delegate, func(t *testing.T, r *wtRepo, name, path string) error {
@@ -119,7 +119,7 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 				t.Fatalf("chmod: %v", err)
 			}
 			deleteLaneFolder(t, path)
-			_, err := r.s.worktreeDispose(ctx, name, disposeOptions{keepBranch: true})
+			_, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{KeepBranch: true})
 			return err
 		}, true},
 		{"sweep", named, func(_ *testing.T, r *wtRepo, _, _ string) error {
@@ -171,11 +171,11 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 		return err
 	}
 	dispose := func(r *wtRepo, name string) error {
-		_, err := r.s.worktreeDispose(ctx, name, disposeOptions{})
+		_, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{})
 		return err
 	}
 	disposeKeeping := func(r *wtRepo, name string) error {
-		_, err := r.s.worktreeDispose(ctx, name, disposeOptions{keepBranch: true})
+		_, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{KeepBranch: true})
 		return err
 	}
 	sweep := func(r *wtRepo, _ string) error {
@@ -359,7 +359,7 @@ func TestRemovalFollowsNoLink(t *testing.T) {
 					}
 
 					if delegate {
-						if _, err := r.s.worktreeDispose(ctx, name, disposeOptions{force: true, forceDirty: true}); err == nil {
+						if _, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{Force: true, ForceDirty: true}); err == nil {
 							t.Error("dispose followed the link")
 						}
 						intact("dispose")

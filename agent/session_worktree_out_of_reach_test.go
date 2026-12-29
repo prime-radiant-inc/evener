@@ -106,7 +106,7 @@ func TestALaneOutOfReachIsNotDeleted(t *testing.T) {
 	}
 	dispose := func(keepBranch bool) func(*testing.T, outOfReach) {
 		return func(t *testing.T, o outOfReach) {
-			if _, err := o.r.s.worktreeDispose(ctx, o.name, disposeOptions{force: true, keepBranch: keepBranch}); err == nil {
+			if _, err := o.r.s.worktreeDispose(ctx, o.name, worktree.DisposeOptions{Force: true, KeepBranch: keepBranch}); err == nil {
 				t.Error("dispose took the lane without force_dirty")
 			}
 			if o.r.stableDisposalClosurePresent(t, o.name) {
@@ -180,7 +180,7 @@ func TestForceDirtyTakesALaneOutOfReach(t *testing.T) {
 				return id, lane
 			},
 			func(o outOfReach) error {
-				_, err := o.r.s.worktreeDispose(ctx, o.name, disposeOptions{forceDirty: true})
+				_, err := o.r.s.worktreeDispose(ctx, o.name, worktree.DisposeOptions{ForceDirty: true})
 				return err
 			},
 		},
@@ -239,7 +239,7 @@ func TestLanesDeletedWithTheirDirectoryInTheCheckoutCanGo(t *testing.T) {
 	if _, err := r.s.worktreeRemove(ctx, "removed", false, false, true); err != nil {
 		t.Errorf("remove: %v", err)
 	}
-	if _, err := r.s.worktreeDispose(ctx, disposed, disposeOptions{}); err != nil {
+	if _, err := r.s.worktreeDispose(ctx, disposed, worktree.DisposeOptions{}); err != nil {
 		t.Errorf("dispose: %v", err)
 	}
 	// The first run drops git's entry, the next what is left without one.

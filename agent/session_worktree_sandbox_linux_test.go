@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/internal/testwait"
@@ -212,7 +213,7 @@ func TestSandboxedSessionKeepsLanesItCannotWrite(t *testing.T) {
 		t.Fatal("removed a lane the sandbox cannot write")
 	}
 	intact("remove", path)
-	if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err == nil {
+	if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{}); err == nil {
 		t.Fatal("disposed a lane the sandbox cannot write")
 	}
 	resumable("dispose")

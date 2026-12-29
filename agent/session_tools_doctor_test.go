@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -237,7 +238,7 @@ func TestDoctorEvener_StateDirOverride(t *testing.T) {
 // An explicit state_dir reads only where the session's file tools may, judged at
 // the location its symlinks lead to. The session's own root stays available.
 func TestDoctorEvener_StateDirHonoursTheReadPolicy(t *testing.T) {
-	work := canonicalOrClean(t.TempDir())
+	work := worktree.CanonicalOrClean(t.TempDir())
 	outside := newStateHome(t)
 	sid := writeDoctorFixtureSession(t, newBucketUnder(t, outside))
 	inside := filepath.Join(work, "state")
@@ -290,7 +291,7 @@ func TestDoctorEvener_StateDirHonoursTheReadPolicy(t *testing.T) {
 // The read policy covers everything a command would open beneath an explicit
 // state_dir, at whatever level a symlink leads out of it.
 func TestDoctorEvener_StateDirLinksBeneathHonourTheReadPolicy(t *testing.T) {
-	work := canonicalOrClean(t.TempDir())
+	work := worktree.CanonicalOrClean(t.TempDir())
 	outside := newStateHome(t)
 	bucket := newBucketUnder(t, outside)
 	sid := writeDoctorFixtureSession(t, bucket)

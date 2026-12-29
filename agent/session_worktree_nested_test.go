@@ -45,7 +45,7 @@ func TestALaneHoldingAnotherWorktreeIsKept(t *testing.T) {
 	}
 	dispose := func(force bool) func(r *wtRepo, id string) error {
 		return func(r *wtRepo, id string) error {
-			_, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: force, forceDirty: force})
+			_, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{Force: force, ForceDirty: force})
 			return err
 		}
 	}

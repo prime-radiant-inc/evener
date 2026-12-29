@@ -90,17 +90,14 @@ func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironme
 	}
 	defer done()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	locked, reason, lsErr := lockStateOf(run, lanePath)
+	entry, lsErr := worktree.ReadEntry(run, lanePath)
 	if lsErr != nil {
 		return delegateLaneUnverifiable, lsErr
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
-	}
+	st := entry.LockState(s.id, lane.delegateID)
 	switch worktree.Decide(worktree.EvDelegateRevive, st) {
 	case worktree.ActLock:
-		_, _, err := s.laneRecord(filepath.Base(lanePath), lanePath)
+		_, _, err := worktree.LaneRecord(s.currentStateDir(), filepath.Base(lanePath), lanePath)
 		switch {
 		case err == nil:
 			return delegateLaneUnlocked, nil

@@ -977,7 +977,7 @@ func TestInitInside_ProjectResolutionFailureWarns(t *testing.T) {
 	}
 }
 
-// TestInitInside_LockStateUnverifiableWarns: the lockStateOf call inside the
+// TestInitInside_LockStateUnverifiableWarns: the lock inspection call inside the
 // occupancy check itself fails (git unavailable) — the session warns and
 // does NOT track occupancy, rather than guessing the lock state.
 func TestInitInside_LockStateUnverifiableWarns(t *testing.T) {

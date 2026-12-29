@@ -278,7 +278,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 		return nil
 	}
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	_, sidecar, err := s.laneRecord(filepath.Base(lanePath), lanePath)
+	_, sidecar, err := worktree.LaneRecord(s.currentStateDir(), filepath.Base(lanePath), lanePath)
 	if err != nil {
 		return nil
 	}
@@ -294,7 +294,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if err != nil {
 		return nil
 	}
-	ahead, branchCounted, ok := laneAheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
+	ahead, branchCounted, ok := worktree.AheadCount(run, lanePath, sidecar.BaseSHA, sidecar.BranchOrName())
 	if !ok {
 		return nil
 	}

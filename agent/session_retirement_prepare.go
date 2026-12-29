@@ -177,29 +177,28 @@ func (s *Session) retirementLaneEvidence(ctx context.Context) ([]retirementLaneE
 		return nil, nil
 	}
 	run := s.newWorktreeGitRunner(ctx, s.currentEnv())
-	out, err := run("worktree", "list", "--porcelain")
+	entries, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return nil, fmt.Errorf("retirement preparation: lane %q lock read: %w", path, err)
 	}
-	entries := worktree.ParsePorcelain(out)
-	target := canonicalOrClean(path)
-	locked, reason := lockStateFromPorcelain(entries, target)
-	if !locked {
+	target := worktree.CanonicalOrClean(path)
+	entry, _ := worktree.EntryAt(entries, target)
+	if !entry.Locked {
 		return nil, fmt.Errorf("retirement preparation: occupied lane %q is not locked", target)
 	}
-	state := worktree.ClassifyReason(reason, sessionID, delegateID)
+	state := entry.LockState(sessionID, delegateID)
 	if state != worktree.OwnSession && state != worktree.OwnDelegate {
 		return nil, fmt.Errorf("retirement preparation: occupied lane %q is locked by another owner", target)
 	}
 	if branch == "" {
 		for _, entry := range entries {
-			if canonicalOrClean(entry.Path) == target && entry.Branch != "" {
+			if worktree.CanonicalOrClean(entry.Path) == target && entry.Branch != "" {
 				branch = strings.TrimPrefix(entry.Branch, "refs/heads/")
 				break
 			}
 		}
 	}
-	owner := reason
+	owner := entry.LockReason
 	if owner == "" {
 		if state == worktree.OwnDelegate && delegateID != "" {
 			owner = worktree.FormatDelegateMarker(delegateID, sessionID)

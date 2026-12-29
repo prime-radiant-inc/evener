@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
@@ -557,7 +558,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, err
 		}
-		dir, err := worktreeCreationDir(root, project, s.cfg.WorktreeDir)
+		dir, err := worktree.CreationDir(root, project, s.cfg.WorktreeDir)
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: %w", err)
 		}

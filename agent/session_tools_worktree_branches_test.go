@@ -74,18 +74,6 @@ func TestGitCmdError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// metaDirForProject
-// ---------------------------------------------------------------------------
-
-func TestMetaDirForProject(t *testing.T) {
-	t.Parallel()
-	result := metaDirForProject("/project/dir")
-	if result != filepath.Join("/project/dir", ".meta") { //nolint:gocritic // test needs absolute path
-		t.Fatalf("metaDir = %q", result)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // worktreeState.resolutionError
 // ---------------------------------------------------------------------------
 
@@ -110,107 +98,6 @@ func TestWorktreeStateResolutionErrorWithErr(t *testing.T) {
 	if !strings.Contains(err.Error(), "resolve failed") {
 		t.Fatalf("expected wrapped error: %q", err.Error())
 	}
-}
-
-// ---------------------------------------------------------------------------
-// canonicalOrClean
-// ---------------------------------------------------------------------------
-
-func TestCanonicalOrCleanNonExistent(t *testing.T) {
-	t.Parallel()
-	result := canonicalOrClean("/nonexistent/path")
-	if result != filepath.Clean("/nonexistent/path") {
-		t.Fatalf("expected cleaned path, got %q", result)
-	}
-}
-
-// What is gone, or a link to nowhere, keeps its name; what is above it resolves.
-func TestCanonicalOrCleanResolvesTheParentsOfWhatIsMissing(t *testing.T) {
-	t.Parallel()
-	target := realTempDirForTest(t)
-	link := filepath.Join(realTempDirForTest(t), "link")
-	if err := errors.Join(os.Symlink(target, link), os.Symlink("nowhere", filepath.Join(target, "dangling"))); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-	for _, rest := range []string{"gone", "gone/deeper", "dangling", "dangling/deeper"} {
-		if got, want := canonicalOrClean(filepath.Join(link, rest)), filepath.Join(target, rest); got != want {
-			t.Errorf("canonicalOrClean(link/%s) = %s, want %s", rest, got, want)
-		}
-	}
-}
-
-func TestCanonicalOrCleanExisting(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	result := canonicalOrClean(dir)
-	if result == "" {
-		t.Fatalf("expected non-empty result")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// relPathUnderManagedDir
-// ---------------------------------------------------------------------------
-
-func TestRelPathUnderManagedDir(t *testing.T) {
-	t.Parallel()
-	t.Run("under", func(t *testing.T) {
-		dir := t.TempDir()
-		sub := filepath.Join(dir, "subdir")
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		rel, ok := relPathUnderManagedDir(canonicalOrClean(sub), dir)
-		if !ok || rel != "subdir" {
-			t.Fatalf("rel=%q ok=%v", rel, ok)
-		}
-	})
-	t.Run("equal (not ok)", func(t *testing.T) {
-		dir := t.TempDir()
-		_, ok := relPathUnderManagedDir(dir, dir)
-		if ok {
-			t.Fatalf("expected ok=false for equal paths")
-		}
-	})
-	t.Run("not under", func(t *testing.T) {
-		dir1 := t.TempDir()
-		dir2 := t.TempDir()
-		_, ok := relPathUnderManagedDir(dir1, dir2)
-		if ok {
-			t.Fatalf("expected ok=false for unrelated paths")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// isUnderManagedDir
-// ---------------------------------------------------------------------------
-
-func TestIsUnderManagedDir(t *testing.T) {
-	t.Parallel()
-	t.Run("under", func(t *testing.T) {
-		dir := t.TempDir()
-		sub := filepath.Join(dir, "sub")
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		if !isUnderManagedDir(canonicalOrClean(sub), dir) {
-			t.Fatalf("expected true for path under dir")
-		}
-	})
-	t.Run("not under", func(t *testing.T) {
-		dir1 := t.TempDir()
-		dir2 := t.TempDir()
-		if isUnderManagedDir(dir1, dir2) {
-			t.Fatalf("expected false for unrelated paths")
-		}
-	})
-	t.Run("equal", func(t *testing.T) {
-		dir := t.TempDir()
-		if isUnderManagedDir(dir, dir) {
-			t.Fatalf("expected false for equal paths")
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -271,126 +158,9 @@ func TestSweepPolicy(t *testing.T) {
 	if !policy.abortOnError {
 		t.Fatalf("expected abortOnError=true for sweep")
 	}
-	if policy.disposableAt == nil {
-		t.Fatalf("expected non-nil disposableAt")
+	if policy.collection != worktree.Explicit {
+		t.Fatalf("sweep uses collection mode %v", policy.collection)
 	}
-	if policy.disposableBranch == nil {
-		t.Fatalf("expected non-nil disposableBranch")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// resolveBaseFromActiveRoot (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestResolveBaseFromActiveRootEmpty(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "abcdef1234567890\n", nil
-	}
-	sha, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sha != "abcdef1234567890" {
-		t.Fatalf("sha = %q", sha)
-	}
-}
-
-func TestResolveBaseFromActiveRootWithRef(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "deadbeef\n", nil
-	}
-	sha, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "main")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sha != "deadbeef" {
-		t.Fatalf("sha = %q", sha)
-	}
-}
-
-func TestResolveBaseFromActiveRootDashPrefix(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "--inject")
-	if err == nil || !strings.Contains(err.Error(), "must not start with") {
-		t.Fatalf("expected dash prefix error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootWhitespace(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "ref with space")
-	if err == nil || !strings.Contains(err.Error(), "must not contain whitespace") {
-		t.Fatalf("expected whitespace error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootUnresolvable(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "", errors.New("unknown ref")
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "badref")
-	if err == nil || !strings.Contains(err.Error(), "cannot be resolved to a commit") {
-		t.Fatalf("expected resolve error, got %v", err)
-	}
-}
-
-func TestResolveBaseFromActiveRootEmptySHA(t *testing.T) {
-	t.Parallel()
-	run := func(args ...string) (string, error) {
-		return "  \n", nil
-	}
-	_, err := resolveBaseFromActiveRoot(worktree.GitRunner(run), "/repo", "")
-	if err == nil || !strings.Contains(err.Error(), "cannot be resolved") {
-		t.Fatalf("expected error for empty SHA, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// checkoutLocationOf (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestCheckoutLocationOf(t *testing.T) {
-	t.Parallel()
-	t.Run("found", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "worktree /path/to/wt\nHEAD abcdef\nbranch refs/heads/mybranch\n", nil
-		}
-		path, ok := checkoutLocationOf(worktree.GitRunner(run), "mybranch")
-		if !ok {
-			t.Fatalf("expected ok=true")
-		}
-		if path != "/path/to/wt" {
-			t.Fatalf("path = %q", path)
-		}
-	})
-	t.Run("not found", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "worktree /path\nHEAD abc\n", nil
-		}
-		_, ok := checkoutLocationOf(worktree.GitRunner(run), "otherbranch")
-		if ok {
-			t.Fatalf("expected ok=false for non-checked-out branch")
-		}
-	})
-	t.Run("git error", func(t *testing.T) {
-		run := func(args ...string) (string, error) {
-			return "", errors.New("git error")
-		}
-		_, ok := checkoutLocationOf(worktree.GitRunner(run), "mybranch")
-		if ok {
-			t.Fatalf("expected ok=false for git error")
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -722,49 +492,6 @@ func TestWorktreeSweepEntryToMap(t *testing.T) {
 	if m["reason"] != "collected" {
 		t.Fatalf("reason = %v", m["reason"])
 	}
-}
-
-// ---------------------------------------------------------------------------
-// disposableReason (with mock runner)
-// ---------------------------------------------------------------------------
-
-func TestDisposableReasonUnchanged(t *testing.T) {
-	t.Parallel()
-	run := worktree.GitRunner(func(args ...string) (string, error) {
-		return "", nil
-	})
-	disposable, reason, err := disposableReason(run, "abc123", "abc123", "main")
-	if err != nil || !disposable || reason != "unchanged" {
-		t.Fatalf("disposable=%v reason=%q err=%v", disposable, reason, err)
-	}
-}
-
-func TestDisposableReasonGitError(t *testing.T) {
-	t.Parallel()
-	run := worktree.GitRunner(func(args ...string) (string, error) {
-		return "", errors.New("git failed")
-	})
-	_, _, err := disposableReason(run, "abc", "def", "main")
-	if err == nil {
-		t.Fatalf("expected error from git failure")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// lockStateFromPorcelain
-// ---------------------------------------------------------------------------
-
-func TestLockStateFromPorcelain(t *testing.T) {
-	t.Parallel()
-	t.Run("empty porcelain", func(t *testing.T) {
-		locked, reason := lockStateFromPorcelain(nil, "/path")
-		if locked {
-			t.Fatalf("expected false for empty porcelain")
-		}
-		if reason != "" {
-			t.Fatalf("expected empty reason, got %q", reason)
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------

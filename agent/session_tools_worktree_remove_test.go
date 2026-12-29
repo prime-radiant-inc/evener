@@ -193,7 +193,7 @@ func TestWorktreeRemove_SidecarGarbageJSONErrors(t *testing.T) {
 }
 
 // TestWorktreeRemove_DirtyCheckErrorsOnSecondPorcelainCallSurfacesCleanTreeError
-// covers step 6's CleanTree error branch: the earlier lockStateOf call (1st
+// covers step 6's CleanTree error branch: the earlier lock inspection call (1st
 // `worktree list --porcelain`, step 3) must succeed, but the `git -C <target>
 // status --porcelain=v1 --untracked-files=all` call CleanTree makes must
 // fail.

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
@@ -1145,7 +1146,7 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 	// comes before the markers, which would answer with whatever checkout
 	// encloses that directory.
 	if setting := m.Config.WorktreeDir; bucketDir != "" && filepath.IsAbs(setting) {
-		if rel, err := filepath.Rel(canonicalOrClean(setting), canonicalOrClean(wd)); err == nil {
+		if rel, err := filepath.Rel(worktree.CanonicalOrClean(setting), worktree.CanonicalOrClean(wd)); err == nil {
 			projectID, lane, _ := strings.Cut(rel, string(filepath.Separator))
 			if lane != "" && identifier.ValidateProjectID(projectID) == nil {
 				name, _ := r.worktreePathFallback(filepath.Join(bucketDir, "worktrees", projectID, lane), bucketDir, m.ParentSessionID)
@@ -1801,7 +1802,7 @@ func (r *projectNameResolver) siblingEvidenceFor(bucketDir string, needProjectID
 				// different project still refuses it: the ID is matched at the same
 				// admissibility test as every other ID-bearing candidate.
 				if recorded != "" && filepath.IsAbs(restore) {
-					canonicalRoot := canonicalOrClean(restore)
+					canonicalRoot := worktree.CanonicalOrClean(restore)
 					if identifier.ProjectFromCanonicalPath(canonicalRoot).ID == recorded {
 						evidence = append(evidence, projectEvidence{name: filepath.Base(canonicalRoot), projectID: recorded, rank: evidenceRankSiblingRestore})
 					}
@@ -1909,7 +1910,7 @@ func (r *projectNameResolver) recordedOrdinaryProject(m schema.SessionMeta, buck
 		}
 		// The surviving prefix is resolved BEFORE the identity is hashed, so a
 		// recorded path keeps the canonical spelling it had while it existed.
-		clean := canonicalOrClean(recorded)
+		clean := worktree.CanonicalOrClean(recorded)
 		if directoryExists(clean) {
 			return "", ""
 		}
@@ -2358,8 +2359,8 @@ func resolveMainRootWithin(dir, root string) string {
 	// components puts both sides in the same spelling. Doing it by passing the
 	// joined path to EvalSymlinks would not: that call fails for the whole path,
 	// so even the ancestor would come back unresolved.
-	clean := canonicalOrClean(dir)
-	root = canonicalOrClean(root)
+	clean := worktree.CanonicalOrClean(dir)
+	root = worktree.CanonicalOrClean(root)
 	if !pathWithin(clean, root) {
 		// Containment is the boundary's whole guarantee, so it is checked before
 		// the first step rather than trusted from the comparison above. A recorded

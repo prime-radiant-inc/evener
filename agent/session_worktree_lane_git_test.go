@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/worktree"
 )
 
 // nameAnotherRepository has the .git file of the lane at path name a worktree of
@@ -87,7 +89,7 @@ func TestALaneThatNamesAnotherRepositoryIsKept(t *testing.T) {
 			return errors.New("close reports nothing")
 		}, false},
 		"dispose": {func(r *wtRepo, id string) error {
-			_, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: true, forceDirty: true})
+			_, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{Force: true, ForceDirty: true})
 			return err
 		}, true},
 	} {
@@ -224,7 +226,7 @@ func TestALaneAnotherWorktreeLinksToHasItsOwnState(t *testing.T) {
 				moveBehindALink(t, stateRoot)
 			}
 
-			inside := r.launchIn(t, canonicalOrClean(lane))
+			inside := r.launchIn(t, worktree.CanonicalOrClean(lane))
 			res, err := inside.s.worktreeCreate(context.Background(), "next", "")
 			if err != nil && !moved {
 				t.Fatalf("create: %v", err)

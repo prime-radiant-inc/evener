@@ -12,7 +12,7 @@ import (
 
 // These tests cover porcelain-listing failure branches that are reached only
 // after an earlier listing succeeded. A `git` shim cannot express that: the
-// runner memoizes `worktree list --porcelain` (cachingWorktreeRunner), so
+// runner memoizes `worktree list --porcelain` (worktree.CachePorcelain), so
 // "fail the Nth call" no longer maps onto "fail this particular read". They
 // drive the branch through the scripted GitRunner seam instead, which names the
 // read being failed rather than counting subprocesses.
@@ -74,7 +74,7 @@ func withScriptedGitRunner(t *testing.T, s *Session, script func(args []string) 
 func failNthPorcelainRead(n int, stderr string) func(args []string) (string, error, bool) {
 	seen := 0
 	return func(args []string) (string, error, bool) {
-		if !isWorktreePorcelainList(args) {
+		if len(args) != 3 || args[0] != "worktree" || args[1] != "list" || args[2] != "--porcelain" {
 			return "", nil, false
 		}
 		seen++

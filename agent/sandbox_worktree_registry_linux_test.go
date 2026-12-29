@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -133,7 +134,7 @@ func TestSandboxedWorktreeLifecycle(t *testing.T) {
 						t.Error("the delegate could not commit in its worktree")
 					}
 					_ = child.DisposeSessionScratch()
-					if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: !keepBranch, keepBranch: keepBranch}); err != nil {
+					if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{Force: !keepBranch, KeepBranch: keepBranch}); err != nil {
 						t.Errorf("dispose, keeping the branch %v: %v", keepBranch, err)
 					}
 					for _, branch := range []string{name, id} {

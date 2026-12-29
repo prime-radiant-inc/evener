@@ -267,8 +267,8 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	}
 
 	// Step 2: filter to evener-managed worktrees, canonicalized comparison.
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	managedPorcelain := owned.entries(worktree.ParsePorcelain(out))
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	managedPorcelain := owned.Entries(worktree.ParsePorcelain(out))
 
 	totalManaged := 0
 	totalUnmanaged := 0
@@ -293,7 +293,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 		offset = pagination[1]
 	}
 
-	var page []managedEntry
+	var page []worktree.ManagedEntry
 	truncated := false
 	nextOffset := 0
 
@@ -360,7 +360,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 				if entry.Branch == laneBranch {
 					laneBranch = ""
 				}
-				if n, _, ok := laneAheadCount(run, e.Path, entry.BaseSHA, laneBranch); ok {
+				if n, _, ok := worktree.AheadCount(run, e.Path, entry.BaseSHA, laneBranch); ok {
 					entry.AheadCommits = n
 				} else {
 					entry.AheadUnknown = true
@@ -405,7 +405,7 @@ func laneMerged(run worktree.GitRunner, lanePath, branch, baseSHA, mergeTarget s
 	}
 	tips := []string{strings.TrimSpace(head)}
 	if branch != "" {
-		tip, exists, err := laneBranchTip(run, branch)
+		tip, exists, err := worktree.BranchTip(run, branch)
 		if err != nil {
 			return worktree.MergedResult{}, err
 		}

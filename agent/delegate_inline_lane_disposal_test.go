@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/llm"
 )
 
@@ -29,7 +30,7 @@ func TestInlineDelegate_StopRemovesTheWorktreeLaneAfterTheCallerIsCancelled(t *t
 	if err != nil {
 		t.Fatalf("stop worktree child: %v", err)
 	}
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Fatalf("lane %s was kept after the caller was cancelled; the disposal ran on the caller's context instead of the cleanup budget", lanePath)
 	}
 	if got, _ := stopOut.(map[string]any)["worktree"]; got != nil {
@@ -53,7 +54,7 @@ func TestInlineDelegate_TeardownCellRemovesWorktreeLanesAfterTheCallerIsCancelle
 
 	r.s.codeAgents.TeardownCell(cancelled, cellID)
 	for _, lanePath := range lanes {
-		if laneWorktreePresent(lanePath) {
+		if worktree.CheckoutPresent(lanePath) {
 			t.Fatalf("lane %s was kept after the caller was cancelled; its disposal ran on the caller's context instead of the cleanup budget", lanePath)
 		}
 	}
@@ -73,7 +74,7 @@ func TestInlineDelegate_StopKeepsTheWorktreeLaneWhenTheCleanupBudgetRunsOut(t *t
 	if err != nil {
 		t.Fatalf("stop worktree child: %v", err)
 	}
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		t.Fatalf("lane %s was removed with no cleanup budget left; its disposal ran on the stop's own deadline instead of the cleanup budget", lanePath)
 	}
 	stopMap, ok := stopOut.(map[string]any)
@@ -100,7 +101,7 @@ func TestInlineDelegate_TeardownCellKeepsWorktreeLanesWhenTheCleanupBudgetRunsOu
 
 	r.s.codeAgents.TeardownCell(context.Background(), cellID)
 	for _, lanePath := range lanes {
-		if !laneWorktreePresent(lanePath) {
+		if !worktree.CheckoutPresent(lanePath) {
 			t.Fatalf("lane %s was removed with no cleanup budget left; its disposal ran on the teardown's own deadline instead of the cleanup budget", lanePath)
 		}
 	}
@@ -151,7 +152,7 @@ func spawnWorktreeChild(t *testing.T, r *wtRepo, outerCallID, cellID string, sta
 func worktreeChildLane(t *testing.T, r *wtRepo, spawned codemode.BridgeAgentSpawnResult) string {
 	t.Helper()
 	lanePath := delegateAggregateSnapshot(t, r.s.delegateController, spawned.ID).Descriptor.WorkingDir
-	if !laneWorktreePresent(lanePath) {
+	if !worktree.CheckoutPresent(lanePath) {
 		t.Fatalf("worktree lane %s is not present after spawn", lanePath)
 	}
 	return lanePath

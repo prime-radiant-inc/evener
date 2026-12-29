@@ -445,7 +445,7 @@ func TestWorktreeSwitch_RequiresExactlyOneOfNameOrPath(t *testing.T) {
 }
 
 // TestWorktreeSwitch_TargetLockInspectionErrorsWhenGitUnavailable covers
-// worktreeEnterManaged's own lockStateOf error branch (distinct from the
+// worktreeEnterManaged's own lock inspection error branch (distinct from the
 // same-target no-op path below): switching to a DIFFERENT managed worktree
 // needs to inspect the TARGET's lock via a real git subprocess, which fails
 // cleanly (not a panic, not a silent success) when git is hidden entirely.
@@ -473,7 +473,7 @@ func TestWorktreeSwitch_TargetLockInspectionErrorsWhenGitUnavailable(t *testing.
 }
 
 // TestWorktreeSwitch_CurrentLockInspectionErrorsWhenGitUnavailable covers
-// switchToCurrentNoOp's own lockStateOf error branch: switching to the
+// the lock inspection error branch: switching to the
 // worktree the session ALREADY occupies still needs to re-verify the lock
 // (spec §4 switch step 1), which fails the same clean way with git hidden.
 //
@@ -497,7 +497,7 @@ func TestWorktreeSwitch_CurrentLockInspectionErrorsWhenGitUnavailable(t *testing
 }
 
 // TestLeaveCurrentWorktree_LockStateErrorPropagates is a direct white-box
-// test of leaveCurrentWorktree's own lockStateOf error branch, reached
+// test of leaveCurrentWorktree's own lock inspection error branch, reached
 // (in the tool surface) only as a sub-step of create-away/switch-away/exit —
 // this exercises it in isolation with git hidden after a real occupied
 // worktree is already in place.

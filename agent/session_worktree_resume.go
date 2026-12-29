@@ -116,7 +116,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	}
 
 	// The path must still exist and still be a real (linked) worktree.
-	if !worktreeGitEntryExists(filepath.Join(target, ".git")) {
+	if !worktree.CheckoutPresent(target) {
 		notice(fmt.Sprintf("previous working directory %s no longer exists", target))
 		return nil
 	}
@@ -146,9 +146,9 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 			notice(fmt.Sprintf("previous managed worktree %s could not be resolved (%v)", target, rootErr))
 			return nil
 		}
-		canonicalTarget := canonicalOrClean(target)
-		owned := s.managedWorktreesFor(run, recordsRoot, project)
-		if !owned.records(canonicalTarget) {
+		canonicalTarget := worktree.CanonicalOrClean(target)
+		owned := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir)
+		if !owned.Records(canonicalTarget) {
 			notice(fmt.Sprintf("previous managed worktree %s is not one of this project's managed worktrees", target))
 			return nil
 		}
@@ -159,14 +159,16 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 
 	// The path must still be a worktree git's own registry knows about (spec
 	// §7: "validated as in switch by path").
-	out, err := run("worktree", "list", "--porcelain")
+	entries, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		notice(fmt.Sprintf("previous working directory %s could not be verified as a worktree (%v)", target, err))
 		return nil
 	}
+	var entry worktree.PorcelainEntry
 	registered := false
-	for _, e := range worktree.ParsePorcelain(out) {
-		if canonicalOrClean(e.Path) == target {
+	for _, e := range entries {
+		if worktree.CanonicalOrClean(e.Path) == target {
+			entry = e
 			registered = true
 			break
 		}
@@ -183,15 +185,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	// non-managed worktree carries no evener lock at all (spec §4 by-path step
 	// 3), so it re-enters unconditionally.
 	if meta.WorktreeManaged {
-		// The registry check above already read the listing, and the runner
-		// memoizes it, so this derives the lock state from the entries in hand
-		// rather than issuing a second identical read.
-		locked, reason := lockStateFromPorcelain(worktree.ParsePorcelain(out), target)
-		st := worktree.Unlocked
-		if locked {
-			st = worktree.ClassifyReason(reason, s.id, "")
-		}
-		switch worktree.Decide(worktree.EvResumeReenter, st) {
+		switch worktree.Decide(worktree.EvResumeReenter, entry.LockState(s.id, "")) {
 		case worktree.ActLock:
 			marker := worktree.FormatSessionMarker(s.id)
 			if _, err := run("worktree", "lock", "--reason", marker, target); err != nil {
@@ -203,7 +197,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 			// session's own marker; adopt it rather than re-lock (a literal
 			// re-lock is fatal on git).
 		default: // ActRefuseToRestoreRoot: foreign (or delegate-owned) lock.
-			occupant := reason
+			occupant := entry.LockReason
 			if occupant == "" {
 				occupant = "an unknown owner"
 			}
@@ -238,11 +232,6 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		}
 	}
 	return nil
-}
-
-func worktreeGitEntryExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // applyInitInsideWorktreeLock implements the native worktree tools spec §5
@@ -306,7 +295,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	if !ok {
 		return
 	}
-	activeRoot := canonicalOrClean(local.WorkingDirectory())
+	activeRoot := worktree.CanonicalOrClean(local.WorkingDirectory())
 	project, err := identifier.ResolveProjectWith(activeRoot, execenv.NewProjectResolver(local))
 	if err != nil {
 		// A resolution failure is a genuine silent give-up: the session cannot
@@ -335,11 +324,11 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	controlEnv := local.WithControlPolicy(project.CanonicalPath)
 	defer func() { _ = controlEnv.DisposeSessionScratch() }()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	lane, ok := s.managedWorktreesFor(run, recordsRoot, project).laneHolding(activeRoot)
+	lane, ok := worktree.ReadIndex(run, recordsRoot, project, s.cfg.WorktreeDir).LaneHolding(activeRoot)
 	if !ok {
 		return
 	}
-	locked, reason, err := lockStateOf(run, lane)
+	entry, err := worktree.ReadEntry(run, lane)
 	if err != nil {
 		// Buffered — see the worktreeRecordsRootForProject error branch above.
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
@@ -347,10 +336,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 		})
 		return
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, "")
-	}
+	st := entry.LockState(s.id, "")
 	switch worktree.Decide(worktree.EvInitInside, st) {
 	case worktree.ActLock:
 		marker := worktree.FormatSessionMarker(s.id)
@@ -364,7 +350,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	case worktree.ActAdopt:
 		// Crash-resume case: already carries our own marker.
 	case worktree.ActWarnCoOccupy:
-		occupant := reason
+		occupant := entry.LockReason
 		if occupant == "" {
 			occupant = "an unknown owner"
 		}

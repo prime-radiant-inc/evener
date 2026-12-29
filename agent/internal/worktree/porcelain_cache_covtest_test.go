@@ -1,11 +1,9 @@
-package agent
+package worktree
 
-import (
-	"testing"
-)
+import "testing"
 
-// TestIsWorktreeListPreserving_EmptyArgs covers the len(args)==0 path
-// (line 94) which returns true (no command, no mutation).
+// TestIsWorktreeListPreserving_EmptyArgs covers the len(args)==0 path which
+// returns true (no command, no mutation).
 func TestIsWorktreeListPreserving_EmptyArgs(t *testing.T) {
 	t.Parallel()
 	if !isWorktreeListPreserving(nil) {
@@ -17,7 +15,7 @@ func TestIsWorktreeListPreserving_EmptyArgs(t *testing.T) {
 }
 
 // TestIsWorktreeListPreserving_SymbolicRefRead covers the symbolic-ref
-// read form with at most one non-flag arg (line 104, countNonFlagArgs <= 1).
+// read form with at most one non-flag arg.
 func TestIsWorktreeListPreserving_SymbolicRefRead(t *testing.T) {
 	t.Parallel()
 	if !isWorktreeListPreserving([]string{"symbolic-ref", "HEAD"}) {
@@ -29,7 +27,7 @@ func TestIsWorktreeListPreserving_SymbolicRefRead(t *testing.T) {
 }
 
 // TestIsWorktreeListPreserving_SymbolicRefWrite covers the symbolic-ref
-// write form with more than one non-flag arg (line 104, countNonFlagArgs > 1).
+// write form with more than one non-flag arg.
 func TestIsWorktreeListPreserving_SymbolicRefWrite(t *testing.T) {
 	t.Parallel()
 	if isWorktreeListPreserving([]string{"symbolic-ref", "HEAD", "refs/heads/x"}) {
@@ -41,7 +39,7 @@ func TestIsWorktreeListPreserving_SymbolicRefWrite(t *testing.T) {
 }
 
 // TestIsWorktreeListPreserving_WorktreeNonList covers the worktree subcommand
-// that is NOT list (line 100, args[1] != "list" returns false).
+// that is NOT list.
 func TestIsWorktreeListPreserving_WorktreeNonList(t *testing.T) {
 	t.Parallel()
 	if isWorktreeListPreserving([]string{"worktree", "remove", "lane"}) {
@@ -53,7 +51,7 @@ func TestIsWorktreeListPreserving_WorktreeNonList(t *testing.T) {
 }
 
 // TestIsWorktreeListPreserving_ReadOnlyCommand covers the read-only command
-// map lookup (line 106).
+// map lookup.
 func TestIsWorktreeListPreserving_ReadOnlyCommand(t *testing.T) {
 	t.Parallel()
 	for cmd := range worktreeReadOnlyGitCommands {
@@ -66,8 +64,8 @@ func TestIsWorktreeListPreserving_ReadOnlyCommand(t *testing.T) {
 	}
 }
 
-// TestCountNonFlagArgs covers countNonFlagArgs (lines 110-116) including
-// flags, non-flags, and mixed.
+// TestCountNonFlagArgs covers countNonFlagArgs including flags, non-flags, and
+// mixed args.
 func TestCountNonFlagArgs(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

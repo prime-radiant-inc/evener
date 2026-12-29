@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -245,14 +246,14 @@ func TestDisposedLaneChildLeavesTheRootEnvironmentAlone(t *testing.T) {
 	pid, done, release := startInFlightProcess(t, rootLocal)
 	rootScratch := heldParentScratch(t, rootLocal)
 
-	if _, err := root.worktreeDispose(context.Background(), id, disposeOptions{}); err != nil {
+	if _, err := root.worktreeDispose(context.Background(), id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("worktreeDispose: %v", err)
 	}
 
 	if got := child.State(); got != SessionClosed {
 		t.Errorf("disposed lane child state = %q, want %q", got, SessionClosed)
 	}
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Errorf("disposal retained the lane %s", lanePath)
 	}
 	if _, err := os.Stat(childScratch); err != nil {

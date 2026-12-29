@@ -175,7 +175,7 @@ func (r *scriptedLaneRepo) failLockRunner() (*atomic.Bool, *scriptedLaneObserver
 // laneMetaDir is the records directory holding the record of a lane that has one.
 func laneMetaDir(t *testing.T, s *Session, name, lanePath string) string {
 	t.Helper()
-	metaDir, _, err := s.laneRecord(name, lanePath)
+	metaDir, _, err := worktree.LaneRecord(s.currentStateDir(), name, lanePath)
 	if err != nil {
 		t.Fatalf("laneRecord(%s, %s): %v", name, lanePath, err)
 	}

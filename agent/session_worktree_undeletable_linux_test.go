@@ -56,7 +56,7 @@ func TestALaneGitCannotDeleteIsRemovedButItsFolder(t *testing.T) {
 		}},
 		"dispose": {delegate, func(t *testing.T, r *wtRepo, name string) {
 			for range 2 {
-				if _, err := r.s.worktreeDispose(ctx, name, disposeOptions{}); err != nil {
+				if _, err := r.s.worktreeDispose(ctx, name, worktree.DisposeOptions{}); err != nil {
 					t.Errorf("dispose: %v", err)
 				}
 			}

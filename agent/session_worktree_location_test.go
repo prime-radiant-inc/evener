@@ -181,7 +181,7 @@ func TestDefaultLocationIsUnderTheStateRoot(t *testing.T) {
 	if lane != filepath.Join(want, id) {
 		t.Fatalf("delegate lane at %s, want under %s", lane, want)
 	}
-	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("dispose: %v", err)
 	}
 	if _, err := os.Stat(lane); !os.IsNotExist(err) {
@@ -275,7 +275,7 @@ func TestWorktreeDirAbsolute(t *testing.T) {
 	// A changed setting leaves earlier worktrees manageable.
 	r.s.cfg.WorktreeDir = filepath.Join(first, "later")
 	r.assertLaneManageable(t, "custom", path)
-	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("dispose: %v", err)
 	}
 	if _, err := os.Stat(lane); !os.IsNotExist(err) {
@@ -374,8 +374,8 @@ func TestDefaultLocationMayBeLinkedFromTheCheckout(t *testing.T) {
 	}
 	stateDir := filepath.Join(r.canonicalMain(t), "linked", "evener", "projects", "home")
 	r.s.stateDir, r.stateDir = stateDir, stateDir
-	r.assertLaneManageable(t, "default", canonicalOrClean(r.createAndLeave(t, "default")))
-	r.assertLaneManageable(t, "older", canonicalOrClean(r.addManagedWorktreeFixture(t, "older")))
+	r.assertLaneManageable(t, "default", worktree.CanonicalOrClean(r.createAndLeave(t, "default")))
+	r.assertLaneManageable(t, "older", worktree.CanonicalOrClean(r.addManagedWorktreeFixture(t, "older")))
 }
 
 // An absolute worktree_dir can name a directory inside the main checkout too,
@@ -621,7 +621,7 @@ func TestDelegateLaneWithoutARecordInTheStateDirIsLeftAlone(t *testing.T) {
 	ctx := context.Background()
 	for name, op := range map[string]func(t *testing.T, r *wtRepo, id, lane string){
 		"dispose": func(t *testing.T, r *wtRepo, id, _ string) {
-			if res, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: true, forceDirty: true}); err == nil {
+			if res, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{Force: true, ForceDirty: true}); err == nil {
 				t.Errorf("dispose = %+v, want a refusal", res)
 			}
 		},
@@ -667,7 +667,7 @@ func TestDelegateLaneWithoutARecordInTheStateDirIsLeftAlone(t *testing.T) {
 				if entry := r.porcelainEntry(t, lane); !entry.Locked {
 					t.Error("the lane was unlocked")
 				}
-				if !laneWorktreePresent(lane) || !r.branchExists(t, id) {
+				if !worktree.CheckoutPresent(lane) || !r.branchExists(t, id) {
 					t.Error("the lane or its branch was deleted")
 				}
 			})
@@ -721,7 +721,7 @@ func TestNoLaneRecordWithoutAStateDir(t *testing.T) {
 	t.Chdir(cwd)
 	s := newSession(t, withDir(cwd))
 	s.stateDir = ""
-	if _, sc, err := s.laneRecord("lane", lane); !os.IsNotExist(err) {
+	if _, sc, err := worktree.LaneRecord(s.currentStateDir(), "lane", lane); !os.IsNotExist(err) {
 		t.Fatalf("laneRecord = %+v, %v, want no record", sc, err)
 	}
 }
@@ -746,13 +746,13 @@ func TestDisposeIgnoresARecordNamingAnotherRepository(t *testing.T) {
 	r.s.cfg.WorktreeDir = filepath.Join(".evener", "worktrees")
 	wtGit(t, other.mainRoot, "branch", "victim")
 	id, lane, _ := r.seedStableIsolationLane(t)
-	if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err != nil {
+	if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("dispose: %v", err)
 	}
 	writeRecordBeside(t, lane, worktree.Sidecar{
 		Name: id, Path: lane, Branch: "victim", BaseSHA: other.head, DelegateID: id, OriginalRoot: other.mainRoot,
 	})
-	if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: true, forceDirty: true}); err != nil {
+	if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{Force: true, ForceDirty: true}); err != nil {
 		t.Fatalf("dispose again: %v", err)
 	}
 	if !other.branchExists(t, "victim") {
@@ -786,7 +786,7 @@ func TestDelegateLaneRecordedWithoutAPathIsDisposable(t *testing.T) {
 	if report := r.s.delegateWorktreeReport("worktree", lane); report == nil {
 		t.Error("no report for a recorded lane")
 	}
-	if _, err := r.s.worktreeDispose(context.Background(), id, disposeOptions{}); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("dispose: %v", err)
 	}
 	assertNoDelegateLane(t, r, id, lane)
@@ -1037,7 +1037,7 @@ func TestRemovedDelegateLanesRecordDoesNotClaimItsPath(t *testing.T) {
 	ctx := context.Background()
 	for name, op := range map[string]func(t *testing.T, r *wtRepo, id string){
 		"dispose": func(t *testing.T, r *wtRepo, id string) {
-			if res, err := r.s.worktreeDispose(ctx, id, disposeOptions{force: true, forceDirty: true}); err == nil {
+			if res, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{Force: true, ForceDirty: true}); err == nil {
 				t.Errorf("dispose = %+v, want a refusal", res)
 			}
 		},
@@ -1056,7 +1056,7 @@ func TestRemovedDelegateLanesRecordDoesNotClaimItsPath(t *testing.T) {
 			if r.porcelainEntry(t, lane).Locked {
 				t.Error("the worktree was locked")
 			}
-			if !laneWorktreePresent(lane) || !r.branchExists(t, id) {
+			if !worktree.CheckoutPresent(lane) || !r.branchExists(t, id) {
 				t.Error("the worktree or its branch was deleted")
 			}
 		})
@@ -1069,7 +1069,7 @@ func TestRemovedDelegateLanesRecordDoesNotClaimItsPath(t *testing.T) {
 		if _, err := r.launchIn(t, r.mainRoot).s.worktreeRemove(ctx, id, false, false, false); err != nil {
 			t.Fatalf("remove: %v", err)
 		}
-		if _, err := r.s.worktreeDispose(ctx, id, disposeOptions{}); err != nil {
+		if _, err := r.s.worktreeDispose(ctx, id, worktree.DisposeOptions{}); err != nil {
 			t.Fatalf("dispose: %v", err)
 		}
 		assertNoDelegateLane(t, r, id, lane)

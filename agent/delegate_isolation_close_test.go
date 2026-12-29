@@ -51,7 +51,7 @@ func reserveWorktreeIsolatedDelegateArgs(t *testing.T, root *Session, args deleg
 // remains: no worktree, no branch, no sidecar.
 func assertNoDelegateLane(t *testing.T, r *wtRepo, delegateID, lanePath string) {
 	t.Helper()
-	if laneWorktreePresent(lanePath) {
+	if worktree.CheckoutPresent(lanePath) {
 		t.Errorf("the isolation lane %s was left behind", lanePath)
 	}
 	if r.branchExists(t, delegateID) {
@@ -117,7 +117,7 @@ func TestDelegateIsolation_CloseWaitsForTheLaneCreateItRaces(t *testing.T) {
 		return
 	}
 	t.Cleanup(func() { isolation.cleanup(root, reservation.delegateID) })
-	if !laneWorktreePresent(isolation.worktreePath) {
+	if !worktree.CheckoutPresent(isolation.worktreePath) {
 		t.Errorf("the create reported success but left no lane at %s", isolation.worktreePath)
 	}
 }

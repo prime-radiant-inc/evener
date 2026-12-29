@@ -13,33 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/worktree"
 )
 
-// switchToCurrentNoOp implements the EvEnterCurrent row of the lock state
-// machine (spec §4 switch step 1; §5 table "switch to the worktree already
-// occupied"; lockstate.go EvEnterCurrent) for a switch whose target is the
-// worktree the session already occupies. Only the own-session occupancy
-// state may no-op with the lock kept; every other observed state — including
-// unlocked or foreign-locked, reachable only if something outside this
-// session's own choreography changed the lock between occupying the target
-// and this switch call — is refused rather than silently treated as a no-op.
-// Decide is total and fails safe here exactly as it does everywhere else in
-// the lock state machine.
-func (s *Session) switchToCurrentNoOp(run worktree.GitRunner, target string, locked bool, reason string) (WorktreeSwitchResult, error) {
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, "")
-	}
-	if worktree.Decide(worktree.EvEnterCurrent, st) != worktree.ActNone {
-		detail := reason
-		if detail == "" {
-			detail = "unlocked"
-		}
-		return WorktreeSwitchResult{}, fmt.Errorf(
-			"manage_worktree switch: %s is the worktree already occupied, but it is not locked with this session's own marker (%s); refusing",
-			target, detail)
-	}
-	return WorktreeSwitchResult{Path: target, Branch: branchAtRoot(run, target), NoOp: true}, nil
-}
-
 // worktreeEnterManaged performs the by-name switch choreography (spec §4
 // switch by-name steps 1-6) against an already-resolved managed worktree
 // path. switchByPath's managed-directory reroute (step 2) shares it verbatim:
@@ -51,7 +24,7 @@ func (s *Session) worktreeEnterManaged(st worktreeState, run worktree.GitRunner,
 	if st.currentWorktree != "" && filepath.Clean(st.currentWorktree) == target {
 		errContext = "current worktree"
 	}
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: inspecting the %s lock: %w", errContext, err)
 	}
@@ -60,38 +33,29 @@ func (s *Session) worktreeEnterManaged(st worktreeState, run worktree.GitRunner,
 
 func (s *Session) worktreeEnterManagedWithPorcelain(st worktreeState, run worktree.GitRunner, path string, porcelain []worktree.PorcelainEntry) (WorktreeSwitchResult, error) {
 	target := filepath.Clean(path)
-	locked, reason := lockStateFromPorcelain(porcelain, target)
+	entry, _ := worktree.EntryAt(porcelain, target)
+	lock := entry.Occupancy(target, s.id)
 
-	// Step 1: switch-to-current routes through Decide(EvEnterCurrent, ...) —
-	// only an ActNone (own-session marker) may no-op with the lock kept; any
-	// other observed state is refused (spec §4 switch step 1; lockstate.go
-	// EvEnterCurrent). Without the ActNone no-op, the ordinary
-	// lock-target/unlock-old choreography below would unlock the session's
-	// own active worktree out from under it.
+	// Never run the switch-away unlock on the occupied checkout.
 	if st.currentWorktree != "" && filepath.Clean(st.currentWorktree) == target {
-		return s.switchToCurrentNoOp(run, target, locked, reason)
+		if err := lock.CheckCurrent(); err != nil {
+			return WorktreeSwitchResult{}, err
+		}
+		return WorktreeSwitchResult{Path: target, Branch: worktree.BranchAtRoot(run, target), NoOp: true}, nil
 	}
 
 	// Step 2: the target must exist and be a real worktree (.git pointer file).
 	if _, err := os.Stat(filepath.Join(target, ".git")); err != nil {
 		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: no worktree at %s", target)
 	}
-	targetState := worktree.Unlocked
-	if locked {
-		targetState = worktree.ClassifyReason(reason, s.id, "")
-	}
 
-	// Step 3: lock the target FIRST, then unlock the current worktree. Order
-	// is load-bearing (spec §4 switch step 3): a lost race fails right here,
-	// with nothing yet changed, instead of leaving the session unlocked out of
-	// its old worktree.
+	// Acquire the target first so a lost race leaves the old checkout locked.
+	acquired, err := lock.Enter(run)
+	if err != nil {
+		return WorktreeSwitchResult{}, err
+	}
 	entered := false
-	switch worktree.Decide(worktree.EvEnter, targetState) {
-	case worktree.ActLock:
-		marker := worktree.FormatSessionMarker(s.id)
-		if _, err := run("worktree", "lock", "--reason", marker, target); err != nil {
-			return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: locking the target: %w", err)
-		}
+	if acquired {
 		// The lock this switch took goes back on every failure from here on,
 		// through a control runner of its own: the close that refuses the swap
 		// has already cancelled the request context run is bound to. Like the
@@ -122,10 +86,6 @@ func (s *Session) worktreeEnterManagedWithPorcelain(st worktreeState, run worktr
 				s.emit(events.WarningData{Message: fmt.Sprintf("unlocking switch target %s after a failed switch failed: %v", target, unlockErr)})
 			}
 		}()
-	case worktree.ActAdopt:
-		// Already carries our own marker (crash-resume case); nothing to do.
-	default:
-		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: %s is locked (%s)", target, reason)
 	}
 	if err := s.leaveCurrentWorktreeFromPorcelain(run, porcelain); err != nil {
 		return WorktreeSwitchResult{}, err
@@ -147,7 +107,7 @@ func (s *Session) worktreeEnterManagedWithPorcelain(st worktreeState, run worktr
 	entered = true
 
 	// Step 6: report the path and branch.
-	return WorktreeSwitchResult{Path: target, Branch: branchAtRoot(run, target)}, nil
+	return WorktreeSwitchResult{Path: target, Branch: worktree.BranchAtRoot(run, target)}, nil
 }
 
 // worktreeSwitchByName performs the switch-by-name operation (spec §4 switch,
@@ -166,15 +126,14 @@ func (s *Session) worktreeSwitchByName(ctx context.Context, name string) (Worktr
 		return WorktreeSwitchResult{}, err
 	}
 	defer done()
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	target := owned.pathFor(name)
-	record, recorded := owned.byName[name]
-	if !recorded {
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	target, record := owned.ByName(name)
+	if record == nil {
 		// A worktree no record names is not evener's to lock.
 		if _, err := os.Stat(target); err == nil {
 			return s.worktreeSwitchByPath(ctx, target)
 		}
-	} else if err := requireLaneNotMoved(run, record, target); err != nil {
+	} else if err := worktree.RequireLaneNotMoved(run, *record, target); err != nil {
 		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: %w", err)
 	}
 	return s.worktreeEnterManaged(st, run, target)
@@ -204,7 +163,7 @@ func (s *Session) worktreeSwitchByPath(ctx context.Context, rawPath string) (Wor
 		return WorktreeSwitchResult{}, err
 	}
 	defer done()
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: listing worktrees: %w", err)
 	}
@@ -226,8 +185,8 @@ func (s *Session) worktreeSwitchByPath(ctx context.Context, rawPath string) (Wor
 
 	// Step 2: reroute through the by-name choreography when a record names the
 	// target (full lock guard + choreography).
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	if owned.records(canonicalArg) {
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	if owned.Records(canonicalArg) {
 		return s.worktreeEnterManagedWithPorcelain(st, run, matchedPath, porcelain)
 	}
 
@@ -301,7 +260,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 		return WorktreeAdoptResult{}, err
 	}
 	defer done()
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: listing worktrees: %w", err)
 	}
@@ -325,15 +284,15 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	// registered worktree elsewhere stays switchable and exitable but never
 	// evener's to remove or sweep (spec §4 switch by-path step 4, "remove stays
 	// managed-only"), and adoption is precisely what would change that.
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	name, record, creationDir := owned.lookup(canonicalArg)
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	name, record, creationDir := owned.Lookup(canonicalArg)
 	if record != nil {
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s is %w as %q; adopt only takes over unmanaged worktrees", entry.Path, errWorktreeAlreadyManaged, name)
 	}
 	if !creationDir {
 		return WorktreeAdoptResult{}, fmt.Errorf(
 			"manage_worktree adopt: %s is %w %s; only worktrees under it can be adopted (you can still switch to it by path)",
-			entry.Path, errWorktreeOutsideManagedRoot, owned.createDir)
+			entry.Path, errWorktreeOutsideManagedRoot, owned.CreateDir)
 	}
 	if verr := worktree.ValidateName(name); verr != nil {
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s cannot be adopted: %w", entry.Path, verr)
@@ -358,7 +317,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	// reason that doesn't parse as a evener marker is foreign"; a delegate marker
 	// is a live lane and foreign to a session-level operation).
 	if entry.Locked {
-		if lockSt := worktree.ClassifyReason(entry.LockReason, s.id, ""); lockSt != worktree.OwnSession {
+		if lockSt := entry.LockState(s.id, ""); lockSt != worktree.OwnSession {
 			detail := entry.LockReason
 			if detail == "" {
 				detail = "no reason given"
@@ -369,7 +328,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 		}
 	}
 
-	metaDir := owned.metaDir
+	metaDir := owned.MetaDir
 	existing, scErr := worktree.ReadSidecar(metaDir, name)
 	replacing := scErr == nil
 	switch {
@@ -388,7 +347,7 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	// name the adopted lane's own branch — making it trivially "merged" and so
 	// collectible by the next sweep. The main checkout's branch is the stable,
 	// non-self-referential answer.
-	mergeTarget := branchAtRoot(run, st.mainRepoRoot)
+	mergeTarget := worktree.BranchAtRoot(run, st.mainRepoRoot)
 
 	// base_sha is where this lane diverged from that target, never its current
 	// HEAD: recording HEAD would make an adopted lane full of committed work
@@ -437,31 +396,6 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 	return WorktreeAdoptResult{Path: entry.Path, Name: name, Branch: branch, BaseSHA: baseSHA}, nil
 }
 
-// relockRestoreTargetWithLockState applies the idempotent EvRestoreLand lock
-// rule to a restore target that resolves inside the managed directory (spec §4
-// exit step 4; §5 "Restores follow the same rule"): lock if unlocked, adopt our
-// own marker as a no-op, or warn and co-occupy on a foreign lock. A restore can
-// never be refused, since the session has to land somewhere. Returns a non-empty
-// warning string only for the co-occupy case.
-func (s *Session) relockRestoreTargetWithLockState(run worktree.GitRunner, path string, locked bool, reason string) (string, error) {
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, "")
-	}
-	action := worktree.Decide(worktree.EvRestoreLand, st)
-	if action == worktree.ActLock {
-		marker := worktree.FormatSessionMarker(s.id)
-		if _, err := run("worktree", "lock", "--reason", marker, path); err != nil {
-			return "", fmt.Errorf("manage_worktree exit: locking the restore target: %w", err)
-		}
-		return "", nil
-	}
-	if action == worktree.ActAdopt {
-		return "", nil
-	}
-	return fmt.Sprintf("restore target %s is locked by another owner (%s); continuing and co-occupying it", path, reason), nil
-}
-
 // worktreeExit performs the exit operation (spec §4 "exit", all six steps).
 func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) {
 	st := s.worktreeStateSnapshot()
@@ -493,7 +427,7 @@ func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) 
 		}
 		defer done()
 		run = r
-		porcelain, err = readWorktreePorcelain(run)
+		porcelain, err = worktree.ReadPorcelain(run)
 		if err != nil {
 			return WorktreeExitResult{}, fmt.Errorf("manage_worktree: inspecting the current worktree lock: %w", err)
 		}
@@ -517,7 +451,7 @@ func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) 
 	// was launched inside one before entering others), apply the idempotent
 	// lock rule to it.
 	if run != nil {
-		owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
+		owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
 		warning, err := s.applyRestoreLandRelockFromPorcelain(run, restoredRoot, owned, porcelain)
 		if err != nil {
 			return WorktreeExitResult{}, err
@@ -559,13 +493,13 @@ func validateExitRestoreTarget(st worktreeState) error {
 // fires, it also records the session's occupancy (worktreeCurrentPath) so a
 // later create/switch/close leaves it correctly (spec §3 step 7; §5 clean-close
 // unlock).
-func (s *Session) applyRestoreLandRelockFromPorcelain(run worktree.GitRunner, restoredRoot string, owned managedWorktrees, porcelain []worktree.PorcelainEntry) (string, error) {
-	lane, ok := owned.laneHolding(restoredRoot)
+func (s *Session) applyRestoreLandRelockFromPorcelain(run worktree.GitRunner, restoredRoot string, owned worktree.Index, porcelain []worktree.PorcelainEntry) (string, error) {
+	lane, ok := owned.LaneHolding(restoredRoot)
 	if !ok {
 		return "", nil
 	}
-	locked, reason := lockStateFromPorcelain(porcelain, lane)
-	warning, err := s.relockRestoreTargetWithLockState(run, lane, locked, reason)
+	entry, _ := worktree.EntryAt(porcelain, lane)
+	warning, err := entry.Occupancy(lane, s.id).Restore(run)
 	if err != nil {
 		return "", err
 	}

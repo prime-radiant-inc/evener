@@ -199,13 +199,13 @@ func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 		t.Fatalf("control run: %v", err)
 	}
 	defer done()
-	owned := r.s.managedWorktreesFor(run, st.recordsRoot, st.project)
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, r.s.cfg.WorktreeDir)
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		t.Fatalf("list worktrees: %v", err)
 	}
-	managed := owned.entries(worktree.ParsePorcelain(out))
-	removed, skipped, _ := r.s.collectRegisteredLanes(t.Context(), run, control, managed, owned.metaDir, r.s.residueSweepPolicy())
+	managed := owned.Entries(worktree.ParsePorcelain(out))
+	removed, skipped, _ := r.s.collectRegisteredLanes(t.Context(), run, control, managed, owned.MetaDir, r.s.residueSweepPolicy())
 
 	var entry *WorktreeSweepEntry
 	for i := range skipped {

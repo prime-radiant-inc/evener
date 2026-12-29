@@ -29,19 +29,19 @@ import (
 // that holder directory.
 func (s *Session) managedLaneHolder(mainRoot, metaDir, lanePath string, sc worktree.Sidecar) (cleanLane, holder string, ok bool) {
 	cleanLane = filepath.Clean(lanePath)
-	if identifier.PathUnder(cleanLane, mainRoot) || identifier.PathUnder(canonicalOrClean(cleanLane), canonicalOrClean(mainRoot)) {
+	if identifier.PathUnder(cleanLane, mainRoot) || identifier.PathUnder(worktree.CanonicalOrClean(cleanLane), worktree.CanonicalOrClean(mainRoot)) {
 		return "", "", false
 	}
-	if worktree.ValidateName(sc.Name) != nil || canonicalOrClean(sc.OriginalRoot) != canonicalOrClean(mainRoot) {
+	if worktree.ValidateName(sc.Name) != nil || worktree.CanonicalOrClean(sc.OriginalRoot) != worktree.CanonicalOrClean(mainRoot) {
 		return "", "", false
 	}
 	holder, ok = strings.CutSuffix(cleanLane, string(filepath.Separator)+filepath.FromSlash(sc.Name))
 	if !ok || holder == "" {
 		return "", "", false
 	}
-	recordsDir := canonicalOrClean(filepath.Dir(metaDir))
+	recordsDir := worktree.CanonicalOrClean(filepath.Dir(metaDir))
 	recordsRoot := filepath.Dir(recordsDir)
-	project := identifier.Project{ID: filepath.Base(recordsDir), CanonicalPath: canonicalOrClean(mainRoot)}
+	project := identifier.Project{ID: filepath.Base(recordsDir), CanonicalPath: worktree.CanonicalOrClean(mainRoot)}
 	holder, ok = s.trustedWorktreeHolder(holder, recordsRoot, recordsDir, project)
 	if !ok {
 		return "", "", false
@@ -72,7 +72,7 @@ func (s *Session) worktreeRemovalControlForHolder(control *execenv.LocalExecutio
 	}
 	mainRoot := control.WorkingDirectory()
 	cleanLane := filepath.Clean(lanePath)
-	if identifier.PathUnder(cleanLane, mainRoot) || identifier.PathUnder(canonicalOrClean(cleanLane), canonicalOrClean(mainRoot)) {
+	if identifier.PathUnder(cleanLane, mainRoot) || identifier.PathUnder(worktree.CanonicalOrClean(cleanLane), worktree.CanonicalOrClean(mainRoot)) {
 		return control, noop
 	}
 	if fi, err := os.Lstat(holder); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
@@ -92,11 +92,11 @@ func (s *Session) trustedWorktreeHolder(holder, recordsRoot, recordsDir string, 
 	if fi, err := os.Lstat(holder); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
 		return "", false
 	}
-	holderKey := filepath.Join(canonicalOrClean(filepath.Dir(holder)), filepath.Base(holder))
-	defaultDir, _ := worktreeCreationDir(recordsRoot, project, "")
+	holderKey := filepath.Join(worktree.CanonicalOrClean(filepath.Dir(holder)), filepath.Base(holder))
+	defaultDir, _ := worktree.CreationDir(recordsRoot, project, "")
 	candidates := []string{defaultDir, recordsDir}
 	if s.cfg.WorktreeDir != "" {
-		if configuredDir, err := worktreeCreationDir(recordsRoot, project, s.cfg.WorktreeDir); err == nil &&
+		if configuredDir, err := worktree.CreationDir(recordsRoot, project, s.cfg.WorktreeDir); err == nil &&
 			!identifier.PathUnder(configuredDir, project.CanonicalPath) {
 			candidates = append(candidates, configuredDir)
 		}
@@ -108,7 +108,7 @@ func (s *Session) trustedWorktreeHolder(holder, recordsRoot, recordsDir string, 
 		if fi, err := os.Lstat(c); err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
 			continue
 		}
-		if holderKey == filepath.Join(canonicalOrClean(filepath.Dir(c)), filepath.Base(c)) {
+		if holderKey == filepath.Join(worktree.CanonicalOrClean(filepath.Dir(c)), filepath.Base(c)) {
 			return holderKey, true
 		}
 	}
@@ -219,7 +219,7 @@ func requireRemovableLane(run worktree.GitRunner, control *execenv.LocalExecutio
 // requireLaneNamesItsEntry refuses a lane whose .git file does not name the entry
 // that git's registry has for it: git does not remove such a worktree.
 func requireLaneNamesItsEntry(mainRoot, lanePath string) error {
-	entry, registered := worktreeRegistryEntry(mainRoot, lanePath)
+	entry, registered := worktree.RegistryEntry(mainRoot, lanePath)
 	if _, err := os.Lstat(lanePath); os.IsNotExist(err) || !registered {
 		return nil
 	}
@@ -235,13 +235,13 @@ func requireLaneNamesItsEntry(mainRoot, lanePath string) error {
 // in an ignored directory not even git status mentions it. One whose directory is
 // already gone holds nothing.
 func requireNoNestedWorktree(run worktree.GitRunner, lanePath string) error {
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return fmt.Errorf("looking for worktrees inside %s: %w", lanePath, err)
 	}
-	lane := canonicalOrClean(lanePath)
+	lane := worktree.CanonicalOrClean(lanePath)
 	for _, e := range porcelain {
-		if path := canonicalOrClean(e.Path); path == lane || !identifier.PathUnder(path, lane) {
+		if path := worktree.CanonicalOrClean(e.Path); path == lane || !identifier.PathUnder(path, lane) {
 			continue
 		}
 		if _, err := os.Lstat(e.Path); !os.IsNotExist(err) {
@@ -260,7 +260,7 @@ func laneOutOfReach(sc worktree.Sidecar, lanePath string) error {
 	if _, err := os.Lstat(lanePath); !os.IsNotExist(err) {
 		return nil
 	}
-	if isUnderManagedDir(lanePath, sc.OriginalRoot) && directoryExists(sc.OriginalRoot) {
+	if worktree.UnderManagedDir(lanePath, sc.OriginalRoot) && directoryExists(sc.OriginalRoot) {
 		return nil
 	}
 	holder, ok := strings.CutSuffix(lanePath, string(filepath.Separator)+filepath.FromSlash(sc.Name))
@@ -297,8 +297,8 @@ func removeLane(run worktree.GitRunner, control *execenv.LocalExecutionEnvironme
 	if _, err := run(append(args, "--", lanePath)...); err != nil {
 		// git drops a worktree from its list even when it could not delete every
 		// file, and does not find it a second time.
-		porcelain, listErr := readWorktreePorcelain(run)
-		if _, registered := porcelainEntryAt(porcelain, lanePath); listErr != nil || registered {
+		porcelain, listErr := worktree.ReadPorcelain(run)
+		if _, registered := worktree.EntryAt(porcelain, lanePath); listErr != nil || registered {
 			return "", errors.Join(err, listErr)
 		}
 	}
@@ -327,7 +327,7 @@ func removeFreshLane(run worktree.GitRunner, control *execenv.LocalExecutionEnvi
 	if err := granted.SandboxReRootError(); err != nil {
 		return "", err
 	}
-	if err := granted.UseControlPolicy(mainRoot, filepath.Dir(canonicalOrClean(lanePath))); err != nil {
+	if err := granted.UseControlPolicy(mainRoot, filepath.Dir(worktree.CanonicalOrClean(lanePath))); err != nil {
 		return "", err
 	}
 	return removeLane(run, granted, lanePath, true)

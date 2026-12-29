@@ -237,21 +237,6 @@ func TestExitWorktree_NoSavedRestoreEnvReturnsFalse(t *testing.T) {
 	}
 }
 
-// TestRelPathUnderManagedDir_RelErrorReturnsFalse covers
-// relPathUnderManagedDir's own filepath.Rel error branch: mismatched
-// absolute/relative arguments (Rel refuses to relate a relative path to an
-// absolute one) must report ok=false rather than propagate the error or
-// panic. Every real production caller always passes two absolute,
-// already-canonicalized paths, so this is only reachable via a direct call
-// with deliberately mismatched inputs, exactly as exercised here.
-func TestRelPathUnderManagedDir_RelErrorReturnsFalse(t *testing.T) {
-	t.Parallel()
-	_, ok := relPathUnderManagedDir("relative/path", "/absolute/dir")
-	if ok {
-		t.Fatalf("relPathUnderManagedDir with mismatched absolute/relative args: ok=true, want false")
-	}
-}
-
 func TestGitRunner_ExitZeroButErrorPropagates(t *testing.T) {
 	t.Parallel()
 	run := gitRunner(context.Background(), fakeZeroExitErrEnv{})

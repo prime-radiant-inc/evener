@@ -18,7 +18,7 @@ import (
 type removeTarget struct {
 	st     worktreeState
 	name   string
-	owned  managedWorktrees
+	owned  worktree.Index
 	record worktree.Sidecar
 	path   string // as git reports it
 }
@@ -47,9 +47,9 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 		return WorktreeRemoveResult{}, err
 	}
 	target := rt.path
-	removalControl, doneRemoval := s.worktreeRemovalControl(control, rt.owned.metaDir, target, rt.record)
+	removalControl, doneRemoval := s.worktreeRemovalControl(control, rt.owned.MetaDir, target, rt.record)
 	defer doneRemoval()
-	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, control, rt.owned.metaDir, target, rt.record)
+	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, control, rt.owned.MetaDir, target, rt.record)
 	defer doneRead()
 	// Before anything is unlocked, exited or cascaded.
 	if err := requireRemovableLane(run, removalControl, target); err != nil {
@@ -62,10 +62,15 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	// create/switch, is still recognized as inside. Step 7's "no safe restore
 	// env" refusal exists precisely for the launched-inside case (spec §5 remove
 	// step 7's own example).
-	activeLane, _ := rt.owned.laneHolding(st.env.WorkingDirectory())
-	currentlyInside := activeLane == canonicalOrClean(target)
+	activeLane, _ := rt.owned.LaneHolding(st.env.WorkingDirectory())
+	currentlyInside := activeLane == worktree.CanonicalOrClean(target)
 
-	porcelain, unlockAtRestore, err := s.guardRemoveLock(run, target, currentlyInside)
+	porcelain, err := worktree.ReadPorcelain(run)
+	if err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: inspecting the target lock: %w", err)
+	}
+	entry, _ := worktree.EntryAt(porcelain, target)
+	unlockAtRestore, err := entry.Occupancy(target, s.id).BeforeRemoval(run, currentlyInside)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -81,7 +86,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := guardRemoveDirty(laneRun, rt.record, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	discardWarning, err := guardUnreferencedCommits(run, "remove", porcelain, target, force)
+	discardWarning, err := worktree.CheckRecordOnlyCommits(run, "remove", porcelain, target, force)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -114,7 +119,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := deleteRemovedBranch(run, &result, branch, rt.record, force, deleteBranch); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	if err := s.recordRemovedLane(run, rt.owned.metaDir, name, branch, result.BranchDeleted); err != nil {
+	if err := s.recordRemovedLane(run, rt.owned.MetaDir, name, branch, result.BranchDeleted); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
 
@@ -128,72 +133,24 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 // from name and confines it to the project's managed directory.
 func (s *Session) resolveRemoveTarget(st worktreeState, run worktree.GitRunner, name string) (removeTarget, error) {
 	// Step 1: resolve the worktree path from name.
-	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	target := filepath.Clean(owned.pathFor(name))
+	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, s.cfg.WorktreeDir)
+	path, _ := owned.ByName(name)
+	target := filepath.Clean(path)
 
 	// Step 2: the target must be a worktree the name's record claims, and a link
 	// in its place is not. Nothing else is removed by name, whatever directory it
 	// sits in.
-	_, record, _ := owned.lookup(target)
+	_, record, _ := owned.Lookup(target)
 	if record == nil || record.Name != name {
-		if _, err := worktree.ReadSidecar(owned.metaDir, name); err != nil && !os.IsNotExist(err) {
+		if _, err := worktree.ReadSidecar(owned.MetaDir, name); err != nil && !os.IsNotExist(err) {
 			return removeTarget{}, fmt.Errorf("manage_worktree remove: reading metadata: %w", err)
 		}
 		return removeTarget{}, fmt.Errorf("manage_worktree remove: %s is not a managed worktree", name)
 	}
-	if err := requireLaneNotMoved(run, *record, target); err != nil {
+	if err := worktree.RequireLaneNotMoved(run, *record, target); err != nil {
 		return removeTarget{}, fmt.Errorf("manage_worktree remove: %w", err)
 	}
 	return removeTarget{st: st, name: name, owned: owned, record: *record, path: target}, nil
-}
-
-// guardRemoveLock is step 3. It returns the worktree porcelain it read, and
-// whether the lock is this session's own marker on the worktree it is
-// currently inside, to be released at the restore.
-func (s *Session) guardRemoveLock(run worktree.GitRunner, target string, currentlyInside bool) ([]worktree.PorcelainEntry, bool, error) {
-	// Lock guard. A foreign lock refuses regardless of force; this
-	// session's own marker on a worktree it is not currently in is crash
-	// residue — unlocked here and the operation proceeds (spec §5 remove step
-	// 3). When the session IS currently inside the target, its own marker is
-	// ordinary occupancy and the unlock (if any) happens at the restore, step
-	// 7 below — not here (EvRemoveCurrent's own-marker row: "unlock at the
-	// restore step").
-	porcelain, err := readWorktreePorcelain(run)
-	if err != nil {
-		return nil, false, fmt.Errorf("manage_worktree remove: inspecting the target lock: %w", err)
-	}
-	locked, reason := lockStateFromPorcelain(porcelain, target)
-	lockSt := worktree.Unlocked
-	if locked {
-		lockSt = worktree.ClassifyReason(reason, s.id, "")
-	}
-	lockDetail := reason
-	if lockDetail == "" {
-		lockDetail = "no reason"
-	}
-	var unlockAtRestore bool
-	if currentlyInside {
-		switch worktree.Decide(worktree.EvRemoveCurrent, lockSt) {
-		case worktree.ActNone:
-			// unlocked; nothing to do here
-		case worktree.ActUnlock:
-			unlockAtRestore = true
-		default:
-			return nil, false, fmt.Errorf("manage_worktree remove: %s is locked (%s); refusing", target, lockDetail)
-		}
-	} else {
-		switch worktree.Decide(worktree.EvRemoveTarget, lockSt) {
-		case worktree.ActNone:
-			// unlocked; nothing to do here
-		case worktree.ActUnlockProceed:
-			if _, err := run("worktree", "unlock", target); err != nil {
-				return nil, false, fmt.Errorf("manage_worktree remove: unlocking crash-residue lock: %w", err)
-			}
-		default:
-			return nil, false, fmt.Errorf("manage_worktree remove: %s is locked (%s); refusing (force does not override a lock)", target, lockDetail)
-		}
-	}
-	return porcelain, unlockAtRestore, nil
 }
 
 // guardRemoveLiveWork is step 4. It returns the retained-idle children a force
@@ -270,50 +227,11 @@ func guardRemoveDirty(run worktree.GitRunner, sc worktree.Sidecar, target string
 	return nil
 }
 
-// guardUnreferencedCommits refuses op on a lane whose worktree record alone
-// holds commits, whether or not its folder still exists. force goes ahead and
-// gets a warning naming the HEAD to recover them from.
-func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
-	entry, ok := porcelainEntryAt(porcelain, target)
-	if !ok {
-		return "", nil
-	}
-	n, err := recordOnlyCommits(run, entry)
-	if err != nil {
-		if force {
-			return "", nil //nolint:nilerr // force discards whether or not they can be counted
-		}
-		return "", fmt.Errorf("manage_worktree %s: checking for commits held only by HEAD: %w", op, err)
-	}
-	if n == 0 {
-		return "", nil
-	}
-	if !force {
-		return "", fmt.Errorf("manage_worktree %s: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", op, target, n)
-	}
-	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, entry.Head), nil
-}
-
-// recordOnlyCommits counts the commits a worktree's record alone holds: those of
-// a detached HEAD that no branch, tag or remote ref reaches.
-func recordOnlyCommits(run worktree.GitRunner, entry worktree.PorcelainEntry) (int, error) {
-	if !entry.Detached {
-		return 0, nil
-	}
-	return unreferencedCommitCount(run, entry.Head)
-}
-
-// unreferencedCommitCount counts the commits reachable from rev that no branch,
-// tag or remote ref holds.
-func unreferencedCommitCount(run worktree.GitRunner, rev string) (int, error) {
-	return revListCount(run, "rev-list", "--count", rev, "--not", "--branches", "--tags", "--remotes")
-}
-
 // restoreFromRemovedWorktree is step 7.
 func (s *Session) restoreFromRemovedWorktree(run worktree.GitRunner, rt removeTarget, porcelain []worktree.PorcelainEntry, currentlyInside, unlockAtRestore bool) (string, error) {
 	st, target := rt.st, rt.path
 	// If the session is currently in this worktree, unlock it (if
-	// step 3 deferred an unlock) and restore s.env via worktreeGuard, applying
+	// step 3 deferred an unlock) and restore s.env, applying
 	// the idempotent restore-land lock rule to the landing spot when it is
 	// itself a managed worktree (spec §5 "Restores follow the same rule";
 	// remove-current's restore reuses exit's applyRestoreLandRelock
@@ -383,7 +301,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 	// delegateRecordQuiescent no longer counts a session's own undelivered
 	// render as work.
 	for _, dlg := range cascade.StableDelegateIDs {
-		if _, err := s.worktreeDispose(ctx, dlg, disposeOptions{}); err != nil {
+		if _, err := s.worktreeDispose(ctx, dlg, worktree.DisposeOptions{}); err != nil {
 			// Name dispose's own force, not remove's: remove's force runs
 			// the sanctioned cascade and never widens a cascaded dispose's
 			// gates, so re-invoking remove force:true would only loop.
@@ -422,7 +340,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 		// The branch is deleted iff it is really gone, never asserted
 		// from the fact that a dispose ran (a failed branch delete
 		// downgrades to a warning inside dispose, keeping the branch).
-		return WorktreeRemoveResult{Path: target, Branch: branch, BranchDeleted: !branchExists(run, branch), Warning: cascadeWarning}, true, nil
+		return WorktreeRemoveResult{Path: target, Branch: branch, BranchDeleted: !worktree.BranchExists(run, branch), Warning: cascadeWarning}, true, nil
 	}
 	// Belt and braces: a successful dispose always evicts its blocker's
 	// retained child (disposeExecute step 7) regardless of whether the
@@ -464,8 +382,8 @@ func (s *Session) retireRetainedSharedChild(ctx context.Context, lanePath, child
 			sub.clearDisposeGate()
 		}
 	}()
-	recorded := canonicalOrClean(strings.TrimSpace(sub.sess.currentEnv().WorkingDirectory()))
-	if recorded == "" || !identifier.PathUnder(recorded, canonicalOrClean(lanePath)) {
+	recorded := worktree.CanonicalOrClean(strings.TrimSpace(sub.sess.currentEnv().WorkingDirectory()))
+	if recorded == "" || !identifier.PathUnder(recorded, worktree.CanonicalOrClean(lanePath)) {
 		return fmt.Errorf("manage_worktree remove: retained shared-workspace subagent %s no longer works under %s; retry", childID, lanePath)
 	}
 	// The receiver must not be closed while an armed or pending watch still

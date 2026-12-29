@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -1292,7 +1293,7 @@ func restoreFrozenSkillBodies(skillNames, skillBodies []string) ([]string, error
 // returning), then descends into each child's Session, so no sub.mu (or
 // jobManager mutex) is ever held across the recursion.
 func (s *Session) liveShellsUnderTree(path string) []string {
-	target := canonicalOrClean(path)
+	target := worktree.CanonicalOrClean(path)
 	var out []string
 	s.collectLiveShellsUnderTree(target, &out)
 	return out
@@ -1301,7 +1302,7 @@ func (s *Session) liveShellsUnderTree(path string) []string {
 func (s *Session) collectLiveShellsUnderTree(target string, out *[]string) {
 	if s.jobManager != nil {
 		for _, h := range s.jobManager.liveShellHandles() {
-			if identifier.PathUnder(canonicalOrClean(h.dir), target) {
+			if identifier.PathUnder(worktree.CanonicalOrClean(h.dir), target) {
 				*out = append(*out, h.handle)
 			}
 		}
@@ -1373,7 +1374,7 @@ func (s *Session) sharedWorkspaceDelegateWarning(requestedIsolation string, newD
 		return ""
 	}
 	parentDir := parentEnv.WorkingDirectory()
-	target := canonicalOrClean(parentDir)
+	target := worktree.CanonicalOrClean(parentDir)
 
 	hasRunningMatchingSibling := false
 	allRunningSiblingsReadOnly := true
@@ -1389,7 +1390,7 @@ func (s *Session) sharedWorkspaceDelegateWarning(requestedIsolation string, newD
 			continue
 		}
 		env := sub.sess.currentEnv()
-		if env != nil && canonicalOrClean(env.WorkingDirectory()) == target {
+		if env != nil && worktree.CanonicalOrClean(env.WorkingDirectory()) == target {
 			hasRunningMatchingSibling = true
 			if !runningSubagentIsReadOnly(sub) {
 				allRunningSiblingsReadOnly = false
