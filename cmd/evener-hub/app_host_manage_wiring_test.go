@@ -54,9 +54,7 @@ func hostManageWiringConfig(t *testing.T, configPath string, entries []hostreg.H
 	return cfg, reg, manager
 }
 
-// rowsFor counts the host's presence in the tree inputs.
-//
-// rowsFor counts the removed host's presence in the tree inputs: its
+// treeRowsFor counts the removed host's presence in the tree inputs: its
 // session metas and its live entries.
 func treeRowsFor(t *testing.T, web *WebServer) (metas, live int) {
 	t.Helper()
@@ -553,7 +551,7 @@ func TestHostManageRemoveBlocksInFlightRefreshRepublish(t *testing.T) {
 	if !removed.Removed {
 		t.Fatalf("remove response = %+v, want removed", removed)
 	}
-	// TestHostManageRemovePrunesRemoteThreadCache pins the round-5 M2 finding
+	// The prune checks below pin the round-5 M2 finding
 	// end to end over the real server construction path: Remove dropped the
 	// host's source but left its last-refreshed rows in the RemoteThreadCache,
 	// and sourceOnline fail-opens for the now-unregistered source ID — so the
@@ -663,7 +661,7 @@ func TestHostManageRemoveDropsLastGoodThreads(t *testing.T) {
 	if threads := web.lastGoodThreadsForSource("m4"); len(threads) != 1 || threads[0].ID != "c1" {
 		t.Fatalf("lastGoodThreads for the configured host = %+v, want its retained row untouched", threads)
 	}
-	// TestHostManageRemoveChurnBoundedLastGoodThreads pins the bounded-retention
+	// The churn checks below pin the bounded-retention
 	// half of the round-9 M1 finding: each removed host's lastGoodThreads entry
 	// goes with the removal, so cycling distinct host names through add → walk
 	// retention → remove leaves the map holding only the live sources instead of
@@ -804,8 +802,17 @@ func TestHostManageRemoveDuringInFlightListSkipsLastGoodStore(t *testing.T) {
 // source whose registration is gone as stale, so a host added and removed
 // inside one refresh walk stays removed.
 //
-// The re-added host row covers the re-add case: the old walk's uncaptured
-// rows must not publish under the re-added registration either.
+// The re-added host row pins the
+// round-10 finding end to end over the real server construction path: a host
+// added after the walk's start is read by the walk, and the round-9 rule let
+// its rows publish while its registration stayed live — but "live" cannot
+// tell the first registration's rows from a re-added registration's. When
+// the host is removed and re-added before the walk publishes, the rows the
+// walk read belong to the removed registration, and publishing them would
+// render the old machine's sessions as the re-added host's until the next
+// refresh tick (the round-7 M1 harm through the uncaptured path). The
+// publish now drops an uncaptured source's rows unconditionally: no
+// read-time capture claims them, so no registration is known to own them.
 func TestHostManageRemoveBlocksPostCaptureAddedHostRepublish(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
