@@ -18,6 +18,7 @@ import { pastePngInto, replaceEditorText, selectEditorText } from "../testing/ed
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
 import { TurnBlock } from "../transcript/TurnBlockTestUtils";
 import {
+  acceptTurnStart,
   Composer,
   foldStatusFrame,
   installCanvasStubs,
@@ -501,10 +502,7 @@ test("a hydrate that reports this client's own in-flight send still routes the n
 test("submitting an empty composer fires no request", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   expect(submitButton().disabled).toBe(true);
   await user.click(submitButton());
   // fake.calls already carries mountComposer's own thread/read hydration -
@@ -517,10 +515,7 @@ test("submitting an empty composer fires no request", async () => {
 test("Cmd+Enter always submits, regardless of the enterToSend preference", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   await user.type(textarea(), "qs");
   await user.keyboard("{Meta>}{Enter}{/Meta}");
@@ -532,10 +527,7 @@ test("Cmd+Enter always submits, regardless of the enterToSend preference", async
 test("bare Enter does not submit when enterToSend is off (default)", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   await user.type(editor, "a{Enter}");
@@ -563,10 +555,7 @@ test("bare Enter with enterToSend dispatches the message and leaves nothing behi
   prefsStore.getState().setEnterToSend(true);
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   await user.type(textarea(), "go");
   await user.keyboard("{Enter}");
@@ -1042,10 +1031,7 @@ test("an uncertain own send still routes the next message to queue", async () =>
     },
   });
   fake.on("turn/queue", receipt);
-  fake.on("turn/start", (params) => ({
-    ...receipt(params),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   await act(async () => {
     const input = [{ type: "text", text: "first" }];
     const outbox = await storage.enqueueIntent({
@@ -1130,10 +1116,7 @@ test("a canceled own send no longer routes the next message to queue", async () 
     },
   });
   fake.on("turn/queue", receipt);
-  fake.on("turn/start", (params) => ({
-    ...receipt(params),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   await act(async () => {
     const input = [{ type: "text", text: "first" }];
     await storage.enqueueIntent({
