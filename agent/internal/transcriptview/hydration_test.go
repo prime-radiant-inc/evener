@@ -156,9 +156,9 @@ func TestHydrateTurnRestoresTheRecordedLine(t *testing.T) {
 	if err := os.Rename(path, away); err != nil {
 		t.Fatalf("move transcript away: %v", err)
 	}
-	reused, err := h.HydrateTurn(context.Background(), path, root, stub, true)
+	reused, err := h.HydrateTurn(context.Background(), path, root, stub, false)
 	if err != nil {
-		t.Fatalf("warm memo did not serve hydration without the transcript: %v", err)
+		t.Fatalf("non-retaining read missed a warm memo: %v", err)
 	}
 	assertHydratedMatchesResident(t, reused, resident)
 
@@ -265,8 +265,8 @@ func TestHydrateTurnRejectsAMismatchedRecordedLine(t *testing.T) {
 }
 
 // TestHydrateTurnsCapturedSliceAndBestEffort pins the captured-slice path's
-// all-resident fast path, error propagation, warm reuse for cold reads, and
-// best-effort semantics against real stored lines.
+// all-resident fast path, error propagation, and best-effort semantics against
+// real stored lines.
 func TestHydrateTurnsCapturedSliceAndBestEffort(t *testing.T) {
 	t.Parallel()
 	full := hydrationToolTurn()
