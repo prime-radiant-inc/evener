@@ -1,4 +1,8 @@
-package agent
+// Package jobview folds a session's job journal into the ordered, immutable
+// list a job activity page projects, and overlays a live session's running
+// jobs on it. It reads stored facts and an optional live snapshot; it never
+// touches a session, and its callers own every effect.
+package jobview
 
 import (
 	"cmp"
@@ -10,25 +14,25 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// activityJobDurableVisits counts the fold records a durable-membership walk
+// durableVisits counts the fold records a durable-membership walk
 // examined. It exists so a test can assert that a refresh which publishes
 // nothing does not walk the history, which is a cost claim a duration cannot
 // state reliably. Production only increments it.
-var activityJobDurableVisits atomic.Int64
+var durableVisits atomic.Int64
 
-// activityJobChunkRecords is how many records one activityJobList chunk
+// chunkRecords is how many records one List chunk
 // holds. A page skips whole chunks by their counts and scans within at most
 // one, and extending a list copies the chunk list plus each chunk the delta
 // changes, so both stay near the page or delta size at any history length.
-const activityJobChunkRecords = 512
+const chunkRecords = 512
 
-// activityJobList is a session's job records in durable order: each job at
+// List is a session's job records in durable order: each job at
 // the position of its first appearance, a later record for the same job
 // replacing it in place. A list never changes once built, so a fold-cache
 // entry hands the same list to every concurrent page, and extending it
 // shares every chunk the extension does not touch.
-type activityJobList struct {
-	chunks []*activityJobChunk
+type List struct {
+	chunks []*listChunk
 	// live overlays the in-memory records of running jobs on the entries
 	// above, keyed by job ID. A live record replaces the durable record with
 	// the same ID as the list is read, so an overlay costs the live set: the
@@ -62,16 +66,16 @@ type activityJobList struct {
 //
 // The overlay replaces a durable row; it does not add one. That is exact while
 // the fold still holds every start record the live set names, which is the
-// normal case: liveJobRecords only contains jobs whose start is durable, so the
+// normal case: the live set a caller hands it only contains jobs whose start is durable, so the
 // fold it overlays carries a row for each. A rebuild can break that premise —
 // truncating the journal past a running job's start removes the row while the
 // job keeps running — and only the caller knows that happened. It says so by
 // calling withLiveStranded instead.
-func (l *activityJobList) withLive(live map[string]*jobstore.JobRecord) *activityJobList {
+func (l *List) withLive(live map[string]*jobstore.JobRecord) *List {
 	if l == nil || len(live) == 0 {
 		return l
 	}
-	return &activityJobList{chunks: l.chunks, live: live}
+	return &List{chunks: l.chunks, live: live}
 }
 
 // withLiveRebuilt is withLive for a list a rebuild produced, which may have lost
@@ -98,11 +102,11 @@ func (l *activityJobList) withLive(live map[string]*jobstore.JobRecord) *activit
 //
 // Chunks neither list touches stay shared, so the cost is the live set plus the
 // chunks it actually changes.
-func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, stranded map[string]struct{}, changed map[string]activityJobDurableRow) *activityJobList {
+func (l *List) withLiveRebuilt(live map[string]*jobstore.JobRecord, stranded map[string]struct{}, changed map[string]durableRow) *List {
 	if l == nil || len(live) == 0 {
 		return l
 	}
-	next := &activityJobList{chunks: l.chunks, live: live}
+	next := &List{chunks: l.chunks, live: live}
 	if len(changed) > 0 {
 		// Copy the chunk list and each chunk a substitution writes, and nothing
 		// else: the rest keep being shared with the fold's own list.
@@ -113,7 +117,7 @@ func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, s
 		// once — the fold every other reader is holding silently changes under
 		// them, and two overlays writing at the same index race. A caller that
 		// replaces one entry must not be able to change the list it was given.
-		chunks := make([]*activityJobChunk, len(l.chunks))
+		chunks := make([]*listChunk, len(l.chunks))
 		copy(chunks, l.chunks)
 		written := make(map[int]bool, len(changed))
 		for jobID, row := range changed {
@@ -127,7 +131,7 @@ func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, s
 			// A row describes a slot in ONE list. A caller that resolved it
 			// against a different publication can name a slot this list does not
 			// have — including a whole chunk it does not have. Callers scope their
-			// lookups to the list they carry (see liveJobFoldResult.durableRowAt),
+			// lookups to the list they carry (see LiveFoldResult.durableRowAt),
 			// so this is a second lock on a door that is already shut; but the
 			// failure it prevents is an out-of-range panic in the middle of
 			// rendering a page, which is not a cost worth paying to discover a
@@ -143,7 +147,7 @@ func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, s
 				base := chunks[row.chunk]
 				records := make([]*jobstore.JobRecord, len(base.records))
 				copy(records, base.records)
-				chunks[row.chunk] = &activityJobChunk{records: records, owners: maps.Clone(base.owners)}
+				chunks[row.chunk] = &listChunk{records: records, owners: maps.Clone(base.owners)}
 				written[row.chunk] = true
 			}
 			chunk := chunks[row.chunk]
@@ -172,11 +176,11 @@ func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, s
 	// Map iteration is randomized, so order by start time then ID: a page that
 	// renders these must render the same order twice, and a continuation's
 	// index is only meaningful over a stable sequence.
-	slices.SortFunc(kept, compareJobRecordsOldestFirst)
+	slices.SortFunc(kept, CompareOldestFirst)
 	// Append through the builder: it fills the last chunk when it is partial,
 	// so "every chunk but the last is full" holds and len() stays exact and
 	// constant-time.
-	b := newActivityJobListBuilder(next, nil)
+	b := newListBuilder(next, nil)
 	for _, rec := range kept {
 		b.push(rec)
 	}
@@ -184,14 +188,14 @@ func (l *activityJobList) withLiveRebuilt(live map[string]*jobstore.JobRecord, s
 	return next
 }
 
-func compareJobRecordsOldestFirst(a, b *jobstore.JobRecord) int {
+func CompareOldestFirst(a, b *jobstore.JobRecord) int {
 	if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
 		return c
 	}
 	return cmp.Compare(a.JobID, b.JobID)
 }
 
-// activityJobDurableRow is what the fold itself says about one live job ID: no
+// durableRow is what the fold itself says about one live job ID: no
 // row at all, or the row's own projection class and owner plus where it sits.
 //
 // The class and owner are here because a live overlay is only equivalent to
@@ -201,11 +205,11 @@ func compareJobRecordsOldestFirst(a, b *jobstore.JobRecord) int {
 // classifies as unsupported under an empty owner while the live record is a
 // shell job under a real one. The caller compares the two and substitutes the
 // rows that disagree.
-type activityJobDurableRow struct {
+type durableRow struct {
 	row   bool
 	chunk int
 	slot  int
-	class activityJobClass
+	class Class
 	owner string
 }
 
@@ -214,18 +218,18 @@ type activityJobDurableRow struct {
 // present in the result, including the ones with no row: "this fold does not
 // name it" is an answer a caller memoizes, so it must not be indistinguishable
 // from "not asked".
-func (l *activityJobList) durableRows(want map[string]struct{}) map[string]activityJobDurableRow {
-	found := make(map[string]activityJobDurableRow, len(want))
+func (l *List) durableRows(want map[string]struct{}) map[string]durableRow {
+	found := make(map[string]durableRow, len(want))
 	if l == nil || len(want) == 0 {
 		return found
 	}
 	for jobID := range want {
-		found[jobID] = activityJobDurableRow{}
+		found[jobID] = durableRow{}
 	}
 	remaining := len(want)
 	for chunkIndex, chunk := range l.chunks {
 		for slot, rec := range chunk.records {
-			activityJobDurableVisits.Add(1)
+			durableVisits.Add(1)
 			if rec == nil || rec.JobID == "" {
 				continue
 			}
@@ -235,9 +239,9 @@ func (l *activityJobList) durableRows(want map[string]struct{}) map[string]activ
 			if found[rec.JobID].row {
 				continue
 			}
-			found[rec.JobID] = activityJobDurableRow{
+			found[rec.JobID] = durableRow{
 				row: true, chunk: chunkIndex, slot: slot,
-				class: classifyActivityJob(rec), owner: rec.OwnerSessionID,
+				class: classify(rec), owner: rec.OwnerSessionID,
 			}
 			remaining--
 			if remaining == 0 {
@@ -250,7 +254,7 @@ func (l *activityJobList) durableRows(want map[string]struct{}) map[string]activ
 
 // record returns the record to report for a durable record: the live one when
 // a running job with the same ID overlays it.
-func (l *activityJobList) record(rec *jobstore.JobRecord) *jobstore.JobRecord {
+func (l *List) record(rec *jobstore.JobRecord) *jobstore.JobRecord {
 	if len(l.live) == 0 || rec == nil {
 		return rec
 	}
@@ -260,70 +264,75 @@ func (l *activityJobList) record(rec *jobstore.JobRecord) *jobstore.JobRecord {
 	return rec
 }
 
-type activityJobChunk struct {
+type listChunk struct {
 	records []*jobstore.JobRecord
 	// owners counts the chunk's shell and unsupported records by
 	// OwnerSessionID, so a page finds where its entries start, and how many
 	// unsupported records it reports, without visiting any record.
-	owners map[string]activityJobCounts
+	owners map[string]Counts
 }
 
-type activityJobCounts struct {
-	shell       int
-	unsupported int
+type Counts struct {
+	Shell       int
+	Unsupported int
 }
 
-// activityJobClass is how a session's projection treats a job record:
+// Class is how a session's projection treats a job record:
 // rendered as a shell entry, reported as unsupported, or ignored.
-type activityJobClass int
+type Class int
 
 const (
-	activityIgnoredJob activityJobClass = iota
-	activityShellJob
-	activityUnsupportedJob
+	Ignored Class = iota
+	Shell
+	Unsupported
 )
 
-// classifyActivityJob sorts a record for projection. Retired delegate rows
+// delegateResourceType is the job type a delegate's resource row carries in
+// the journal, the same value the agent writes. Retired delegate rows are
+// ignored state kept in the journal, not unsupported records.
+const delegateResourceType = "delegate"
+
+// classify sorts a record for projection. Retired delegate rows
 // are ignored state kept in the journal, not unsupported records.
-func classifyActivityJob(rec *jobstore.JobRecord) activityJobClass {
+func classify(rec *jobstore.JobRecord) Class {
 	switch {
 	case rec == nil || string(rec.Type) == delegateResourceType:
-		return activityIgnoredJob
+		return Ignored
 	case rec.Type == jobstore.JobShell:
-		return activityShellJob
+		return Shell
 	default:
-		return activityUnsupportedJob
+		return Unsupported
 	}
 }
 
-func (c activityJobCounts) of(class activityJobClass) int {
+func (c Counts) Of(class Class) int {
 	switch class {
-	case activityShellJob:
-		return c.shell
-	case activityUnsupportedJob:
-		return c.unsupported
+	case Shell:
+		return c.Shell
+	case Unsupported:
+		return c.Unsupported
 	default:
 		return 0
 	}
 }
 
-// activityJobOwnedBy reports whether sessionID's projection shows a record
+// OwnedBy reports whether sessionID's projection shows a record
 // owned by owner: every record when sessionID is empty, and otherwise the
 // session's own records plus records naming no owner.
-func activityJobOwnedBy(sessionID, owner string) bool {
+func OwnedBy(sessionID, owner string) bool {
 	return sessionID == "" || owner == "" || owner == sessionID
 }
 
-// counts totals sessionID's shell and unsupported records.
-func (l *activityJobList) counts(sessionID string) activityJobCounts {
-	var total activityJobCounts
+// Counts totals sessionID's shell and unsupported records.
+func (l *List) Counts(sessionID string) Counts {
+	var total Counts
 	if l == nil {
 		return total
 	}
 	for _, chunk := range l.chunks {
 		owned := chunk.ownedCounts(sessionID)
-		total.shell += owned.shell
-		total.unsupported += owned.unsupported
+		total.Shell += owned.Shell
+		total.Unsupported += owned.Unsupported
 	}
 	return total
 }
@@ -331,18 +340,18 @@ func (l *activityJobList) counts(sessionID string) activityJobCounts {
 // records yields sessionID's records of class in list order, after skipping
 // the first skip of them. Whole chunks are skipped by their counts, so a
 // late page visits only the records it renders and the rest of one chunk.
-func (l *activityJobList) records(sessionID string, class activityJobClass, skip int) iter.Seq[*jobstore.JobRecord] {
+func (l *List) Records(sessionID string, class Class, skip int) iter.Seq[*jobstore.JobRecord] {
 	return func(yield func(*jobstore.JobRecord) bool) {
 		if l == nil {
 			return
 		}
 		for _, chunk := range l.chunks {
-			if inChunk := chunk.ownedCounts(sessionID).of(class); skip >= inChunk {
+			if inChunk := chunk.ownedCounts(sessionID).Of(class); skip >= inChunk {
 				skip -= inChunk
 				continue
 			}
 			for _, rec := range chunk.records {
-				if classifyActivityJob(rec) != class || !activityJobOwnedBy(sessionID, rec.OwnerSessionID) {
+				if classify(rec) != class || !OwnedBy(sessionID, rec.OwnerSessionID) {
 					continue
 				}
 				if skip > 0 {
@@ -358,7 +367,7 @@ func (l *activityJobList) records(sessionID string, class activityJobClass, skip
 }
 
 // all yields every record in list order.
-func (l *activityJobList) all() iter.Seq[*jobstore.JobRecord] {
+func (l *List) all() iter.Seq[*jobstore.JobRecord] {
 	return func(yield func(*jobstore.JobRecord) bool) {
 		if l == nil {
 			return
@@ -373,89 +382,89 @@ func (l *activityJobList) all() iter.Seq[*jobstore.JobRecord] {
 	}
 }
 
-func (c *activityJobChunk) ownedCounts(sessionID string) activityJobCounts {
+func (c *listChunk) ownedCounts(sessionID string) Counts {
 	if sessionID == "" {
-		var total activityJobCounts
+		var total Counts
 		for _, counts := range c.owners {
-			total.shell += counts.shell
-			total.unsupported += counts.unsupported
+			total.Shell += counts.Shell
+			total.Unsupported += counts.Unsupported
 		}
 		return total
 	}
 	own, unowned := c.owners[sessionID], c.owners[""]
-	return activityJobCounts{shell: own.shell + unowned.shell, unsupported: own.unsupported + unowned.unsupported}
+	return Counts{Shell: own.Shell + unowned.Shell, Unsupported: own.Unsupported + unowned.Unsupported}
 }
 
 // count adds delta to rec's tally in the chunk's owner counts.
-func (c *activityJobChunk) count(rec *jobstore.JobRecord, delta int) {
-	class := classifyActivityJob(rec)
-	if class == activityIgnoredJob {
+func (c *listChunk) count(rec *jobstore.JobRecord, delta int) {
+	class := classify(rec)
+	if class == Ignored {
 		return
 	}
 	counts := c.owners[rec.OwnerSessionID]
 	switch class {
-	case activityShellJob:
-		counts.shell += delta
-	case activityUnsupportedJob:
-		counts.unsupported += delta
+	case Shell:
+		counts.Shell += delta
+	case Unsupported:
+		counts.Unsupported += delta
 	}
-	if counts == (activityJobCounts{}) {
+	if counts == (Counts{}) {
 		delete(c.owners, rec.OwnerSessionID)
 		return
 	}
 	c.owners[rec.OwnerSessionID] = counts
 }
 
-// activityJobListBuilder derives a new list from a base list without
+// listBuilder derives a new list from a base list without
 // changing the base: it copies the chunk list once and a chunk the first
 // time it writes to it. positions, when not nil, maps each job ID to its
 // index and is updated in place, so it must describe the base list and
 // belong to this builder alone.
-type activityJobListBuilder struct {
-	chunks    []*activityJobChunk
+type listBuilder struct {
+	chunks    []*listChunk
 	written   map[int]bool // chunks this builder copied or created
 	positions map[string]int
 	length    int
 }
 
-func newActivityJobListBuilder(base *activityJobList, positions map[string]int) *activityJobListBuilder {
-	b := &activityJobListBuilder{written: make(map[int]bool), positions: positions}
+func newListBuilder(base *List, positions map[string]int) *listBuilder {
+	b := &listBuilder{written: make(map[int]bool), positions: positions}
 	if base != nil {
-		b.chunks = append([]*activityJobChunk(nil), base.chunks...)
+		b.chunks = append([]*listChunk(nil), base.chunks...)
 		b.length = base.len()
 	}
 	return b
 }
 
-func (l *activityJobList) len() int {
+func (l *List) len() int {
 	if l == nil || len(l.chunks) == 0 {
 		return 0
 	}
 	last := len(l.chunks) - 1
-	return last*activityJobChunkRecords + len(l.chunks[last].records)
+	return last*chunkRecords + len(l.chunks[last].records)
 }
 
-func (b *activityJobListBuilder) list() *activityJobList {
-	return &activityJobList{chunks: b.chunks}
+func (b *listBuilder) list() *List {
+	return &List{chunks: b.chunks}
 }
 
-func (b *activityJobListBuilder) writable(chunkIndex int) *activityJobChunk {
+func (b *listBuilder) writable(chunkIndex int) *listChunk {
 	if !b.written[chunkIndex] {
 		base := b.chunks[chunkIndex]
-		records := make([]*jobstore.JobRecord, len(base.records), activityJobChunkRecords)
+		records := make([]*jobstore.JobRecord, len(base.records), chunkRecords)
 		copy(records, base.records)
-		b.chunks[chunkIndex] = &activityJobChunk{records: records, owners: maps.Clone(base.owners)}
+		b.chunks[chunkIndex] = &listChunk{records: records, owners: maps.Clone(base.owners)}
 		b.written[chunkIndex] = true
 	}
 	return b.chunks[chunkIndex]
 }
 
 // push appends rec, a job not yet in the list.
-func (b *activityJobListBuilder) push(rec *jobstore.JobRecord) {
-	if b.length%activityJobChunkRecords == 0 {
-		b.chunks = append(b.chunks, &activityJobChunk{
-			records: make([]*jobstore.JobRecord, 0, activityJobChunkRecords),
-			owners:  make(map[string]activityJobCounts),
+func (b *listBuilder) push(rec *jobstore.JobRecord) {
+	if b.length%chunkRecords == 0 {
+		b.chunks = append(b.chunks, &listChunk{
+			records: make([]*jobstore.JobRecord, 0, chunkRecords),
+			owners:  make(map[string]Counts),
 		})
 		b.written[len(b.chunks)-1] = true
 	}
@@ -471,9 +480,9 @@ func (b *activityJobListBuilder) push(rec *jobstore.JobRecord) {
 // replace stores update(current) at position at. update may change the
 // record it is given only when this builder created that record, since the
 // base list may still be serving it.
-func (b *activityJobListBuilder) replace(at int, update func(*jobstore.JobRecord) *jobstore.JobRecord) {
-	chunk := b.writable(at / activityJobChunkRecords)
-	slot := at % activityJobChunkRecords
+func (b *listBuilder) replace(at int, update func(*jobstore.JobRecord) *jobstore.JobRecord) {
+	chunk := b.writable(at / chunkRecords)
+	slot := at % chunkRecords
 	chunk.count(chunk.records[slot], -1)
 	chunk.records[slot] = update(chunk.records[slot])
 	chunk.count(chunk.records[slot], 1)

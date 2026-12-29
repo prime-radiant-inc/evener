@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -470,7 +471,7 @@ func activityJobEligible(record *jobstore.JobRecord) bool {
 // job itself. readable reports whether the scope read a session's journal.
 func (read *sessionActivityRead) showsJob(holder string, record *jobstore.JobRecord, readable func(owner string) bool) bool {
 	owner := record.OwnerSessionID
-	if activityJobOwnedBy(holder, owner) {
+	if jobview.OwnedBy(holder, owner) {
 		return true
 	}
 	if read.scope == appwire.SessionActivityScopeSession {
@@ -481,7 +482,7 @@ func (read *sessionActivityRead) showsJob(holder string, record *jobstore.JobRec
 		return true
 	}
 	stated := source.Jobs[record.JobID]
-	return stated == nil || !activityJobOwnedBy(owner, stated.OwnerSessionID)
+	return stated == nil || !jobview.OwnedBy(owner, stated.OwnerSessionID)
 }
 
 func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
