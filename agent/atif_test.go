@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/atif"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -90,9 +91,9 @@ func TestSession_ExcludesConfiguredCredentialFromResponseEndpointArtifacts(t *te
 		t.Fatalf("ReadFile transcript: %v", err)
 	}
 	assertEndpointSentinelsAbsent(t, "transcript", transcriptBytes, credential)
-	_, entries, _, err := readTranscript(context.Background(), transcriptPath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	for i, entry := range entries {
 		if entry.Turn.ResponseEndpoint != "" {

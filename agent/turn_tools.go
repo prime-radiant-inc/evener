@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 )
@@ -192,7 +193,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	// here too (deliverIfCommunicated returned not-done), so the batch block
 	// yields to nothing and ends the turn. Reaching another model request
 	// would be the alternative, and the loop the previous behavior could run.
-	// firstLineClamp bounds the reason: it becomes a warning AND a steering
+	// runetrim.FirstLineClamp bounds the reason: it becomes a warning AND a steering
 	// turn, and multi-line shell stderr must not fill the transcript.
 	if batchBlocked {
 		// A block with no stated reason still ends the turn with a legible
@@ -200,7 +201,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 		// boundary without running the goal progress classifier: PostToolBatch
 		// exit 2 stops the round before any further model call, leaving a due
 		// check for the next eligible continuation.
-		batchStop = s.hookStopText(firstLineClamp(batchStop, maxHookStopReasonRunes), "a tool hook stopped this round")
+		batchStop = s.hookStopText(runetrim.FirstLineClamp(batchStop, maxHookStopReasonRunes), "a tool hook stopped this round")
 		s.deliverHookUserMessage(batchStop)
 		s.appendSteeringTurn(batchStop, events.SteeringKindHookContext)
 		s.finishProcessingAtFailureBoundary(ctx)

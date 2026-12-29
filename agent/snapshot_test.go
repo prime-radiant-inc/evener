@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -97,9 +98,9 @@ func TestSession_AutoSave_WritesMetaAfterProcessInput(t *testing.T) {
 
 	// History should be in the transcript, not the meta.
 	tpath := schema.SessionTranscriptPath(dir, sess.ID())
-	_, entries, _, err := readTranscript(context.Background(), tpath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	if len(entries) < 3 {
 		t.Fatalf("expected at least 3 transcript entries, got %d", len(entries))
@@ -157,9 +158,9 @@ func TestSession_AutoSave_PersistsToolResults(t *testing.T) {
 
 	// Tool results should be in the transcript.
 	tpath := schema.SessionTranscriptPath(dir, sess.ID())
-	_, entries, _, err := readTranscript(context.Background(), tpath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 
 	pendingToolCalls := map[string]struct{}{}
@@ -270,9 +271,9 @@ func TestSession_AutoSave_DoesNotPersistMidToolRound(t *testing.T) {
 
 	// Verify tool results are complete in the transcript.
 	tpath := schema.SessionTranscriptPath(dir, sess.ID())
-	_, entries, _, err := readTranscript(context.Background(), tpath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 
 	pending := map[string]struct{}{}
@@ -330,9 +331,9 @@ func TestRestoreSession_AutoSaveContinues(t *testing.T) {
 
 	// Verify transcript has the initial history.
 	tpath := schema.SessionTranscriptPath(dir, sess.ID())
-	_, entries, _, err := readTranscript(context.Background(), tpath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript after phase 1: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript after phase 1: %v", err)
 	}
 	initialEntryCount := len(entries)
 	if initialEntryCount < 2 {
@@ -365,9 +366,9 @@ func TestRestoreSession_AutoSaveContinues(t *testing.T) {
 	}
 
 	// Verify the transcript grew with new entries.
-	_, entries2, _, err := readTranscript(context.Background(), tpath, "")
+	_, entries2, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript after phase 2: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript after phase 2: %v", err)
 	}
 	if len(entries2) <= initialEntryCount {
 		t.Fatalf("transcript did not grow after resume: got %d entries, was %d", len(entries2), initialEntryCount)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
@@ -114,7 +115,7 @@ func readSavedTranscriptHeader(ctx context.Context, stateDir, sessionID string) 
 	if err := schema.ValidateSessionID(sessionID); err != nil {
 		return transcript.Header{}, err
 	}
-	f, err := openTranscriptFile(schema.SessionTranscriptPath(stateDir, sessionID), stateDir)
+	f, err := transcriptview.OpenTranscriptFile(schema.SessionTranscriptPath(stateDir, sessionID), stateDir)
 	if err != nil {
 		return transcript.Header{}, err
 	}

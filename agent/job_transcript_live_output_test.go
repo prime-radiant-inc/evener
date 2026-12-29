@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -107,9 +108,9 @@ func TestReadJobTranscriptFlushesARunningJobsPendingOutput(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read job transcript: %v", err)
 		}
-		envelope, ok := result.(readMarkdownEnvelope)
+		envelope, ok := result.(transcriptview.MarkdownEnvelope)
 		if !ok {
-			t.Fatalf("read job transcript result = %T, want readMarkdownEnvelope", result)
+			t.Fatalf("read job transcript result = %T, want transcriptview.MarkdownEnvelope", result)
 		}
 		if !strings.Contains(envelope.Content, "live line") {
 			t.Fatalf("job transcript content %q does not contain the appended line", envelope.Content)

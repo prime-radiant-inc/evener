@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/fuzz/schemagen"
 )
@@ -38,7 +39,7 @@ var transcriptStructuredSeeds = [][]byte{
 // FuzzTranscriptReplayStructured is roadmap lane 8.4: a structure-aware sibling of
 // FuzzTranscriptReplay. It consumes fuzz bytes through generateTranscript to
 // synthesize a valid-but-adversarial transcript, then drives it through the REAL
-// readTranscriptFull / write-read / ResumeHistory / strict-child-reader path and
+// transcriptview.ReadTranscriptFull / write-read / ResumeHistory / strict-child-reader path and
 // asserts the IDENTICAL oracles as the raw-byte target: never panic, write→read
 // round-trip fixed point and ResumeHistory idempotence.
 // Because the transcripts are structurally valid, this target reaches the entry
@@ -62,7 +63,7 @@ func FuzzTranscriptReplayStructured(f *testing.F) {
 		if err := os.WriteFile(inPath, raw, 0o644); err != nil {
 			t.Fatalf("write input transcript: %v", err)
 		}
-		d, err := readTranscriptFull(context.Background(), inPath, "")
+		d, err := transcriptview.ReadTranscriptFull(context.Background(), inPath, "")
 		if err != nil {
 			return // no header / unreadable: no-panic floor proven, stop
 		}
@@ -71,9 +72,9 @@ func FuzzTranscriptReplayStructured(f *testing.F) {
 		assertResumeHistoryIdempotent(t, d.Entries)
 
 		sid := d.Header.SessionID
-		_, _ = readStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
-		_, _ = validateStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
-		_, _ = readStrictChildTranscript(inPath, "", sid+"_mismatch", transcript.DefaultMaxLineBytes)
-		_, _ = readStrictChildTranscript(inPath, "", sid, 4)
+		_, _ = transcriptview.ReadStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
+		_, _ = transcriptview.ValidateStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
+		_, _ = transcriptview.ReadStrictChildTranscript(inPath, "", sid+"_mismatch", transcript.DefaultMaxLineBytes)
+		_, _ = transcriptview.ReadStrictChildTranscript(inPath, "", sid, 4)
 	})
 }

@@ -9,7 +9,7 @@ package agent
 // is unchanged.
 //
 // Not parallel: the hydration open counter swaps the package-level
-// openTranscriptFile seam.
+// transcriptview.OpenTranscriptFile seam.
 
 import (
 	"bytes"
@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -73,8 +74,8 @@ func countTranscriptOpens(t *testing.T, s *Session) func() int {
 	path := s.TranscriptPath()
 	var mu sync.Mutex
 	opens := 0
-	original := openTranscriptFile
-	openTranscriptFile = func(p, root string) (io.ReadCloser, error) {
+	original := transcriptview.OpenTranscriptFile
+	transcriptview.OpenTranscriptFile = func(p, root string) (io.ReadCloser, error) {
 		rc, err := original(p, root)
 		if err == nil && p == path {
 			mu.Lock()
@@ -83,7 +84,7 @@ func countTranscriptOpens(t *testing.T, s *Session) func() int {
 		}
 		return rc, err
 	}
-	t.Cleanup(func() { openTranscriptFile = original })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = original })
 	return func() int {
 		mu.Lock()
 		defer mu.Unlock()
@@ -318,7 +319,7 @@ func TestHydrationMemoServesTheRecordedBytes(t *testing.T) {
 		t.Fatalf("resident history holds %d stubs, want 6", len(stubs))
 	}
 	for _, stub := range stubs {
-		fresh, err := readTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stub.Stored.Offset, stub.Stored.Length)
+		fresh, err := transcriptview.ReadTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stub.Stored.Offset, stub.Stored.Length)
 		if err != nil {
 			t.Fatalf("read recorded line at %d+%d: %v", stub.Stored.Offset, stub.Stored.Length, err)
 		}

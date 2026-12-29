@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
@@ -325,9 +326,9 @@ return { computed: sub.base + 1, tag: sub.tag };
 	// Verify persisted Turn.CodeCalls records the child agent call as completed.
 	sessID := root.ID()
 	root.Close()
-	td, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, sessID), "")
+	td, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, sessID), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var agentRecords []schema.CodeAgentCallRecord
 	for _, entry := range td.Entries {

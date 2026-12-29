@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -108,7 +109,7 @@ func windowRecordSession(t *testing.T) *Session {
 
 func lastModelSwitchRecord(t *testing.T, sess *Session) schema.ModelSwitchInfo {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

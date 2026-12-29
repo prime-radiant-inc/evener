@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -410,7 +411,7 @@ func TestSkillActivation_RecordTurnCopiesTypedState(t *testing.T) {
 		t.Fatal("recordTurn inferred inventory from provisional outcome")
 	}
 	s.Close()
-	data, err := readTranscriptFull(context.Background(), path, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
 		t.Fatal(err)
 	}

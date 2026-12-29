@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
@@ -264,9 +265,9 @@ func TestSession_EventSystem_UserInputCarriesTurnIndex(t *testing.T) {
 	}
 
 	tpath := schema.SessionTranscriptPath(dir, sessID)
-	_, entries, _, err := readTranscript(context.Background(), tpath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	var transcriptTurns []int
 	for i, e := range entries {

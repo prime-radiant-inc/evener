@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -249,7 +250,7 @@ func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
 		if hydrated.Message.Text() != want.text {
 			t.Fatalf("hydrated %s text = %q, want %q from its own seed line", want.name, hydrated.Message.Text(), want.text)
 		}
-		seed, err := readTranscriptEntryAt(context.Background(), child.TranscriptPath(), child.stateDir, hydrated.Stored.Offset, hydrated.Stored.Length)
+		seed, err := transcriptview.ReadTranscriptEntryAt(context.Background(), child.TranscriptPath(), child.stateDir, hydrated.Stored.Offset, hydrated.Stored.Length)
 		if err != nil {
 			t.Fatalf("read %s seed line: %v", want.name, err)
 		}

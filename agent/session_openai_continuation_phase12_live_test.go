@@ -17,6 +17,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
@@ -154,7 +155,7 @@ func TestSession_OpenAIResponsesContinuationPhase12PublicLiveProof(t *testing.T)
 	}
 	closed = true
 
-	transcriptData, err := readTranscriptFull(context.Background(), transcriptPath, "")
+	transcriptData, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, "")
 	if err != nil {
 		t.Fatalf("read semantic transcript: %v", err)
 	}

@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
@@ -360,7 +362,7 @@ func buildSessionRecord(c findCandidate, snips []snippet, currentID string, curr
 	return sessionRecord{
 		TranscriptRef: refFor(c.projectID, c.meta.ID),
 		Kind:          sessionKind(c.meta),
-		Title:         firstLineClamp(schema.SessionDisplayName(c.meta), 120),
+		Title:         runetrim.FirstLineClamp(schema.SessionDisplayName(c.meta), 120),
 		UpdatedAt:     updatedAt,
 		ApproxTurns:   turnCount,
 		ParentRef:     parentRef,
@@ -725,11 +727,11 @@ func contentSnippets(ctx context.Context, bucketDir, sessionID, query, needle st
 	if err := symlinkErrorDeep(path, bucketDir); err != nil {
 		return nil, false
 	}
-	_, entries, _, err := readTranscript(ctx, path, bucketDir)
+	_, entries, _, err := transcriptview.ReadTranscript(ctx, path, bucketDir)
 	if err != nil {
 		return nil, false
 	}
-	entries = publicTranscriptEntries(entries)
+	entries = transcriptview.PublicTranscriptEntries(entries)
 	collector := newSnippetCollector(0)
 	for i := range entries {
 		text := rawEntryText(entries[i].Turn)
@@ -738,7 +740,7 @@ func contentSnippets(ctx context.Context, bucketDir, sessionID, query, needle st
 		}
 		seq := i
 		if entries[i].Turn.Kind == schema.TurnToolResults {
-			if owner, ok := owningAssistantSeq(entries, i); ok {
+			if owner, ok := transcriptview.OwningAssistantSeq(entries, i); ok {
 				seq = owner
 			}
 		}
@@ -2521,7 +2523,7 @@ func makeSnippet(text, query string, width int) string {
 	lower := strings.ToLower(flat)
 	idx := strings.Index(lower, strings.ToLower(query))
 	if idx < 0 {
-		return truncRunes(flat, width)
+		return runetrim.TruncRunes(flat, width)
 	}
 
 	runes := []rune(flat)

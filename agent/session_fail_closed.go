@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -247,7 +248,7 @@ func (s *Session) endTurnCutByDisk(ctx context.Context, message queuedClientMuta
 // the turn is finished.
 func (s *Session) reconcileCutTurn(cut *cutTurn) (finished bool, err error) {
 	if !cut.reopened.Load() {
-		_, entries, _, err := readTranscript(context.Background(), s.TranscriptPath(), s.stateDir)
+		_, entries, _, err := transcriptview.ReadTranscript(context.Background(), s.TranscriptPath(), s.stateDir)
 		if err != nil {
 			return false, err
 		}

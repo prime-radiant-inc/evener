@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -163,10 +164,10 @@ func TestForkSession_CopiesPrefixAndAppliesEdit(t *testing.T) {
 		t.Error("child transcript does not contain the edited message text")
 	}
 
-	// Read child transcript via readTranscript and verify structure.
-	_, entries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	// Read child transcript via transcriptview.ReadTranscript and verify structure.
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript(child): %v", err)
+		t.Fatalf("transcriptview.ReadTranscript(child): %v", err)
 	}
 
 	// Expected entries:
@@ -970,9 +971,9 @@ func TestRootForkReusesParentSystemPromptVerbatim(t *testing.T) {
 
 func sessionHeader(t *testing.T, stateDir, id string) transcript.Header {
 	t.Helper()
-	hdr, _, _, err := readTranscript(t.Context(), schema.SessionTranscriptPath(stateDir, id), stateDir)
+	hdr, _, _, err := transcriptview.ReadTranscript(t.Context(), schema.SessionTranscriptPath(stateDir, id), stateDir)
 	if err != nil {
-		t.Fatalf("readTranscript(%s): %v", id, err)
+		t.Fatalf("transcriptview.ReadTranscript(%s): %v", id, err)
 	}
 	return hdr
 }
@@ -983,9 +984,9 @@ func sessionHeader(t *testing.T, stateDir, id string) transcript.Header {
 func rewriteLegacyForkHeader(t *testing.T, stateDir, childID string, legacyPrompt string) {
 	t.Helper()
 	tpath := schema.SessionTranscriptPath(stateDir, childID)
-	hdr, entries, _, err := readTranscript(t.Context(), tpath, stateDir)
+	hdr, entries, _, err := transcriptview.ReadTranscript(t.Context(), tpath, stateDir)
 	if err != nil {
-		t.Fatalf("readTranscript(%s): %v", childID, err)
+		t.Fatalf("transcriptview.ReadTranscript(%s): %v", childID, err)
 	}
 	hdr.SystemPrompt = legacyPrompt
 	if err := os.Remove(tpath); err != nil {

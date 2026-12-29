@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
@@ -117,9 +118,9 @@ func TestAsideSession_CopiesFullTranscriptAtTip(t *testing.T) {
 	// Child transcript is the full parent transcript: 4 entries ending on the
 	// final ASSISTANT turn.
 	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
-	header, entries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	header, entries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript(child): %v", err)
+		t.Fatalf("transcriptview.ReadTranscript(child): %v", err)
 	}
 	if header.ParentSessionID != parentID {
 		t.Errorf("child header ParentSessionID: got %q, want %q", header.ParentSessionID, parentID)
@@ -361,9 +362,9 @@ func TestAsideSession_WithForkModel(t *testing.T) {
 	if childMeta.Config.Sandbox != "workspace-write" {
 		t.Fatalf("childMeta sandbox = %q, want inherited %q", childMeta.Config.Sandbox, "workspace-write")
 	}
-	childHeader, entries, _, err := readTranscript(context.Background(), schema.SessionTranscriptPath(stateDir, childID), "")
+	childHeader, entries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(stateDir, childID), "")
 	if err != nil {
-		t.Fatalf("readTranscript(child): %v", err)
+		t.Fatalf("transcriptview.ReadTranscript(child): %v", err)
 	}
 	if childHeader.ProfileID != "anthropic" || childHeader.Model != "claude-opus-4-5" {
 		t.Fatalf("childHeader profile/model = (%q, %q), want (%q, %q)", childHeader.ProfileID, childHeader.Model, "anthropic", "claude-opus-4-5")

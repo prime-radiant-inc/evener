@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -730,7 +731,7 @@ func TestEnvironmentContextResetIsAtomicWithFoldPublication(t *testing.T) {
 	if got := countEnvironmentTurns(s); got != 1 {
 		t.Fatalf("deferred fold flush reset the fresh tracker: got %d environment turns", got)
 	}
-	data, err := readTranscriptFull(context.Background(), s.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), s.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -863,7 +864,7 @@ func TestEnvironmentContextFirstAppendBetweenFoldSnapshotAndPublicationStaysSile
 	if countEnvironmentTurns(s) != before {
 		t.Fatalf("merged environment duplicated after fold: before=%d after=%d", before, countEnvironmentTurns(s))
 	}
-	data, err := readTranscriptFull(context.Background(), s.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), s.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

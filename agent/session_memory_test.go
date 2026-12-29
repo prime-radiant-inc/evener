@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
@@ -301,12 +302,12 @@ func TestMemoryContextProjection(t *testing.T) {
 			}
 		})
 		t.Run("CLI", func(t *testing.T) {
-			cli := renderMarkdown(transcript.Header{SessionID: s.id}, entries, 0, renderOpts{})
+			cli := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{})
 			if !strings.Contains(cli, fmt.Sprintf("## Turn %d — Memory context", i)) {
 				t.Fatal("CLI lost memory context display identity")
 			}
 			full := i
-			exact := renderMarkdown(transcript.Header{SessionID: s.id}, entries, 0, renderOpts{fullResultFor: &full})
+			exact := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{ExpandTurn: &full})
 			if !strings.Contains(exact, opaque) {
 				t.Fatal("CLI exact expansion lost persisted memory data")
 			}
@@ -1016,7 +1017,7 @@ func TestMemoryContextForkInvalidation(t *testing.T) {
 			default:
 				t.Fatal("forked child did not reach the model request")
 			}
-			data, err := readTranscriptFull(context.Background(), transcriptPath(child.sess.stateDir, child.sess.id), "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(child.sess.stateDir, child.sess.id), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3132,7 +3133,7 @@ func TestMemoryGenericDelivery(t *testing.T) {
 				return strings.ReplaceAll(text, ref, fmt.Sprintf("artifact:memoryFixture%d", arm+1))
 			})...)
 		}
-		cli := renderMarkdown(transcript.Header{}, entries, 1, renderOpts{})
+		cli := renderEntriesPageMarkdown(t, entries, transcriptview.MarkdownOptions{})
 		// The head sentinel and actual recovery route survive the ordinary CLI
 		// preview. Full artifacts remain accessible through read_transcript.
 		if !strings.Contains(cli, "opaque-delivery-001-") || !strings.Contains(cli, ref) {

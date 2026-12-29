@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -109,9 +110,9 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatalf("LoadHead after DoorSynced commit = (%q, %q, %v), want (%q, val=42, nil)", gotGen, gotSnap, err, g1)
 		}
 
-		data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
+		data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
 		if err != nil {
-			t.Fatalf("readTranscriptFull: %v", err)
+			t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 		}
 		var found *schema.Turn
 		for i := range data.Entries {
@@ -261,9 +262,9 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatalf("warm worker should remain alive when transcript entry was retained-unsynced")
 		}
 
-		data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
+		data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
 		if err != nil {
-			t.Fatalf("readTranscriptFull: %v", err)
+			t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 		}
 		toolResultTurns := 0
 		for _, entry := range data.Entries {
@@ -400,9 +401,9 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 			t.Fatalf("LoadHead after canceled round = (%q, %q, %v), want (%q, cell1+cell3, nil)", durGen, gotSnap, err, g3)
 		}
 
-		data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
+		data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
 		if err != nil {
-			t.Fatalf("readTranscriptFull: %v", err)
+			t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 		}
 		var found *schema.Turn
 		for i := range data.Entries {
@@ -432,9 +433,9 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		cancelCalls := []llm.ToolCallData{{ID: "call-ts-2", Name: "read_file", Type: "function"}}
 		s.appendCanceledToolResults(cancelCalls, nil, context.Canceled)
 
-		data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
+		data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
 		if err != nil {
-			t.Fatalf("readTranscriptFull: %v", err)
+			t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 		}
 		var persistedTurns []schema.Turn
 		for _, e := range data.Entries {

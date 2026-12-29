@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -493,7 +494,7 @@ func countTurnLimitEvents(evs []events.SessionEvent) int {
 // NoticeTurnLimit entries. It fails the test on a transcript read error.
 func countTurnLimitNotices(t *testing.T, path string) int {
 	t.Helper()
-	_, entries, _, err := readTranscript(context.Background(), path, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}

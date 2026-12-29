@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/llm"
 )
 
@@ -562,7 +563,7 @@ func isNeutralJobFormat(value any) bool {
 		return true
 	}
 	format, ok := value.(string)
-	return ok && (format == "" || strings.TrimSpace(format) == formatMarkdown)
+	return ok && (format == "" || strings.TrimSpace(format) == transcriptview.FormatMarkdown)
 }
 
 // unsupportedDelegateWaitOption prevents argument repair from turning an

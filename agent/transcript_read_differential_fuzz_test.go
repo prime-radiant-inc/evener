@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/fuzz/schemagen"
 )
@@ -31,32 +32,32 @@ func FuzzTranscriptReadersAgree(f *testing.F) {
 			t.Fatalf("write transcript: %v", err)
 		}
 
-		full, fullErr := readTranscriptFull(context.Background(), path, "")
+		full, fullErr := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 		if fullErr != nil {
 			return // no valid header line: outside the agreement domain
 		}
 
 		// Gate A: the lenient scanner readers must agree on header + entries.
-		lh, lentries, _, lerr := readTranscript(context.Background(), path, "")
+		lh, lentries, _, lerr := transcriptview.ReadTranscript(context.Background(), path, "")
 		if lerr != nil {
-			t.Fatalf("readTranscriptFull accepted the file but readTranscript rejected it: %v\n  transcript=%s", lerr, raw)
+			t.Fatalf("ReadTranscriptFull accepted the file but ReadTranscript rejected it: %v\n  transcript=%s", lerr, raw)
 		}
-		assertReaderHeadersEqual(t, "readTranscript", lh, "readTranscriptFull", full.Header, raw)
-		assertReaderEntriesEqual(t, "readTranscript", lentries, "readTranscriptFull", full.Entries, raw)
+		assertReaderHeadersEqual(t, "ReadTranscript", lh, "ReadTranscriptFull", full.Header, raw)
+		assertReaderEntriesEqual(t, "ReadTranscript", lentries, "ReadTranscriptFull", full.Entries, raw)
 
 		// Gate B: when every line decoded cleanly, the strict reader must also
 		// accept and agree on header and entries.
 		if full.Skipped != 0 {
 			return
 		}
-		strict, strictErr := readStrictChildTranscript(path, "", full.Header.SessionID, transcript.DefaultMaxLineBytes)
+		strict, strictErr := transcriptview.ReadStrictChildTranscript(path, "", full.Header.SessionID, transcript.DefaultMaxLineBytes)
 		if strictErr != nil {
 			t.Fatalf("full reader saw a clean transcript (0 skipped) but strict reader rejected it: %v\n  transcript=%s", strictErr, raw)
 		}
 		if strict.Skipped != 0 {
 			t.Fatalf("strict reader skipped %d clean lines that the full reader accepted\n  transcript=%s", strict.Skipped, raw)
 		}
-		assertReaderHeadersEqual(t, "readTranscriptFull", full.Header, "strict", strict.Header, raw)
-		assertReaderEntriesEqual(t, "readTranscriptFull", full.Entries, "strict", strict.Entries, raw)
+		assertReaderHeadersEqual(t, "ReadTranscriptFull", full.Header, "strict", strict.Header, raw)
+		assertReaderEntriesEqual(t, "ReadTranscriptFull", full.Entries, "strict", strict.Entries, raw)
 	})
 }

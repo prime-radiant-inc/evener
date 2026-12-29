@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/fuzz/schemagen"
@@ -26,13 +27,13 @@ import (
 // generateTranscript builds a valid-but-adversarial transcript JSONL blob from a
 // byte Source. It is the structure-aware counterpart to the raw-byte
 // FuzzTranscriptReplay corpus: where random bytes almost always die at the first
-// json.Unmarshal of the header line (so readTranscriptFull returns early and the
+// json.Unmarshal of the header line (so transcriptview.ReadTranscriptFull returns early and the
 // write/read and resume oracles never run), this synthesizes a real header
 // followed by a legal sequence of entries covering EVERY turn kind
 // (USER_INPUT/STEERING/ASSISTANT/TOOL/TOOL_RESULTS/SYSTEM/CHECKPOINT/SUMMARY) and
 // every content-part kind (text/thinking/redacted_thinking/tool_call/tool_result/
 // image/audio/document/web_search), so the fuzzer spends its budget inside
-// readTranscriptFull, the strict child reader,
+// transcriptview.ReadTranscriptFull, the strict child reader,
 // ResumeHistory, and repairOrphanedToolResults rather than in the JSON tokenizer.
 //
 // Adversarial content lives where the typed decoders accept it: tool_call/result
@@ -82,7 +83,7 @@ func generateTranscript(s schemagen.Source) ([]byte, error) {
 	// against generateTranscript before and after, all 8 entries produce
 	// byte-identical transcripts. len(g.lines) > 1 keeps the bit from ever
 	// tearing the header line when num_lines draws 0 (a torn header fails
-	// readTranscriptFull outright, before Gate A even runs, wasting the draw on
+	// transcriptview.ReadTranscriptFull outright, before Gate A even runs, wasting the draw on
 	// an input outside the three-reader agreement domain).
 	tornTail := len(g.lines) > 1 && s.Bool("torn_tail")
 	var out []byte
@@ -551,7 +552,7 @@ func (g *transcriptGen) bytesField(label string) []byte {
 // TestTranscriptGenReachesDeeper is the evidence (and determinism guard)
 // for lane 8.4. Over a fixed-seed Monte Carlo it measures, for each target, the
 // fraction of inputs whose first line decodes as a transcript header (so
-// readTranscriptFull returns nil and the oracles run at all) and the fraction
+// transcriptview.ReadTranscriptFull returns nil and the oracles run at all) and the fraction
 // that yield at least one decoded entry (so the write/read + resume oracles run
 // over real turns). Raw random bytes essentially never form a valid header line;
 // the structured generator does so on nearly every input.
@@ -573,13 +574,13 @@ func TestTranscriptGenReachesDeeper(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "probe.jsonl")
 
-	write := func(b []byte) transcriptData {
+	write := func(b []byte) transcriptview.Data {
 		if err := os.WriteFile(path, b, 0o644); err != nil {
 			t.Fatalf("write probe: %v", err)
 		}
-		d, err := readTranscriptFull(context.Background(), path, "")
+		d, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 		if err != nil {
-			return transcriptData{Skipped: -1} // sentinel: header did not decode
+			return transcriptview.Data{Skipped: -1} // sentinel: header did not decode
 		}
 		return d
 	}
@@ -728,27 +729,27 @@ func TestTranscriptReadersAgreeSanity(t *testing.T) {
 		t.Fatalf("write transcript: %v", err)
 	}
 
-	full, err := readTranscriptFull(context.Background(), path, "")
+	full, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
-	lh, lentries, lskipped, err := readTranscript(context.Background(), path, "")
+	lh, lentries, lskipped, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
-	strict, err := readStrictChildTranscript(path, "", full.Header.SessionID, transcript.DefaultMaxLineBytes)
+	strict, err := transcriptview.ReadStrictChildTranscript(path, "", full.Header.SessionID, transcript.DefaultMaxLineBytes)
 	if err != nil {
-		t.Fatalf("readStrictChildTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadStrictChildTranscript: %v", err)
 	}
 
 	if lskipped != 0 || full.Skipped != 0 || strict.Skipped != 0 {
-		t.Fatalf("clean transcript reported skips: readTranscript=%d full=%d strict=%d", lskipped, full.Skipped, strict.Skipped)
+		t.Fatalf("clean transcript reported skips: transcriptview.ReadTranscript=%d full=%d strict=%d", lskipped, full.Skipped, strict.Skipped)
 	}
 	if len(full.Entries) != 3 {
 		t.Fatalf("expected 3 entries, got %d", len(full.Entries))
 	}
-	assertReaderHeadersEqual(t, "readTranscript", lh, "readTranscriptFull", full.Header, []byte(tx))
-	assertReaderHeadersEqual(t, "readTranscriptFull", full.Header, "strict", strict.Header, []byte(tx))
-	assertReaderEntriesEqual(t, "readTranscript", lentries, "readTranscriptFull", full.Entries, []byte(tx))
-	assertReaderEntriesEqual(t, "readTranscriptFull", full.Entries, "strict", strict.Entries, []byte(tx))
+	assertReaderHeadersEqual(t, "transcriptview.ReadTranscript", lh, "transcriptview.ReadTranscriptFull", full.Header, []byte(tx))
+	assertReaderHeadersEqual(t, "transcriptview.ReadTranscriptFull", full.Header, "strict", strict.Header, []byte(tx))
+	assertReaderEntriesEqual(t, "transcriptview.ReadTranscript", lentries, "transcriptview.ReadTranscriptFull", full.Entries, []byte(tx))
+	assertReaderEntriesEqual(t, "transcriptview.ReadTranscriptFull", full.Entries, "strict", strict.Entries, []byte(tx))
 }

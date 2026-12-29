@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -24,9 +25,9 @@ import (
 // transcriptTurnKinds returns the kind of every entry in a transcript file.
 func transcriptTurnKinds(t *testing.T, path string) []schema.TurnKind {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), path, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	kinds := make([]schema.TurnKind, 0, len(data.Entries))
 	for _, e := range data.Entries {

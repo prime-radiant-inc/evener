@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/llm"
@@ -63,7 +64,7 @@ func TestDelegateContextKeepsFoldCopyRelation(t *testing.T) {
 		t.Fatalf("the copy names entry %d, want %d: the inherited original's own position in the child", got, wantOriginal)
 	}
 
-	public := publicTranscriptEntries(inherited)
+	public := transcriptview.PublicTranscriptEntries(inherited)
 	if len(public) != 2 {
 		t.Fatalf("child's public view holds %d entries, want 2 (the original and the marker; the copy repeats the original)", len(public))
 	}

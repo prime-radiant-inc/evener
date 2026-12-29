@@ -21,9 +21,9 @@ import (
 )
 
 func TestDelegateReadOnly_HistoricalSendRendersWithoutLiveAlias(t *testing.T) {
-	got := toolInputSummary("job_send_message", json.RawMessage(`{"target":"job_historical_activation","message":"what happened?"}`))
-	if got != "job_historical_activation `what happened?`" {
-		t.Fatalf("historical send summary = %q", got)
+	line := renderedToolCardLine(t, "job_send_message", `{"target":"job_historical_activation","message":"what happened?"}`)
+	if !strings.Contains(line, "job_historical_activation `what happened?`") {
+		t.Fatalf("historical send card = %q", line)
 	}
 }
 

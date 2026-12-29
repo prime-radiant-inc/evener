@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -1181,7 +1182,7 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 		if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindNotification || s.history[0].OwningTurnID != "turn_owner" || s.history[0].Message.Text() != "durable steer" {
 			t.Fatalf("durable steering history = %+v", s.history)
 		}
-		loaded, err := readTranscriptFull(context.Background(), path, "")
+		loaded, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 		if err != nil {
 			t.Fatalf("read persisted transcript: %v", err)
 		}

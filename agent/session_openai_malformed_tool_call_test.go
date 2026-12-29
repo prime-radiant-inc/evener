@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -181,12 +182,12 @@ func TestSession_OpenAIResponsesMalformedToolCallRecoveryUsesSafeReplay(t *testi
 		t.Fatalf("tool result content = %q, want failing-input excerpt", got)
 	}
 
-	_, entries, skipped, err := readTranscript(context.Background(), transcriptPath, "")
+	_, entries, skipped, err := transcriptview.ReadTranscript(context.Background(), transcriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	if skipped != 0 {
-		t.Fatalf("readTranscript skipped %d records, want 0", skipped)
+		t.Fatalf("transcriptview.ReadTranscript skipped %d records, want 0", skipped)
 	}
 	durableHistory := ResumeHistory(entries)
 	type thinkingRecord struct {

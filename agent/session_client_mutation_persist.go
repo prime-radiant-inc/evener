@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -176,7 +177,7 @@ func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID 
 
 func readClientMutationTranscriptItems(ctx context.Context, stateDir, sessionID string) (map[string]clientMutationTranscriptItems, error) {
 	recorded := map[string]clientMutationTranscriptItems{}
-	f, err := openTranscriptFile(schema.SessionTranscriptPath(stateDir, sessionID), stateDir)
+	f, err := transcriptview.OpenTranscriptFile(schema.SessionTranscriptPath(stateDir, sessionID), stateDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return recorded, nil
 	}

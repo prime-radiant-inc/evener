@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -875,7 +876,7 @@ func TestClientMutation_IncorporationFailureCrashBoundariesRecoverWithoutDuplica
 // TestRestoreSession_RestoredTranscriptIncludesClientMutationFailureRecovery
 // pins restore-tail transcript visibility across the failure-recovery append:
 // the entries restore hands to rearmRootDelegateAttentionFromTranscript and the
-// TranscriptEntries count on SessionStart must match what readTranscriptFull
+// TranscriptEntries count on SessionStart must match what transcriptview.ReadTranscriptFull
 // sees in the same file, rather than keeping the pre-recovery list.
 func TestRestoreSession_RestoredTranscriptIncludesClientMutationFailureRecovery(t *testing.T) {
 	t.Parallel()
@@ -942,9 +943,9 @@ func TestRestoreSession_RestoredTranscriptIncludesClientMutationFailureRecovery(
 				t.Fatal("restore handed over no transcript entries")
 			}
 			path := transcriptPath(restored.stateDir, restored.id)
-			onDisk, err := readTranscriptFull(context.Background(), path, "")
+			onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 			if err != nil {
-				t.Fatalf("readTranscriptFull: %v", err)
+				t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 			}
 			if len(entries) != len(onDisk.Entries) {
 				t.Fatalf("retained entries = %d, on-disk entries = %d; the recovery append must be visible to the retained list", len(entries), len(onDisk.Entries))

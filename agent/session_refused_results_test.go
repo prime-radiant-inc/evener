@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -135,7 +136,7 @@ func TestACompactionCarriesRefusedResults(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			data, err := readTranscriptFull(context.Background(), s.TranscriptPath(), "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), s.TranscriptPath(), "")
 			if err != nil {
 				t.Fatal(err)
 			}

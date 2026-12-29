@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -252,7 +253,7 @@ func TestTranscriptFrontierBindingFailedConstructors(t *testing.T) {
 			}
 		}
 		cfg.testOnly.contextStrategyOverride = restoreToolsHookStrategy{tools: func() []tool.RegisteredTool {
-			onDisk, err := readTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
+			onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
 			if err != nil {
 				t.Fatal(err)
 			}

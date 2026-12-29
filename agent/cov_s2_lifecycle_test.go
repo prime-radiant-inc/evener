@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -17,7 +18,7 @@ func TestS2Cov_HandleCompactionTurn_WritesTranscriptAndEmitsEvent(t *testing.T) 
 	dir := t.TempDir()
 	sess := newSession(t, withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: dir}))
 	path := transcriptPath(dir, sess.ID())
-	before, err := readTranscriptFull(context.Background(), path, "")
+	before, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read transcript before compaction: %v", err)
 	}
@@ -38,7 +39,7 @@ func TestS2Cov_HandleCompactionTurn_WritesTranscriptAndEmitsEvent(t *testing.T) 
 
 	sess.handleCompactionTurn(schema.NewTurn(schema.TurnSummary, llm.Assistant("a compaction summary")))
 
-	after, err := readTranscriptFull(context.Background(), path, "")
+	after, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read transcript after compaction: %v", err)
 	}

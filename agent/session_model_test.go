@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -2399,9 +2400,9 @@ func TestSession_ProviderErrorDoesNotRecordAssistantTurn(t *testing.T) {
 		t.Fatal("TranscriptPath is empty; session lacks state dir")
 	}
 
-	data, rerr := readTranscriptFull(context.Background(), tpath, "")
+	data, rerr := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if rerr != nil {
-		t.Fatalf("readTranscriptFull: %v", rerr)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", rerr)
 	}
 	for _, entry := range data.Entries {
 		if entry.Turn.Kind == schema.TurnAssistant {
@@ -2436,9 +2437,9 @@ func TestSession_SingleAttemptMetadataRecorded(t *testing.T) {
 	if tpath == "" {
 		t.Fatal("TranscriptPath is empty")
 	}
-	data, err := readTranscriptFull(context.Background(), tpath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	if len(data.Entries) == 0 {
 		t.Fatalf("no transcript entries")
@@ -2520,9 +2521,9 @@ func TestSession_SanitizesCustomAdapterEndpointMetadata(t *testing.T) {
 			transcriptPath := sess.TranscriptPath()
 			sess.Close()
 
-			data, err := readTranscriptFull(context.Background(), transcriptPath, "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, "")
 			if err != nil {
-				t.Fatalf("readTranscriptFull: %v", err)
+				t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 			}
 			var assistant schema.Turn
 			for _, entry := range data.Entries {
@@ -2752,9 +2753,9 @@ func TestProviderErrorTranscriptRemainsSemanticOnly(t *testing.T) {
 		t.Fatal("TranscriptPath is empty; session lacks state dir")
 	}
 
-	data, rerr := readTranscriptFull(context.Background(), tpath, "")
+	data, rerr := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if rerr != nil {
-		t.Fatalf("readTranscriptFull: %v", rerr)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", rerr)
 	}
 	for _, entry := range data.Entries {
 		if entry.Turn.Kind == schema.TurnAssistant {

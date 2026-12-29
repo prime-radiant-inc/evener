@@ -13,6 +13,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -176,7 +177,7 @@ func FuzzRfzForkSession(f *testing.F) {
 		}
 
 		childPath := schema.SessionTranscriptPath(stateDir, childID)
-		_, entries, _, rerr := readTranscript(context.Background(), childPath, "")
+		_, entries, _, rerr := transcriptview.ReadTranscript(context.Background(), childPath, "")
 		if rerr != nil {
 			t.Fatalf("child transcript unreadable after successful fork: %v", rerr)
 		}

@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -695,7 +696,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 	if path != "" {
 		// The interrupt that sends us here already cancelled ctx; the durable
 		// transcript must still be read to reconcile the boundary.
-		_, entries, _, err := readTranscript(context.Background(), path, s.stateDir)
+		_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, s.stateDir)
 		if err == nil {
 			restoredEntries = transcript.EntriesOf(entries)
 			restoredSuperseded = supersededDelegateAttentionIDs(restoredEntries)

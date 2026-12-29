@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -412,14 +413,14 @@ func TestDelegateResourceBootstrap_MetadataEACCESPreservesResumability(t *testin
 
 func TestDelegateResourceBootstrap_TranscriptEIOPreservesResumability(t *testing.T) {
 	fixture := newIdleDelegateRestoreInputFixture(t)
-	previousOpen := openTranscriptFile
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	previousOpen := transcriptview.OpenTranscriptFile
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		if filepath.Clean(path) == filepath.Clean(fixture.transcriptPath) {
 			return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EIO}
 		}
 		return previousOpen(path, root)
 	}
-	t.Cleanup(func() { openTranscriptFile = previousOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = previousOpen })
 
 	assertOperationalRestoreInputErrorPreservesDelegate(t, fixture, testConfig{}, syscall.EIO)
 }

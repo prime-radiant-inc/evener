@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -1000,9 +1001,9 @@ func TestImageBlindTargetKeepsImageSteeredDuringOpeningPromptHook(t *testing.T) 
 			if got := userImagesInHistory(history); len(got) != tc.wantHistory {
 				t.Fatalf("live history carries %d user image(s), want %d: the request projection must not mutate stored turns", len(got), tc.wantHistory)
 			}
-			data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 			if err != nil {
-				t.Fatalf("readTranscriptFull: %v", err)
+				t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 			}
 			if got := userImagesInHistory(ResumeHistory(data.Entries)); len(got) != tc.wantHistory {
 				t.Fatalf("reloaded history carries %d user image(s), want %d", len(got), tc.wantHistory)
@@ -1310,9 +1311,9 @@ func TestQuotaWaitModelSwitchKeepsCurrentTurnUserImages(t *testing.T) {
 	if live := userImagesInHistory(history); len(live) != 3 {
 		t.Fatalf("live history carries %d user image(s), want the older historical, opening prompt, and steering images", len(live))
 	}
-	data, err := readTranscriptFull(context.Background(), res.sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), res.sess.TranscriptPath(), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	if persisted := userImagesInHistory(ResumeHistory(data.Entries)); len(persisted) != 3 {
 		t.Fatalf("persisted history carries %d user image(s), want the older historical, opening prompt, and steering images", len(persisted))

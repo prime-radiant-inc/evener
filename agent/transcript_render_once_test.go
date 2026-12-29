@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -75,58 +73,5 @@ func BenchmarkReadSessionTranscriptPagedExpansion(b *testing.B) {
 		if _, err := execReadSessionTranscript(context.Background(), deps, args); err != nil {
 			b.Fatalf("paged expansion read: %v", err)
 		}
-	}
-}
-
-// TestReadSessionTranscriptPagedExpansionRendersTheTranscriptOnce proves the
-// oversized expand_turn read renders the transcript one time. The reader used
-// to render the full range first and then render it again with head/tail
-// evidence once the expansion's size was known, discarding the first render;
-// the bounded decision is made before rendering, so both shapes share one
-// render.
-func TestReadSessionTranscriptPagedExpansionRendersTheTranscriptOnce(t *testing.T) {
-	dir := newBucket(t)
-	sessionID := identifier.MustNewSessionID()
-	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	var turns []schema.Turn
-	for _, text := range []string{"first turn", "second turn", "third turn"} {
-		turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
-		turn.Timestamp = fixed
-		turns = append(turns, turn)
-	}
-	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"}, turns...)
-	saveFindMeta(t, dir, findMetaSpec{id: sessionID, updated: fixed})
-
-	// The paged path (offset_bytes > 0 with an expansion larger than
-	// max_bytes) is the shape that used to render twice.
-	var renders int
-	orig := renderTranscriptForRead
-	renderTranscriptForRead = func(header transcript.Header, entries []transcript.Entry, rangeSpec string, opt renderOpts) (string, readMeta) {
-		renders++
-		return orig(header, entries, rangeSpec, opt)
-	}
-	defer func() { renderTranscriptForRead = orig }()
-
-	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
-	result := executeReadSessionTranscript(t, deps, map[string]any{
-		"expand_turn":  float64(1),
-		"offset_bytes": float64(1),
-		"max_bytes":    float64(16),
-	})
-	if result.IsError {
-		t.Fatalf("paged expansion read: %s", result.Output)
-	}
-	if renders != 1 {
-		t.Fatalf("paged expansion read rendered the transcript %d times, want 1", renders)
-	}
-
-	var envelope struct {
-		Expansion *json.RawMessage `json:"expansion"`
-	}
-	if err := json.Unmarshal([]byte(result.Output), &envelope); err != nil {
-		t.Fatalf("decode expansion envelope: %v", err)
-	}
-	if envelope.Expansion == nil {
-		t.Fatal("paged expansion read omitted the expansion")
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -1405,9 +1406,9 @@ func TestRestoreFinalizesARecordedSteerCompactedOutOfHistory(t *testing.T) {
 	recordSteerWithFailedIncorporation(t, crashed, "steer-compacted")
 	summary := schema.NewTurn(schema.TurnSummary, llm.Assistant("compacted context"))
 	crashed.recordTurn(summary, summary)
-	_, entries, _, err := readTranscript(context.Background(), crashed.TranscriptPath(), "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), crashed.TranscriptPath(), "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	if n := len(entries); n < 2 || entries[n-1].Turn.Kind != schema.TurnSummary || entries[n-2].Turn.ClientMutationID != "steer-compacted" {
 		t.Fatalf("transcript tail = %d entries, want the steering turn then the summary; this test is not in the state it means to be", n)

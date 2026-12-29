@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -82,7 +82,7 @@ func TestTranscriptWriter_LargeEntry(t *testing.T) {
 	tw.Close()
 
 	// Read back and verify
-	_, entries, _, err := readTranscript(context.Background(), path, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,168 +96,6 @@ func TestTranscriptWriter_LargeEntry(t *testing.T) {
 	}
 	if got != bigContent {
 		t.Errorf("content length mismatch: got %d bytes, want %d", len(got), len(bigContent))
-	}
-}
-
-// --- readTranscript tests ---
-
-func TestReadTranscript_ReturnsHeaderAndEntries(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
-
-	header := transcript.Header{
-		SessionID:  "sess-read-001",
-		CreatedAt:  time.Date(2026, 2, 18, 12, 0, 0, 0, time.UTC),
-		ProfileID:  "anthropic-default",
-		Model:      "claude-opus-4-6",
-		WorkingDir: "/tmp/test",
-	}
-
-	w, err := transcript.NewWriter(path, header)
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("Hello")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("Hi there")),
-		schema.NewTurn(schema.TurnToolResults, llm.ToolResult("call-1", "result", false)),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("Done")),
-		schema.NewTurn(schema.TurnUserInput, llm.User("Thanks")),
-	}
-	for _, turn := range turns {
-		if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record: %v", err)
-		}
-	}
-	w.Close()
-
-	gotHeader, entries, _, err := readTranscript(context.Background(), path, "")
-	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
-	}
-
-	if gotHeader.SessionID != "sess-read-001" {
-		t.Errorf("header session_id = %q, want %q", gotHeader.SessionID, "sess-read-001")
-	}
-	if gotHeader.ProfileID != "anthropic-default" {
-		t.Errorf("header profile_id = %q, want %q", gotHeader.ProfileID, "anthropic-default")
-	}
-	if gotHeader.Model != "claude-opus-4-6" {
-		t.Errorf("header model = %q, want %q", gotHeader.Model, "claude-opus-4-6")
-	}
-
-	if len(entries) != 5 {
-		t.Fatalf("expected 5 entries, got %d", len(entries))
-	}
-
-	for i, entry := range entries {
-		if entry.Seq != i {
-			t.Errorf("entry %d seq = %d, want %d", i, entry.Seq, i)
-		}
-		if entry.Turn.Kind != turns[i].Kind {
-			t.Errorf("entry %d turn kind = %q, want %q", i, entry.Turn.Kind, turns[i].Kind)
-		}
-	}
-}
-
-func TestReadTranscript_PartialLastLine(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
-
-	header := transcript.Header{
-		SessionID: "sess-partial",
-		CreatedAt: time.Now().UTC(),
-		ProfileID: "test",
-		Model:     "test-model",
-	}
-
-	w, err := transcript.NewWriter(path, header)
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-
-	for i := range 3 {
-		if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("msg %d", i))), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record %d: %v", i, err)
-		}
-	}
-	w.Close()
-
-	// Append a partial JSON line (no closing brace, no trailing newline) to simulate crash.
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatalf("OpenFile: %v", err)
-	}
-	f.WriteString(`{"kind":"entry","seq":3,"turn":{"kind":"ASSISTANT"`)
-	f.Close()
-
-	gotHeader, entries, _, err := readTranscript(context.Background(), path, "")
-	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
-	}
-
-	if gotHeader.SessionID != "sess-partial" {
-		t.Errorf("header session_id = %q, want %q", gotHeader.SessionID, "sess-partial")
-	}
-
-	if len(entries) != 3 {
-		t.Fatalf("expected 3 entries (partial line skipped), got %d", len(entries))
-	}
-
-	for i, entry := range entries {
-		if entry.Seq != i {
-			t.Errorf("entry %d seq = %d, want %d", i, entry.Seq, i)
-		}
-	}
-}
-
-func TestReadTranscript_EmptyFile(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "empty.jsonl")
-
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	_, _, _, err := readTranscript(context.Background(), path, "")
-	if err == nil {
-		t.Fatal("expected error for empty file, got nil")
-	}
-}
-
-func TestReadTranscript_HeaderOnly(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
-
-	header := transcript.Header{
-		SessionID: "sess-header-only",
-		CreatedAt: time.Now().UTC(),
-		ProfileID: "test",
-		Model:     "test-model",
-	}
-
-	w, err := transcript.NewWriter(path, header)
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	w.Close()
-
-	gotHeader, entries, _, err := readTranscript(context.Background(), path, "")
-	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
-	}
-
-	if gotHeader.SessionID != "sess-header-only" {
-		t.Errorf("header session_id = %q, want %q", gotHeader.SessionID, "sess-header-only")
-	}
-
-	if len(entries) != 0 {
-		t.Errorf("expected 0 entries, got %d", len(entries))
 	}
 }
 
@@ -398,9 +236,9 @@ func TestSession_TranscriptCreatedOnNewSession(t *testing.T) {
 	}
 
 	// Read it back and verify the header.
-	header, entries, _, err := readTranscript(context.Background(), tpath, "")
+	header, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	if header.SessionID != sess.ID() {
 		t.Errorf("header session_id: got %q want %q", header.SessionID, sess.ID())
@@ -470,9 +308,9 @@ func TestSession_TranscriptRecordsTurns(t *testing.T) {
 
 	// Read the transcript and verify entries were recorded.
 	tpath := schema.SessionTranscriptPath(stateDir, sess.ID())
-	header, entries, _, err := readTranscript(context.Background(), tpath, "")
+	header, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	if header.SessionID != sess.ID() {
 		t.Errorf("header session_id mismatch")
@@ -539,7 +377,7 @@ func TestSession_TranscriptClosedOnSessionClose(t *testing.T) {
 
 	// After Close, the transcript file should be readable (properly flushed).
 	tpath := schema.SessionTranscriptPath(stateDir, sess.ID())
-	_, _, _, err := readTranscript(context.Background(), tpath, "")
+	_, _, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
 		t.Fatalf("transcript not readable after Close: %v", err)
 	}
@@ -574,7 +412,7 @@ func TestSubagent_TranscriptHasParentLinkage(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("expected 1 transcript, got %d", len(files))
 	}
-	hdr, _, _, err := readTranscript(context.Background(), files[0], "")
+	hdr, _, _, err := transcriptview.ReadTranscript(context.Background(), files[0], "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +449,7 @@ func TestRootSession_TranscriptHasEmptyParentFields(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("expected 1 transcript, got %d", len(files))
 	}
-	hdr, _, _, err := readTranscript(context.Background(), files[0], "")
+	hdr, _, _, err := transcriptview.ReadTranscript(context.Background(), files[0], "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,9 +619,9 @@ func TestSession_TranscriptFullLifecycle(t *testing.T) {
 
 	// --- Read the transcript ---
 	tpath := schema.SessionTranscriptPath(stateDir, sess.ID())
-	hdr, entries, _, err := readTranscript(context.Background(), tpath, "")
+	hdr, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 
 	// --- Verify header ---
@@ -897,86 +735,6 @@ func TestSession_StateDirSessionsPathConflictFailsClosedAtDelegateBootstrap(t *t
 	}
 }
 
-// --- Fix 2: readTranscript returns corrupt line count ---
-
-func TestReadTranscript_RejectsCorruptInteriorLines(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
-
-	// Write a valid transcript with 3 entries.
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "sess-corrupt",
-		CreatedAt: time.Now().UTC(),
-		ProfileID: "test",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	for i := range 3 {
-		if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("msg %d", i))), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record %d: %v", i, err)
-		}
-	}
-	w.Close()
-
-	// Insert two corrupt lines into the middle.
-	data, _ := os.ReadFile(path)
-	lines := bytes.Split(data, []byte("\n"))
-	// lines: header, entry0, entry1, entry2, "" (trailing)
-	// Insert corrupt lines between entry1 and entry2.
-	rebuilt := [][]byte{
-		lines[0], // header
-		lines[1], // entry0
-		[]byte(`{not valid json`),
-		lines[2], // entry1
-		[]byte(`also corrupt`),
-		lines[3], // entry2
-	}
-	os.WriteFile(path, bytes.Join(rebuilt, []byte("\n")), 0o644)
-	// Append final newline.
-	f, _ := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
-	f.WriteString("\n")
-	f.Close()
-
-	_, entries, skipped, err := readTranscript(context.Background(), path, "")
-	if !isTranscriptLineError(err) {
-		t.Fatalf("readTranscript = entries %d skipped %d err %v, want corruption error", len(entries), skipped, err)
-	}
-}
-
-func TestReadTranscript_ZeroCorruptLinesOnCleanFile(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
-
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "sess-clean",
-		CreatedAt: time.Now().UTC(),
-		ProfileID: "test",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("msg")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("Record: %v", err)
-	}
-	w.Close()
-
-	_, entries, skipped, err := readTranscript(context.Background(), path, "")
-	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 entry, got %d", len(entries))
-	}
-	if skipped != 0 {
-		t.Errorf("expected 0 skipped lines, got %d", skipped)
-	}
-}
-
 // --- Fix 3: transcript.OpenWriter single file handle ---
 
 func TestOpenTranscriptWriter_SingleFileHandle(t *testing.T) {
@@ -1023,9 +781,9 @@ func TestOpenTranscriptWriter_SingleFileHandle(t *testing.T) {
 	w2.Close()
 
 	// Read back: should have header + 3 clean entries, no partial line.
-	_, entries, skipped, err := readTranscript(context.Background(), path, "")
+	_, entries, skipped, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	if skipped != 0 {
 		t.Errorf("expected 0 skipped, got %d", skipped)
@@ -1057,9 +815,9 @@ func TestSession_TranscriptHeaderContainsSystemPrompt(t *testing.T) {
 	defer sess.Close()
 
 	tpath := schema.SessionTranscriptPath(stateDir, sess.ID())
-	header, _, _, err := readTranscript(context.Background(), tpath, "")
+	header, _, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 
 	if header.SystemPrompt == "" {
@@ -1072,190 +830,19 @@ func TestSession_TranscriptHeaderContainsSystemPrompt(t *testing.T) {
 	}
 }
 
-func TestTranscriptReadersRejectCorruptNonFinalLine(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "child-session",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append turn: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-	lines := readTranscriptLines(t, path)
-	if len(lines) != 2 {
-		t.Fatalf("transcript lines = %d, want header and entry", len(lines))
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open transcript for append: %v", err)
-	}
-	if _, err := f.WriteString("{not-json}\n"); err != nil {
-		t.Fatalf("append corrupt line: %v", err)
-	}
-	if _, err := f.WriteString(lines[1] + "\n"); err != nil {
-		t.Fatalf("append valid line: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("close append handle: %v", err)
-	}
-
-	if _, err := readStrictChildTranscript(path, "", "child-session", 0); err == nil || !strings.Contains(err.Error(), "corrupt_child_transcript") {
-		t.Fatalf("strict read error = %v, want corrupt_child_transcript", err)
-	}
-	_, entries, skipped, err := readTranscript(context.Background(), path, "")
-	if !isTranscriptLineError(err) {
-		t.Fatalf("readTranscript = entries %d skipped %d err %v, want corruption error", len(entries), skipped, err)
-	}
-}
-
-func TestStrictChildTranscriptSessionMismatch(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "other-session",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-
-	if _, err := readStrictChildTranscript(path, "", "child-session", 0); err == nil || !strings.Contains(err.Error(), "transcript_session_mismatch") {
-		t.Fatalf("strict read error = %v, want transcript_session_mismatch", err)
-	}
-}
-
-func TestStrictChildTranscriptCorruptBodyPrecedesSessionMismatch(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "other-session",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("hello")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-		t.Fatalf("append turn: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-	lines := readTranscriptLines(t, path)
-	if len(lines) != 2 {
-		t.Fatalf("transcript lines = %d, want header and entry", len(lines))
-	}
-	if err := os.WriteFile(path, []byte(lines[0]+"\n{not-json}\n"+lines[1]+"\n"), 0o644); err != nil {
-		t.Fatalf("rewrite transcript: %v", err)
-	}
-
-	if _, err := readStrictChildTranscript(path, "", "child-session", 0); err == nil || !strings.Contains(err.Error(), "corrupt_child_transcript") {
-		t.Fatalf("strict read error = %v, want corrupt_child_transcript", err)
-	}
-	_, entries, skipped, err := readTranscript(context.Background(), path, "")
-	if !isTranscriptLineError(err) {
-		t.Fatalf("readTranscript = entries %d skipped %d err %v, want corruption error", len(entries), skipped, err)
-	}
-}
-
-func TestStrictChildTranscriptRejectsMalformedHeaderShape(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		line string
-	}{
-		{
-			name: "missing kind",
-			line: `{"session_id":"child-session","format_version":2}`,
-		},
-		{
-			name: "wrong kind",
-			line: `{"kind":"entry","session_id":"child-session","format_version":2}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "transcript.jsonl")
-			if err := os.WriteFile(path, []byte(tc.line+"\n"), 0o644); err != nil {
-				t.Fatalf("write transcript: %v", err)
-			}
-
-			if _, err := readStrictChildTranscript(path, "", "child-session", 0); !errors.Is(err, transcript.ErrUnsupportedFormat) {
-				t.Fatalf("strict read error = %v, want ErrUnsupportedFormat", err)
-			}
-			if _, _, _, err := readTranscript(context.Background(), path, ""); !errors.Is(err, transcript.ErrUnsupportedFormat) {
-				t.Fatalf("readTranscript error = %v, want ErrUnsupportedFormat", err)
-			}
-		})
-	}
-}
-
-func TestStrictChildTranscriptRejectsOversizedHeaderLine(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", 65)+"\n"), 0o644); err != nil {
-		t.Fatalf("write transcript: %v", err)
-	}
-
-	if _, err := readStrictChildTranscript(path, "", "child-session", 64); err == nil || !strings.Contains(err.Error(), "corrupt_child_transcript") {
-		t.Fatalf("strict read error = %v, want corrupt_child_transcript", err)
-	}
-}
-
-func TestStrictChildTranscriptRejectsOversizedBodyLine(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "transcript.jsonl")
-	w, err := transcript.NewWriter(path, transcript.Header{
-		SessionID: "child-session",
-		Model:     "test-model",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close transcript: %v", err)
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open transcript for append: %v", err)
-	}
-	if _, err := f.WriteString(strings.Repeat("x", 65) + "\n"); err != nil {
-		t.Fatalf("append oversized line: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("close append handle: %v", err)
-	}
-
-	if _, err := readStrictChildTranscript(path, "", "child-session", 64); err == nil || !strings.Contains(err.Error(), "corrupt_child_transcript") {
-		t.Fatalf("strict read error = %v, want corrupt_child_transcript", err)
-	}
-	_, _, _, err = readTranscript(context.Background(), path, "")
-	if !isTranscriptLineError(err) {
-		t.Fatalf("readTranscript error = %v, want corruption error", err)
-	}
-}
-
 func TestReadSessionTranscriptRejectsInvalidArgumentsBeforeOpeningTranscript(t *testing.T) {
 	dir := newBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	writeFindSession(t, dir, findMetaSpec{id: sessionID, updated: time.Now().UTC()}, "semantic turn")
 	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
 
-	originalOpen := openTranscriptFile
+	originalOpen := transcriptview.OpenTranscriptFile
 	openCount := 0
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		openCount++
 		return originalOpen(path, root)
 	}
-	t.Cleanup(func() { openTranscriptFile = originalOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
 
 	tests := []struct {
 		name string
@@ -1267,7 +854,7 @@ func TestReadSessionTranscriptRejectsInvalidArgumentsBeforeOpeningTranscript(t *
 		{name: "negative expand turn", args: map[string]any{"expand_turn": float64(-1)}, want: "invalid_request: expand_turn"},
 		{name: "negative offset", args: map[string]any{"expand_turn": float64(1), "offset_bytes": float64(-1)}, want: "invalid_request: offset_bytes"},
 		{name: "zero max", args: map[string]any{"expand_turn": float64(1), "max_bytes": float64(0)}, want: "invalid_request: max_bytes"},
-		{name: "oversized max", args: map[string]any{"expand_turn": float64(1), "max_bytes": float64(maxExpansionBytes + 1)}, want: "invalid_request: max_bytes"},
+		{name: "oversized max", args: map[string]any{"expand_turn": float64(1), "max_bytes": float64(transcriptview.MaxExpansionBytes + 1)}, want: "invalid_request: max_bytes"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1348,8 +935,8 @@ func TestReadSessionTranscriptOversizedExpansionIsBytePaged(t *testing.T) {
 	if secondExpansion["offset_bytes"] != float64(1024) || secondExpansion["bytes_returned"].(float64) > 1024 {
 		t.Fatalf("second expansion = %#v", secondExpansion)
 	}
-	if got := len(marshalRead(t, deps, map[string]any{"expand_turn": float64(0), "max_bytes": float64(maxExpansionBytes)})); got > hardCapChars {
-		t.Fatalf("maximum transcript expansion envelope = %d bytes, exceeds hard cap %d", got, hardCapChars)
+	if got := len(marshalRead(t, deps, map[string]any{"expand_turn": float64(0), "max_bytes": float64(transcriptview.MaxExpansionBytes)})); got > transcriptview.HardCapChars {
+		t.Fatalf("maximum transcript expansion envelope = %d bytes, exceeds hard cap %d", got, transcriptview.HardCapChars)
 	}
 }
 
@@ -1397,13 +984,13 @@ func TestReadSessionTranscriptOversizedAssistantSpansUseHeadTailWithinFinalOutpu
 
 			result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{
 				"expand_turn": float64(0),
-				"max_bytes":   float64(maxExpansionBytes),
+				"max_bytes":   float64(transcriptview.MaxExpansionBytes),
 			})
 			if result.IsError {
 				t.Fatalf("read_session_transcript error: %s", result.Output)
 			}
-			if got := len([]byte(result.Output)); got > hardCapChars {
-				t.Errorf("final emitted transcript = %d bytes, exceeds %d", got, hardCapChars)
+			if got := len([]byte(result.Output)); got > transcriptview.HardCapChars {
+				t.Errorf("final emitted transcript = %d bytes, exceeds %d", got, transcriptview.HardCapChars)
 			}
 			var env map[string]any
 			if err := json.Unmarshal([]byte(result.Output), &env); err != nil {
@@ -1440,13 +1027,13 @@ func TestReadSessionTranscriptOversizedEscapeHeavyExpansionBudgetsFinalOutput(t 
 
 	result := executeReadSessionTranscript(t, &toolDeps{stateDir: dir, sessionID: sessionID}, map[string]any{
 		"expand_turn": float64(0),
-		"max_bytes":   float64(maxExpansionBytes),
+		"max_bytes":   float64(transcriptview.MaxExpansionBytes),
 	})
 	if result.IsError {
 		t.Fatalf("read_session_transcript error: %s", result.Output)
 	}
-	if got := len([]byte(result.Output)); got > hardCapChars {
-		t.Fatalf("final emitted transcript = %d bytes, exceeds %d", got, hardCapChars)
+	if got := len([]byte(result.Output)); got > transcriptview.HardCapChars {
+		t.Fatalf("final emitted transcript = %d bytes, exceeds %d", got, transcriptview.HardCapChars)
 	}
 	var env map[string]any
 	if err := json.Unmarshal([]byte(result.Output), &env); err != nil {
@@ -1482,8 +1069,8 @@ func TestReadSessionTranscriptEscapeHeavyMarkdownStaysValidWithinSerializedBacks
 	if result.IsError {
 		t.Fatalf("read_session_transcript error: %s", result.Output)
 	}
-	if got := len([]byte(result.Output)); got > hardCapChars {
-		t.Fatalf("serialized markdown envelope = %d bytes, exceeds %d", got, hardCapChars)
+	if got := len([]byte(result.Output)); got > transcriptview.HardCapChars {
+		t.Fatalf("serialized markdown envelope = %d bytes, exceeds %d", got, transcriptview.HardCapChars)
 	}
 	var envelope map[string]any
 	if err := json.Unmarshal([]byte(result.Output), &envelope); err != nil {
@@ -1632,19 +1219,16 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 					t.Fatalf("expand semantic turn: %s", result.Output)
 				}
 				var envelope struct {
-					Expansion struct {
-						transcriptTurnExpansion
-						Representation string `json:"representation"`
-					} `json:"expansion"`
-					Continuation *transcriptTurnContinuation `json:"continuation"`
+					Expansion    transcriptview.TurnExpansion     `json:"expansion"`
+					Continuation *transcriptview.TurnContinuation `json:"continuation"`
 				}
 				if err := json.Unmarshal([]byte(result.Output), &envelope); err != nil {
 					t.Fatalf("decode expansion envelope: %v", err)
 				}
-				if envelope.Expansion.Representation != transcriptV2JSONLRepresentation {
+				if envelope.Expansion.Representation != "transcript_v2_jsonl" {
 					t.Fatalf("expansion representation = %q", envelope.Expansion.Representation)
 				}
-				chunk, err := decodeTranscriptExpansion(&envelope.Expansion.transcriptTurnExpansion)
+				chunk, err := envelope.Expansion.DecodedBytes()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1701,8 +1285,8 @@ func TestReadSessionTranscriptExpansionPagesRawBytesNotEnvelopeEscapes(t *testin
 		t.Fatalf("expand semantic turn: %s", result.Output)
 	}
 	var envelope struct {
-		Expansion    transcriptTurnExpansion     `json:"expansion"`
-		Continuation *transcriptTurnContinuation `json:"continuation"`
+		Expansion    transcriptview.TurnExpansion     `json:"expansion"`
+		Continuation *transcriptview.TurnContinuation `json:"continuation"`
 	}
 	if err := json.Unmarshal([]byte(result.Output), &envelope); err != nil {
 		t.Fatal(err)
@@ -1730,7 +1314,7 @@ func TestReadJobTranscriptBoundMarkerIsNonActionable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := output.Append(make([]byte, hardCapChars+1)); err != nil {
+	if _, err := output.Append(make([]byte, transcriptview.HardCapChars+1)); err != nil {
 		_ = output.Close()
 		t.Fatal(err)
 	}
@@ -1744,11 +1328,11 @@ func TestReadJobTranscriptBoundMarkerIsNonActionable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := readJobTranscript(&toolDeps{stateDir: stateDir, sessionID: ownerSessionID}, "job:"+jobID, "", formatMarkdown)
+	result, err := readJobTranscript(&toolDeps{stateDir: stateDir, sessionID: ownerSessionID}, "job:"+jobID, "", transcriptview.FormatMarkdown)
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope := result.(readMarkdownEnvelope)
+	envelope := result.(transcriptview.MarkdownEnvelope)
 	if strings.Contains(envelope.Content, "expand_turn") {
 		t.Fatal("job transcript recommends unsupported expand_turn")
 	}
@@ -1762,8 +1346,8 @@ func TestReadJobTranscriptBoundMarkerIsNonActionable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(encoded) > hardCapChars {
-		t.Fatalf("serialized job transcript = %d bytes, exceeds %d", len(encoded), hardCapChars)
+	if len(encoded) > transcriptview.HardCapChars {
+		t.Fatalf("serialized job transcript = %d bytes, exceeds %d", len(encoded), transcriptview.HardCapChars)
 	}
 }
 
@@ -1797,42 +1381,6 @@ func TestReadSessionTranscriptRejectsUnknownExpansionTurn(t *testing.T) {
 	}
 	if value != nil {
 		t.Fatalf("refused expansion returned a value: %#v", value)
-	}
-}
-
-func TestLargestTranscriptExpansionPrefixHandlesUTF8EncodingTransitions(t *testing.T) {
-	t.Parallel()
-	raw := []byte("€€€")
-	envelope := readMarkdownEnvelope{
-		TranscriptRef: "local:test",
-		Format:        formatMarkdown,
-		ContentType:   "text/markdown",
-		Meta:          readMarkdownMeta{TurnsTotal: 1, TurnsRendered: 1},
-		Expansion: &transcriptTurnExpansion{
-			ExpandTurn: 0,
-			TotalBytes: 100,
-			Encoding:   "utf8",
-			Data:       string(raw),
-		},
-		Continuation: &transcriptTurnContinuation{ExpandTurn: 0, OffsetBytes: len(raw)},
-	}
-	three := transcriptEnvelopeWithExpansionBytes(envelope, raw[:3])
-	encodedThree, err := json.MarshalIndent(three, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	padding := hardCapChars - len(encodedThree)
-	if padding <= 0 {
-		t.Fatalf("test envelope metadata unexpectedly exceeds cap: %d", len(encodedThree))
-	}
-	envelope.Content = strings.Repeat("x", padding)
-
-	best, err := largestTranscriptExpansionPrefix(envelope, raw, hardCapChars)
-	if err != nil {
-		t.Fatalf("size UTF-8 expansion: %v", err)
-	}
-	if best != 3 {
-		t.Fatalf("largest fitting expansion prefix = %d, want 3-byte UTF-8 boundary", best)
 	}
 }
 
@@ -1891,7 +1439,7 @@ func TestReadSessionTranscriptJSONLRejectsHeaderLargerThanHardOutputCap(t *testi
 	w, err := transcript.NewWriter(path, transcript.Header{
 		SessionID:  sessionID,
 		Model:      "test-model",
-		WorkingDir: strings.Repeat("w", hardCapChars+1),
+		WorkingDir: strings.Repeat("w", transcriptview.HardCapChars+1),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1906,7 +1454,7 @@ func TestReadSessionTranscriptJSONLRejectsHeaderLargerThanHardOutputCap(t *testi
 		t.Fatalf("oversized JSONL header succeeded with %d output bytes", len(result.Output))
 	}
 	// The refusal must be a bounded error that carries no transcript payload:
-	// the header alone is over hardCapChars, so emitting any of it would mean
+	// the header alone is over transcriptview.HardCapChars, so emitting any of it would mean
 	// the cap was not what stopped the read.
 	if len(result.Output) > 1024 {
 		t.Fatalf("oversized JSONL header error is not bounded: len=%d output=%q", len(result.Output), result.Output)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -17,7 +18,7 @@ var errNoStoredBytes = errors.New("turn has no stored transcript range")
 
 // transcriptHydration memoizes the payloads decoded from recorded transcript
 // lines for the turn that reads them, keyed by the range that names them. A
-// recorded line is immutable (readTranscriptEntryAt), so within that window the
+// recorded line is immutable (transcriptview.ReadTranscriptEntryAt), so within that window the
 // memo needs no invalidation and every round after the turn's first request
 // serves hydration without decoding. The processed boundary resets it, so
 // between turns the session holds stubs, not bodies. The stored parts are
@@ -84,7 +85,7 @@ func (s *Session) hydrateTurnWith(ctx context.Context, t schema.Turn, retain boo
 	stored := *t.Stored
 	written, ok := s.hydrationLookup(stored)
 	if !ok {
-		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
+		entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
 		if err != nil {
 			return schema.Turn{}, err
 		}

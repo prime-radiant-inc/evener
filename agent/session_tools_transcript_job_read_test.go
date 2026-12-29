@@ -11,21 +11,22 @@ import (
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/identifier"
 )
 
-func readLocalJobTranscriptForTest(t *testing.T, stateDir, sessionID, jobID string) (readMarkdownEnvelope, error) {
+func readLocalJobTranscriptForTest(t *testing.T, stateDir, sessionID, jobID string) (transcriptview.MarkdownEnvelope, error) {
 	t.Helper()
 	value, err := execReadTranscript(context.Background(), &toolDeps{
 		stateDir:  stateDir,
 		sessionID: sessionID,
 	}, map[string]any{"transcript_ref": "job:" + jobID})
 	if err != nil {
-		return readMarkdownEnvelope{}, err
+		return transcriptview.MarkdownEnvelope{}, err
 	}
-	envelope, ok := value.(readMarkdownEnvelope)
+	envelope, ok := value.(transcriptview.MarkdownEnvelope)
 	if !ok {
-		t.Fatalf("read_transcript returned %T, want readMarkdownEnvelope", value)
+		t.Fatalf("read_transcript returned %T, want transcriptview.MarkdownEnvelope", value)
 	}
 	return envelope, nil
 }
@@ -132,7 +133,7 @@ func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("foreign read: %v", err)
 	}
-	envelope := value.(readMarkdownEnvelope)
+	envelope := value.(transcriptview.MarkdownEnvelope)
 	if !strings.Contains(envelope.Content, "FOREIGN_MARKER") || envelope.TranscriptRef != "job:"+foreignJobID {
 		t.Fatalf("foreign envelope = %+v", envelope)
 	}
