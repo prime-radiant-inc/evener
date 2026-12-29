@@ -59,6 +59,7 @@ Keys are secrets.
 | Kimi coding plan | `KIMI_API_KEY` | `KIMI_FOR_CODING_BASE_URL` |
 | MiniMax | `MINIMAX_API_KEY` | `MINIMAX_BASE_URL` |
 | OpenRouter | `OPENROUTER_API_KEY` | `OPENROUTER_BASE_URL` |
+| TrustedRouter | `TRUSTEDROUTER_API_KEY` | `TRUSTEDROUTER_BASE_URL` |
 | Ollama | `OLLAMA_API_KEY` (optional, for proxies or Ollama Cloud) | `OLLAMA_BASE_URL`, else `OLLAMA_HOST` |
 
 `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` set the organization and project headers on API-key requests.

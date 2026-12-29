@@ -148,6 +148,11 @@ const PROVIDERS: Record<string, { label: string; keyUrl?: string; billing?: stri
     keyUrl: "https://openrouter.ai/settings/keys",
     billing: "API billing uses your OpenRouter credits.",
   },
+  trustedrouter: {
+    label: "TrustedRouter",
+    keyUrl: "https://trustedrouter.com/console/api-keys",
+    billing: "API billing uses your TrustedRouter credits.",
+  },
   // The registry entry whose setup has no usable base URL: how an endpoint
   // outside the catalogue is added. Its display name is the path, not the
   // registry's internal "OpenAI-compatible endpoint". It has no key-help copy.

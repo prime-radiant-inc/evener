@@ -100,6 +100,8 @@ set them by hand.
 | `DEEPSEEK_BASE_URL` | DeepSeek base URL override (default `https://api.deepseek.com`, no version segment — a documented models.dev exception). |
 | `OPENROUTER_API_KEY` | OpenRouter API key (`openrouter` instance). |
 | `OPENROUTER_BASE_URL` | OpenRouter API base URL override (default `https://openrouter.ai/api/v1`). |
+| `TRUSTEDROUTER_API_KEY` | TrustedRouter API key (`trustedrouter` instance). |
+| `TRUSTEDROUTER_BASE_URL` | TrustedRouter API base URL override (default `https://api.trustedrouter.com/v1`). |
 | `AWS_BEARER_TOKEN_BEDROCK` | Bedrock bearer token (`amazon-bedrock` instance). |
 | `AWS_REGION` | AWS region for the `amazon-bedrock` instance; required for it to exist. |
 | `AZURE_RESOURCE_NAME` | Azure OpenAI/Foundry resource name; required for the `azure` instance to exist. |

@@ -6,7 +6,7 @@ Connect on the host that will run your session. In a browser connected to a remo
 
 | What you have | Go to |
 | --- | --- |
-| An API key (Anthropic, OpenAI, Gemini, OpenRouter and others) | [API key](#api-key) |
+| An API key (Anthropic, OpenAI, Gemini, OpenRouter, TrustedRouter and others) | [API key](#api-key) |
 | A ChatGPT/Codex or GitHub Copilot subscription | [Subscription](#subscriptions) |
 | Claude Code or an eligible Google Antigravity account | [External harnesses](external-harnesses.md) |
 | Azure, Google Vertex or Amazon Bedrock | [Cloud providers](#cloud) |

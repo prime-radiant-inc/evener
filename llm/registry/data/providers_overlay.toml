@@ -8,7 +8,7 @@
 default_order = [
   "anthropic", "openai-codex", "github-copilot", "openai", "google", "groq", "zai", "deepseek", "openrouter", "xai", "mistral",
   "cerebras", "togetherai", "moonshotai", "kimi-for-coding", "minimax", "zai-coding-plan",
-  "google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama",
+  "google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "trustedrouter", "ollama",
 ]
 
 # ---------------------------------------------------------------------------
@@ -550,6 +550,24 @@ cache_control = "anthropic"
 reasoning_controls = ["toggle"]
 thinking_always_on = true
 reasoning_field = "reasoning_details"
+
+[providers.trustedrouter]
+implicit = true
+base_url = "{BASE_URL}"
+vars = { "BASE_URL" = "https://api.trustedrouter.com/v1" }
+vars_env = { "BASE_URL" = "TRUSTEDROUTER_BASE_URL" }
+default_model = "anthropic/claude-opus-5"
+cheap_model = "google/gemini-2.5-flash-lite"
+tool_choice_forcing = false
+[providers.trustedrouter.models."anthropic/*"]
+cache_control = "anthropic"
+# The embedded catalog predates TrustedRouter's vendor models, so declare the
+# two rows named above to keep them resolvable offline. A refreshed catalog
+# and the live listing supply their limits and efforts.
+[providers.trustedrouter.models."anthropic/claude-opus-5"]
+family = "claude-opus"
+[providers.trustedrouter.models."google/gemini-2.5-flash-lite"]
+family = "gemini-flash-lite"
 
 # ---------------------------------------------------------------------------
 # z.ai / Zhipu (openai-chat with the zai thinking dialect)

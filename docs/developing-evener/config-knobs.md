@@ -93,6 +93,8 @@ packages and test files do not count.
 | `MINIMAX_BASE_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
 | `OPENROUTER_API_KEY` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub`, `llm/registry` |
 | `OPENROUTER_BASE_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
+| `TRUSTEDROUTER_API_KEY` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
+| `TRUSTEDROUTER_BASE_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
 | `OLLAMA_API_KEY` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
 | `OLLAMA_BASE_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
 | `OLLAMA_HOST` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |

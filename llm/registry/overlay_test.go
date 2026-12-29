@@ -10,7 +10,7 @@ import (
 var specImplicitOrder = []string{
 	"anthropic", "openai-codex", "github-copilot", "openai", "google", "groq", "zai", "deepseek", "openrouter", "xai", "mistral",
 	"cerebras", "togetherai", "moonshotai", "kimi-for-coding", "minimax", "zai-coding-plan",
-	"google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "ollama",
+	"google-vertex-anthropic", "google-vertex", "amazon-bedrock", "azure", "trustedrouter", "ollama",
 }
 
 var pseudoProviders = []string{"openai-compatible", "anthropic-compatible", "google-compatible"}

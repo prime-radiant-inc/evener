@@ -63,6 +63,7 @@ An **instance** is a named, usable provider: every `[providers.<name>]` entry in
 | `google-vertex` | same | same | `gemini-3.8-flash` / `gemini-3.5-flash-lite` |
 | `amazon-bedrock` | `AWS_BEARER_TOKEN_BEDROCK` | from `AWS_REGION` | `anthropic.claude-opus-5` / `anthropic.claude-haiku-4-5` |
 | `azure` | `AZURE_API_KEY` | needs `AZURE_RESOURCE_NAME` | none: address as `azure/<deployment>` |
+| `trustedrouter` | `TRUSTEDROUTER_API_KEY` | `TRUSTEDROUTER_BASE_URL` (`https://api.trustedrouter.com/v1`) | `anthropic/claude-opus-5` / `google/gemini-2.5-flash-lite` |
 | `ollama` | `OLLAMA_API_KEY`, optional | `OLLAMA_HOST` (default `localhost`) or `OLLAMA_BASE_URL`, which wins | none, and it is never the automatic default |
 
 `kimi-for-coding` sends a fixed `User-Agent` that its endpoint requires. For local models and their context length, see `use_skill(skill_name="operating-evener", doc="references/ollama.md")`.

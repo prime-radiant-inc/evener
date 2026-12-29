@@ -8,7 +8,7 @@ Choose which model does your work, switch between them, and know what happens at
 
 | Kind of access | Providers |
 | --- | --- |
-| API key | Anthropic, OpenAI, Google Gemini, OpenRouter, Groq, xAI, Mistral, DeepSeek, Cerebras, Together AI, Z.ai, Moonshot, MiniMax |
+| API key | Anthropic, OpenAI, Google Gemini, OpenRouter, TrustedRouter, Groq, xAI, Mistral, DeepSeek, Cerebras, Together AI, Z.ai, Moonshot, MiniMax |
 | Coding plan key | Kimi for Coding, Z.ai Coding Plan |
 | Subscription sign-in | OpenAI Codex (ChatGPT/Codex), GitHub Copilot |
 | Cloud account | Azure, Google Vertex, Amazon Bedrock |
