@@ -277,7 +277,6 @@ const CLASS = {
   promptIntro: requireClass(styles.promptIntro, "spawn.module.css", "promptIntro"),
   promptHeading: requireClass(styles.promptHeading, "spawn.module.css", "promptHeading"),
   promptAnchor: requireClass(styles.promptAnchor, "spawn.module.css", "promptAnchor"),
-  submitLabel: requireClass(styles.submitLabel, "spawn.module.css", "submitLabel"),
 };
 
 function splitDirectoryPath(path: string): [string, string] | null {
@@ -3518,22 +3517,22 @@ function SpawnForm({
               }
               actions={
                 <Tooltip label={startTooltip}>
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    data-testid="spawn-submit"
-                    data-compact-action={busy ? undefined : ""}
-                    aria-label="Start"
-                    icon={busy ? undefined : <SendIcon />}
-                    onClick={() => void handleSpawn()}
-                    disabled={startBlocked}
-                  >
-                    {busy ? (
+                  {busy ? (
+                    <Button variant="primary" size="xs" data-testid="spawn-submit" aria-label="Start" disabled>
                       <StartingLoader startedAt={busyStartedAt ?? Date.now()} />
-                    ) : (
-                      <span className={CLASS.submitLabel}>Start</span>
-                    )}
-                  </Button>
+                    </Button>
+                  ) : (
+                    <IconButton
+                      variant="primary"
+                      size="xs"
+                      data-testid="spawn-submit"
+                      data-compact-action=""
+                      label="Start"
+                      icon={<SendIcon />}
+                      onClick={() => void handleSpawn()}
+                      disabled={startBlocked}
+                    />
+                  )}
                 </Tooltip>
               }
             />

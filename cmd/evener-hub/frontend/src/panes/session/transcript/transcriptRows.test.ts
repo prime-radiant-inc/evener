@@ -605,6 +605,15 @@ describe("transcriptRowsForProjection action groups", () => {
     },
   );
 
+  test("Full reopens isolated system steering collapsed in Intent", () => {
+    const turns = [turn("turn_1", [item("system", "steering", { text: "Use the current workspace." })])];
+    const [group] = intentRows(turns);
+    if (group?.kind !== "intentGroup") throw new Error("expected a steering step");
+    const projection = projectThread(threadWith(turns), preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+    expect(transcriptFullBaselineDisclosureIdsForRows(rows, projection)).toContain(group.id);
+  });
+
   test("Full can reopen a folded run beginning with system steering", () => {
     const model = threadWith([
       turn("turn_1", [

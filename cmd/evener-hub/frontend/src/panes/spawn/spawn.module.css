@@ -8,8 +8,6 @@
   flex-direction: column;
   gap: var(--space-4);
   padding-top: clamp(var(--space-4), 5vh, var(--space-8));
-  /* The query container for the shared Start word collapse
-   * (styles/sendbutton.module.css): pane width, not viewport width. */
   container-type: inline-size;
 }
 
@@ -26,10 +24,6 @@
  * spawn pane the no-provider redirect opens. Quiet, below the form. */
 .chordHints {
   margin-top: var(--space-4);
-}
-
-.submitLabel {
-  composes: sendWord from "../../styles/sendbutton.module.css";
 }
 
 /* The prompt card's leading cluster - the attach button, then the model
@@ -282,14 +276,9 @@
   font-size: var(--font-size-ui);
 }
 
-.form [data-testid="spawn-submit"] {
+.form [data-testid="spawn-submit"]:not([data-compact-action]) {
   min-height: max(var(--tap-min, 0px), var(--space-6));
   padding-inline: var(--space-3);
-}
-@container (min-width: 326px) {
-  .form .submitLabel {
-    display: inline;
-  }
 }
 .leading [data-effort-control] > [aria-hidden="true"] {
   display: none;
@@ -301,13 +290,6 @@
   .leading [data-testid="spawn-model-trigger"],
   .leading [data-effort-control] > span:last-child {
     min-height: 44px;
-  }
-}
-
-@container (min-width: 326px) {
-  .form [data-testid="spawn-submit"][data-compact-action] {
-    aspect-ratio: auto;
-    min-width: max-content;
   }
 }
 

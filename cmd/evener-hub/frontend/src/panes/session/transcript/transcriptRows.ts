@@ -1139,7 +1139,7 @@ export function transcriptEligibleDisclosureIdsForRows(
 }
 
 /**
- * The ids Full's open baseline adds beyond the row inventory: the members of a
+ * Full also opens isolated steering disclosures and the members of a
  * quiet-yield group, whose disclosures sit inside a group that opts out of
  * every baseline. They belong to the open baseline only. Leaving Full
  * establishes the closed baseline over the inventory, and a thought whose own
@@ -1161,6 +1161,10 @@ export function transcriptFullBaselineDisclosureIdsForRows(
     }
   };
   for (const row of rows) {
+    // Isolated steering keeps its Intent disclosure when switching to Full.
+    if (row.kind === "intentGroup" && row.entries.length === 1 && row.entries.some(isSystemStep)) {
+      ids.push(row.id);
+    }
     if (row.kind !== "quietYieldGroup") continue;
     for (const entry of row.entries) {
       if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);

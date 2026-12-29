@@ -66,6 +66,7 @@ test("Stop replaces Send only for an empty draft", async () => {
   expect(screen.queryByTestId("composer-stop")).toBeNull();
   act(() => replaceEditorText(editor, ""));
   expect(stopButton()).not.toBe(send);
+  expect(screen.queryByTestId("composer-steer")).toBeNull();
   expect(send.isConnected).toBe(false);
   expect(document.activeElement).toBe(editor);
   expect(screen.queryByTestId("composer-submit")).toBeNull();
@@ -94,18 +95,13 @@ test("draft Stop remains reachable in the real menu", async () => {
   expect(textarea().textContent).toBe("keep this draft");
 });
 
-// The Steer verb is a wheel at every pane width (Jesse's 2026-11-29 mockup
-// review): the glyph rides beside the word where the pane has room, and below
-// the shared 559px word rung the wheel carries the button alone. The
-// accessible name stays "Steer" the whole way, so the row keeps one name and
-// the phone gets the verb inline where the thumb already is.
 test("the Steer verb is a wheel named Steer", async () => {
   await mountComposer("ref_a", { status: { type: "active" } });
   act(() => replaceEditorText(textarea(), "draft"));
   const steer = steerButton();
   expect(steer.getAttribute("aria-label")).toBe("Steer");
   expect(steer.querySelector("svg")).not.toBeNull();
-  expect(steer.textContent).toContain("Steer");
+  expect(steer.textContent).toBe("");
 });
 
 test("empty keyboard and form submission never interrupt", async () => {
@@ -1272,10 +1268,7 @@ test("no button renders a chord hint inside itself", async () => {
   }
 });
 
-// Density: the control row is the 24px (xs) size. Three nested gaps plus the
-// card's padding plus a taller row stacked up to a block far taller than the
-// input it framed.
-test("every control in the composer's button row is the xs (24px) size", async () => {
+test("composer actions use square icon buttons", async () => {
   await mountComposer("ref_a", {
     status: { type: "active" },
     evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
@@ -1288,25 +1281,23 @@ test("every control in the composer's button row is the xs (24px) size", async (
   const stop = stopButton();
   act(() => replaceEditorText(textarea(), "draft"));
   for (const control of [stop, steerButton(), submitButton()]) {
-    expect(control.className.split(" ")).toContain(buttonStyles.xs);
+    expect(control.className.split(" ")).toContain(iconButtonStyles.squareXs);
   }
 });
 
-// Stop keeps its word where space allows and gains a stop-sign glyph for the
-// compact row. dangerQuiet keeps the hue quiet beside the primary control.
-test("Stop renders a stop-sign glyph in the dangerQuiet variant", async () => {
+test("Stop renders a bare stop sign", async () => {
   await mountComposer("ref_a", {
     status: { type: "active" },
     evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
   });
-  expect(stopButton().textContent).not.toBe("");
+  expect(stopButton().textContent).toBe("");
   const glyph = stopButton().querySelector("svg");
   expect(glyph).not.toBeNull();
   // The mark takes the shared action-glyph size, so a fixed-box octagon or a
   // square would not pass.
   expect(glyph?.classList).toContain(actionSymbolStyles.symbol);
   expect(stopButton().getAttribute("aria-label")).toBe("Stop");
-  expect(stopButton().className.split(" ")).toContain(buttonStyles.dangerQuiet);
+  expect(stopButton().className.split(" ")).toContain(buttonStyles.quiet);
 });
 
 // The attach control stays an icon (a paperclip needs no word), and stays a
@@ -1350,15 +1341,16 @@ test("with nothing running, Send is the primary, sends now, and there is no Stee
 // where the timing is spelled out (controlTooltips.test.ts).
 test("Send keeps its label while a turn runs", async () => {
   const idle = await mountComposerWithHandle("ref_idle", { status: { type: "idle" } });
-  const idleLabel = submitButton().textContent;
+  const idleLabel = submitButton().getAttribute("aria-label");
   idle.unmount();
   await mountComposer("ref_a", {
     status: { type: "active" },
     evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 } },
   });
   act(() => replaceEditorText(textarea(), "draft"));
-  expect(idleLabel).not.toBe("");
-  expect(submitButton().textContent).toBe(idleLabel);
+  expect(idleLabel).toBe("Send");
+  expect(submitButton().getAttribute("aria-label")).toBe(idleLabel);
+  expect(submitButton().textContent).toBe("");
 });
 
 // --- send / queue routing ---------------------------------------------------

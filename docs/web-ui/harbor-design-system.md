@@ -56,12 +56,13 @@ Use the same role at every viewport width. Choose the role before choosing the s
 | Role | Treatment | Examples |
 |---|---|---|
 | Primary | Solid `--accent` and `--on-accent` | New session, Start, Send when idle, Steer while working, Send answers |
-| Alternative | Neutral ink and a subtle edge | Send while Steer is primary |
+| Alternative | Accent icon on a transparent surface | Queued Send while Steer is primary |
 | Selection | Light accent surface or an accent underline | Current session, active tab, selected answer |
 | Keyboard focus | 2 px accent outline | Focused button or field |
 | Waiting | Violet with a status label or count | Needs you |
 | Stop or failure | Danger ink and a recognizable icon or word | Stop, failed tool |
 
+Composer actions use icon buttons with accessible names and tooltips. Send and Start use the paper plane, Steer uses the wheel, and Stop uses a red octagon without a tinted fill. Keep targets square at 34 px on desktop and 44 px on touch or in narrow panes. When Send changes to Stop, guard against a second tap for 500 ms.
 The light theme uses #375FAD for the primary blue and #1A1D23 for strong neutral text. The dark theme uses #A6BDFF for its primary accent. Never override the accent with foreground ink inside a component. Secondary actions stay readable without competing with the primary action. A disabled control retains its role.
 
 ## Motion and easing

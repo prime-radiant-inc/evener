@@ -71,6 +71,7 @@ import {
   Button,
   ConfirmDialog,
   Dropzone,
+  IconButton,
   InlineNotice,
   PromptCard,
   SendIcon,
@@ -153,9 +154,6 @@ const CLASS = {
   menuSlot: requireClass(styles.menuSlot, "composer.module.css", "menuSlot"),
   chromeSlot: requireClass(styles.chromeSlot, "composer.module.css", "chromeSlot"),
   formAnchor: requireClass(styles.formAnchor, "composer.module.css", "formAnchor"),
-  wordLabel: requireClass(styles.wordLabel, "composer.module.css", "wordLabel"),
-  stopLabelStack: requireClass(styles.stopLabelStack, "composer.module.css", "stopLabelStack"),
-  stopMeasure: requireClass(styles.stopMeasure, "composer.module.css", "stopMeasure"),
 };
 
 // The composer re-renders on every draft keystroke and nothing in the chrome
@@ -1014,7 +1012,7 @@ function ComposerWithSubmission({
   // Steer has one home: the row's own button once content engages the card.
   // Resting and empty-focused narrow phone rows omit inline Steer so Model and
   // Effort keep the row width, while SessionMenu keeps queue draining reachable.
-  const steerInline = showSteer && contentExpanded;
+  const steerInline = showSteer && contentExpanded && (hasContent || queueDepth > 0);
   const menuSteer = showSteer && !steerInline && queueDepth > 0;
   const turnVerbs = useMemo<SessionMenuTurnVerbs>(() => {
     if (!model) return NO_TURN_VERBS;
@@ -1680,17 +1678,17 @@ function ComposerWithSubmission({
                           foreignHarness: hasForeignHarness(model),
                         })}
                       >
-                        <Button
+                        <IconButton
                           variant="primary"
                           size="xs"
                           type="button"
                           data-testid="composer-steer"
                           data-verb="steer"
-                          aria-label="Steer"
+                          label="Steer"
                           icon={<SteerIcon />}
                           data-compact-action=""
                           onClick={handleSteerClick}
-                          // Same as Stop above: busy + the steer capability
+                          // Like Stop, busy + the steer capability
                           // already gate this control's existence. The recovery
                           // fence gates the press the same way the Send button's
                           // does, and the tooltip says why (kata 2f41) instead of
@@ -1700,42 +1698,31 @@ function ComposerWithSubmission({
                           // stays reachable.
                           aria-disabled={steerRecoveryFenced || hasUnbackedReference || undefined}
                           disabled={actionPending}
-                        >
-                          <span className={CLASS.wordLabel}>Steer</span>
-                        </Button>
+                        />
                       </Tooltip>
                     )}
                     {/* Distinct keys replace the actual button, so a press
                         begun on Send cannot finish on Stop. */}
                     {inlineStop ? (
                       <Tooltip key="stop" label="Stop the current turn">
-                        <Button
-                          variant="dangerQuiet"
+                        <IconButton
+                          variant="quiet"
                           size="xs"
                           type="button"
                           data-testid="composer-stop"
                           data-verb="stop"
                           data-compact-action=""
                           ref={alignRailAction}
-                          aria-label="Stop"
+                          label="Stop"
                           icon={<StopIcon />}
                           onClick={() => void handleInterruptClick()}
                           // Keep pending gates after the brief swap guard ends.
                           disabled={actionPending || !inlineStopReady}
-                        >
-                          <span className={CLASS.stopLabelStack}>
-                            <span>Stop</span>
-                            {/* Keep Stop's slot as wide as Send's existing label
-                                without widening Send or moving the menu. */}
-                            <span className={CLASS.stopMeasure} aria-hidden="true">
-                              Send
-                            </span>
-                          </span>
-                        </Button>
+                        />
                       </Tooltip>
                     ) : (
                       <Tooltip key="send" label={submitTooltip}>
-                        <Button
+                        <IconButton
                           ref={attachSubmitButton}
                           type="submit"
                           variant={showSteer ? "quiet" : "primary"}
@@ -1743,7 +1730,7 @@ function ComposerWithSubmission({
                           data-testid="composer-submit"
                           data-verb={availability.canQueue ? "queue" : "send"}
                           data-compact-action=""
-                          aria-label="Send"
+                          label="Send"
                           aria-description={availability.canQueue ? "Queued until this turn ends" : undefined}
                           icon={<SendIcon />}
                           // canCompose comes from the availability table, which
@@ -1775,9 +1762,7 @@ function ComposerWithSubmission({
                               ? (canSendWhenEnded || fence.sendDriven) && canCompose && !fence.stillFenced
                               : canCompose)
                           }
-                        >
-                          <span className={CLASS.wordLabel}>Send</span>
-                        </Button>
+                        />
                       </Tooltip>
                     )}
                   </>

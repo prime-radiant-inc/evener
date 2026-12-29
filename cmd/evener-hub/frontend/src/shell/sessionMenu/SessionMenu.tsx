@@ -25,7 +25,7 @@
 import type { NavigationSessionSummary } from "@evener/appwire-client";
 import Archive from "lucide-react/icons/archive";
 import ArchiveRestore from "lucide-react/icons/archive-restore";
-import CornerUpRight from "lucide-react/icons/corner-up-right";
+import Octagon from "lucide-react/icons/octagon";
 import OctagonX from "lucide-react/icons/octagon-x";
 import PanelRight from "lucide-react/icons/panel-right";
 import PencilLine from "lucide-react/icons/pencil-line";
@@ -34,7 +34,7 @@ import PinOff from "lucide-react/icons/pin-off";
 import Power from "lucide-react/icons/power";
 import Search from "lucide-react/icons/search";
 import SlidersHorizontal from "lucide-react/icons/sliders-horizontal";
-import Square from "lucide-react/icons/square";
+import SteeringWheel from "lucide-react/icons/steering-wheel";
 import Trash2 from "lucide-react/icons/trash-2";
 import { type ChangeEvent, useEffect, useState } from "react";
 import { Button, ConfirmDialog, Dialog, FormRow, Input, Menu, type MenuEntry } from "../../widgets";
@@ -245,7 +245,8 @@ export function SessionMenu({
   if (turnVerbs?.stop) {
     turnItems.push({
       id: "turn-stop",
-      icon: <Square size={16} />,
+      icon: <Octagon size={16} />,
+      danger: true,
       label: "Stop",
       disabled: turnVerbs.stop.disabled,
       onSelect: turnVerbs.stop.onSelect,
@@ -254,7 +255,7 @@ export function SessionMenu({
   if (turnVerbs?.steer) {
     turnItems.push({
       id: "turn-steer",
-      icon: <CornerUpRight size={16} />,
+      icon: <SteeringWheel size={16} />,
       label: "Steer",
       disabled: turnVerbs.steer.disabled,
       onSelect: turnVerbs.steer.onSelect,

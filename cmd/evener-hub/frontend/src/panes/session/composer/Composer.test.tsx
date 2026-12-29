@@ -912,10 +912,6 @@ test("clicking the current task opens the activity sidebar's tasks tab, never a 
   ).toHaveLength(0);
 });
 
-// The words beside the Send, Stop and Steer glyphs collapse by PANE width, not
-// viewport width: a docked pane squeezed narrow on a desktop display needs the
-// same icon-only controls the phone gets, and a viewport media query cannot see that.
-// The 559px boundary matches the status row's own first compression threshold (statusrow.module.css).
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   localStorage.clear();
