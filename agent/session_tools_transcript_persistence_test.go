@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -60,7 +61,7 @@ func TestSessionCanceledAPILogReadStaysOutOfSemanticTranscript(t *testing.T) {
 	if strings.Contains(string(transcriptBytes), bodySentinel) {
 		t.Fatalf("semantic transcript persisted canceled private API evidence:\n%s", transcriptBytes)
 	}
-	_, entries, _, err := readTranscript(context.Background(), transcriptPath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath, "")
 	if err != nil {
 		t.Fatalf("decode semantic transcript: %v", err)
 	}

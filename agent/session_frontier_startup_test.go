@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -302,7 +303,7 @@ func TestExecutionFrontierStartupRecoveryPublication(t *testing.T) {
 		if sample == nil {
 			t.Fatal("constructor did not register its transcript")
 		}
-		onDisk, err := readTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
+		onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), original.TranscriptPath(), original.stateDir)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -283,7 +284,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		// a request-round fold that staged nothing moves no marker, so the
 		// pairs' own entries are already on the surviving side of resume and
 		// no read happens.
-		_, readEntries, _, err := readTranscript(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
+		_, readEntries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
 		if err != nil {
 			s.attentionMu.Unlock()
 			return false, fmt.Errorf("read retained compaction tail: %w", err)

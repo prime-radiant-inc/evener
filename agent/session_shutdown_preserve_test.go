@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -137,7 +138,7 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	}
 
 	f.session.CloseForShutdown()
-	_, entries, _, err := readTranscript(context.Background(), schema.SessionTranscriptPath(f.dir, f.session.ID()), f.dir)
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(f.dir, f.session.ID()), f.dir)
 	if err != nil {
 		t.Fatalf("read transcript after shutdown: %v", err)
 	}
@@ -190,7 +191,7 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	if record.OperationState != mutationstore.OperationTerminal {
 		t.Fatalf("reclaimed journal record = %+v, want terminal", record)
 	}
-	_, entries, _, err = readTranscript(context.Background(), schema.SessionTranscriptPath(f.dir, restored.ID()), f.dir)
+	_, entries, _, err = transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(f.dir, restored.ID()), f.dir)
 	if err != nil {
 		t.Fatalf("read transcript after reclaim: %v", err)
 	}

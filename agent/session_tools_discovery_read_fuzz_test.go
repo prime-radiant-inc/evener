@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -120,29 +121,29 @@ func tdrpRun(t *testing.T, program []byte) tdrpTrace {
 
 	markdown := tdrpExecute(t, reg, env, "read_transcript", map[string]any{
 		"transcript_ref": currentRef,
-		"format":         formatMarkdown,
+		"format":         transcriptview.FormatMarkdown,
 		"range":          r.readRange(),
 		"expand_turn":    float64(3),
 	})
-	tdrpAssertReadJSON(t, markdown, currentRef, formatMarkdown)
+	tdrpAssertReadJSON(t, markdown, currentRef, transcriptview.FormatMarkdown)
 
 	outline := tdrpExecute(t, reg, env, "read_transcript", map[string]any{
 		"transcript_ref": siblingRef,
-		"format":         formatOutline,
+		"format":         transcriptview.FormatOutline,
 		"range":          r.readRange(),
 	})
-	tdrpAssertReadJSON(t, outline, siblingRef, formatOutline)
+	tdrpAssertReadJSON(t, outline, siblingRef, transcriptview.FormatOutline)
 
 	raw := tdrpExecute(t, reg, env, "read_transcript", map[string]any{
 		"transcript_ref": siblingRef,
-		"format":         formatJSONL,
+		"format":         transcriptview.FormatJSONL,
 		"range":          r.readRange(),
 	})
-	tdrpAssertReadJSON(t, raw, siblingRef, formatJSONL)
+	tdrpAssertReadJSON(t, raw, siblingRef, transcriptview.FormatJSONL)
 
 	bad := tdrpExecute(t, reg, env, "read_transcript", map[string]any{
 		"transcript_ref": "../outside",
-		"format":         formatMarkdown,
+		"format":         transcriptview.FormatMarkdown,
 	})
 	if !bad.IsError {
 		t.Fatalf("traversal-shaped transcript selector unexpectedly succeeded: %#v", bad)

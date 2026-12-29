@@ -5,16 +5,18 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/transcript"
 )
 
 // FuzzTranscriptReplay drives the transcript write/read and resume-replay seam
-// (transcript.Writer + readTranscript/readTranscriptFull + ResumeHistory). Input
+// (transcript.Writer + transcriptview.ReadTranscript/transcriptview.ReadTranscriptFull + ResumeHistory). Input
 // is a transcript JSONL blob. Beyond no-panic it asserts:
 //
 //   - Write→read round-trip: every Turn survives the real Append + read path
@@ -58,7 +60,7 @@ func FuzzTranscriptReplay(f *testing.F) {
 		if err := os.WriteFile(inPath, raw, 0o644); err != nil {
 			t.Fatalf("write input transcript: %v", err)
 		}
-		data, err := readTranscriptFull(context.Background(), inPath, "")
+		data, err := transcriptview.ReadTranscriptFull(context.Background(), inPath, "")
 		if err != nil {
 			return // no header / unreadable: no-panic floor proven, stop
 		}
@@ -72,19 +74,24 @@ func FuzzTranscriptReplay(f *testing.F) {
 		// the session-match success, the session-mismatch rejection, and the
 		// per-line size-limit branch, none of which may panic.
 		sid := data.Header.SessionID
-		_, _ = readStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
-		_, _ = validateStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
-		_, _ = readStrictChildTranscript(inPath, "", sid+"_mismatch", transcript.DefaultMaxLineBytes)
-		_, _ = readStrictChildTranscript(inPath, "", sid, 4)
+		_, _ = transcriptview.ReadStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
+		_, _ = transcriptview.ValidateStrictChildTranscript(inPath, "", sid, transcript.DefaultMaxLineBytes)
+		_, _ = transcriptview.ReadStrictChildTranscript(inPath, "", sid+"_mismatch", transcript.DefaultMaxLineBytes)
+		_, _ = transcriptview.ReadStrictChildTranscript(inPath, "", sid, 4)
 	})
 }
 
 func assertSemanticTranscriptJSONL(t *testing.T, path string, entryCount int) {
 	t.Helper()
-	content, _, _, _, err := rawLinesForRange(context.Background(), path, "", 0, entryCount-1)
+	rangeSpec := ""
+	if entryCount > 0 {
+		rangeSpec = fmt.Sprintf("0-%d", entryCount-1)
+	}
+	envelope, err := transcriptview.ReadRaw(context.Background(), path, "", "", transcriptview.RawOptions{Range: rangeSpec})
 	if err != nil {
 		t.Fatalf("read semantic transcript JSONL: %v", err)
 	}
+	content := envelope.Content
 	if strings.Contains(content, `"kind":"api_call"`) || strings.Contains(content, `"system_prompt"`) {
 		t.Fatalf("semantic transcript JSONL exposed private records: %s", content)
 	}
@@ -101,7 +108,7 @@ func assertSemanticTranscriptJSONL(t *testing.T, path string, entryCount int) {
 	}
 }
 
-func assertTranscriptWriteReadRoundTrip(t *testing.T, dir string, data transcriptData) {
+func assertTranscriptWriteReadRoundTrip(t *testing.T, dir string, data transcriptview.Data) {
 	t.Helper()
 	out := filepath.Join(dir, "out.jsonl")
 	w, err := transcript.NewWriter(out, data.Header)
@@ -116,7 +123,7 @@ func assertTranscriptWriteReadRoundTrip(t *testing.T, dir string, data transcrip
 	if err := w.Close(); err != nil {
 		t.Fatalf("close writer: %v", err)
 	}
-	_, got, _, err := readTranscript(context.Background(), out, "")
+	_, got, _, err := transcriptview.ReadTranscript(context.Background(), out, "")
 	if err != nil {
 		t.Fatalf("re-read transcript: %v", err)
 	}

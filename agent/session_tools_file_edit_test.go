@@ -524,8 +524,8 @@ func TestEditFile_RepairedStringifiedEditsExecutesAndRendersLiveAndReopened(t *t
 	if !sawRepaired || !sawStart || !sawEnd {
 		t.Fatalf("live events missing: repaired=%v start=%v end=%v", sawRepaired, sawStart, sawEnd)
 	}
-	if summary := toolInputSummary("edit_file", json.RawMessage(liveArgsJSON)); summary != "code.txt" {
-		t.Fatalf("live toolInputSummary = %q, want %q", summary, "code.txt")
+	if line := renderedToolCardLine(t, "edit_file", liveArgsJSON); !strings.Contains(line, "code.txt") {
+		t.Fatalf("live edit_file card = %q, want path code.txt", line)
 	}
 
 	// Reopen persisted transcript and project through apptranscript.
@@ -546,8 +546,8 @@ func TestEditFile_RepairedStringifiedEditsExecutesAndRendersLiveAndReopened(t *t
 			switch item.Status {
 			case "inProgress":
 				sawProjectedStart = true
-				if summary := toolInputSummary("edit_file", json.RawMessage(item.ArgumentsJSON)); summary != "code.txt" {
-					t.Fatalf("reopened toolInputSummary = %q, want %q", summary, "code.txt")
+				if line := renderedToolCardLine(t, "edit_file", item.ArgumentsJSON); !strings.Contains(line, "code.txt") {
+					t.Fatalf("reopened edit_file card = %q, want path code.txt", line)
 				}
 			case "completed":
 				sawProjectedDone = true

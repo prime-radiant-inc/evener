@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -493,13 +494,13 @@ func TestContextStatus_StubbedHistoryOpensNoTranscript(t *testing.T) {
 	recordResidentTurns(t, s, plainTurns(9)...)
 	sweepResidentHistory(t, s)
 
-	originalOpen := openTranscriptFile
+	originalOpen := transcriptview.OpenTranscriptFile
 	opens := 0
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		opens++
 		return originalOpen(path, root)
 	}
-	t.Cleanup(func() { openTranscriptFile = originalOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
 
 	metrics, _ := s.ContextStatus()
 	if opens != 0 {

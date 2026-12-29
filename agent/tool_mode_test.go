@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
@@ -620,9 +621,9 @@ func TestCompactionAndRestore_RecoversWorkspaceGenIDFromRawTranscript(t *testing
 	sess.mu.Unlock()
 	// Check raw transcript entries for the TurnCheckpoint specifically (since Compact may also run L4 summary).
 	if !foundCheckpoint {
-		data, err := readTranscriptFull(tripwireCtx(t), transcriptPath(stateDir, sess.id), stateDir)
+		data, err := transcriptview.ReadTranscriptFull(tripwireCtx(t), transcriptPath(stateDir, sess.id), stateDir)
 		if err != nil {
-			t.Fatalf("readTranscriptFull: %v", err)
+			t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 		}
 		for _, entry := range data.Entries {
 			if entry.Turn.Kind == schema.TurnCheckpoint {

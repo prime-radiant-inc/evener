@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -1021,30 +1022,24 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 	turns = append(turns, results)
 	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: sessionID}, turns...)
 
-	rawValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "")
+	raw, err := transcriptview.ReadRaw(context.Background(), path, "", "local:"+sessionID, transcriptview.RawOptions{})
 	if err != nil {
 		t.Fatalf("read raw transcript: %v", err)
 	}
-	raw, ok := rawValue.(readRawEnvelope)
-	if !ok {
-		t.Fatalf("raw transcript type = %T", rawValue)
-	}
 	pin := 1
-	expandedValue, err := readMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, "", &pin, 0, maxExpansionBytes)
+	expanded, err := transcriptview.ReadMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{
+		ExpandTurn: &pin,
+		MaxBytes:   transcriptview.MaxExpansionBytes,
+	})
 	if err != nil {
 		t.Fatalf("expand transcript turn: %v", err)
 	}
-	expanded, ok := expandedValue.(readMarkdownEnvelope)
-	if !ok || expanded.Expansion == nil {
-		t.Fatalf("expanded transcript = %#v", expandedValue)
+	if expanded.Expansion == nil {
+		t.Fatalf("expanded transcript = %#v", expanded)
 	}
-	outlineValue, err := readOutline(context.Background(), path, "", "local:"+sessionID, "")
+	outline, err := transcriptview.ReadOutline(context.Background(), path, "", "local:"+sessionID, transcriptview.OutlineOptions{})
 	if err != nil {
 		t.Fatalf("read transcript outline: %v", err)
-	}
-	outline, ok := outlineValue.(readOutlineEnvelope)
-	if !ok {
-		t.Fatalf("outline transcript type = %T", outlineValue)
 	}
 	for surface, content := range map[string]string{
 		"jsonl":       raw.Content,
@@ -1094,11 +1089,10 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		t.Fatalf("find_session_transcripts visible tool-result query = opened %v, snippets %#v", opened, visibleSnippets)
 	}
 
-	rawWindowValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "last:2")
+	rawWindow, err := transcriptview.ReadRaw(context.Background(), path, "", "local:"+sessionID, transcriptview.RawOptions{Range: "last:2"})
 	if err != nil {
 		t.Fatalf("read ranged raw transcript: %v", err)
 	}
-	rawWindow := rawWindowValue.(readRawEnvelope)
 	windowLines := strings.Split(strings.TrimSpace(rawWindow.Content), "\n")
 	windowKinds := make([]schema.TurnKind, 0, len(windowLines)-1)
 	for _, line := range windowLines[1:] {
@@ -1112,20 +1106,18 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		t.Fatalf("ranged public JSONL kinds = %#v, want %#v", windowKinds, want)
 	}
 
-	markdownWindowValue, err := readMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, "last:2", nil, 0, 0)
+	markdownWindow, err := transcriptview.ReadMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{Range: "last:2"})
 	if err != nil {
 		t.Fatalf("read ranged markdown transcript: %v", err)
 	}
-	markdownWindow := markdownWindowValue.(readMarkdownEnvelope)
 	if !strings.Contains(markdownWindow.Content, "## Turn 1 — Assistant") || !strings.Contains(markdownWindow.Content, "visible result") || strings.Contains(markdownWindow.Content, "Tool results without a shown call") {
 		t.Fatalf("ranged markdown split the public tool round: %s", markdownWindow.Content)
 	}
 
-	outlineWindowValue, err := readOutline(context.Background(), path, "", "local:"+sessionID, "last:2")
+	outlineWindow, err := transcriptview.ReadOutline(context.Background(), path, "", "local:"+sessionID, transcriptview.OutlineOptions{Range: "last:2"})
 	if err != nil {
 		t.Fatalf("read ranged outline transcript: %v", err)
 	}
-	outlineWindow := outlineWindowValue.(readOutlineEnvelope)
 	if !strings.Contains(outlineWindow.Content, "1 · Assistant · probe") {
 		t.Fatalf("ranged outline split the public tool round: %s", outlineWindow.Content)
 	}
@@ -1145,11 +1137,13 @@ func TestDelegateAttention_PublicTranscriptReadsExcludePrivateResolutionMetadata
 		t.Fatalf("public find sequence = opened %v snippets %#v, want public seq 1", opened, findSnippets)
 	}
 	findPin := findSnippets[0].Seq
-	findExpansionValue, err := readMarkdownPage(context.Background(), findPath, "", "local:"+findSessionID, schema.SessionMeta{}, "", &findPin, 0, maxExpansionBytes)
+	findExpansion, err := transcriptview.ReadMarkdownPage(context.Background(), findPath, "", "local:"+findSessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{
+		ExpandTurn: &findPin,
+		MaxBytes:   transcriptview.MaxExpansionBytes,
+	})
 	if err != nil {
 		t.Fatalf("expand public find sequence: %v", err)
 	}
-	findExpansion := findExpansionValue.(readMarkdownEnvelope)
 	if findExpansion.Expansion == nil || !strings.Contains(findExpansion.Expansion.Data, "later public match") {
 		t.Fatalf("public find sequence expanded the wrong turn: %#v", findExpansion.Expansion)
 	}
@@ -1168,17 +1162,18 @@ func TestDelegateAttention_PublicJSONLPreservesExactToolResultNumbers(t *testing
 		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", map[string]any{"id": largeID}, false)),
 	)
 
-	rawValue, err := readRaw(context.Background(), path, "", "local:"+sessionID, "")
+	raw, err := transcriptview.ReadRaw(context.Background(), path, "", "local:"+sessionID, transcriptview.RawOptions{})
 	if err != nil {
 		t.Fatalf("read raw transcript: %v", err)
 	}
-	raw := rawValue.(readRawEnvelope)
 	pin := 0
-	expandedValue, err := readMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, "", &pin, 0, maxExpansionBytes)
+	expanded, err := transcriptview.ReadMarkdownPage(context.Background(), path, "", "local:"+sessionID, schema.SessionMeta{}, transcriptview.MarkdownOptions{
+		ExpandTurn: &pin,
+		MaxBytes:   transcriptview.MaxExpansionBytes,
+	})
 	if err != nil {
 		t.Fatalf("expand transcript turn: %v", err)
 	}
-	expanded := expandedValue.(readMarkdownEnvelope)
 	for surface, content := range map[string]string{
 		"jsonl":       raw.Content,
 		"expand_turn": expanded.Expansion.Data,
@@ -2068,7 +2063,7 @@ func TestDelegateAttention_RestoreSessionStartCountsColdReplayAppend(t *testing.
 	if !ok {
 		t.Fatal("restored session emitted no SESSION_START")
 	}
-	_, entries, _, err := readTranscript(context.Background(), path, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read restored transcript: %v", err)
 	}

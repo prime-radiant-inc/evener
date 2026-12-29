@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
@@ -1547,11 +1548,11 @@ func TestTranscriptExists_SymlinkedCurrentBucketDirReturnsFalse(t *testing.T) {
 }
 
 // TestOpenTranscriptFile_RefusesSymlinkedLeaf asserts that the default
-// openTranscriptFile implementation (execenv.OpenRegularNoFollow) refuses a
+// transcriptview.OpenTranscriptFile implementation (execenv.OpenRegularNoFollow) refuses a
 // symlink at the leaf: the open uses O_NOFOLLOW and fstats the descriptor to
 // confirm a regular file, so a symlink swapped in at the leaf between a
 // symlinkErrorDeep check and the open is refused (ELOOP) rather than followed.
-// This closes the leaf-level TOCTOU window that existed when openTranscriptFile
+// This closes the leaf-level TOCTOU window that existed when transcriptview.OpenTranscriptFile
 // was os.Open (which follows symlinks at the final component).
 func TestOpenTranscriptFile_RefusesSymlinkedLeaf(t *testing.T) {
 	t.Parallel()
@@ -1571,11 +1572,11 @@ func TestOpenTranscriptFile_RefusesSymlinkedLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// openTranscriptFile should refuse the symlink — O_NOFOLLOW at the leaf.
-	rc, err := openTranscriptFile(link, "")
+	// transcriptview.OpenTranscriptFile should refuse the symlink — O_NOFOLLOW at the leaf.
+	rc, err := transcriptview.OpenTranscriptFile(link, "")
 	if err == nil {
 		_ = rc.Close()
-		t.Fatal("openTranscriptFile opened a symlinked leaf; should refuse with O_NOFOLLOW")
+		t.Fatal("transcriptview.OpenTranscriptFile opened a symlinked leaf; should refuse with O_NOFOLLOW")
 	}
 }
 

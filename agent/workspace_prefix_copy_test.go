@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -465,9 +466,9 @@ func assertNoCodeWorkspaceDir(t *testing.T, stateDir, sessionID string) {
 
 func userTurnPosition(t *testing.T, stateDir, sessionID, text string) int {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, sessionID), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, sessionID), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull(%s): %v", sessionID, err)
+		t.Fatalf("transcriptview.ReadTranscriptFull(%s): %v", sessionID, err)
 	}
 	for i, entry := range data.Entries {
 		if entry.Turn.Kind == schema.TurnUserInput && entry.Turn.Message.Text() == text {
@@ -480,9 +481,9 @@ func userTurnPosition(t *testing.T, stateDir, sessionID, text string) int {
 
 func steeringTurnCount(t *testing.T, stateDir, sessionID string) int {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, sessionID), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, sessionID), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull(%s): %v", sessionID, err)
+		t.Fatalf("transcriptview.ReadTranscriptFull(%s): %v", sessionID, err)
 	}
 	count := 0
 	for _, entry := range data.Entries {

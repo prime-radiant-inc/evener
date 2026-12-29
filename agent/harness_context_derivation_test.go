@@ -22,7 +22,7 @@ func TestHarnessContextSitesDeriveFromPredicate(t *testing.T) {
 		allowedRef string
 	}{
 		{"session_init.go", "conversationSignals", ""},
-		{"session_outline.go", "outlineRoleLabel", ""},
+		{"internal/transcriptview/outline.go", "outlineRoleLabel", ""},
 		{"session_model_call.go", "expandHistory", "TurnNotesContext"},
 		{"responses_continuation_eligibility.go", "responsesContinuationDeltaIneligibleReason", ""},
 	}

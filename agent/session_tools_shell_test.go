@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -537,7 +538,7 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	if readRes.IsError {
 		t.Fatalf("read_transcript returned error: %s", readRes.Output)
 	}
-	var transcript readMarkdownEnvelope
+	var transcript transcriptview.MarkdownEnvelope
 	if err := json.Unmarshal(toolResultJSON(readRes), &transcript); err != nil {
 		t.Fatalf("unmarshal read_transcript: %v (output: %s)", err, readRes.Output)
 	}

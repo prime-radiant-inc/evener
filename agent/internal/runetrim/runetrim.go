@@ -108,3 +108,34 @@ func CutBytes(raw []byte, maxBytes int) []byte {
 func OneLine(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", "")
 }
+
+// TruncRunes truncates s to at most limit runes, appending an ellipsis when
+// truncated.
+func TruncRunes(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit]) + "…"
+}
+
+// FirstLineClamp returns the first non-empty line of s with internal whitespace
+// flattened, then clamps it to limit runes with a trailing ellipsis.
+func FirstLineClamp(s string, limit int) string {
+	firstLine := ""
+	for line := range strings.SplitSeq(s, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			firstLine = strings.Join(fields, " ")
+			break
+		}
+	}
+	if firstLine == "" {
+		return ""
+	}
+	runes := []rune(firstLine)
+	if len(runes) <= limit {
+		return firstLine
+	}
+	return string(runes[:limit]) + "…"
+}

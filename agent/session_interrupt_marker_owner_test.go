@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -62,7 +63,7 @@ func TestInterruptMarkerOfMutationNamedTurnCarriesTheTurn(t *testing.T) {
 	// genuine hang.
 	testwait.Receive(t, "the interrupted turn to return", done)
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}

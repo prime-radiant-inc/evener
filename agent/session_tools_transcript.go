@@ -3,14 +3,12 @@ package agent
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -18,9 +16,8 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/turnwindow"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -64,56 +61,9 @@ func transcriptTools(deps *toolDeps) []tool.RegisteredTool {
 	return tools
 }
 
-// readMarkdownEnvelope is the wire shape returned for a markdown read. Field
-// order follows spec §"Default Response Shape".
-type readMarkdownEnvelope struct {
-	TranscriptRef string                      `json:"transcript_ref,omitempty"`
-	Format        string                      `json:"format"`
-	ContentType   string                      `json:"content_type"`
-	Content       string                      `json:"content"`
-	Meta          readMarkdownMeta            `json:"meta"`
-	Expansion     *transcriptTurnExpansion    `json:"expansion,omitempty"`
-	Continuation  *transcriptTurnContinuation `json:"continuation,omitempty"`
-}
-
-type transcriptTurnExpansion struct {
-	ExpandTurn     int    `json:"expand_turn"`
-	OffsetBytes    int    `json:"offset_bytes"`
-	BytesReturned  int    `json:"bytes_returned"`
-	TotalBytes     int    `json:"total_bytes"`
-	Representation string `json:"representation"`
-	Encoding       string `json:"encoding"`
-	Data           string `json:"data"`
-}
-
-type transcriptTurnContinuation struct {
-	ExpandTurn  int `json:"expand_turn"`
-	OffsetBytes int `json:"offset_bytes"`
-}
-
-// readMarkdownMeta is the meta block for a markdown read. It deliberately omits
-// session_id, redaction, and raw_formats — those fields were in an older shape
-// and are dropped per the current spec.
-type readMarkdownMeta struct {
-	TurnsTotal          int    `json:"turns_total"`
-	Range               string `json:"range"`
-	TurnsRendered       int    `json:"turns_rendered"`
-	Truncated           bool   `json:"truncated"`
-	ElidedTurns         int    `json:"elided_turns"`
-	SkippedCorruptLines int    `json:"skipped_corrupt_lines,omitempty"`
-	RangeWarning        string `json:"range_warning,omitempty"`
-}
-
-const formatMarkdown = "markdown"
-
 const (
 	apiLogSource                        = "api_log"
 	apiLogTranscriptPlaceholderMaxBytes = 1024
-	defaultExpansionBytes               = 16 << 10
-	maxExpansionBytes                   = 64 << 10
-	transcriptExpansionReadHint         = "use expand_turn and its continuation for exact bytes"
-	jobTranscriptTruncationNotice       = "additional output is not available from this transcript view"
-	transcriptV2JSONLRepresentation     = "transcript_v2_jsonl"
 )
 
 type apiLogTranscriptPlaceholder struct {
@@ -286,7 +236,7 @@ func readTranscriptTool(deps *toolDeps) tool.RegisteredTool {
 			if err != nil {
 				return nil, err
 			}
-			if envelope, markdown := value.(readMarkdownEnvelope); markdown && !strings.HasPrefix(envelope.TranscriptRef, "job:") {
+			if envelope, markdown := value.(transcriptview.MarkdownEnvelope); markdown && !strings.HasPrefix(envelope.TranscriptRef, "job:") {
 				encoded, err := json.MarshalIndent(value, "", "  ")
 				if err != nil {
 					return nil, err
@@ -858,12 +808,29 @@ func execReadSessionTranscript(ctx context.Context, deps *toolDeps, args map[str
 	bucketDir := filepath.Dir(filepath.Dir(path))
 	meta := resolvedSessionMeta(deps, path, ref)
 	switch parsed.Format {
-	case "markdown":
-		return readMarkdownPage(ctx, path, bucketDir, ref, meta, parsed.Range, parsed.ExpandTurn, parsed.OffsetBytes, parsed.MaxBytes)
-	case "outline":
-		return readOutline(ctx, path, bucketDir, ref, parsed.Range)
-	case "jsonl":
-		return readRaw(ctx, path, bucketDir, ref, parsed.Range)
+	case transcriptview.FormatMarkdown:
+		envelope, err := transcriptview.ReadMarkdownPage(ctx, path, bucketDir, ref, meta, transcriptview.MarkdownOptions{
+			Range:       parsed.Range,
+			ExpandTurn:  parsed.ExpandTurn,
+			OffsetBytes: parsed.OffsetBytes,
+			MaxBytes:    parsed.MaxBytes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return envelope, nil
+	case transcriptview.FormatOutline:
+		envelope, err := transcriptview.ReadOutline(ctx, path, bucketDir, ref, transcriptview.OutlineOptions{Range: parsed.Range})
+		if err != nil {
+			return nil, err
+		}
+		return envelope, nil
+	case transcriptview.FormatJSONL:
+		envelope, err := transcriptview.ReadRaw(ctx, path, bucketDir, ref, transcriptview.RawOptions{Range: parsed.Range})
+		if err != nil {
+			return nil, err
+		}
+		return envelope, nil
 	default:
 		panic("validated transcript format")
 	}
@@ -888,14 +855,14 @@ func parseReadSessionTranscriptArgs(args map[string]any) (readSessionTranscriptA
 	}
 
 	if parsed.Format == "" {
-		parsed.Format = formatMarkdown
+		parsed.Format = transcriptview.FormatMarkdown
 	}
 	switch parsed.Format {
-	case formatMarkdown, formatOutline, formatJSONL:
+	case transcriptview.FormatMarkdown, transcriptview.FormatOutline, transcriptview.FormatJSONL:
 	default:
 		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: unknown format %q: use markdown, outline, or jsonl", parsed.Format)
 	}
-	if parsed.ExpandTurn != nil && parsed.Format != formatMarkdown {
+	if parsed.ExpandTurn != nil && parsed.Format != transcriptview.FormatMarkdown {
 		return readSessionTranscriptArgs{}, errors.New("invalid_request: expand_turn applies only to transcript markdown")
 	}
 
@@ -909,11 +876,11 @@ func parseReadSessionTranscriptArgs(args map[string]any) (readSessionTranscriptA
 	if _, present := args["max_bytes"]; present && !expanding {
 		return readSessionTranscriptArgs{}, errors.New("invalid_request: max_bytes requires expand_turn")
 	}
-	if parsed.MaxBytes < 0 || parsed.MaxBytes > maxExpansionBytes {
-		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: max_bytes must be between 1 and %d", maxExpansionBytes)
+	if parsed.MaxBytes < 0 || parsed.MaxBytes > transcriptview.MaxExpansionBytes {
+		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: max_bytes must be between 1 and %d", transcriptview.MaxExpansionBytes)
 	}
 	if _, present := args["max_bytes"]; present && parsed.MaxBytes == 0 {
-		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: max_bytes must be between 1 and %d", maxExpansionBytes)
+		return readSessionTranscriptArgs{}, fmt.Errorf("invalid_request: max_bytes must be between 1 and %d", transcriptview.MaxExpansionBytes)
 	}
 	return parsed, nil
 }
@@ -924,9 +891,9 @@ func readJobTranscript(deps *toolDeps, ref, rangeArg, format string) (any, error
 		return nil, errors.New("job transcript unavailable: job manager is not available")
 	}
 	if format == "" {
-		format = formatMarkdown
+		format = transcriptview.FormatMarkdown
 	}
-	if format != formatMarkdown {
+	if format != transcriptview.FormatMarkdown {
 		return nil, fmt.Errorf("job transcript format %q is not supported: use markdown", format)
 	}
 	jobID := strings.TrimSpace(strings.TrimPrefix(ref, "job:"))
@@ -940,763 +907,11 @@ func readJobTranscript(deps *toolDeps, ref, rangeArg, format string) (any, error
 	if err != nil {
 		return nil, err
 	}
-	envelope := readMarkdownEnvelope{
-		TranscriptRef: ref,
-		Format:        formatMarkdown,
-		ContentType:   "text/markdown",
-		Content:       renderJobTranscript(snap.Record, snap.Content, snap.TotalBytes, snap.DroppedBytes),
-		Meta: readMarkdownMeta{
-			TurnsTotal:    1,
-			Range:         "shell-log",
-			TurnsRendered: 1,
-			Truncated:     snap.Truncated || snap.DroppedBytes > 0 || snap.TotalBytes > int64(len([]byte(snap.Content))),
-		},
-	}
-	return boundReadMarkdownEnvelopeWithHint(envelope, jobTranscriptTruncationNotice)
-}
-
-// renderJobTranscript renders one job:<job_id> read. A delegate's retained
-// output is its final report, it has no command, and it may carry a
-// structured_result, so it gets its own heading; everything else is a shell
-// job's process log.
-func renderJobTranscript(rec *jobstore.JobRecord, output string, total, dropped int64) string {
-	if rec != nil && string(rec.Type) == "delegate" {
-		return renderDelegateJobTranscript(rec, output, total, dropped)
-	}
-	return renderShellJobTranscript(rec, output, total, dropped)
-}
-
-// renderDelegateJobTranscript renders a delegate job's report. The
-// structured_result is appended as JSON with its validity flag, so one read
-// carries both the report text and the machine-readable result together with
-// whether it parsed. It deliberately omits the delegate's transcript_ref: this
-// view reports one job's evidence, not the child's separate conversation.
-func renderDelegateJobTranscript(rec *jobstore.JobRecord, output string, total, dropped int64) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Delegate Job %s\n\n", rec.JobID)
-	if rec.Status != "" {
-		fmt.Fprintf(&b, "- status: %s\n", rec.Status)
-	}
-	if rec.Reason != "" {
-		fmt.Fprintf(&b, "- reason: %s\n", rec.Reason)
-	}
-	if task := strings.TrimSpace(rec.Task); task != "" {
-		fmt.Fprintf(&b, "- task: %s\n", strings.ReplaceAll(task, "\n", " "))
-	}
-	fmt.Fprintf(&b, "- total_bytes: %d\n", total)
-	if dropped > 0 {
-		fmt.Fprintf(&b, "- dropped_bytes: %d\n", dropped)
-	}
-	b.WriteString("\n```text\n")
-	b.WriteString(output)
-	if output != "" && !strings.HasSuffix(output, "\n") {
-		b.WriteByte('\n')
-	}
-	b.WriteString("```\n")
-	if rec.StructuredResult != nil {
-		if encoded, err := json.Marshal(rec.StructuredResult); err == nil {
-			valid := rec.StructuredResultValid != nil && *rec.StructuredResultValid
-			fmt.Fprintf(&b, "\nstructured_result (valid=%v): %s\n", valid, encoded)
-		}
-	}
-	if reason := strings.TrimSpace(rec.StructuredResultReason); reason != "" {
-		fmt.Fprintf(&b, "structured_result_reason: %s\n", reason)
-	}
-	return b.String()
-}
-
-func renderShellJobTranscript(rec *jobstore.JobRecord, output string, total, dropped int64) string {
-	var b strings.Builder
-	jobID := ""
-	status := ""
-	reason := ""
-	command := ""
-	if rec != nil {
-		jobID = rec.JobID
-		status = string(rec.Status)
-		reason = rec.Reason
-		command = rec.Command
-	}
-	fmt.Fprintf(&b, "# Shell Job %s\n\n", jobID)
-	if status != "" {
-		fmt.Fprintf(&b, "- status: %s\n", status)
-	}
-	if reason != "" {
-		fmt.Fprintf(&b, "- reason: %s\n", reason)
-	}
-	if command != "" {
-		fmt.Fprintf(&b, "- command: `%s`\n", strings.ReplaceAll(command, "`", "\\`"))
-	}
-	fmt.Fprintf(&b, "- total_bytes: %d\n", total)
-	if dropped > 0 {
-		fmt.Fprintf(&b, "- dropped_bytes: %d\n", dropped)
-	}
-	b.WriteString("\n```text\n")
-	b.WriteString(output)
-	if output != "" && !strings.HasSuffix(output, "\n") {
-		b.WriteByte('\n')
-	}
-	b.WriteString("```\n")
-	return b.String()
-}
-
-func transcriptExpansionJSONL(data transcriptData, pin int) ([]byte, error) {
-	if pin < 0 || pin >= len(data.Entries) {
-		return nil, fmt.Errorf("invalid_request: expand_turn %d does not identify a transcript turn", pin)
-	}
-	if !data.Entries[pin].Turn.InPublicTranscript() {
-		return nil, fmt.Errorf("invalid_request: expand_turn %d does not identify a public transcript turn", pin)
-	}
-	if len(data.EntryLines) != len(data.Entries) {
-		return nil, errors.New("transcript expansion unavailable: persisted entries are not retained")
-	}
-
-	first, last, ok := resolvePinnedSpan(data.Entries, pin)
-	if !ok {
-		return nil, fmt.Errorf("invalid_request: expand_turn %d does not identify a transcript turn", pin)
-	}
-	exact := make([]byte, 0)
-	for _, line := range data.EntryLines[first : last+1] {
-		exact = append(exact, line...)
-		exact = append(exact, '\n')
-	}
-	return exact, nil
-}
-
-// publicTranscriptEntry strips correlation metadata that is durable only for
-// crash recovery, and omits the kinds TurnKind.PublicTranscript excludes.
-func publicTranscriptEntry(entry transcript.Entry) (transcript.Entry, bool) {
-	if !entry.Turn.InPublicTranscript() {
-		return transcript.Entry{}, false
-	}
-	entry.Turn.AttentionID = ""
-	entry.Turn.AttentionResolution = nil
-	entry.Turn.DelegateDeliveryCommits = nil
-	var content []llm.ContentPart
-	for i, part := range entry.Turn.Message.Content {
-		if part.SchemaDisclosureKeys != nil {
-			if content == nil {
-				content = append([]llm.ContentPart(nil), entry.Turn.Message.Content...)
-			}
-			content[i].SchemaDisclosureKeys = nil
-		}
-	}
-	if content != nil {
-		entry.Turn.Message.Content = content
-	}
-	return entry, true
-}
-
-func publicTranscriptEntries(entries []transcript.Entry) []transcript.Entry {
-	public := make([]transcript.Entry, 0, len(entries))
-	for _, entry := range entries {
-		entry, include := publicTranscriptEntry(entry)
-		if !include {
-			continue
-		}
-		entry.Seq = len(public)
-		public = append(public, entry)
-	}
-	return public
-}
-
-func publicTranscriptData(data transcriptData) transcriptData {
-	public := transcriptData{Header: data.Header, Skipped: data.Skipped}
-	retainLines := len(data.EntryLines) == len(data.Entries)
-	public.Entries = make([]transcript.Entry, 0, len(data.Entries))
-	if retainLines {
-		public.EntryLines = make([][]byte, 0, len(data.EntryLines))
-	}
-	for i, entry := range data.Entries {
-		entry, include := publicTranscriptEntry(entry)
-		if !include {
-			continue
-		}
-		entry.Seq = len(public.Entries)
-		public.Entries = append(public.Entries, entry)
-		if retainLines {
-			line, include, err := publicTranscriptLine(data.EntryLines[i], entry.Seq, data.Entries[i].Turn)
-			if err != nil || !include {
-				// The retained line was strictly decoded into entry above, and its
-				// turn already passed the same inclusion check.
-				panic("validated transcript entry could not be projected publicly")
-			}
-			public.EntryLines = append(public.EntryLines, line)
-		}
-	}
-	return public
-}
-
-// publicTranscriptLine projects one retained entry line for the public view,
-// renumbering seq to the public position seq and redacting the private
-// correlation keys.
-//
-// turn is the same line as the caller's strict decode produced, and it alone
-// decides whether the entry holds a public position. Reading that decision off
-// the raw bytes would be a second definition of it: encoding/json matches field
-// names case-insensitively, so a line carrying both original_ordinal and
-// ORIGINAL_ORDINAL decodes to one answer while a map lookup of the exact key
-// gives another, and the range a caller counts would disagree with the lines
-// this returns. The raw maps are used only for what needs the bytes:
-// redaction, seq rewriting, and keeping every other field as written.
-//
-// original_ordinal is the exception: the caller has already established the
-// turn is public, so no spelling of that key may survive into the emitted line.
-// Marshaling the map sorts keys, and decoding takes the last occurrence, so a
-// source line carrying both spellings would emit the uppercase one first and
-// re-decode as a fold copy — a consumer of this JSONL would drop the turn the
-// range just selected, while the markdown path shows it.
-func publicTranscriptLine(line []byte, seq int, turn schema.Turn) ([]byte, bool, error) {
-	var entry map[string]json.RawMessage
-	if err := json.Unmarshal(line, &entry); err != nil {
-		return nil, false, fmt.Errorf("decode public transcript entry: %w", err)
-	}
-	var rawTurn map[string]json.RawMessage
-	if err := json.Unmarshal(entry["turn"], &rawTurn); err != nil {
-		return nil, false, fmt.Errorf("decode public transcript turn: %w", err)
-	}
-	if !turn.InPublicTranscript() {
-		return nil, false, nil
-	}
-	delete(rawTurn, "attention_id")
-	delete(rawTurn, "attention_resolution")
-	delete(rawTurn, "delegate_delivery_commits")
-	stripPublicSchemaKeys(rawTurn, turn.Message.Content)
-	dropJSONFieldSpellings(rawTurn, "original_ordinal")
-	encodedTurn, err := json.Marshal(rawTurn)
-	if err != nil {
-		return nil, false, fmt.Errorf("encode public transcript turn: %w", err)
-	}
-	entry["turn"] = encodedTurn
-	entry["seq"], err = json.Marshal(seq)
-	if err != nil {
-		return nil, false, fmt.Errorf("encode public transcript sequence: %w", err)
-	}
-	encoded, err := json.Marshal(entry)
-	if err != nil {
-		return nil, false, fmt.Errorf("encode public transcript entry: %w", err)
-	}
-	return encoded, true, nil
-}
-
-func stripPublicSchemaKeys(rawTurn map[string]json.RawMessage, parts []llm.ContentPart) {
-	if !slices.ContainsFunc(parts, func(p llm.ContentPart) bool { return p.SchemaDisclosureKeys != nil }) {
-		return
-	}
-	var message map[string]json.RawMessage
-	if json.Unmarshal(rawTurn["message"], &message) != nil {
-		return
-	}
-	var content []json.RawMessage
-	if json.Unmarshal(message["content"], &content) != nil {
-		return
-	}
-	for i := range content {
-		var part map[string]json.RawMessage
-		if json.Unmarshal(content[i], &part) != nil {
-			return
-		}
-		if dropJSONFieldSpellings(part, "schema_disclosure_keys") {
-			content[i], _ = json.Marshal(part)
-		}
-	}
-	message["content"], _ = json.Marshal(content)
-	rawTurn["message"], _ = json.Marshal(message)
-}
-
-// encoding/json accepts any casing of a field name, so public redaction must too.
-func dropJSONFieldSpellings(m map[string]json.RawMessage, field string) bool {
-	before := len(m)
-	for key := range m {
-		if strings.EqualFold(key, field) {
-			delete(m, key)
-		}
-	}
-	return len(m) != before
-}
-
-// readMarkdownPage builds the markdown envelope for the resolved transcript.
-// When rangeArg is non-empty and malformed, it falls back to the smart default
-// range, sets meta.range_warning, and surfaces the warning in the content. Valid
-// ranges (including empty) produce no warning.
-//
-// When turns_rendered < turns_total, a self-announcing window line is spliced
-// after the document header so a default read never silently masquerades as the
-// whole session.
-func readMarkdownPage(ctx context.Context, path, root, ref string, meta schema.SessionMeta, rangeArg string, expandTurn *int, offsetBytes, maxBytes int) (any, error) {
-	var data transcriptData
-	var err error
-	if expandTurn == nil {
-		// The range read decodes only the entries this render's window shows.
-		// An expansion retains every line, so it keeps the whole-file read.
-		data, err = readTranscriptPublicRange(ctx, path, root, func(total int) (int, int) {
-			return parseRange(rangeArg, total)
-		})
-	} else {
-		data, err = readTranscriptFullWithEntryLines(ctx, path, root)
-	}
+	envelope, err := transcriptview.JobMarkdownEnvelope(ref, snap.Record, snap.Content, snap.TotalBytes, snap.DroppedBytes, snap.Truncated)
 	if err != nil {
 		return nil, err
-	}
-	if expandTurn != nil {
-		data = publicTranscriptData(data)
-	}
-
-	// Try the strict parser; on a malformed spec, fall back to the default and
-	// record a warning. parseRangeErr never errors on "".
-	effectiveRange := rangeArg
-	var rangeWarning string
-	if _, _, err := parseRangeErr(rangeArg, len(data.Entries)); err != nil {
-		rangeWarning = fmt.Sprintf("invalid range %q; rendered the default instead. Accepted: %s", rangeArg, turnwindow.Grammar)
-		effectiveRange = ""
-	}
-
-	var exact []byte
-	var expansionFirst int
-	if expandTurn != nil {
-		first, last, ok := resolvePinnedSpan(data.Entries, *expandTurn)
-		if !ok {
-			return nil, fmt.Errorf("invalid_request: expand_turn %d does not identify a transcript turn", *expandTurn)
-		}
-		expansionFirst = first
-		// Without a range, an expansion shows just the expanded turn's span,
-		// not the default window around it. A malformed range keeps the
-		// default its warning names.
-		if rangeArg == "" {
-			effectiveRange = fmt.Sprintf("%d-%d", first, last)
-		}
-	}
-
-	renderOpt := renderOpts{meta: meta, fullResultFor: expandTurn}
-	var boundedExpansion bool
-	if expandTurn != nil {
-		renderOpt.fullResultFor = &expansionFirst
-		exact, err = transcriptExpansionJSONL(data, *expandTurn)
-		if err != nil {
-			return nil, err
-		}
-		if maxBytes == 0 {
-			maxBytes = defaultExpansionBytes
-		}
-		if offsetBytes > len(exact) {
-			return nil, fmt.Errorf("invalid_request: offset_bytes %d exceeds expanded turn length %d", offsetBytes, len(exact))
-		}
-		// A page-wise expansion serves the expanded turn as head/tail evidence
-		// rather than its full body. Deciding here, before the render, keeps the
-		// page-wise shape to one render of the transcript.
-		boundedExpansion = offsetBytes > 0 || len(exact) > maxBytes
-		if boundedExpansion {
-			renderOpt.headTailEvidenceFor = &expansionFirst
-		}
-	}
-	content, rmeta := renderTranscriptForRead(data.Header, data.Entries, effectiveRange, renderOpt)
-	if boundedExpansion {
-		rmeta.Truncated = true
-	}
-	var expansion *transcriptTurnExpansion
-	var continuation *transcriptTurnContinuation
-	if expandTurn != nil {
-		end := min(offsetBytes+maxBytes, len(exact))
-		chunk := exact[offsetBytes:end]
-		expansion = &transcriptTurnExpansion{
-			ExpandTurn:     *expandTurn,
-			OffsetBytes:    offsetBytes,
-			BytesReturned:  len(chunk),
-			TotalBytes:     len(exact),
-			Representation: transcriptV2JSONLRepresentation,
-		}
-		if utf8.Valid(chunk) {
-			expansion.Encoding = "utf8"
-			expansion.Data = string(chunk)
-		} else {
-			expansion.Encoding = "base64"
-			expansion.Data = base64.StdEncoding.EncodeToString(chunk)
-		}
-		if end < len(exact) {
-			continuation = &transcriptTurnContinuation{ExpandTurn: *expandTurn, OffsetBytes: end}
-		}
-	}
-	if rmeta.RangeError != "" {
-		return nil, errors.New(rmeta.RangeError)
-	}
-
-	// Surface a range warning prominently when a malformed range was given.
-	if rangeWarning != "" {
-		content = spliceRangeWarning(content, rangeWarning, &rmeta.Evidence)
-	}
-
-	// Self-announcing window: when the render is a window (not the whole session),
-	// splice a line after the header naming the window so the model knows it is
-	// seeing a subset. We compute start/end from the effective (clamped) range to
-	// report honest first/last turn numbers.
-	if rmeta.TurnsRendered < rmeta.TurnsTotal && rmeta.SelectedTurns == nil {
-		content = spliceWindowLine(content, rmeta)
-	}
-
-	envelope := readMarkdownEnvelope{
-		TranscriptRef: ref,
-		Format:        formatMarkdown,
-		ContentType:   "text/markdown",
-		Content:       content,
-		Meta: readMarkdownMeta{
-			TurnsTotal:          rmeta.TurnsTotal,
-			Range:               rmeta.Range,
-			TurnsRendered:       rmeta.TurnsRendered,
-			Truncated:           rmeta.Truncated,
-			ElidedTurns:         rmeta.ElidedTurns,
-			SkippedCorruptLines: data.Skipped,
-			RangeWarning:        rangeWarning,
-		},
-		Expansion:    expansion,
-		Continuation: continuation,
-	}
-	bounded, err := boundReadMarkdownEnvelope(envelope, &rmeta.Evidence)
-	if err != nil {
-		return nil, err
-	}
-	return bounded, nil
-}
-
-func boundReadMarkdownEnvelope(envelope readMarkdownEnvelope, evidence ...*transcriptEvidence) (readMarkdownEnvelope, error) {
-	return boundReadMarkdownEnvelopeWithHint(envelope, transcriptExpansionReadHint, evidence...)
-}
-
-func boundReadMarkdownEnvelopeWithHint(envelope readMarkdownEnvelope, exactReadHint string, evidence ...*transcriptEvidence) (readMarkdownEnvelope, error) {
-	encoded, err := json.MarshalIndent(envelope, "", "  ")
-	if err != nil {
-		return readMarkdownEnvelope{}, fmt.Errorf("encode transcript expansion: %w", err)
-	}
-	if len(encoded) <= hardCapChars {
-		return envelope, nil
-	}
-	if envelope.Expansion == nil {
-		// Reuse the measurement above: the envelope is unchanged, and struct
-		// marshaling is deterministic, so re-serializing here would reproduce
-		// the exact same bytes. Skips one redundant full MarshalIndent probe.
-		return boundReadMarkdownContentWithHintSized(envelope, hardCapChars, exactReadHint, encoded, evidence...)
-	}
-
-	raw, err := decodeTranscriptExpansion(envelope.Expansion)
-	if err != nil {
-		return readMarkdownEnvelope{}, err
-	}
-
-	// The caller's max_bytes budget applies to raw expansion bytes. Shrink the
-	// human markdown first so JSON escaping never changes that paging contract.
-	bounded, boundErr := boundReadMarkdownContentWithHintSized(envelope, hardCapChars, exactReadHint, encoded, evidence...)
-	if boundErr == nil {
-		return bounded, nil
-	}
-
-	// An unusually escape-heavy expansion can exceed the serialized hard cap by
-	// itself. Keep the hard backstop by fitting the largest honest raw prefix.
-	empty := transcriptEnvelopeWithExpansionBytes(envelope, nil)
-	contentTarget := hardCapChars - min(64<<10, hardCapChars/3)
-	empty, err = boundReadMarkdownContentWithHint(empty, contentTarget, exactReadHint, evidence...)
-	if err != nil {
-		return readMarkdownEnvelope{}, err
-	}
-	envelope.Content = empty.Content
-	envelope.Meta.Truncated = envelope.Meta.Truncated || empty.Meta.Truncated
-
-	best, err := largestTranscriptExpansionPrefix(envelope, raw, hardCapChars)
-	if err != nil {
-		return readMarkdownEnvelope{}, err
-	}
-	if best == 0 {
-		candidate := transcriptEnvelopeWithExpansionBytes(envelope, nil)
-		encoded, encodeErr := json.MarshalIndent(candidate, "", "  ")
-		if encodeErr != nil {
-			return readMarkdownEnvelope{}, fmt.Errorf("encode transcript expansion: %w", encodeErr)
-		}
-		if len(encoded) > hardCapChars || len(raw) > 0 {
-			return readMarkdownEnvelope{}, fmt.Errorf("transcript expansion metadata exceeds %d-byte output limit", hardCapChars)
-		}
-		return candidate, nil
-	}
-	return transcriptEnvelopeWithExpansionBytes(envelope, raw[:best]), nil
-}
-
-func boundReadMarkdownContentWithHint(envelope readMarkdownEnvelope, maxEncodedBytes int, exactReadHint string, evidence ...*transcriptEvidence) (readMarkdownEnvelope, error) {
-	encoded, err := json.MarshalIndent(envelope, "", "  ")
-	if err != nil {
-		return readMarkdownEnvelope{}, fmt.Errorf("encode transcript envelope: %w", err)
-	}
-	return boundReadMarkdownContentWithHintSized(envelope, maxEncodedBytes, exactReadHint, encoded, evidence...)
-}
-
-// boundReadMarkdownContentWithHintSized is boundReadMarkdownContentWithHint
-// with the initial serialized size already measured. Callers pass the exact
-// bytes from a MarshalIndent of the identical envelope value, so every size
-// comparison below observes the same length a fresh probe would produce and
-// truncation boundaries cannot shift; only the redundant re-serialize is gone.
-func boundReadMarkdownContentWithHintSized(envelope readMarkdownEnvelope, maxEncodedBytes int, exactReadHint string, encoded []byte, evidence ...*transcriptEvidence) (readMarkdownEnvelope, error) {
-	if len(encoded) <= maxEncodedBytes {
-		return envelope, nil
-	}
-
-	original := envelope.Content
-	// RuneCountInString reports the same count as len([]rune(original)) without
-	// allocating a full rune slice over up-to-200k content.
-	keep := utf8.RuneCountInString(original)
-	headEnd, tailStart := len(original), len(original)
-	for len(encoded) > maxEncodedBytes && keep > 0 {
-		next := keep * maxEncodedBytes / len(encoded)
-		if next >= keep {
-			next = keep - 1
-		}
-		keep = next
-		envelope.Content, headEnd, tailStart = boundTurnEvidenceIntervals(original, keep, exactReadHint)
-		envelope.Meta.Truncated = true
-		var err error
-		encoded, err = json.MarshalIndent(envelope, "", "  ")
-		if err != nil {
-			return readMarkdownEnvelope{}, fmt.Errorf("encode transcript envelope: %w", err)
-		}
-	}
-	if len(encoded) > maxEncodedBytes {
-		return readMarkdownEnvelope{}, fmt.Errorf("transcript metadata exceeds %d-byte output limit", maxEncodedBytes)
-	}
-	for _, e := range evidence {
-		if e != nil && !e.retain(headEnd, tailStart, len(original), len(envelope.Content)) {
-			return readMarkdownEnvelope{}, errors.New(userRangeTooLarge)
-		}
 	}
 	return envelope, nil
-}
-
-// largestTranscriptExpansionPrefix searches UTF-8 and base64 candidates
-// separately. Within each encoding the serialized size is monotone; switching
-// encodings at an incomplete rune boundary is not.
-func largestTranscriptExpansionPrefix(envelope readMarkdownEnvelope, raw []byte, maxEncodedBytes int) (int, error) {
-	if len(raw) == 0 {
-		return 0, nil
-	}
-	full := transcriptEnvelopeWithExpansionBytes(envelope, raw)
-	encoded, err := json.MarshalIndent(full, "", "  ")
-	if err != nil {
-		return 0, fmt.Errorf("encode transcript expansion: %w", err)
-	}
-	if len(encoded) <= maxEncodedBytes {
-		return len(raw), nil
-	}
-
-	valid, invalid := transcriptExpansionPrefixClasses(raw)
-	bestValid, err := largestFittingTranscriptPrefix(envelope, raw, valid, maxEncodedBytes)
-	if err != nil {
-		return 0, err
-	}
-	bestInvalid, err := largestFittingTranscriptPrefix(envelope, raw, invalid, maxEncodedBytes)
-	if err != nil {
-		return 0, err
-	}
-	return max(bestValid, bestInvalid), nil
-}
-
-func transcriptExpansionPrefixClasses(raw []byte) (valid, invalid []int) {
-	for offset := 0; offset < len(raw); {
-		_, size := utf8.DecodeRune(raw[offset:])
-		if size == 1 && raw[offset] >= utf8.RuneSelf {
-			for end := offset + 1; end <= len(raw); end++ {
-				invalid = append(invalid, end)
-			}
-			break
-		}
-		for end := offset + 1; end < offset+size && end <= len(raw); end++ {
-			invalid = append(invalid, end)
-		}
-		offset += size
-		if offset <= len(raw) {
-			valid = append(valid, offset)
-		}
-	}
-	return valid, invalid
-}
-
-func largestFittingTranscriptPrefix(envelope readMarkdownEnvelope, raw []byte, candidates []int, maxEncodedBytes int) (int, error) {
-	best := 0
-	for low, high := 0, len(candidates)-1; low <= high; {
-		mid := low + (high-low)/2
-		n := candidates[mid]
-		candidate := transcriptEnvelopeWithExpansionBytes(envelope, raw[:n])
-		encoded, err := json.MarshalIndent(candidate, "", "  ")
-		if err != nil {
-			return 0, fmt.Errorf("encode transcript expansion: %w", err)
-		}
-		if len(encoded) <= maxEncodedBytes {
-			best = n
-			low = mid + 1
-		} else {
-			high = mid - 1
-		}
-	}
-	return best, nil
-}
-
-func decodeTranscriptExpansion(expansion *transcriptTurnExpansion) ([]byte, error) {
-	if expansion.Encoding == "base64" {
-		decoded, err := base64.StdEncoding.DecodeString(expansion.Data)
-		if err != nil {
-			return nil, fmt.Errorf("decode transcript expansion: %w", err)
-		}
-		return decoded, nil
-	}
-	return []byte(expansion.Data), nil
-}
-
-func transcriptEnvelopeWithExpansionBytes(envelope readMarkdownEnvelope, data []byte) readMarkdownEnvelope {
-	expansion := *envelope.Expansion
-	expansion.BytesReturned = len(data)
-	if utf8.Valid(data) {
-		expansion.Encoding = "utf8"
-		expansion.Data = string(data)
-	} else {
-		expansion.Encoding = "base64"
-		expansion.Data = base64.StdEncoding.EncodeToString(data)
-	}
-	envelope.Expansion = &expansion
-	end := expansion.OffsetBytes + len(data)
-	if end < expansion.TotalBytes {
-		envelope.Continuation = &transcriptTurnContinuation{ExpandTurn: expansion.ExpandTurn, OffsetBytes: end}
-	} else {
-		envelope.Continuation = nil
-	}
-	return envelope
-}
-
-const formatOutline = "outline"
-
-// readOutline builds the outline envelope for the resolved transcript. When
-// rangeArg is non-empty and malformed, it falls back to the full session (no
-// range applied) so the model is never silently wrong. Valid ranges produce the
-// filtered outline with absolute turn numbers.
-func readOutline(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	data, err := readTranscriptPublicOutlineRange(ctx, path, root, func(total int) (int, int) {
-		if rangeArg == "" {
-			return 0, total - 1
-		}
-		if start, end, err := parseRangeErr(rangeArg, total); err == nil {
-			return start, end
-		}
-		return 0, total - 1
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	n := len(data.Entries)
-	start, end := 0, n-1
-
-	if rangeArg != "" {
-		if s, e, err := parseRangeErr(rangeArg, n); err == nil {
-			start, end = s, e
-		}
-		// Malformed range: silently fall back to the full session (start=0, end=n-1).
-		// The outline is always bounded by boundOutline so no runaway output.
-	}
-
-	content, truncated, elidedTurns := renderOutline(data.Entries, start, end)
-
-	return readOutlineEnvelope{
-		TranscriptRef: ref,
-		Format:        formatOutline,
-		TurnsTotal:    n,
-		Content:       content,
-		Truncated:     truncated,
-		ElidedTurns:   elidedTurns,
-		Hint:          outlineHint,
-	}, nil
-}
-
-const formatJSONL = "jsonl"
-
-var readRawLinesForRange = rawLinesForRange
-
-// countPublicTranscriptEntries reports how many public entries a transcript
-// holds. It is a seam so a test can prove the scan's count agrees with a full
-// decode of every line.
-var countPublicTranscriptEntries = countPublicTranscriptEntriesSkim
-
-// renderTranscriptForRead is the read path's renderer, held as a variable so a
-// test can count how many times one transcript read renders the entries.
-// Production always uses renderTranscript.
-var renderTranscriptForRead = renderTranscript
-
-// readRawEnvelope is the wire shape for bounded semantic transcript-v2 NDJSON.
-type readRawEnvelope struct {
-	TranscriptRef string      `json:"transcript_ref,omitempty"`
-	Format        string      `json:"format"`
-	ContentType   string      `json:"content_type"`
-	Content       string      `json:"content"`
-	Meta          readRawMeta `json:"meta"`
-}
-
-type readRawMeta struct {
-	LinesReturned       int    `json:"lines_returned"`
-	Truncated           bool   `json:"truncated"`
-	SkippedCorruptLines int    `json:"skipped_corrupt_lines"`
-	Hint                string `json:"hint,omitempty"`
-	RangeWarning        string `json:"range_warning,omitempty"`
-}
-
-// readRaw returns the semantic JSONL header and entry lines for the range,
-// bounded by the 200k hard cap (head-only, valid NDJSON). A
-// malformed range falls back to the default and records range_warning; expand_turn
-// does not apply to raw output.
-func readRaw(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	total, err := countPublicTranscriptEntries(ctx, path, root)
-	if err != nil {
-		return nil, err
-	}
-
-	effectiveRange := rangeArg
-	var rangeWarning string
-	if _, _, err := parseRangeErr(rangeArg, total); err != nil {
-		rangeWarning = fmt.Sprintf("invalid range %q; rendered the default instead. Accepted: %s", rangeArg, turnwindow.Grammar)
-		effectiveRange = ""
-	}
-
-	start, end := parseRange(effectiveRange, total)
-	content, lines, skipped, truncated, err := readRawLinesForRange(ctx, path, root, start, end)
-	if err != nil {
-		return nil, err
-	}
-	return readRawEnvelope{
-		TranscriptRef: ref,
-		Format:        formatJSONL,
-		ContentType:   "application/x-ndjson",
-		Content:       content,
-		Meta: readRawMeta{
-			LinesReturned:       lines,
-			Truncated:           truncated,
-			SkippedCorruptLines: skipped,
-			Hint:                "semantic transcript-v2 NDJSON; system-prompt and provider API data are excluded. For comprehension use format=markdown.",
-			RangeWarning:        rangeWarning,
-		},
-	}, nil
-}
-
-// spliceWindowLine splices a self-announcing window line after the document header.
-// It names the ACTUAL rendered turn span — readMeta.FirstRendered/LastRendered, which
-// the engine computes after range selection AND budget trimming — so the line can
-// never announce turns that are not on screen, regardless of range anchor or how much
-// the conversation budget trimmed. Emitted only for a non-empty render; the caller
-// invokes it only when the render is a partial window (turns_rendered < turns_total).
-func spliceWindowLine(content string, rm readMeta) string {
-	if rm.TurnsRendered <= 0 || rm.LastRendered < rm.FirstRendered {
-		return content
-	}
-	line := fmt.Sprintf(
-		"\n_Showing turns %d–%d of %d. For the whole shape use format=outline; for other turns set range._\n",
-		rm.FirstRendered, rm.LastRendered, rm.TurnsTotal,
-	)
-	return spliceAfterHeader(content, line, &rm.Evidence)
-}
-
-// spliceRangeWarning inserts a one-line range warning after the document header block.
-func spliceRangeWarning(content, warning string, evidence ...*transcriptEvidence) string {
-	warningLine := fmt.Sprintf("\n> [range warning] %s\n", warning)
-	return spliceAfterHeader(content, warningLine, evidence...)
 }
 
 // resolvedSessionMeta returns the render metadata for the resolved transcript.

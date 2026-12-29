@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -124,7 +125,7 @@ func TestUsageAttributionIsRecordedOnlyByAnExportingSession(t *testing.T) {
 // assistantRawUsages returns the raw usage of each assistant entry that has any.
 func assistantRawUsages(t *testing.T, path string) []map[string]any {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), path, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -275,7 +276,7 @@ func pairLogEnvironmentTurnIDs(t *testing.T, sess *Session) []string {
 	if len(refs) == 0 {
 		return ids
 	}
-	_, entries, _, err := readTranscript(context.Background(), transcriptPath(sess.stateDir, sess.id), sess.stateDir)
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), transcriptPath(sess.stateDir, sess.id), sess.stateDir)
 	if err != nil {
 		t.Fatalf("read transcript for pair log forms: %v", err)
 	}
@@ -319,7 +320,7 @@ func assertEnvironmentTrackerMatchesModelHistory(t *testing.T, sess *Session) {
 // the session goes on to write must not land on top of it.
 func assertDurableSequenceStrictlyIncreases(t *testing.T, sess *Session) {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +335,7 @@ func assertDurableSequenceStrictlyIncreases(t *testing.T, sess *Session) {
 // reader of the session's transcript would see, in file order.
 func durableEnvironmentTurnIDs(t *testing.T, sess *Session) []string {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +377,7 @@ func TestRestoreDeferredHookWaitsForEnvironmentDurability(t *testing.T) {
 	if len(adapter.Requests()) != 1 {
 		t.Fatalf("provider requests = %d, want one accepted retry", len(adapter.Requests()))
 	}
-	retained, err := readTranscriptFull(context.Background(), sess.TranscriptPath(), "")
+	retained, err := transcriptview.ReadTranscriptFull(context.Background(), sess.TranscriptPath(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -75,9 +76,9 @@ func sessionHistory(s *Session) []schema.Turn {
 // transcript-only ones, which history never holds.
 func transcriptTurns(t *testing.T, path string) []schema.Turn {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), path, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var out []schema.Turn
 	for _, entry := range data.Entries {

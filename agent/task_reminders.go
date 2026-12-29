@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	taskpkg "primeradiant.com/evener/agent/task"
 )
 
@@ -195,7 +196,7 @@ func (s *Session) hasTaskListAnnouncement() bool {
 	if s.stateDir == "" || s.id == "" {
 		return false
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
 	if err != nil {
 		// An unreadable transcript cannot prove delivery. Announcing again is
 		// the safer error: a repeated plan wastes context, a lost one costs the

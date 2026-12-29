@@ -382,7 +382,7 @@ func corpusEntryName(e Entry) string {
 //
 //   - reconcileSkillCompactionReceipts and reconcileSkillDeliveryNotifications
 //     replay typed receipts onto a snapshot that may be staler than the
-//     transcript (agent/transcript_read.go);
+//     transcript (agent/internal/transcriptview/read.go);
 //   - supersededDelegateAttentionIDs folds attention rows, whose openers are
 //     usually in the prefix — a resolution whose opener was skipped fails the
 //     fold outright as "resolved before it was appended" (agent/session_attention.go);

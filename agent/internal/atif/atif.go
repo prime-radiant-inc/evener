@@ -312,7 +312,7 @@ func Convert(header transcript.Header, entries []transcript.Entry, opts Options)
 			// landed in this position, and the first of them meant an
 			// exported trajectory could not say the run failed — it read as a
 			// run that simply stopped (kata 3d56).
-			// agent/transcript_render.go takes the same posture for the same
+			// agent/internal/transcriptview/render.go takes the same posture for the same
 			// reason: unknown kinds are labeled, never silently dropped.
 			//
 			// The encoding is the one CHECKPOINT, SUMMARY and MODEL_SWITCH

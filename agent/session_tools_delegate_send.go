@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -130,16 +131,6 @@ func delegateSendResultFrom(res sendMessageResult, nameMap ...map[string]string)
 	return out
 }
 
-// latestResultHeader introduces a delegate_send reply's own result after the
-// earlier results it carries, in the tool reply and in transcripts alike.
-const latestResultHeader = "latest result:\n"
-
-// earlierResultHeader introduces earlier result i (zero-based) of n that a
-// delegate_send reply carries, in the tool reply and in transcripts alike.
-func earlierResultHeader(i, n int) string {
-	return fmt.Sprintf("earlier result %d of %d, not delivered before:\n", i+1, n)
-}
-
 // formatDelegateSend renders a delegate send/steer/start result: any earlier
 // results it carries, numbered and each rendered the same way, then any reply
 // output, a bracketed footer, and the structured_result (JSON, genuinely
@@ -147,12 +138,12 @@ func earlierResultHeader(i, n int) string {
 func formatDelegateSend(out delegateSendResult) string {
 	var b strings.Builder
 	for i, earlier := range out.EarlierResults {
-		b.WriteString(earlierResultHeader(i, len(out.EarlierResults)))
+		b.WriteString(transcriptview.EarlierResultHeader(i, len(out.EarlierResults)))
 		b.WriteString(formatDelegateSend(earlier))
 		b.WriteString("\n\n")
 	}
 	if len(out.EarlierResults) != 0 {
-		b.WriteString(latestResultHeader)
+		b.WriteString(transcriptview.LatestResultHeader)
 	}
 	if out.Output != nil && *out.Output != "" {
 		b.WriteString(*out.Output)

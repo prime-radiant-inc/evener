@@ -360,7 +360,7 @@ func decodeStrictJSON(line []byte, target any) error {
 	// transcript entry" item and keeps the rest of the session readable, so a
 	// single such record no longer makes the whole transcript unreadable to
 	// them. The agent's whole-file readers still abort on the first undecodable
-	// entry, so resume and read_transcript (agent/transcript_read.go) and fork
+	// entry, so resume and read_transcript (agent/internal/transcriptview/read.go) and fork
 	// (agent/fork.go) fail the whole read. See kata wf7e for the investigation:
 	// the failure is real and reachable (a long-running evener-hub is not
 	// restarted when the evener CLI it talks to is upgraded, and every past

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -50,7 +51,7 @@ func TestGoalContinuationPersistsDisplayAndModelInput(t *testing.T) {
 	if notice.Text == "" || notice.StableTurnID != turnID {
 		t.Fatal("continuation event lost its notice or reserved turn identity")
 	}
-	_, entries, _, err := readTranscript(context.Background(), path, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
 	if err != nil {
 		t.Fatal(err)
 	}

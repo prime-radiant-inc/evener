@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -42,7 +43,7 @@ func TestReadTranscriptReadsShellJobRef(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("read_transcript returned error: %s", res.Output)
 	}
-	var out readMarkdownEnvelope
+	var out transcriptview.MarkdownEnvelope
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 		t.Fatalf("unmarshal read_transcript: %v (output: %s)", err, res.Output)
 	}
@@ -103,7 +104,7 @@ func TestReadTranscriptReadsUnpersistedShellJobRef(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("read_transcript of an unpersisted job returned error: %s", res.Output)
 	}
-	var out readMarkdownEnvelope
+	var out transcriptview.MarkdownEnvelope
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
 		t.Fatalf("unmarshal read_transcript: %v (output: %s)", err, res.Output)
 	}
@@ -135,21 +136,21 @@ func TestReadTranscriptPublicDefinitionContinuesSessionExpansion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first read_transcript expansion: %v", err)
 	}
-	decode := func(value any) readMarkdownEnvelope {
+	decode := func(value any) transcriptview.MarkdownEnvelope {
 		t.Helper()
 		complete := value.(tool.StateResult)
 		if !complete.RequireCompleteOutput {
 			t.Fatal("markdown handoff permits partial delivery")
 		}
-		var envelope readMarkdownEnvelope
+		var envelope transcriptview.MarkdownEnvelope
 		if err := json.Unmarshal([]byte(complete.Output), &envelope); err != nil {
 			t.Fatal(err)
 		}
 		return envelope
 	}
 	firstEnvelope := decode(first)
-	if firstEnvelope.Continuation == nil || firstEnvelope.Continuation.OffsetBytes != defaultExpansionBytes {
-		t.Fatalf("first continuation = %+v, want offset %d", firstEnvelope.Continuation, defaultExpansionBytes)
+	if firstEnvelope.Continuation == nil || firstEnvelope.Continuation.OffsetBytes != 16<<10 {
+		t.Fatalf("first continuation = %+v, want offset %d", firstEnvelope.Continuation, 16<<10)
 	}
 
 	second, err := registered.Exec(context.Background(), nil, map[string]any{
@@ -161,8 +162,8 @@ func TestReadTranscriptPublicDefinitionContinuesSessionExpansion(t *testing.T) {
 		t.Fatalf("continued read_transcript expansion: %v", err)
 	}
 	secondEnvelope := decode(second)
-	if secondEnvelope.Expansion == nil || secondEnvelope.Expansion.OffsetBytes != defaultExpansionBytes {
-		t.Fatalf("second expansion = %+v, want offset %d", secondEnvelope.Expansion, defaultExpansionBytes)
+	if secondEnvelope.Expansion == nil || secondEnvelope.Expansion.OffsetBytes != 16<<10 {
+		t.Fatalf("second expansion = %+v, want offset %d", secondEnvelope.Expansion, 16<<10)
 	}
 }
 
@@ -2677,7 +2678,7 @@ func TestRead_OutlineRange(t *testing.T) {
 	}
 
 	// Only 5 lines (last 5 of 12 = turns 7..11).
-	lines := nonEmptyLines(content)
+	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
 	if len(lines) != 5 {
 		t.Fatalf("expected 5 outline lines for last:5, got %d:\n%s", len(lines), content)
 	}

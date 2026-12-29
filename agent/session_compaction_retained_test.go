@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -310,7 +311,7 @@ func TestCompactionRetainedRepeatedConcurrentNote(t *testing.T) {
 				t.Fatalf("missing live sequence: note=%d correction=%d", noteAt, correctionAt)
 			}
 			t.Logf("first real fold kept note=%d before concurrent correction=%d", noteAt, correctionAt)
-			data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 			if err != nil {
 				t.Fatal(err)
 			}

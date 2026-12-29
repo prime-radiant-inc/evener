@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 )
@@ -202,16 +203,16 @@ func TestReadSessionTranscriptAnswersInTheRequestedFormat(t *testing.T) {
 		return got
 	}
 
-	for _, format := range []string{"", formatMarkdown} {
-		envelope, ok := read(format).(readMarkdownEnvelope)
-		if !ok || envelope.TranscriptRef != ref || envelope.Format != formatMarkdown || envelope.Meta.TurnsTotal != 0 || envelope.Content == "" {
+	for _, format := range []string{"", transcriptview.FormatMarkdown} {
+		envelope, ok := read(format).(transcriptview.MarkdownEnvelope)
+		if !ok || envelope.TranscriptRef != ref || envelope.Format != transcriptview.FormatMarkdown || envelope.Meta.TurnsTotal != 0 || envelope.Content == "" {
 			t.Errorf("format %q envelope = %#v", format, envelope)
 		}
 	}
-	if envelope, ok := read(formatOutline).(readOutlineEnvelope); !ok || envelope.TranscriptRef != ref || envelope.Format != formatOutline || envelope.TurnsTotal != 0 {
+	if envelope, ok := read(transcriptview.FormatOutline).(transcriptview.OutlineEnvelope); !ok || envelope.TranscriptRef != ref || envelope.Format != transcriptview.FormatOutline || envelope.TurnsTotal != 0 {
 		t.Errorf("outline envelope = %#v", envelope)
 	}
-	if envelope, ok := read(formatJSONL).(readRawEnvelope); !ok || envelope.TranscriptRef != ref || envelope.Format != formatJSONL || envelope.Meta.LinesReturned != 1 {
+	if envelope, ok := read(transcriptview.FormatJSONL).(transcriptview.RawEnvelope); !ok || envelope.TranscriptRef != ref || envelope.Format != transcriptview.FormatJSONL || envelope.Meta.LinesReturned != 1 {
 		t.Errorf("jsonl envelope = %#v", envelope)
 	}
 	if _, err := execReadSessionTranscript(context.Background(), deps, map[string]any{"transcript_ref": ref, "format": "future"}); err == nil {

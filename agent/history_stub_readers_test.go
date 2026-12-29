@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -238,13 +239,13 @@ func TestHydration_DoesNotTakeTheSessionLock(t *testing.T) {
 	var once sync.Once
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	originalOpen := openTranscriptFile
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	originalOpen := transcriptview.OpenTranscriptFile
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		once.Do(func() { close(entered) })
 		<-release
 		return originalOpen(path, root)
 	}
-	t.Cleanup(func() { openTranscriptFile = originalOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
 
 	read := make(chan schema.Turn, 1)
 	go func() {

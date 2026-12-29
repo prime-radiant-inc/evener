@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -530,9 +531,9 @@ func TestFoldPublication_CompetingFoldsCommitTranscriptEntriesInPublishOrder(t *
 		t.Fatalf("Compact (A): %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	aMarker, bMarker := -1, -1
 	for i, e := range data.Entries {
@@ -615,9 +616,9 @@ func TestFoldPublication_ConcurrentAppendTranscriptEntryLandsAfterCompactionMark
 	if indexOfTurnText(currentHistory(t, s), concurrentText) < 0 {
 		t.Fatal("test setup: the concurrently recorded turn is not in live history")
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	if indexOfTurnText(ResumeHistory(data.Entries), concurrentText) < 0 {
 		t.Fatal("a turn recorded after the fold published is missing from the resumed history -- its transcript entry was sequenced before the compaction marker")
@@ -663,9 +664,9 @@ func TestFoldPublication_TurnRecordedDuringFoldSurvivesRestart(t *testing.T) {
 	if indexOfTurnText(currentHistory(t, s), concurrentText) < 0 {
 		t.Fatal("test setup: the merge-back did not carry the concurrently recorded turn into live history")
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	resumed := ResumeHistory(data.Entries)
 	if indexOfTurnText(resumed, concurrentText) < 0 {
@@ -971,9 +972,9 @@ func TestFoldPublication_MergedTailRewriteUsesPersistedForm(t *testing.T) {
 		t.Fatal("test setup: the live history no longer carries the private evidence")
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var entryTurns []schema.Turn
 	for _, e := range data.Entries {
@@ -1064,9 +1065,9 @@ func TestFoldPublication_AttentionTurnRemovedMidTransactionNotResurrected(t *tes
 	if indexOfTurnText(currentHistory(t, s), attnText) >= 0 {
 		t.Fatal("test setup: the removed attention turn is still in live history")
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	for _, e := range data.Entries {
 		if e.Turn.Message.Text() == attnText {
@@ -1614,9 +1615,9 @@ func TestFoldPublication_ConcurrentFoldsShareNoCompactionMeta(t *testing.T) {
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatalf("final quiescent Compact: %v", err)
 	}
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	found := false
 	var survey []string
@@ -2043,9 +2044,9 @@ func TestFoldPublication_DurablyRecordedTurnSurvivesRestartBeforeRewriteSync(t *
 	if err := os.WriteFile(restoredPath, crashFS.snapshot(), 0o600); err != nil {
 		t.Fatalf("write restored transcript: %v", err)
 	}
-	data, err := readTranscriptFull(context.Background(), restoredPath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), restoredPath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	markerDurable := false
 	for _, e := range data.Entries {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/internal/atif"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -18,7 +19,7 @@ func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
 	if err != nil {
 		return err
 	}
-	transcriptData, err := readTranscriptFull(context.Background(), transcriptPath, filepath.Dir(filepath.Dir(transcriptPath)))
+	transcriptData, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, filepath.Dir(filepath.Dir(transcriptPath)))
 	if err != nil {
 		return fmt.Errorf("read transcript: %w", err)
 	}

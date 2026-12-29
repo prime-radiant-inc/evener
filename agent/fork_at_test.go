@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -69,9 +70,9 @@ func TestForkSessionAtUserTurn_CopiesPrefixWithoutAppendingInput(t *testing.T) {
 	// Child transcript must contain ONLY the prefix entries [U1, A1] — no
 	// trailing USER_INPUT turn that would auto-run on resume.
 	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
-	_, entries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript(child): %v", err)
+		t.Fatalf("transcriptview.ReadTranscript(child): %v", err)
 	}
 	if len(entries) != 2 {
 		t.Fatalf("child transcript entry count: got %d, want 2 (prefix only)", len(entries))
@@ -106,9 +107,9 @@ func TestForkSessionAtUserTurn_FirstTurnProducesEmptyChild(t *testing.T) {
 		t.Errorf("originalInput: got %q, want %q", originalInput, "first task")
 	}
 	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
-	_, entries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript(child): %v", err)
+		t.Fatalf("transcriptview.ReadTranscript(child): %v", err)
 	}
 	if len(entries) != 0 {
 		t.Fatalf("child transcript entry count: got %d, want 0", len(entries))

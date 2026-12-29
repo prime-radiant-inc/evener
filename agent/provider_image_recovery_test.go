@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -152,7 +153,7 @@ func TestProviderImageRecovery(t *testing.T) {
 				t.Fatalf("tool effects = %#v, want one original input", toolInputs)
 			}
 			providerRecoveryHistory(t, sess.history, original)
-			_, entries, skipped, err := readTranscript(context.Background(), path, "")
+			_, entries, skipped, err := transcriptview.ReadTranscript(context.Background(), path, "")
 			if err != nil || skipped != 0 {
 				t.Fatalf("transcript read: skipped=%d err=%v", skipped, err)
 			}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -76,7 +77,7 @@ func TestStored_StampedFromTheWrittenRecord(t *testing.T) {
 		if turn.Stored == nil {
 			t.Fatalf("resident %s turn carries no Stored", turn.Kind)
 		}
-		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, turn.Stored.Offset, turn.Stored.Length)
+		entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, turn.Stored.Offset, turn.Stored.Length)
 		if err != nil {
 			t.Fatalf("read %s turn range: %v", turn.Kind, err)
 		}
@@ -129,7 +130,7 @@ func TestStored_StampedOnInsertedEnvironmentTurn(t *testing.T) {
 	if environment.Stored == nil {
 		t.Fatal("inserted environment turn carries no Stored")
 	}
-	entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, environment.Stored.Offset, environment.Stored.Length)
+	entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, environment.Stored.Offset, environment.Stored.Length)
 	if err != nil {
 		t.Fatalf("read inserted environment turn range: %v", err)
 	}
@@ -171,9 +172,9 @@ func TestReadTranscriptEntryAt_SeeksToTheRange(t *testing.T) {
 	if stored == nil {
 		t.Fatal("resident turn carries no Stored")
 	}
-	originalOpen := openTranscriptFile
+	originalOpen := transcriptview.OpenTranscriptFile
 	var opened *recordingSeekFile
-	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		f, err := originalOpen(path, root)
 		if err != nil {
 			return nil, err
@@ -181,9 +182,9 @@ func TestReadTranscriptEntryAt_SeeksToTheRange(t *testing.T) {
 		opened = &recordingSeekFile{File: f.(*os.File)}
 		return opened, nil
 	}
-	t.Cleanup(func() { openTranscriptFile = originalOpen })
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
 
-	entry, err := readTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
+	entry, err := transcriptview.ReadTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
 	if err != nil {
 		t.Fatalf("read turn range: %v", err)
 	}
@@ -265,7 +266,7 @@ func TestStored_SurvivesFoldPublication(t *testing.T) {
 		if *merged.Stored != *original.Stored {
 			t.Fatalf("post-marker turn %d range = %+v, want %+v", i, *merged.Stored, *original.Stored)
 		}
-		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, merged.Stored.Offset, merged.Stored.Length)
+		entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, merged.Stored.Offset, merged.Stored.Length)
 		if err != nil {
 			t.Fatalf("read post-marker turn %d range: %v", i, err)
 		}
@@ -303,7 +304,7 @@ func TestHydrate_RestoresPayloadsOntoTheResidentTurn(t *testing.T) {
 	if resident.Stored == nil {
 		t.Fatal("recorded resident turn carries no Stored")
 	}
-	entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, resident.Stored.Offset, resident.Stored.Length)
+	entry, err := transcriptview.ReadTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, resident.Stored.Offset, resident.Stored.Length)
 	if err != nil {
 		t.Fatalf("read recorded range: %v", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -1136,7 +1137,7 @@ func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntr
 		if transcriptEntries == nil {
 			transcriptEntries = transcript.EntriesOf(nil)
 		}
-		appended, err := openTranscriptFileAt(transcriptPath(s.stateDir, s.id), s.stateDir, transcriptEntries.End())
+		appended, err := transcriptview.OpenTranscriptFileAt(transcriptPath(s.stateDir, s.id), s.stateDir, transcriptEntries.End())
 		if err == nil {
 			err = transcriptEntries.ReadAppended(appended)
 			_ = appended.Close()

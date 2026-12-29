@@ -183,7 +183,7 @@ Check how the round ended as well. A [post-tool hook](../../agent/turn_tools.go)
 can stop the round after Evener saves the result. If no question or
 visible reply wins, the hook stop takes precedence over the quiet
 wait. The steering record uses the first nonempty line of the
-reason, [shortened](../../agent/transcript_util.go) after 160 runes,
+reason, [shortened](../../agent/internal/runetrim/runetrim.go) after 160 runes,
 or a default message if the hook gave no reason.
 
 The terminal inbox can carry daemon
@@ -194,7 +194,7 @@ report intact and produce no `TurnCommunicate` or `EventCommunicate`.
 `quiet_yield` notice. A tool-free quiet turn carries `QuietYield`.
 Prose beside an explicit quiet call carries `QuietCompanion` before
 execution. The first successful quiet call can include it once as
-`communicate_quiet_commentary`. The [Markdown renderer](../../agent/transcript_render.go)
+`communicate_quiet_commentary`. The [Markdown renderer](../../agent/internal/transcriptview/render.go)
 skips the paired quiet call.
 
 If a wait fails at runtime, the model receives the error. Chat shows

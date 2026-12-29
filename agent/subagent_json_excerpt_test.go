@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -148,9 +149,9 @@ func TestSubagentSeesFailingInputExcerpt(t *testing.T) {
 	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
 	childLines := readTranscriptLines(t, childTranscriptPath)
 	requireTranscriptRawArguments(t, childLines, truncatedArgs)
-	_, childEntries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	_, childEntries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	childCall, ok := findToolCallInHistory(ResumeHistory(childEntries), "call_truncated")
 	if !ok {
@@ -298,9 +299,9 @@ func TestSubagentUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
 	childLines := readTranscriptLines(t, childTranscriptPath)
 	requireTranscriptRawArguments(t, childLines, unquotedArgs)
-	_, childEntries, _, err := readTranscript(context.Background(), childTranscriptPath, "")
+	_, childEntries, _, err := transcriptview.ReadTranscript(context.Background(), childTranscriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscript: %v", err)
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
 	}
 	childCall, ok := findToolCallInHistory(ResumeHistory(childEntries), "call_unq")
 	if !ok {

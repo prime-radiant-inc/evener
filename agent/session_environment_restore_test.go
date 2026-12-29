@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -37,9 +38,9 @@ func TestRestoreFailureEnvironmentIsSeededWithoutLiveReplay(t *testing.T) {
 	sess.Close()
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
-	onDisk, err := readTranscriptFull(context.Background(), transcriptPath(restored.stateDir, restored.id), "")
+	onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(restored.stateDir, restored.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	entries := onDisk.Entries
 	environments, inputs := 0, 0

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
@@ -102,9 +103,9 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 		t.Fatalf("close API logger: %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), tpath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var assistant schema.Turn
 	for _, entry := range data.Entries {

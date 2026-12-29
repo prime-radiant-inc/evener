@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
@@ -53,9 +54,9 @@ func hookPluginDir(t *testing.T, command string) string {
 // transcriptHookTurns returns every HOOK_COMPLETED entry in a transcript.
 func transcriptHookTurns(t *testing.T, path string) []schema.Turn {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), path, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var out []schema.Turn
 	for _, entry := range data.Entries {
@@ -343,9 +344,9 @@ func TestPreToolUseHookDoesNotDuplicateResultInNextModelRequest(t *testing.T) {
 
 	transcriptPath := sess.TranscriptPath()
 	sess.Close()
-	data, err := readTranscriptFull(context.Background(), transcriptPath, "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	assistantIdx, hookIdx, resultIdx := -1, -1, -1
 	for i, entry := range data.Entries {

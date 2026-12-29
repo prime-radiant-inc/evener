@@ -16,7 +16,7 @@ import (
 //   - this file and delegate_resource_bootstrap_test.go may construct literal
 //     legacy delegate lifecycle/watch rows only to prove they are ignored and
 //     kept in the journal;
-//   - session_outline.go, transcript_render_job_test.go, and
+//   - agent/internal/transcriptview/job.go, transcript_render_job_test.go, and
 //     delegate_resource_readonly_test.go may decode historical activation IDs
 //     only to keep old transcripts readable;
 //   - doctor stable-readonly fixtures may retain the same literal rows only to

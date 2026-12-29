@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -47,7 +48,7 @@ func TestFoldCopiesRecordTheOrdinalOfTheirOriginal(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
 		t.Fatal(err)
 	}

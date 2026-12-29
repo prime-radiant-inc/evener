@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -173,7 +174,7 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 	// writer committed, not the resident history, and require each record's
 	// payload and turn id to match a full admission's event.
 	rendered := goal.Render(objective)
-	_, entries, _, err := readTranscript(context.Background(), sessionTranscriptPath(sess), sess.stateDir)
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), sessionTranscriptPath(sess), sess.stateDir)
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}

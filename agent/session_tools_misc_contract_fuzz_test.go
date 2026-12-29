@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
@@ -338,7 +339,7 @@ func stmRunJobTranscriptContracts(t *testing.T, program []byte) {
 		t.Fatalf("seed job finish: %v", err)
 	}
 
-	result := stmExec(t, s, context.Background(), "job-read", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": formatMarkdown})
+	result := stmExec(t, s, context.Background(), "job-read", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": transcriptview.FormatMarkdown})
 	if result.IsError {
 		t.Fatalf("read job transcript: %#v", result)
 	}
@@ -404,7 +405,7 @@ func stmRunJobTranscriptContracts(t *testing.T, program []byte) {
 		t.Fatalf("artifact envelope carries job status: %#v", artifactEnvelope)
 	}
 
-	unsupported := stmExec(t, s, context.Background(), "job-unsupported", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": formatJSONL})
+	unsupported := stmExec(t, s, context.Background(), "job-unsupported", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": transcriptview.FormatJSONL})
 	if !unsupported.IsError || !strings.Contains(unsupported.Output, "invalid_request") {
 		t.Fatalf("unsupported job transcript format = %#v", unsupported)
 	}

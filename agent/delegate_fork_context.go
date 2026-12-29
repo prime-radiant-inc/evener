@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -26,7 +27,7 @@ type delegateForkSnapshot struct {
 func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, error) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	data, err := readStrictChildTranscript(transcriptPath(s.stateDir, s.id), s.stateDir, s.id, s.strictTranscriptMaxLineBytes)
+	data, err := transcriptview.ReadStrictChildTranscript(transcriptPath(s.stateDir, s.id), s.stateDir, s.id, s.strictTranscriptMaxLineBytes)
 	if err != nil {
 		return delegateForkSnapshot{}, fmt.Errorf("fork delegate context: %w", err)
 	}

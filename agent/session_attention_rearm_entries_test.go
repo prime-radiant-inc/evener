@@ -10,6 +10,7 @@ import (
 	"weak"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -70,9 +71,9 @@ func TestRootDelegateAttention_RestoreRearmFoldsTheRetainedEntries(t *testing.T)
 	if foldedEntries == nil {
 		t.Fatal("restore rearm never took the entries fold branch")
 	}
-	onDisk, err := readTranscriptFull(context.Background(), transcriptPath(restored.stateDir, restored.id), "")
+	onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(restored.stateDir, restored.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	retained := onDisk.Entries
 	if len(foldedEntries) != len(retained) {
@@ -297,7 +298,7 @@ func TestRestoreAfterACrashReadsOnlyWhatItAppended(t *testing.T) {
 	}
 	defer restored.Close()
 
-	onDisk, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, rootID), stateDir)
+	onDisk, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, rootID), stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}

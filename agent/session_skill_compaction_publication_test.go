@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
@@ -109,9 +110,9 @@ func cycleSkillReloadSelection(s *Session) schema.SkillReloadSelection {
 // restart reconciles from, including pre-marker entries.
 func publicationReceiptsFromTranscript(t *testing.T, stateDir, id string) []schema.SkillCompactionReceipt {
 	t.Helper()
-	data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	var receipts []schema.SkillCompactionReceipt
 	for _, entry := range data.Entries {
@@ -737,9 +738,9 @@ func TestSkillCompaction_ConcurrentSteering(t *testing.T) {
 	}
 	// The merged-back steering turn must be durably represented after the
 	// marker, so a restart keeps it.
-	data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(stateDir, id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	if n := countSteering(ResumeHistory(data.Entries), steerText); n != 1 {
 		t.Fatalf("concurrently recorded steering appears %d time(s) in the resumed history, want exactly 1", n)

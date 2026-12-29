@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -136,7 +137,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 			if _, err := root.ProcessInput(t.Context(), "create-input", nil); err != nil {
 				t.Fatal(err)
 			}
-			data, err := readTranscriptFull(t.Context(), transcriptPath(root.stateDir, root.ID()), "")
+			data, err := transcriptview.ReadTranscriptFull(t.Context(), transcriptPath(root.stateDir, root.ID()), "")
 			if err != nil {
 				t.Fatal(err)
 			}

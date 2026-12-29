@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -180,9 +181,9 @@ func TestFoldTail_CanceledAskPairRidingTailDoesNotResurrectAfterRestore(t *testi
 	// pairs (the ask call rides with the assistant turn), but ask_user's
 	// posted ack must NOT ride -- a canceled pair whose write recorded
 	// nothing cannot re-enter the durable transcript through the rewrite.
-	data, err := readTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	resumed := ResumeHistory(data.Entries)
 	if !resumedHistoryCarriesAsk(resumed, "ask1") {
@@ -327,9 +328,9 @@ func TestFoldTail_FailedPairTombstoneKeepsSnapshotPositions(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	data, err := readTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")
 	if err != nil {
-		t.Fatalf("readTranscriptFull: %v", err)
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
 	}
 	resumed := ResumeHistory(data.Entries)
 	if indexOfTurnText(resumed, "recovery after failed write") < 0 {

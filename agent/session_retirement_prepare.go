@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -239,7 +240,7 @@ func (s *Session) validateRetirementRestore(ctx context.Context) error {
 			return fmt.Errorf("retirement preparation: transcript durability: %w", err)
 		}
 	}
-	data, err := readTranscriptFull(ctx, s.TranscriptPath(), s.stateDir)
+	data, err := transcriptview.ReadTranscriptFull(ctx, s.TranscriptPath(), s.stateDir)
 	if err != nil {
 		return fmt.Errorf("retirement preparation: transcript reconstruction: %w", err)
 	}
