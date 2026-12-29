@@ -1,31 +1,9 @@
 .wrap {
   position: relative;
   height: 100%;
-  container: flow / inline-size;
 }
 
-/* Leave the jump target in the outer gutter wherever the reading measure
- * allows. Otherwise use space below the last readable line while away.
- * Returning to the end can only grow the viewport. The mobile composer
- * reserve moves from the end inset to the viewport, never counted twice. */
-.wrap:has(> .stack > .pillSlot) {
-  --jump-room: calc(var(--floating-composer-reserve, 0px) + max(32px, var(--tap-min, 0px)) + 2 * var(--space-3));
-}
-
-@container flow (max-width: 56rem) {
-  .wrap:has(> .stack > .pillSlot) > :first-child {
-    height: max(0px, calc(100% - var(--jump-room)));
-    --floating-composer-reserve: 0px;
-  }
-}
-
-@container flow (min-width: 56rem) and (max-width: 72rem) {
-  :global(body[data-transcript-measure="wide"]) .wrap:has(> .stack > .pillSlot) > :first-child {
-    height: max(0px, calc(100% - var(--jump-room)));
-    --floating-composer-reserve: 0px;
-  }
-}
-
+/* Float above the transcript without shrinking its scrollport. */
 .pillSlot > button {
   border-radius: var(--radius-pill);
 }

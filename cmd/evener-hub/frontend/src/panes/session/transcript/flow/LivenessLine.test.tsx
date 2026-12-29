@@ -75,28 +75,14 @@ function seedRunningChildren(count: number) {
   }
 }
 
-test("reads as waiting on one subagent instead of quiet once a running child is tracked for the active turn", () => {
-  seedRunningChildren(1);
-  render(<LivenessLine lastFrameAt={0} now={60_000} active={true} sessionRef="s1" turnId="turn_0" />);
-  const el = screen.getByTestId("liveness-line");
-  expect(el.getAttribute("data-level")).toBe("waiting");
-  expect(el.textContent).toBe(describeLiveness(60_000, true, 1).text);
-});
-
-// A tracked running child keeps the line on "waiting" however long the
-// silence: the shared stuck rule never fires while a subagent runs.
-test("a tracked running child is never reported stalled, however long the silence", () => {
-  seedRunningChildren(1);
-  render(<LivenessLine lastFrameAt={0} now={STUCK_AFTER_MS * 3} active={true} sessionRef="s1" turnId="turn_0" />);
-  expect(screen.getByTestId("liveness-line").getAttribute("data-level")).toBe("waiting");
-});
-
-test("counts every running child once past the quiet threshold, pre-empting the quiet phrase too", () => {
-  seedRunningChildren(3);
-  render(<LivenessLine lastFrameAt={0} now={30_000} active={true} sessionRef="s1" turnId="turn_0" />);
-  const el = screen.getByTestId("liveness-line");
-  expect(el.getAttribute("data-level")).toBe("waiting");
-  expect(el.textContent).toBe(describeLiveness(30_000, true, 3).text);
+test.each([
+  [1, 60_000],
+  [1, STUCK_AFTER_MS * 3],
+  [3, 30_000],
+])("omits the line for %i running children at %i ms", (count, now) => {
+  seedRunningChildren(count);
+  render(<LivenessLine lastFrameAt={0} now={now} active={true} sessionRef="s1" turnId="turn_0" />);
+  expect(screen.queryByTestId("liveness-line")).toBeNull();
 });
 
 test("a done/failed row alone does not explain a wait - falls back to the ordinary stalled decision", () => {
@@ -131,7 +117,7 @@ test("an explicitly in-flight launch can explain a current wait before owner evi
     resultPreview: "",
   });
   render(<LivenessLine lastFrameAt={0} now={60_000} active={true} sessionRef="s1" turnId="turn_0" />);
-  expect(screen.getByTestId("liveness-line").textContent).toBe("Waiting on 1 subagent");
+  expect(screen.queryByTestId("liveness-line")).toBeNull();
 });
 
 // --- model-call retries (kata 4zn8): the daemon reports what it is waiting on,
@@ -905,15 +891,10 @@ function hubCounting(known: boolean, active: number) {
   return client;
 }
 
-// The hub counts a session's running subagents one way everywhere: those whose
-// run is open, at every depth (the subtree activity summary, the Live row's
-// tally, the phone's Board). Once that count is known it is the one the line
-// says, whatever this pane's transcript rows hold - here two subagents a level
-// down that the active turn's own rows never show.
-test("says the hub's subtree count of running subagents once it is known", async () => {
+test("running children known only to the hub suppress the quiet line", async () => {
   hubCounting(true, 2);
   render(<LivenessLine lastFrameAt={0} now={60_000} active={true} sessionRef="s1" turnId="turn_0" />);
-  await waitFor(() => expect(screen.getByTestId("liveness-line").textContent).toBe("Waiting on 2 subagents"));
+  await waitFor(() => expect(screen.queryByTestId("liveness-line")).toBeNull());
 });
 
 // Once known, the hub's count wins over the turn's rows downward too: a row
@@ -933,17 +914,14 @@ test("an unknown hub count falls back to the active turn's rows", async () => {
   const client = hubCounting(false, 0);
   render(<LivenessLine lastFrameAt={0} now={60_000} active={true} sessionRef="s1" turnId="turn_0" />);
   await waitFor(() => expect(sessionActivitySnapshot(client, "s1", "subtree")?.summary).toBeTruthy());
-  expect(screen.getByTestId("liveness-line").textContent).toBe("Waiting on 1 subagent");
+  expect(screen.queryByTestId("liveness-line")).toBeNull();
 });
 
-// The line holds the hub's count for its session whether or not a turn is
-// running, so when a turn starts the count is already there: its first
-// words are the hub's, never a flash of the turn's own rows first.
-test("a turn's first words are the hub's count, read before the turn started", async () => {
+test("a turn starts silently when the hub already knows about active children", async () => {
   seedRunningChildren(1);
   const client = hubCounting(true, 2);
   const view = render(<LivenessLine lastFrameAt={0} now={60_000} active={false} sessionRef="s1" turnId="turn_0" />);
   await waitFor(() => expect(sessionActivitySnapshot(client, "s1", "subtree")?.summary).toBeTruthy());
   view.rerender(<LivenessLine lastFrameAt={0} now={60_000} active={true} sessionRef="s1" turnId="turn_0" />);
-  expect(screen.getByTestId("liveness-line").textContent).toBe("Waiting on 2 subagents");
+  expect(screen.queryByTestId("liveness-line")).toBeNull();
 });

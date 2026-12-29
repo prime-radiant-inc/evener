@@ -565,7 +565,7 @@ test("the main header keeps the only desktop Overview toggle when an inspector o
   );
   const toggle = screen.getByRole("button", { name: "Show Overview for round-up" });
   expect(toggle.getAttribute("data-pane-id")).toBe("parent-pane");
-  expect(toggle.textContent).toContain("round-up");
+  expect(toggle.textContent).toBe("");
   expect(toggle.title).toBe("Show Overview for round-up");
   await user.click(toggle);
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child" });
@@ -575,14 +575,13 @@ test("the main header keeps the only desktop Overview toggle when an inspector o
   await user.click(toggle);
   expect(activitySidebarStore.getState().open).toBe(false);
   expect(toggle.title).toBe("Show Overview for Receipt audit");
-  expect(toggle.textContent).toContain("Main");
+  expect(toggle.textContent).toBe("");
   act(() => activitySidebarStore.getState().selectOwner("child"));
   expect(toggle.title).toBe("Show Overview for round-up");
   expect(activitySidebarStore.getState().open).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Choose Overview target" }));
-  await user.click(await screen.findByRole("menuitem", { name: /Receipt audit/ }));
-  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "parent", tab: "jobs" });
-  expect(toggle.title).toBe("Hide Overview for Receipt audit");
+  expect(screen.queryByRole("button", { name: "Choose Overview target" })).toBeNull();
+  await user.click(toggle);
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child" });
 });
 
 test("the phone header pairs Command-K Search with Overview opening the tabbed inspector directly on About", async ({

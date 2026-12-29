@@ -406,32 +406,12 @@
 
 
 @container agent-heading (max-width: 390px) {
-  .header .switchGlyph {
-    display: block;
-  }
-
-  .header .switchControl {
-    width: max(var(--tap-min, 0px), 28px);
-    opacity: 0;
-  }
-
-  .header .switchPicker:focus-within {
-    outline: var(--focus-ring);
-  }
-
   .header .heading {
     flex: 1;
   }
 }
 
-@container agent-heading (max-width: 280px) {
-  .header .siblings button {
-    display: none;
-  }
-}
-
-/* Preserve the parent name on a small phone. Keep the same switch
-   glyph as the compact desktop header, with a full touch target. */
+/* Preserve the parent name and the full touch target on a small phone. */
 @media (max-width: 360px) {
   .mobileSiblings .switchControl {
     width: var(--tap-min, 44px);

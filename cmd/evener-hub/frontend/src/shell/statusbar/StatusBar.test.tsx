@@ -434,11 +434,7 @@ test("footer and tabs explain summary counts through paging and activity changes
   expectCounts(1, 7);
 });
 
-// "Running subagents" means every open subagent at every depth, on every web
-// surface that counts them. In this tree the session has one child of its
-// own, still running, and that child runs two more: the chip, the sidebar's
-// Agents tab and the liveness line all say 3 of 4, never the session's own 1.
-test("the chip, the sidebar and the liveness line count subagents at every depth", async () => {
+test("the chip and sidebar count the entire subtree without a redundant liveness line", async () => {
   const ref = "remote:nested";
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ ref, scope }) => ({
@@ -458,7 +454,7 @@ test("the chip, the sidebar and the liveness line count subagents at every depth
     </MotionProvider>,
   );
   const chip = await screen.findByRole("button", { name: /Agents, 3 of 4 active/ });
-  await waitFor(() => expect(screen.getByTestId("liveness-line").textContent).toBe("Waiting on 3 subagents"));
+  await waitFor(() => expect(screen.queryByTestId("liveness-line")).toBeNull());
   fireEvent.click(chip);
   expect(await screen.findByRole("tab", { name: "Agents, 3 of 4 active" })).toBeTruthy();
 });

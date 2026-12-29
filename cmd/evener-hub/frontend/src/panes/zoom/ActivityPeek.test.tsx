@@ -575,7 +575,8 @@ test("desktop never exposes ancestor content or controls above a hidden origin",
   expect(screen.queryByText("root real content")).toBeNull();
 });
 
-test("an older sibling can load the rest of the delegate collection", async () => {
+test("mobile sibling controls can load the rest of the delegate collection", async ({ onTestFinished }) => {
+  onTestFinished(installMobileCascadeViewport());
   const f = fixture();
   f.client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
     const page = f.delegatesPage(ref, scope);
@@ -610,7 +611,8 @@ test("sibling navigation leaves configured brackets to the dispatcher", async ()
   });
   f.mount();
   await conversationMounted("grandchild");
-  const button = await scope("grandchild").findByRole("button", { name: /Next sibling/ });
+  const button = cascadeScope("grandchild");
+  expect(scope("grandchild").queryByRole("navigation", { name: "Sibling agents" })).toBeNull();
   const event = { key: "]", code: "BracketRight" };
   const saved = prefsStore.getState().characterKeyTriggers;
   try {
@@ -658,10 +660,11 @@ test("keyboard sibling navigation focuses the reading surface in the pane docume
     chromeStore.getState().setPaneDocumentFor("cascade", null);
     frame.remove();
   });
-  const button = await within(host).findByRole("button", { name: /Next sibling/ });
+  await within(host).findByRole("textbox", { name: /^message$/i });
+  const button = within(host).getByTestId("cascade-column");
   const user = userEvent.setup({ document: doc });
   button.focus();
-  await user.keyboard("{Enter}");
+  await user.keyboard("]");
   expect(leaf()).toBe("sibling");
   await waitFor(() => expect(doc.activeElement?.getAttribute("data-scope-ref")).toBe("sibling"));
 });

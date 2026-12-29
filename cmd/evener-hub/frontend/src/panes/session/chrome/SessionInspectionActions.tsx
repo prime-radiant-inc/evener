@@ -1,6 +1,5 @@
 // The main session hosts one desktop toggle, even while inspecting an agent.
 // The footer counters and breadcrumb still target specific conversations.
-import { Check, ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { create } from "zustand";
 import {
@@ -15,9 +14,8 @@ import { usePaneVisible } from "../../../shell/paneVisibility";
 import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { useWorkspaceStore, workspaceStore } from "../../../shell/workspace";
-import { Button, IconButton, Menu } from "../../../widgets";
+import { IconButton } from "../../../widgets";
 import { requestFindInSession } from "../find/findRequest";
-import styles from "./overviewToggle.module.css";
 
 export function openSessionOverview(
   sessionRef: string,
@@ -120,26 +118,7 @@ export function DesktopOverviewButton({
       else open(target);
     },
   };
-  if (!split) return <IconButton {...props} label={label} icon={<OverviewIcon />} variant="quiet" />;
-  return (
-    <div className={styles.split} data-open={overviewOpen}>
-      <Button {...props} variant="quiet" size="sm" aria-label={label}>
-        <OverviewIcon />
-        <span className={styles.toggle}>{target === primary ? "Main" : name}</span>
-      </Button>
-      <Menu
-        icon={<ChevronDown size={14} />}
-        label="Choose Overview target"
-        variant="quiet"
-        items={[primary, inspector].map((entry) => ({
-          id: entry.sessionRef,
-          label: title(entry),
-          icon: entry === target ? <Check size={14} /> : undefined,
-          onSelect: () => open(entry),
-        }))}
-      />
-    </div>
-  );
+  return <IconButton {...props} label={label} icon={<OverviewIcon />} variant="quiet" />;
 }
 
 export function MobileOverviewButton({ sessionRef, paneId }: { sessionRef: string; paneId?: string }) {

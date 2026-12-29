@@ -53,7 +53,6 @@ export function CascadeColumn({
             </h3>
             <ScopeRuntimeState scope={scope} />
           </div>
-          {siblings}
           <div className={styles.soloActions}>
             <PanelControls
               paneId={paneId}

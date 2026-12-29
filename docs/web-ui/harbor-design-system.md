@@ -85,7 +85,7 @@ Use the values in `src/styles/tokens.css` for both CSS and JavaScript. CSS recip
 
 **Reduced motion.** Changes settle immediately. The three continuous indicators stay static. Do not rely on an animation event to restore focus, unmount a panel or enable a control. Check the compiled build with the operating system preference enabled before opening the app.
 
-**Keep the reader in charge.** Background output must not animate the reading position. Keep the current item anchored when opening a tool or receiving more text. Return to latest instantly. Keep the arrow clear of the text and put the count on the arrow. A one-line draft uses one line until it wraps.
+**Keep the reader in charge.** Background output must not animate the reading position. Keep the current item anchored when opening a tool or receiving more text. Return to latest instantly. Float the arrow over the transcript above the composer without resizing the scrollport. Put the new item count on the arrow. Keep running subagent counts in Agents and omit the redundant waiting line. A one-line draft uses one line until it wraps.
 
 ## Interaction states
 
@@ -117,7 +117,7 @@ Use the values in `src/styles/tokens.css` for both CSS and JavaScript. CSS recip
 
 ## Overview ownership
 
-Keep one Overview toggle beside Search in the main session header. Keep it there while the selected agent changes. Align the desktop session, agent and Overview title bars at 57 pixels. The blue selected state means the sidebar is open. Press it to close the sidebar regardless of which conversation it shows. Each footer counter opens its own conversation and tab. When two conversations are visible, show the destination name on the toggle. The adjacent menu opens either conversation by name. With Overview closed, pressing a transcript selects it for the next open. With Overview open, reading a different transcript leaves the sidebar in place.
+Keep one Overview toggle beside Search in the main session header. Keep it there while the selected agent changes. Align the desktop session, agent and Overview title bars at 57 pixels. The blue selected state means the sidebar is open. Press it to close the sidebar regardless of which conversation it shows. Each footer counter opens its own conversation and tab. Keep the toggle icon-only, with the destination in its tooltip and accessible name. Use the Agents tab or bracket shortcuts to switch agents. Leave the desktop agent header free of navigation pickers. With Overview closed, pressing a transcript selects it for the next open. With Overview open, reading a different transcript leaves the sidebar in place.
 
 Name the inspected conversation above the tabs. For a nested agent, put the top conversation and immediate parent names above the current name. Show a shared destination once. Use an ellipsis only for skipped levels and reveal their names on demand. Keep the tabs in place. Label the count “All agents” because the tree spans the entire session. Highlight the inspected agent in that tree and keep its top-level session selected in Sessions. Keep the current path visible through completion, including when the last agent finishes. All other tabs belong to the named conversation. Reopening Overview restores its owner and tab while the same conversations are present. Switching siblings carries the current tab across the comparison. Keep each conversation’s reading position and disclosure choices separately. Reveal an offscreen selection inside the tree without moving the surrounding workspace.
 
