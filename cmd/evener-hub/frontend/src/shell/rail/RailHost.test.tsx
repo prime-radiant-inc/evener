@@ -19,11 +19,11 @@ import {
   resetActivitySidebarStoreForTests,
   useActivitySidebarStore,
 } from "../activitybar/activitySidebarStore";
+import { installMobileViewport } from "../appShellTestUtils";
 import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
-import { MOBILE_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import railStyles from "./Rail.module.css";
 import { RailHost } from "./RailHost";
@@ -267,15 +267,7 @@ describe("resizable width", () => {
   // phone media block sets width:100%) - there is no rail edge to grab, so
   // the handle must not render at all rather than render inert.
   test("no handle in the mobile drawer", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((media: string) => ({
-        media,
-        matches: media === MOBILE_QUERY,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      })),
-    );
+    installMobileViewport();
     render(
       <NavigationChromeProvider value={vi.fn()}>
         <RailHost />
@@ -291,15 +283,7 @@ describe("resizable width", () => {
   });
 
   test("docked tablet board outside the drawer keeps the rail as its own scroll owner", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((media: string) => ({
-        media,
-        matches: media === MOBILE_QUERY,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      })),
-    );
+    installMobileViewport();
     render(<RailHost />);
     const rail = screen.getByTestId("rail");
     const body = document.querySelector(`.${railStyles.body}`);
@@ -403,15 +387,7 @@ describe("slide transition", () => {
   });
 
   test("mobile rail stays unwrapped so StackHost owns its drawer/board chrome", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((media: string) => ({
-        media,
-        matches: media === MOBILE_QUERY,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      })),
-    );
+    installMobileViewport();
     render(
       <MotionProvider>
         <RailHost />
