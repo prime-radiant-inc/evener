@@ -204,12 +204,10 @@ type Session struct {
 	ownsArtifactStore    bool
 	codeWorkerPool       *codemode.WorkerPool
 	ownsCodeWorkerPool   bool
-	// outerToolResults is the bounded newest-last ring of settled outer tool
-	// calls retained for transparent artifacts.* access from code cells
-	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.
-	// Both are guarded by mu.
-	outerToolResults          []outerToolResult
-	outerToolResultsBytes     int
+	// outerToolResultHistory is the bounded newest-last window of settled
+	// outer tool calls retained for transparent artifacts.* access from code
+	// cells (call:/last refs). Guarded by mu.
+	outerToolResultHistory    codemode.ResultHistory
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
@@ -518,37 +516,37 @@ type Session struct {
 	// held together with (never instead of) the per-subagent `driving` claim: the
 	// id-keyed claim covers the pre-resolve stretch, `driving` covers the
 	// post-resolve stretch and the handoff to the run.
-	childCommittedSendChildren    map[string]struct{}
-	toolEventsWG                  sync.WaitGroup                       // in-flight ToolCallStart/End emit pairs; Close() joins before closing events
-	sendersWG                     sync.WaitGroup                       // detached event emitters (subagent runs, session namer); Add happens under mu gated on closing so it happens-before Close()'s join
-	disposeWG                     sync.WaitGroup                       // in-flight in-turn dispose ops (manage_worktree op=dispose); admitted via beginDispose() under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before draining (spec §P1)
-	disposeRetirement             []func()                             // anonymous same-session admissions; guarded by mu, including work begun before controller attachment
-	sweepWG                       sync.WaitGroup                       // in-flight P3 open-pass residue sweeps; the open timer callback Adds under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before its own disposal (spec §P3)
-	envWork                       map[envWorkID]envWorkRecord          // admitted work that runs commands on the session's environment: a whole manage_worktree call (admitted at its dispatch), a swap's refresh (swapEnvAndRefresh), the cut of a delegate's isolation lane and the rollback that undoes it (prepareIsolation), and the deferred rollback a refused or failed op still owes after that swap returned; admitted under mu gated on closing so the admission happens-before Close()'s join, which Close() runs after its dispose and sweep joins and BEFORE the delegate-tree close, its own lane cleanup, the store closures and the environment cleanup — everything the admitted work is still using. Each record's label lets a close whose bounded join gives up name what it walked past; guarded by mu
-	envWorkDrained                chan struct{}                        // closed when the last envWork admission ends, and nil while none is live, so Close()'s join waits on exactly the admissions envWork records; guarded by mu
-	abandonedEnvs                 []*execenv.LocalExecutionEnvironment // environments swapped away from that are neither current nor parked (the clone between two enters); a child sharing one can still mint scratch on it, so close retains each; one entry per environment; guarded by mu
-	envWorkSeq                    uint64                               // last envWork handle issued; guarded by mu
-	laneSweepTimer                clock.Timer                          // one-shot P3 open-pass timer (top-level local sessions only), armed at open and stopped at close; guarded by mu
-	laneReLockRetryTimer          clock.Timer                          // one-shot resume re-lock retry timer for a restored subagent coordinator (which has no P3 open timer to piggyback on); armed at resume when a re-lock failed, stopped at close; guarded by mu
-	pendingReLock                 []isolationLane                      // own undisposed lanes whose resume re-lock failed and await one retry (P3 open timer for top-level, laneReLockRetryTimer for a subagent coordinator); guarded by mu
-	state                         SessionState
-	closing                       bool
-	turns                         int            // user input count (for MaxTurns enforcement)
-	turnBudgetWarningEmitted      bool           // five-turn warning has been queued or recovered from history
-	modelResponses                int            // LLM round-trip count (for meta.json turn_count)
-	createdAt                     time.Time      // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
-	workMillis                    int64          // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
-	turnStartedAt                 time.Time      // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
-	lastTurnEndedAt               time.Time      // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
-	lastMessage                   string         // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
-	turnBoundaries                turnBoundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
-	turnBaselineCaptured          bool           // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
-	turnInputCarriesImages        bool           // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
-	history                       turnHistory
-	historyRevision               int // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
-	recorder                      turnRecorder
-	newestPublishedFoldRevision   int // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
-	responsesContinuationDisabled map[responsesContinuationDisabledKey]bool
+	childCommittedSendChildren  map[string]struct{}
+	toolEventsWG                sync.WaitGroup                       // in-flight ToolCallStart/End emit pairs; Close() joins before closing events
+	sendersWG                   sync.WaitGroup                       // detached event emitters (subagent runs, session namer); Add happens under mu gated on closing so it happens-before Close()'s join
+	disposeWG                   sync.WaitGroup                       // in-flight in-turn dispose ops (manage_worktree op=dispose); admitted via beginDispose() under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before draining (spec §P1)
+	disposeRetirement           []func()                             // anonymous same-session admissions; guarded by mu, including work begun before controller attachment
+	sweepWG                     sync.WaitGroup                       // in-flight P3 open-pass residue sweeps; the open timer callback Adds under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before its own disposal (spec §P3)
+	envWork                     map[envWorkID]envWorkRecord          // admitted work that runs commands on the session's environment: a whole manage_worktree call (admitted at its dispatch), a swap's refresh (swapEnvAndRefresh), the cut of a delegate's isolation lane and the rollback that undoes it (prepareIsolation), and the deferred rollback a refused or failed op still owes after that swap returned; admitted under mu gated on closing so the admission happens-before Close()'s join, which Close() runs after its dispose and sweep joins and BEFORE the delegate-tree close, its own lane cleanup, the store closures and the environment cleanup — everything the admitted work is still using. Each record's label lets a close whose bounded join gives up name what it walked past; guarded by mu
+	envWorkDrained              chan struct{}                        // closed when the last envWork admission ends, and nil while none is live, so Close()'s join waits on exactly the admissions envWork records; guarded by mu
+	abandonedEnvs               []*execenv.LocalExecutionEnvironment // environments swapped away from that are neither current nor parked (the clone between two enters); a child sharing one can still mint scratch on it, so close retains each; one entry per environment; guarded by mu
+	envWorkSeq                  uint64                               // last envWork handle issued; guarded by mu
+	laneSweepTimer              clock.Timer                          // one-shot P3 open-pass timer (top-level local sessions only), armed at open and stopped at close; guarded by mu
+	laneReLockRetryTimer        clock.Timer                          // one-shot resume re-lock retry timer for a restored subagent coordinator (which has no P3 open timer to piggyback on); armed at resume when a re-lock failed, stopped at close; guarded by mu
+	pendingReLock               []isolationLane                      // own undisposed lanes whose resume re-lock failed and await one retry (P3 open timer for top-level, laneReLockRetryTimer for a subagent coordinator); guarded by mu
+	state                       SessionState
+	closing                     bool
+	turns                       int            // user input count (for MaxTurns enforcement)
+	turnBudgetWarningEmitted    bool           // five-turn warning has been queued or recovered from history
+	modelResponses              int            // LLM round-trip count (for meta.json turn_count)
+	createdAt                   time.Time      // stamped once at construction/restore; Meta() reads it rather than re-stamping "now" on every call
+	workMillis                  int64          // accumulated wall-clock work time across turns; seeded from SessionMeta on restore, mapped out via Meta()
+	turnStartedAt               time.Time      // wall-clock instant the current turn began (stamped at the processing-begin transition); zero when no turn is in flight. Guarded by mu, like workMillis.
+	lastTurnEndedAt             time.Time      // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
+	lastMessage                 string         // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
+	turnBoundaries              turnBoundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
+	turnBaselineCaptured        bool           // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
+	turnInputCarriesImages      bool           // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
+	history                     turnHistory
+	historyRevision             int // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
+	recorder                    turnRecorder
+	newestPublishedFoldRevision int // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
+	responsesContinuation       responsesContinuationState
 
 	// hydration memoizes the decoded payloads of recorded transcript lines by
 	// the immutable range that names them, for the turn that is running: the

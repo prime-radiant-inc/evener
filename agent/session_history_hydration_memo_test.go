@@ -393,7 +393,7 @@ func TestPreparationKeepsTheInputMeasurement(t *testing.T) {
 	prepareRequestHistoryRound(t, s)
 
 	s.mu.Lock()
-	holds := s.measurementHoldsLocked(measurement)
+	holds := measurement.holds(s.history, s.historyRevision)
 	s.mu.Unlock()
 	if !holds {
 		t.Fatalf("a second preparation of the same history invalidated the first request's input measurement: revision %d, historyRevision %d", measurement.revision, historyRevisionForTest(t, s))
