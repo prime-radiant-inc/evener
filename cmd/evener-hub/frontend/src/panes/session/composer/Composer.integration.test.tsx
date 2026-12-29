@@ -2132,7 +2132,7 @@ test("relay recovery refreshes stale queue capability without reconnecting or re
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   let readCount = 0;
-  fake.on("thread/read", (params) => {
+  fake.on("thread/read", () => {
     readCount += 1;
     return {
       ...readResponse("ref_a", {
@@ -2144,7 +2144,6 @@ test("relay recovery refreshes stale queue capability without reconnecting or re
           activeTurnId: "turn_1",
         },
       }),
-      ...(params.requestGeneration !== undefined ? { requestGeneration: params.requestGeneration } : {}),
     };
   });
   fake.on("turn/queue", (params) => ({

@@ -637,7 +637,6 @@ describe("cached outline open", () => {
           return responseFixture({
             snapshot,
             response: {
-              requestGeneration: params.requestGeneration,
               deltaOnly: true,
               changes: { items: rows.slice(40) },
             },
@@ -752,16 +751,16 @@ describe("cached outline open", () => {
       let client!: FakeClient;
       await act(async () => {
         client = connectOutlineClient((fake) => {
-          fake.on("thread/read", (params) =>
+          fake.on("thread/read", () =>
             mode === "replace"
               ? responseFixture({
                   snapshot: { incarnation: INCARNATION, length: keys.length },
-                  response: { requestGeneration: params.requestGeneration, replacedHeldHistory: true },
+                  response: { replacedHeldHistory: true },
                   turns: [turnFixture("turn", [itemFixture({ id: "replacement", turnId: "turn" })])],
                 })
               : responseFixture({
                   snapshot: { incarnation: INCARNATION, length: keys.length },
-                  response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items: [] } },
+                  response: { deltaOnly: true, changes: { items: [] } },
                 }),
           );
         });
@@ -788,13 +787,12 @@ describe("cached outline open", () => {
             ...(params.heldSnapshot
               ? {
                   response: {
-                    requestGeneration: params.requestGeneration,
                     deltaOnly: true,
                     changes: { items: [edited] },
                   },
                 }
               : {
-                  response: { requestGeneration: params.requestGeneration },
+                  response: {},
                   turns: turnsFromRows(keys.map((_, entry) => (entry === 2 ? edited : outlineRow(entry)))),
                 }),
           });
@@ -1967,10 +1965,10 @@ describe("cached outline open", () => {
       expect(saved).toBe("applied");
       const readDelta = (length: number, items: ThreadItem[]) =>
         act(async () => {
-          client.on("thread/read", (params) =>
+          client.on("thread/read", () =>
             responseFixture({
               snapshot: { incarnation: INCARNATION, length },
-              response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items, turns: [] } },
+              response: { deltaOnly: true, changes: { items, turns: [] } },
             }),
           );
           await threadsStore.getState().refreshThread(REF);
@@ -2223,11 +2221,10 @@ describe("cached outline open", () => {
       const appended = Array.from({ length: count }, (_, i) => row(85 + i));
       const replacement = [...rows, ...appended].slice(-40);
       if (owner === "replaced") {
-        client.on("thread/read", (params) =>
+        client.on("thread/read", () =>
           responseFixture({
             turns: turnsFromRows(replacement),
             response: {
-              requestGeneration: params.requestGeneration,
               replacedHeldHistory: true,
               olderCursor: "earlier",
             },
@@ -2776,7 +2773,7 @@ describe("cached outline open", () => {
         const snapshot = { incarnation: INCARNATION, length };
         const items = rows.filter((row) => row.position.entry >= (start ?? 0) && row.position.entry < length);
         const turn = { ...turnFixture("turn_1", []), version: length, status: "inProgress" };
-        const response = { requestGeneration: params.requestGeneration, overlay: [] };
+        const response = { overlay: [] };
         return start === undefined
           ? responseFixture({ snapshot, response, turns: [{ ...turn, items }] })
           : responseFixture({
@@ -5847,7 +5844,6 @@ describe("outline review regressions", () => {
         return responseFixture({
           snapshot,
           response: {
-            requestGeneration: params.requestGeneration,
             deltaOnly: true,
             changes: { items: reply === "delta" ? [added] : [] },
           },

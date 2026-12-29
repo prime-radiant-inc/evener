@@ -20,6 +20,10 @@ import {
   threadsStore,
 } from "./threads";
 
+function freshRead(ref: string) {
+  const { requestGeneration: _generation, ...response } = currentRead(ref);
+  return response;
+}
 let cache: IndexedDBTranscriptCachePort;
 const mutationStorages: MutationOutboxIndexedDB[] = [];
 const activityLeases: Array<ReturnType<typeof acquireThreadSubscription>> = [];
@@ -81,8 +85,7 @@ function connectCurrentClient(): FakeClient {
   const fake = new FakeClient("ready");
   fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
   fake.on("thread/read", (params) => ({
-    ...currentRead(params.ref ?? "local:one"),
-    requestGeneration: params.requestGeneration,
+    ...freshRead(params.ref ?? "local:one"),
   }));
   fake.on("thread/unsubscribe", () => ({}));
   connectionStore.getState().connect(fake);
@@ -105,11 +108,11 @@ describe("background thread claims", () => {
   test("an offscreen reply builds its display once on first read, with every received fragment", async () => {
     const ref = "local:one";
     const fake = connectCurrentClient();
-    const response = currentRead(ref);
+    const response = freshRead(ref);
     const slot = response.overlay![0]!;
     slot.item.status = "inProgress";
     response.thread.turns = [{ id: slot.turnId!, status: "inProgress", itemsView: "full", items: [] }];
-    fake.on("thread/read", (params) => ({ ...response, requestGeneration: params.requestGeneration }));
+    fake.on("thread/read", () => ({ ...response }));
     const background = acquireBackgroundThread(ref);
     await background.ready;
     const resident = () => threadsStore.getState().threads.get(ref)!;
@@ -313,13 +316,13 @@ describe("background thread claims", () => {
     const entered = deferred<void>();
     const held = deferred<ReturnType<typeof currentRead>>();
     let readCount = 0;
-    fake.on("thread/read", (params) => {
+    fake.on("thread/read", () => {
       readCount += 1;
       if (readCount === 1) {
         entered.resolve();
-        return held.promise.then((response) => ({ ...response, requestGeneration: params.requestGeneration }));
+        return held.promise.then((response) => ({ ...response }));
       }
-      return { ...currentRead("local:one"), requestGeneration: params.requestGeneration };
+      return { ...freshRead("local:one") };
     });
     const background = acquireBackgroundThread("local:one");
     try {
@@ -327,13 +330,13 @@ describe("background thread claims", () => {
       const readsBeforeRelease = membershipReads(fake);
       await background.release();
       await background.ready;
-      held.resolve(currentRead("local:one"));
+      held.resolve(freshRead("local:one"));
       await nextRealTask();
       expect(threadsStore.getState().threads.has("local:one")).toBe(false);
       expect(membershipReads(fake)).toBe(readsBeforeRelease);
       expect(unsubscriptions(fake)).toBe(1);
     } finally {
-      held.resolve(currentRead("local:one"));
+      held.resolve(freshRead("local:one"));
       await background.release();
     }
   });
@@ -347,10 +350,10 @@ describe("background thread claims", () => {
     try {
       const fake = connectCurrentClient();
       let attempts = 0;
-      fake.on("thread/read", (params) => {
+      fake.on("thread/read", () => {
         attempts += 1;
         if (attempts === 1) throw new Error("temporary read failure");
-        return { ...currentRead("local:one"), requestGeneration: params.requestGeneration };
+        return { ...freshRead("local:one") };
       });
       const background = acquireBackgroundThread("local:one");
       await background.ready;
@@ -396,13 +399,12 @@ describe("background thread claims", () => {
       await nextRealTask();
       const blocked = await blockedOutboxRow(storage, "local:one");
       let reads = 0;
-      fake.on("thread/read", (params) => {
+      fake.on("thread/read", () => {
         reads += 1;
         if (reads === 1) throw new Error("temporary read failure");
-        const response = currentRead("local:one");
+        const response = freshRead("local:one");
         return {
           ...response,
-          requestGeneration: params.requestGeneration,
           thread: {
             ...response.thread,
             evener: { ...response.thread.evener, mutationStateAuthoritative: true },
@@ -450,13 +452,12 @@ describe("background thread claims", () => {
       await nextRealTask();
       const blocked = await blockedOutboxRow(storage, "local:one");
       let reads = 0;
-      fake.on("thread/read", (params) => {
+      fake.on("thread/read", () => {
         reads += 1;
-        const response = currentRead("local:one");
+        const response = freshRead("local:one");
         return {
           ...response,
           epoch: reads === 1 ? 2 : 3,
-          requestGeneration: params.requestGeneration ?? response.requestGeneration,
           thread: {
             ...response.thread,
             evener: { ...response.thread.evener, mutationStateAuthoritative: true },
@@ -512,20 +513,19 @@ describe("background thread claims", () => {
     const oldEntered = deferred<void>();
     const oldResponse = deferred<ReturnType<typeof currentRead>>();
     let oldReadCount = 0;
-    oldClient.on("thread/read", (params) => {
+    oldClient.on("thread/read", () => {
       oldReadCount += 1;
       if (oldReadCount === 1) {
         oldEntered.resolve();
-        return oldResponse.promise.then((response) => ({ ...response, requestGeneration: params.requestGeneration }));
+        return oldResponse.promise.then((response) => ({ ...response }));
       }
-      return { ...currentRead("local:one"), requestGeneration: params.requestGeneration };
+      return { ...freshRead("local:one") };
     });
     const background = acquireBackgroundThread("local:one");
     await oldEntered.promise;
     const replacement = new FakeClient("ready");
     replacement.on("thread/read", (params) => ({
-      ...currentRead(params.ref ?? "local:one"),
-      requestGeneration: params.requestGeneration,
+      ...freshRead(params.ref ?? "local:one"),
     }));
     replacement.on("thread/unsubscribe", () => ({}));
     const hydrated = deferred<void>();
@@ -546,11 +546,11 @@ describe("background thread claims", () => {
       expect(replacement.calls.some((call) => call.method === "thread/read")).toBe(true);
       await nextRealTask();
       expect(readySettled).toBe(true);
-      oldResponse.resolve(currentRead("local:one"));
+      oldResponse.resolve(freshRead("local:one"));
       await nextRealTask();
       expect(threadsStore.getState().threads.get("local:one")).toBe(replacementModel);
     } finally {
-      oldResponse.resolve(currentRead("local:one"));
+      oldResponse.resolve(freshRead("local:one"));
       unsubscribe();
       await background.release();
     }

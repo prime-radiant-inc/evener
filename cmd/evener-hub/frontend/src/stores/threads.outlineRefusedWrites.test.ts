@@ -97,7 +97,6 @@ class ScriptedHub {
         return {
           thread,
           ...this.facts(),
-          requestGeneration: params.requestGeneration,
           ...(held === undefined
             ? start > 0 && { olderCursor: `before_${start}` }
             : {

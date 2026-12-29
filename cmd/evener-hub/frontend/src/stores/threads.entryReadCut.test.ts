@@ -26,11 +26,11 @@ for (const bufferedRevision of [1, 2, 3, undefined]) {
     const replacement = deferred<ThreadReadResponse>();
     let reads = 0;
     let generation = 0;
-    const initial = currentRead(ref);
+    const { requestGeneration: _generation, ...initial } = currentRead(ref);
     initial.thread.evener.queue = { revision: 0 };
     fake.on("thread/read", (params) => {
       reads++;
-      if (reads === 1) return { ...initial, requestGeneration: params.requestGeneration };
+      if (reads === 1) return { ...initial };
       generation = params.requestGeneration ?? 0;
       return replacement.promise;
     });

@@ -10,23 +10,11 @@ import { pumpIndexedDBUntil } from "./testing/indexedDBPump";
 import { threadsStore } from "./threads";
 
 export function readResponse(ref: string, overrides: TestThreadOverrides = {}): ThreadReadResponse {
-  const client = connectionStore.getState().client;
-  const request = (
-    client instanceof FakeClient
-      ? client.calls
-          .filter(
-            (call) =>
-              call.method === "thread/read" && (call.params as MethodTypes["thread/read"]["params"]).ref === ref,
-          )
-          .at(-1)?.params
-      : undefined
-  ) as MethodTypes["thread/read"]["params"] | undefined;
   return {
     thread: testThread(ref, overrides),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: request?.requestGeneration,
   };
 }
 

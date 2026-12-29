@@ -49,12 +49,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function emptyCurrentRead(params: MethodTypes["thread/read"]["params"]): ThreadReadResponse {
+function emptyCurrentRead(): ThreadReadResponse {
+  const { requestGeneration: _generation, ...response } = currentRead(ref);
   return {
-    ...currentRead(ref),
+    ...response,
     thread: wireThread(ref, { turns: [] }),
     snapshot: { incarnation: "inc-1", length: 0 },
-    requestGeneration: params.requestGeneration,
     olderCursor: undefined,
     overlay: [],
   };
@@ -83,8 +83,8 @@ async function afterCut(frame: AnyNotification) {
   const unsubscribe = observePendingHydrationRetirementsForTests((event) => retired.push(event));
   try {
     const ensuring = threadsStore.getState().ensureThread(ref);
-    const params = await reached.promise;
-    const response = emptyCurrentRead(params);
+    await reached.promise;
+    const response = emptyCurrentRead();
     const cut = { reached: false };
     Object.defineProperty(response, "olderCursor", {
       configurable: true,
@@ -127,8 +127,8 @@ test("ordinary current-wire after-cut recorded update survives the first publish
 test("control, the identical current-wire goal delivered after publication is accepted", async () => {
   const value = client();
   let visibleGoal: typeof pushedGoal | null = null;
-  value.on("thread/read", (params) => {
-    const response = emptyCurrentRead(params);
+  value.on("thread/read", () => {
+    const response = emptyCurrentRead();
     return visibleGoal === null
       ? response
       : { ...response, thread: { ...response.thread, evener: { ...response.thread.evener, goal: visibleGoal } } };

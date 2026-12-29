@@ -65,12 +65,11 @@ interface Script {
 
 function scriptHistory(client: FakeClient, recent: Turn[], pages: string[]): Script {
   const script: Script = { pages, requests: 0 };
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread(recent),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: recent.length },
-    requestGeneration: params.requestGeneration,
     ...(pages.length > 0 ? { olderCursor: "page-0" } : {}),
   }));
   client.on("thread/turns/list", (params) => {
@@ -923,12 +922,11 @@ test("a match dropped from a turn that is itself still loaded is read back to", 
   });
   const client = connectReadyFakeClient();
   let requests = 0;
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([fragment("late", "the end of the turn")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => {
@@ -955,12 +953,11 @@ test("jumping to latest while Find is reading back to a dropped match gives that
   const client = connectReadyFakeClient();
   let failing = false;
   let requests = 0;
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([turn("t1", "hello")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => {
@@ -1006,12 +1003,11 @@ test("the current match stays on its message when loading older history adds an 
     items: [{ id: itemId, turnId: "long", type: "agentMessage", text, roundId: "r1", status: "completed" } as never],
   });
   const client = connectReadyFakeClient();
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([fragment("second", "a beta needle")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => ({ data: [fragment("first", "an alpha needle")], nextCursor: undefined }));
@@ -1055,12 +1051,11 @@ test("a match whose page a refresh drops is read back to", async () => {
   });
   const client = connectReadyFakeClient();
   let requests = 0;
-  client.on("thread/read", (params) => ({
+  client.on("thread/read", () => ({
     thread: thread([fragment("second", "a beta needle")]),
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 1 },
-    requestGeneration: params.requestGeneration,
     olderCursor: "page-0",
   }));
   client.on("thread/turns/list", () => {

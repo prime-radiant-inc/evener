@@ -1461,7 +1461,7 @@ function installEntryPaneRoute(label: string, maxBytes?: number) {
       epoch: 0,
       snapshot: { incarnation: "inc_pane", length: 8 },
     }) as ThreadTurnsListResponse;
-  fake.on("thread/read", (params) => ({
+  fake.on("thread/read", () => ({
     thread: testThread(REF, {
       turns: [
         {
@@ -1473,7 +1473,6 @@ function installEntryPaneRoute(label: string, maxBytes?: number) {
         },
       ],
     }),
-    requestGeneration: params.requestGeneration,
     bootGeneration: "1",
     epoch: 0,
     snapshot: { incarnation: "inc_pane", length: 8 },
