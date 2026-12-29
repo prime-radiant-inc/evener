@@ -18,7 +18,10 @@ import (
 // Exec has this code pointer was never wired.
 func profilePlaceholderPointer(t *testing.T) uintptr {
 	t.Helper()
-	reg := buildProfileToolRegistry([]llm.ToolDefinition{{Name: "placeholder_probe", Description: "placeholder probe"}})
+	reg, err := buildProfileToolRegistry([]llm.ToolDefinition{{Name: "placeholder_probe", Description: "placeholder probe"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	probe := reg.Get("placeholder_probe")
 	if probe == nil || probe.Exec == nil {
 		t.Fatal("buildProfileToolRegistry did not seed the probe tool")

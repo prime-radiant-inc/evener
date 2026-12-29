@@ -10,8 +10,8 @@ import (
 )
 
 // registerGoalTools registers the update_goal tool into reg, mirroring registerTaskTools.
-func registerGoalTools(reg *tool.Registry, deps *toolDeps) {
-	_ = reg.Register(tool.RegisteredTool{
+func registerGoalTools(reg *tool.Registry, deps *toolDeps) error {
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefUpdateGoal(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -44,7 +44,10 @@ func registerGoalTools(reg *tool.Registry, deps *toolDeps) {
 				return tool.StateResult{Output: "No goal is active for this session (none was set at launch); nothing recorded — this tool only updates a goal the harness registered."}, nil
 			}
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // goalStateView converts a goal snapshot into a small serializable map for the

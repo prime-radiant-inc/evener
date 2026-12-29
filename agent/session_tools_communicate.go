@@ -632,11 +632,11 @@ func runningJobsEndTurnWarning(jobIDs []string, turnEndsProcess bool) string {
 	return warning + "."
 }
 
-func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
+func registerSkillTool(reg *tool.Registry, deps *toolDeps) error {
 	// use_skill (progressive disclosure of skill instructions).
 	// Present for provider profiles that include the use_skill tool definition.
 	if reg.Get("use_skill") != nil {
-		_ = reg.Register(tool.RegisteredTool{
+		if err := deps.register(reg, tool.RegisteredTool{
 			Definition: tool.DefUseSkill(),
 			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 				_ = env
@@ -645,8 +645,11 @@ func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
 				}
 				return deps.skillActivate(ctx, fmt.Sprint(args["skill_name"]), callIDFromContext(ctx))
 			},
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 type nodeOutput struct {

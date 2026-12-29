@@ -1051,7 +1051,10 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			return nil, err
 		}
 	} else {
-		reg = newProfileToolRegistry(s.profile)
+		reg, err = newProfileToolRegistry(s.profile)
+		if err != nil {
+			return nil, err
+		}
 		s.reg = reg
 		if err := s.restoreSideEffect("register_core_tools", func() error { return registerCoreTools(reg, s) }); err != nil {
 			return nil, err
@@ -1094,7 +1097,13 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			// (spec §P1 "Availability"). The registry serves whole tools, so the
 			// full definition is swapped for the dispose-only variant and the
 			// handler gates the other ops via worktreeDisposeOnlySurface().
-			s.serveDisposeOnlyWorktreeTool()
+			if err := s.serveDisposeOnlyWorktreeTool(); err != nil {
+				// initMCP may already have live servers; the post-init cleanup
+				// defers in NewSession and RestoreSession run only after this
+				// function returns, so close them before returning the failure.
+				s.mcpMgr.Close()
+				return nil, err
+			}
 		} else {
 			s.reg.Remove("manage_worktree")
 		}

@@ -291,10 +291,10 @@ func (s *Session) worktreeDisposeOnlySurface() bool {
 // and executor. The executor gates non-dispose operations via the
 // worktreeDisposeOnly flag this method sets. Called from initSessionState for a
 // worktree-isolated coordinator, on both the spawn and restore paths.
-func (s *Session) serveDisposeOnlyWorktreeTool() {
+func (s *Session) serveDisposeOnlyWorktreeTool() error {
 	existing := s.reg.Get("manage_worktree")
 	if existing == nil {
-		return
+		return nil
 	}
 	s.worktreeDisposeOnly = true
 	t := *existing
@@ -303,7 +303,10 @@ func (s *Session) serveDisposeOnlyWorktreeTool() {
 	// parameters.
 	t.Schema = nil
 	t.Execute = nil
-	_ = s.reg.Register(t)
+	if seam := s.cfg.testOnly.registerTool; seam != nil {
+		return seam(s.reg, t)
+	}
+	return s.reg.Register(t)
 }
 
 // errWorktreeOpWhileClosing is what the manage_worktree dispatch, and the
@@ -341,8 +344,8 @@ func worktreeOpLabel(operation string, args map[string]any) string {
 // registry-only, not part of any provider profile's own tool definitions.
 // Register with ReadOnly unset (false) — even the list operation is part of a
 // stateful lifecycle tool and must serialize with env-changing operations.
-func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
-	_ = reg.Register(tool.RegisteredTool{
+func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefManageWorktree(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = env // the guard reads/writes the session env under s.mu; the passed env is currentEnv()
@@ -662,5 +665,8 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				return nil, fmt.Errorf("manage_worktree: unknown operation %q", operation)
 			}
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }

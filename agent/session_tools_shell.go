@@ -179,14 +179,8 @@ func paginateDirEntries(path string, entries []execenv.DirEntry, offset, limit i
 }
 
 func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
-	register := reg.Register
-	if deps != nil && deps.registerTool != nil {
-		register = func(registered tool.RegisteredTool) error {
-			return deps.registerTool(reg, registered)
-		}
-	}
 	// shell
-	if err := register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefShell(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			shellArgs, err := parseShellToolArgs(ctx, args)
@@ -223,7 +217,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	}
 
 	// list_dir (Gemini-aligned)
-	_ = reg.Register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefListDir(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			path := stringArg(args, "path")
@@ -296,10 +290,12 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 				},
 			}, nil
 		},
-	})
+	}); err != nil {
+		return err
+	}
 
 	// grep
-	if err := register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefGrep(), ReadOnly: true,
 		Exec: execFileGrep,
 	}); err != nil {
@@ -307,7 +303,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	}
 
 	// glob
-	if err := register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefGlob(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			pat := stringArg(args, "pattern")
@@ -374,7 +370,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	}
 
 	// apply_patch (OpenAI-specific; best-effort implementation lives in this repo)
-	_ = reg.Register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefApplyPatch(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			patch := fmt.Sprint(args["patch"])
@@ -399,7 +395,9 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			}
 			return out, err
 		},
-	})
+	}); err != nil {
+		return err
+	}
 
 	return nil
 }

@@ -416,14 +416,14 @@ func projectAskUserQuestions(normalized map[string]any, parsed []askQuestion) []
 
 // registerAskTool runs only when the root can receive answers.
 // Check again at execution in case the configuration has changed.
-func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
+func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	def := tool.DefAskUserNamed(s.resultToolName())
 	if s.cfg.ToolsOnly {
 		// ToolsOnly sessions omit the result tool (communicate), so strip that
 		// parenthetical while keeping native LLM sessions byte-identical.
 		def.Description = strings.Replace(def.Description, " (`"+s.resultToolName()+"` in the same round still delivers)", "", 1)
 	}
-	_ = reg.Register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: def,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			release, err := s.beginRetirementMutation("question")
@@ -465,7 +465,10 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
 
 			return tool.StateResult{Output: askUserAckText, State: schema.AskUserState{Version: 1, Questions: questions}}, nil
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // turnResolvesAskBoundary reports whether turn is one of the three shapes

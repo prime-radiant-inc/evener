@@ -16,7 +16,10 @@ import (
 func TestProfileToolRegistriesForTheSameDefinitionsAreIndependent(t *testing.T) {
 	defs := []llm.ToolDefinition{{Name: "registry_isolation_probe", Parameters: map[string]any{"type": "object"}}}
 	for i := range 3 {
-		reg := newProfileToolRegistryForDefs(defs)
+		reg, err := newProfileToolRegistryForDefs(defs)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if reg.Get("registry_isolation_probe") == nil {
 			t.Fatalf("registry %d lost the tool an earlier registry removed", i)
 		}
