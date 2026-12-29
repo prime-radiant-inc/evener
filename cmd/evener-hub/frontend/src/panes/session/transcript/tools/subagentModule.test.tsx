@@ -541,7 +541,7 @@ test("a still-running row (with a transcriptRef) offers Open conversation, not g
 // with a `description` intent) plus a final agentMessage summary - but ONLY
 // when the caller asked for turns. A lean (includeTurns:false) read returns
 // none, so a passing Activity/Summary assertion proves the expanded card's
-// watch upgraded to { includeTurns: true }, not that the lean row-dot watch
+// watch asks for { includeTurns: true }, not that the lean row-dot watch
 // happened to carry them.
 function childThreadRead(params: unknown, childStatus: string) {
   const includeTurns = (params as { includeTurns: boolean }).includeTurns;
