@@ -320,5 +320,5 @@ func (in *Inbox[Image]) HasSteeringKind(kind string) bool {
 // DaemonSourcedSteering snapshots the steering a restart restores from the
 // persisted queue (see DaemonSourced).
 func (in *Inbox[Image]) DaemonSourcedSteering() []Steering[Image] {
-	return daemonSourced(in.steeringQueue)
+	return DaemonSourced(in.steeringQueue)
 }

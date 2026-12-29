@@ -363,7 +363,7 @@ message. Delivery is the owning loop's job, done at a named boundary.
 appenders and exactly one drainer:
 
 - **Steering queue.** Tools, `Steer`, and the warning hook append guidance to the
-  [session inbox](../../agent/inbox.go) under `mu`. The loop calls `drainSteering`
+  [session inbox](../../agent/internal/admission/inbox.go) under `mu`. The loop calls `drainSteering`
   at round boundaries.
 - **Job notifications.** The `jobManager` calls `enqueueJobNotificationAndNotify`.
   Under `pendingJobNotifsMu`, the [job inbox](../../agent/job_notification_inbox.go)

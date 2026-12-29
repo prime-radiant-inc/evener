@@ -20,6 +20,13 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+// The session binds the admission inbox's opaque image payload to the
+// attachment type it publishes.
+type (
+	queuedInput     = admission.Input[ImageAttachment]
+	steeringMessage = admission.Steering[ImageAttachment]
+)
+
 type queuedInputDrainContextKey struct{}
 type queuedClientMutationContextKey struct{}
 
