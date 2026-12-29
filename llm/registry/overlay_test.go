@@ -388,3 +388,27 @@ func TestCuratedOverlay_GoogleAndVertexCapabilities(t *testing.T) {
 		t.Fatalf("google/gemini-2.5-flash caps: %+v", g25.Caps)
 	}
 }
+
+// TrustedRouter's live listing names no model family, so the overlay is what
+// gives its vendor models their own instruction files and tool set.
+func TestCuratedOverlay_TrustedRouter(t *testing.T) {
+	t.Parallel()
+	r, err := Load(WithStateRoot(t.TempDir()), WithEnv(mapEnv(map[string]string{"TRUSTEDROUTER_API_KEY": "k"})), WithNoUserLayer(), WithOffline(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, surface := range map[string]string{
+		"trustedrouter/anthropic/claude-opus-5":      SurfaceAnthropic,
+		"trustedrouter/google/gemini-2.5-flash-lite": SurfaceGoogle,
+		"trustedrouter/openai/gpt-5.5":               SurfaceOpenAI,
+		"trustedrouter/openai/gpt-oss-120b":          SurfaceGeneric,
+	} {
+		res := mustResolve(t, r, ref)
+		if res.Surface != surface || res.Protocol != ProtocolOpenAIChat || res.Credential.Source != "env:TRUSTEDROUTER_API_KEY" {
+			t.Errorf("%s: surface = %q, protocol = %q, credential = %q", ref, res.Surface, res.Protocol, res.Credential.Source)
+		}
+		if got, want := StringValue(res.Caps.CacheControl) == "anthropic", surface == SurfaceAnthropic; got != want {
+			t.Errorf("%s: anthropic cache markers = %v, want %v", ref, got, want)
+		}
+	}
+}

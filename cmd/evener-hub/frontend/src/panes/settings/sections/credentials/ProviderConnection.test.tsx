@@ -88,6 +88,7 @@ const catalogue = [
   provider("openai", "OpenAI"),
   provider("google", "Gemini"),
   provider("openrouter", "OpenRouter"),
+  provider("trustedrouter", "TrustedRouter"),
   provider("openai-codex", "OpenAI Codex", ["oauth"], { auth: "oauth-openai-codex" }),
   provider("ollama", "Local endpoint", ["apiKey"], { credentialRequired: false, baseUrl: "http://localhost:8080/v1" }),
   provider("google-vertex", "Google Vertex", ["credentialJson"]),
@@ -196,7 +197,7 @@ test("an apiKey provider still renders its key link and its billing line", async
 test("the popular providers are what the picker shows first", async () => {
   setup();
   expect(await screen.findByRole("button", { name: "Anthropic" })).toBeTruthy();
-  for (const name of ["OpenAI", "Gemini", "OpenRouter", "OpenAI Codex"]) {
+  for (const name of ["OpenAI", "Gemini", "OpenRouter", "TrustedRouter", "OpenAI Codex"]) {
     expect(screen.getByRole("button", { name })).toBeTruthy();
   }
   expect(screen.queryByRole("button", { name: "Azure" })).toBeNull();

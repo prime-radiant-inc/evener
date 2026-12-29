@@ -559,15 +559,21 @@ vars_env = { "BASE_URL" = "TRUSTEDROUTER_BASE_URL" }
 default_model = "anthropic/claude-opus-5"
 cheap_model = "google/gemini-2.5-flash-lite"
 tool_choice_forcing = false
+# The live listing names no model family, so state the surface here.
 [providers.trustedrouter.models."anthropic/*"]
+surface = "anthropic"
 cache_control = "anthropic"
+[providers.trustedrouter.models."google/*"]
+surface = "google"
+[providers.trustedrouter.models."openai/*"]
+surface = "openai"
+[providers.trustedrouter.models."openai/gpt-oss*"]
+surface = "generic"
 # The embedded catalog predates TrustedRouter's vendor models, so declare the
-# two rows named above to keep them resolvable offline. A refreshed catalog
-# and the live listing supply their limits and efforts.
+# two rows named above. A refreshed catalog and the live listing supply their
+# limits and efforts.
 [providers.trustedrouter.models."anthropic/claude-opus-5"]
-family = "claude-opus"
 [providers.trustedrouter.models."google/gemini-2.5-flash-lite"]
-family = "gemini-flash-lite"
 
 # ---------------------------------------------------------------------------
 # z.ai / Zhipu (openai-chat with the zai thinking dialect)
