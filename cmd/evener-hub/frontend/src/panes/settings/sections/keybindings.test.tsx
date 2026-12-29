@@ -242,8 +242,7 @@ test("the cheatsheet row shows the platform $mod chord (its ? trigger is a secon
 test("the character-key toggle persists through the prefs store", async () => {
   renderEditor();
   const toggle = screen.getByRole("switch", { name: "Character-key shortcuts" });
-  // Default ON (the WCAG 2.1.4 turn-off exists, per the p4 plan's Design
-  // decision 3).
+  // Default ON (the WCAG 2.1.4 turn-off exists).
   expect(toggle.getAttribute("aria-checked")).toBe("true");
 
   await userEvent.setup().click(toggle);
@@ -335,7 +334,7 @@ test("validation warnings from the applied payload are listed quietly", async ()
   expect(customizedActions()).toEqual([]);
 });
 
-// --- Phase 4b: the capture-based editor ------------------------------------
+// --- the capture-based editor ----------------------------------------------
 
 /** A supported hub whose patch echoes the requested rules back at the next
  * revision - the hub's real apply-and-confirm behavior, minimal. */
@@ -1211,8 +1210,8 @@ test("a stale save's error does not surface into a reopened capture", async () =
 // Writes serialize at the store: an edit made while ANOTHER row's write is
 // in flight queues behind it (no controls are disabled - the queue absorbs
 // the concurrency), composes its expectedRevision and payload from the
-// first write's confirmed state, and - via the finding-13 generation token
-// - still cannot touch a capture that was cancelled while it queued.
+// first write's confirmed state, and still cannot touch a capture that was
+// cancelled while it queued.
 test("a save queued behind another row's in-flight write lands in order and ignores its cancelled capture", async () => {
   const client = new FakeClient("ready");
   client.on("evener/settings/keybindings/get", () =>
@@ -1339,9 +1338,9 @@ test("a conflicting chord is rejected pre-flight: inline message, no hub write, 
       .bindings.filter((b) => b.actionId === ACTIONS.composerFocus)
       .map((b) => b.id),
   ).toEqual([ACTIONS.composerFocus, `${ACTIONS.composerFocus}#mod-twin`]);
-  // The recorded (conflicting) chord stands while this capture lives
-  // (finding 30): the way to another chord is cancel and RE-CAPTURE, and
-  // the fresh capture then saves clean.
+  // The recorded (conflicting) chord stands while this capture lives: the
+  // way to another chord is cancel and RE-CAPTURE, and the fresh capture
+  // then saves clean.
   fireEvent.keyDown(captureBox(), { key: "m", ctrlKey: true });
   expect(within(captureBox()).getByText("P")).toBeTruthy();
   fireEvent.keyDown(captureBox(), { key: "Escape" });
@@ -1665,7 +1664,7 @@ test("a persisted rule skipped by validation shows Reset, and clicking it drops 
 
   const row = rowFor("Toggle the sidebar");
   const reset = within(row).getByRole("button", { name: "Reset" });
-  // An action with no raw rule shows no Reset (regression).
+  // An action with no raw rule shows no Reset.
   expect(within(rowFor("Open the command palette")).queryByRole("button", { name: "Reset" })).toBeNull();
   // The Customized marker stays on the effective bindings: the skipped rule
   // changed nothing, so no marker.
@@ -1681,11 +1680,11 @@ test("a persisted rule skipped by validation shows Reset, and clicking it drops 
   await waitFor(() => expect(within(rowFor("Toggle the sidebar")).queryByRole("button", { name: "Reset" })).toBeNull());
 });
 
-// Finding 33: a preflight rejection (a Reset that would re-conflict a
-// restored default) sets ONLY the row error - hubError stays null by design,
-// so the hubError transition cannot clear it. The next confirmed hub payload
-// (here a `changed` notification from an edit made elsewhere) supersedes the
-// bindings the error described, and the apply-serial bump clears the row error.
+// A preflight rejection (a Reset that would re-conflict a restored default)
+// sets ONLY the row error - hubError stays null by design, so the hubError
+// transition cannot clear it. The next confirmed hub payload (here a `changed`
+// notification from an edit made elsewhere) supersedes the bindings the error
+// described, and the apply-serial bump clears the row error.
 test("a Reset preflight rejection's row error clears on the next confirmed payload", async () => {
   const client = await wireEditableClient([
     { action: ACTIONS.composerFocus, chord: "Control+K" },
@@ -1715,10 +1714,10 @@ test("a Reset preflight rejection's row error clears on the next confirmed paylo
   expect(keybindingsStore.getState().hubError).toBeNull();
 });
 
-// Finding 33, fence half: a write QUEUED in a ready generation that a
-// support flap ends rejects at the call-time fence - throw-only, hubError
-// stays null by design (finding 22) - leaving a row error no hubError
-// transition can clear. The next confirmed payload clears it.
+// A write QUEUED in a ready generation that a support flap ends rejects at
+// the call-time fence - throw-only, hubError stays null by design - leaving
+// a row error no hubError transition can clear. The next confirmed payload
+// clears it.
 test("a generation-fenced queued write's row error clears on the next confirmed payload", async () => {
   const client = new FakeClient("ready");
   client.on("evener/settings/keybindings/get", () =>
@@ -1762,11 +1761,11 @@ test("a generation-fenced queued write's row error clears on the next confirmed 
   await waitFor(() => expect(within(composerRow).queryByRole("alert")).toBeNull());
 });
 
-// Finding 35: after an un-apply ROLLBACK on support loss the hubError alert
-// reports the old overrides still in effect; the status line must not
-// contradict it by claiming the built-in defaults. (Clean unsupported keeps
-// the defaults wording - pinned by the pre-existing "does not support synced
-// keybinding overrides" test.)
+// After an un-apply ROLLBACK on support loss the hubError alert reports the
+// old overrides still in effect; the status line must not contradict it by
+// claiming the built-in defaults. (Clean unsupported keeps the defaults
+// wording - pinned by the "a hub that predates the feature shows a quiet
+// unsupported status and the defaults" test.)
 test("a wedged support loss keeps the overrides firing and the status does not claim the defaults are in effect", async () => {
   const client = await wireEditableClient([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
   renderEditor();
@@ -1787,13 +1786,13 @@ test("a wedged support loss keeps the overrides firing and the status does not c
   expect(within(row).getByText("P")).toBeTruthy();
 });
 
-// Finding 37: the round-3 gate locks editing while hubError is set, and a
-// successful refresh clears it - the error block offers a Retry control that
-// re-drives the refresh. The control unmounts the moment the refresh starts
-// (refreshFor's entry clears hubError), so a double-click has no second
-// target; the in-flight window with a PRESERVED rollback error disables it
-// instead (separate test).
-test("a failed patch locks editing and shows a Retry that re-drives the refresh and restores editability (finding 37)", async () => {
+// The gate locks editing while hubError is set, and a successful refresh
+// clears it - the error block offers a Retry control that re-drives the
+// refresh. The control unmounts the moment the refresh starts (refreshFor's
+// entry clears hubError), so a double-click has no second target; the
+// in-flight window with a PRESERVED rollback error disables it instead
+// (separate test).
+test("a failed patch locks editing and shows a Retry that re-drives the refresh and restores editability", async () => {
   const client = new FakeClient("ready");
   let pending: Promise<KeybindingsOverrides> | undefined;
   client.on("evener/settings/keybindings/get", () => pending ?? overridesPayload(1, []));
@@ -1806,7 +1805,7 @@ test("a failed patch locks editing and shows a Retry that re-drives the refresh 
   renderEditor();
 
   // A transient server error: the PATCH rejects on the live generation, so
-  // hubError surfaces and editing locks behind the round-3 gate.
+  // hubError surfaces and editing locks behind the gate.
   await userEvent.setup().click(within(rowFor("Open the command palette")).getByRole("button", { name: "Unbind" }));
   await waitFor(() =>
     expect(keybindingsStore.getState().hubError).toBe(friendlyErrorMessage(new Error("hub exploded"))),
@@ -1836,14 +1835,14 @@ test("a failed patch locks editing and shows a Retry that re-drives the refresh 
   await screen.findByRole("button", { name: "Change the shortcut for Open the command palette" });
 });
 
-// Finding 37: on an unsupported hub a refresh cannot help (refreshFor's
-// entry guard refuses it) - no Retry, even when the rollback alert is
-// showing (that state's retry is connection-change-driven, findings 31/35).
-test("Retry does not appear on an unsupported hub, even with the rollback alert (finding 37)", async () => {
+// On an unsupported hub a refresh cannot help (refreshFor's entry guard
+// refuses it) - no Retry, even when the rollback alert is showing (that
+// state's retry is connection-change-driven).
+test("Retry does not appear on an unsupported hub, even with the rollback alert", async () => {
   const client = await wireEditableClient([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
   renderEditor();
-  // The wedge rolls the support drop's un-apply back (finding-35 staging):
-  // the rollback alert shows, but the hub is unsupported - no Retry.
+  // The wedge rolls the support drop's un-apply back: the rollback alert
+  // shows, but the hub is unsupported - no Retry.
   squatPaletteDefault();
   await setSupport(client, false);
   await screen.findByRole("alert");
@@ -1851,12 +1850,12 @@ test("Retry does not appear on an unsupported hub, even with the rollback alert 
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
-// Finding 37, in-flight window: through a rewire rollback the hubError is
+// In the in-flight window, through a rewire rollback the hubError is
 // PRESERVED while the new hub's refresh is in flight (unapplyRolledBack), so
 // the Retry control stays mounted - disabled while hubLoading, making a
 // double-click a no-op. When the refresh lands and clears the error, the
 // control unmounts.
-test("Retry is disabled while a refresh is in flight through the rollback window (finding 37)", async () => {
+test("Retry is disabled while a refresh is in flight through the rollback window", async () => {
   const clientA = new FakeClient("ready");
   clientA.on("evener/settings/keybindings/get", () =>
     overridesPayload(3, [{ action: ACTIONS.paletteOpen, chord: "Control+P" }]),

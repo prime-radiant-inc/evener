@@ -64,8 +64,7 @@ describe("keybindings store: startup", () => {
     // The hub's persisted state failed to load: rules are the shipped-default
     // fallback (what is actually in effect), loadError is the diagnostic. The
     // store must show the fallback AND keep the editing gate closed - PATCH
-    // rejects in this state, so a writable editor would fail every save
-    // (roborev PR #884 round 6).
+    // rejects in this state, so a writable editor would fail every save.
     const client = new FakeClient("ready");
     client.on("evener/settings/keybindings/get", () => ({
       ...overridesPayload(0, []),
@@ -278,7 +277,7 @@ describe("keybindings store: client replacement (stale-hub window)", () => {
     });
     const callsAfterCurrentWired = current.calls.length;
 
-    // The race this fixes: `stale`'s own dispatch can snapshot its ready
+    // The race this test checks: `stale`'s own dispatch can snapshot its ready
     // handlers before rewireClient's unsubscribe removes this one, so it
     // still runs - after `current` is already the wired client.
     staleReadyCallback?.(await stale.connect());
@@ -301,8 +300,7 @@ describe("keybindings store: support loss", () => {
     // ready flap invalidates the generation, and the revision baseline must
     // reset with it - otherwise applyHubOverrides' stale guard rejects the
     // authoritative payload on every refresh, the old shortcut stays live,
-    // and editing stays silently disabled (roborev PR #884 round 11). This
-    // is the finding-34 reset extended to the plain ready flap.
+    // and editing stays silently disabled.
     payload = overridesPayload(0, []);
     const initialize = await client.connect();
     client.emitStateChange("idle");
