@@ -17,6 +17,19 @@ might throw away, a branch you want to build in without disturbing the session's
 current checkout. They are not a replacement for ordinary `git checkout`/`git branch`;
 plain git commands are the right tool for routine branch switching.
 
+## Who decides whether a worktree can go
+
+[`agent/internal/worktree`](../../agent/internal/worktree) matches recorded paths
+to Git's worktree list, interprets lock markers, and checks the checkout and its
+branch separately. They can point to different commits, and a branch can outlive
+its checkout. Automatic cleanup accepts an unchanged tip or local ancestry.
+An explicit request can also use patch equivalence or a remote-tracking ref.
+
+[Session](../../agent/session_worktree_state.go) checks for live work, controls
+when a delegate can resume, and owns the sandbox grants and environment swap.
+Git evidence alone never authorizes removal. A listing belongs to one operation;
+a command that can change it invalidates the cached result.
+
 ## Where worktrees live
 
 By default a managed worktree is created at
