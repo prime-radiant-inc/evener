@@ -1272,6 +1272,10 @@ cannot reuse it. It is never a control handle.
   acknowledges the durable head or leaves it queued; stop waits for
   intersecting receipts, so stop and receiver admission still have one linear
   order without transcript I/O under the lifecycle lock.
+- When a cell drops an inline handle with no active waiter, teardown takes
+  any result already handed off and aborts its receipts. If teardown wins
+  the handoff, the sender aborts them instead. The durable head stays queued
+  and stop never waits for a receiver that has gone away.
 - A stop-selected finish suppresses delivery to an owner delegate covered by
   the same stop. Existing queued packets to covered owners are discarded by
   stop completion. Packets for the root or an owner outside the stopped
