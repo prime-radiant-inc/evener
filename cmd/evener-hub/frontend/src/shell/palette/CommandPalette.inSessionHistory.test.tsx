@@ -417,10 +417,9 @@ test.each(["palette", "find"])("%s resumes search from the hub after exhausting 
   const turns = Array.from({ length: 41 }, (_, i) => outlineTurn(i + 1, i === 40 ? "latest" : "other"));
   const cut = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: "inc-1", length: turns.length + 1 } };
   client.on("evener/search", () => ({ live: [], past: [] }));
-  client.on("thread/read", ({ requestGeneration }) => ({
+  client.on("thread/read", () => ({
     ...cut,
     thread: makeThread(turns),
-    requestGeneration,
     olderCursor: "page-0",
   }));
   const reply = deferRequest<ThreadTurnsListResponse>(client, "thread/turns/list");

@@ -97,7 +97,7 @@ describe("background transcript recovery", () => {
       let reads = 0;
       fake.on("thread/read", () => {
         if (++reads === 1) throw new Error("transient foreground read failure");
-        return { ...currentRead(ref) };
+        return (({ requestGeneration: _generation, ...response }) => response)(currentRead(ref));
       });
       const opening = threadsStore
         .getState()
