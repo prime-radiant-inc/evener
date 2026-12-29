@@ -1977,7 +1977,8 @@ describe("credential merge races", () => {
         instances: [{ ...WORK, models }],
         availableProviders: [],
       });
-      fake.on("evener/instance/list", () => withModels([{ id: "m1" }, { id: "m2" }]));
+      const initial = [{ id: "alias" }, { id: "m1" }, { id: "m2" }, { id: "other" }];
+      fake.on("evener/instance/list", () => withModels(initial));
       await store.getState().fetch();
 
       // Refresh starts while the switch is still saving. Its live inventory
@@ -1986,16 +1987,28 @@ describe("credential merge races", () => {
       const live = deferred<InstanceListResponse>();
       fake.on("evener/instance/setModelDisabled", () => save.promise);
       fake.on("evener/instance/refreshModels", () => live.promise);
-      const toggle = store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
+      const toggle = store.getState().setModelDisabled({ name: "work", model: "alias", disabled: true });
       const refresh = store.getState().refreshModels("work");
 
-      save.resolve(withModels([{ id: "m1", disabled: true }, { id: "m2" }]));
+      // A same-instance alias writes its target. Both switches move together.
+      save.resolve(
+        withModels([{ id: "alias", disabled: true }, { id: "m1", disabled: true }, { id: "m2" }, { id: "other" }]),
+      );
       await toggle;
-      live.resolve(withModels([{ id: "m1", disabled, contextWindow: 128_000 }, { id: "live-new" }]));
+      live.resolve(
+        withModels([
+          { id: "alias", disabled },
+          { id: "m1", disabled, contextWindow: 128_000 },
+          { id: "other", disabled: true },
+          { id: "live-new" },
+        ]),
+      );
       await refresh;
 
       expect(store.getState().instances[0]?.models).toEqual([
+        { id: "alias", disabled: true },
         { id: "m1", disabled: true, contextWindow: 128_000 },
+        { id: "other", disabled: true },
         { id: "live-new" },
       ]);
     },
@@ -2368,8 +2381,18 @@ describe("credential merge races", () => {
 
   test.each([
     {
-      live: [{ id: "m1", contextWindow: 128_000 }, { id: "live-new" }],
-      expected: [{ id: "m1", disabled: true, contextWindow: 128_000 }, { id: "live-new" }],
+      live: [
+        { id: "m1", contextWindow: 128_000 },
+        { id: "alias" },
+        { id: "other", disabled: true },
+        { id: "live-new" },
+      ],
+      expected: [
+        { id: "m1", disabled: true, contextWindow: 128_000 },
+        { id: "alias", disabled: true },
+        { id: "other", disabled: true },
+        { id: "live-new" },
+      ],
     },
     { live: [{ id: "live-new" }], expected: [{ id: "live-new" }] },
     { live: undefined, expected: [] },
@@ -2379,7 +2402,7 @@ describe("credential merge races", () => {
       instances: [{ ...WORK, models }],
       availableProviders: [],
     });
-    fake.on("evener/instance/list", () => withModels([{ id: "m1" }]));
+    fake.on("evener/instance/list", () => withModels([{ id: "m1" }, { id: "alias" }, { id: "other" }]));
     await store.getState().fetch();
 
     const save = deferred<InstanceListResponse>();
@@ -2389,7 +2412,7 @@ describe("credential merge races", () => {
     await store.getState().refreshModels("work");
     expect(store.getState().instances[0]?.models).toEqual(live);
 
-    save.resolve(withModels([{ id: "m1", disabled: true }]));
+    save.resolve(withModels([{ id: "m1", disabled: true }, { id: "alias", disabled: true }, { id: "other" }]));
     await toggle;
 
     expect(store.getState().instances[0]?.models ?? []).toEqual(expected);

@@ -242,16 +242,14 @@ export interface CredentialInstancesDeps {
   ownClientId: () => string;
 }
 
+type WrittenModel =
+  | { instance: string; kind: "toggle"; ids: Set<string> }
+  | { instance: string; kind: "edit" | "remove"; model: string };
+
 // MutationReconcile tells applyMutation how to place its answer among newer
 // reads: supersededFor receives the answer a newer request outran, instance
-// names the row the landed-write count belongs to, and written names the
-// model a toggle or modelEdit wrote.
-interface WrittenModel {
-  instance: string;
-  model: string;
-  kind: "toggle" | "edit" | "remove";
-}
-
+// names the row the landed-write count belongs to, and written identifies
+// the switches or model edit the hub saved.
 interface MutationReconcile<R = InstanceListResponse> {
   instance: string;
   supersededFor?: (response: R) => void;
@@ -269,15 +267,16 @@ export interface EditSupersededReconcile {
   onSuperseded?: (response: InstanceListResponse) => void;
 }
 
-// withToggledFlag sets one model's disabled flag in a model list: the one
-// place a toggle's outcome is written, whether it lands on the store's newer
-// inventory or reconciles a superseded answer.
-function withToggledFlag(
+// Only saved switches move across snapshots. Membership and every other
+// field, including the context window, belong to the newer inventory.
+function withToggledFlags(
   models: InstanceModelEntry[],
-  model: string,
-  disabled: boolean | undefined,
+  saved: InstanceModelEntry[] | undefined,
+  ids: Set<string>,
 ): InstanceModelEntry[] {
-  return models.map((entry) => (entry.id === model ? { ...entry, disabled } : entry));
+  if (!ids.size || !saved) return models;
+  const flags = new Map(saved.filter((row) => ids.has(row.id)).map((row) => [row.id, row.disabled]));
+  return models.map((row) => (flags.has(row.id) ? { ...row, disabled: flags.get(row.id) } : row));
 }
 
 // changedCounts names the keys whose count moved between a snapshot taken when
@@ -438,14 +437,14 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
       if (!held) return entry;
       if (written?.instance !== entry.name) return { ...entry, models: held.models };
       const inventory = held.models ?? [];
+      if (written.kind === "toggle") {
+        return { ...entry, models: withToggledFlags(inventory, entry.models, written.ids) };
+      }
       if (written.kind === "remove") {
         return { ...entry, models: inventory.filter((model) => model.id !== written.model) };
       }
       const answered = entry.models?.find((model) => model.id === written.model);
       if (!answered) return { ...entry, models: held.models };
-      if (written.kind === "toggle") {
-        return { ...entry, models: withToggledFlag(inventory, answered.id, answered.disabled) };
-      }
       const exists = inventory.some((model) => model.id === answered.id);
       const models = exists
         ? inventory.map((model) => (model.id === answered.id ? { ...answered } : model))
@@ -489,21 +488,15 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
     return keepWrittenRows(keepRefreshedModels(instances, refreshed), written);
   }
 
-  // reconcileToggledModel merges one superseded toggle's own outcome into the
-  // listing the store holds: only the model that call wrote is taken from its
-  // answer, because everything else there is older than the store's copy.
-  // Nothing happens when the answer, the instance, or the model row is gone: a
-  // stale answer never resurrects a row the store dropped.
-  function reconcileToggledModel(response: InstanceListResponse, params: InstanceSetModelDisabledParams): void {
-    const answered = response.instances.find((entry) => entry.name === params.name);
-    const toggled = answered?.models?.find((model) => model.id === params.model);
-    if (!toggled) return;
+  // A superseded switch can update flags, but never resurrect a dropped row.
+  function reconcileToggledModel(response: InstanceListResponse, name: string, ids: Set<string>): void {
+    const answered = response.instances.find((entry) => entry.name === name);
     const current = store.getState().instances;
-    const held = current.find((entry) => entry.name === params.name)?.models;
-    if (!held?.some((model) => model.id === params.model)) return;
-    const models = withToggledFlag(held, toggled.id, toggled.disabled);
+    const held = current.find((entry) => entry.name === name)?.models;
+    if (!answered?.models || !held?.some((model) => ids.has(model.id))) return;
+    const models = withToggledFlags(held, answered.models, ids);
     store.setState({
-      instances: current.map((entry) => (entry.name === params.name ? { ...entry, models } : entry)),
+      instances: current.map((entry) => (entry.name === name ? { ...entry, models } : entry)),
     });
   }
 
@@ -540,7 +533,8 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
       if (sameClient) {
         bump(landedMutations, reconcile.instance);
         if (reconcile.written?.kind === "toggle") {
-          refreshToggles.get(reconcile.instance)?.add(reconcile.written.model);
+          const toggled = refreshToggles.get(reconcile.instance);
+          if (toggled) for (const id of reconcile.written.ids) toggled.add(id);
         } else retireInFlightRefresh(reconcile.instance);
       }
       // The write reached the hub - whether or not a newer request outran its
@@ -724,13 +718,7 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
         store.setState({ instances: [...state.instances, { ...row }] });
         return;
       }
-      // Keep the refreshed inventory and metadata, even for switched rows.
-      // Only their saved flags can be newer than this snapshot.
-      let models = row.models;
-      for (const id of toggled) {
-        const saved = known?.models?.find((model) => model.id === id);
-        if (models && saved) models = withToggledFlag(models, id, saved.disabled);
-      }
+      const models = row.models && withToggledFlags(row.models, known?.models, toggled);
       const merged = state.instances.map((entry) => (entry.name === name ? { ...entry, models } : entry));
       if (!known) merged.push({ ...row });
       bump(refreshedInstances, name);
@@ -1102,14 +1090,27 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
 
     async setModelDisabled(params) {
       const client = requireWritableClient();
-      // A toggle whose answer a newer request outran is not dropped: it holds
-      // the authoritative outcome for the one model it wrote, so that row is
-      // reconciled into whatever listing the store now has.
-      await applyMutation((origin) => client.request("evener/instance/setModelDisabled", { ...params, ...origin }), {
-        instance: params.name,
-        supersededFor: (response) => reconcileToggledModel(response, params),
-        written: { instance: params.name, model: params.model, kind: "toggle" },
-      });
+      const before = store.getState().instances.find((entry) => entry.name === params.name)?.models;
+      const ids = new Set([params.model]);
+      await applyMutation(
+        async (origin) => {
+          const response = await client.request("evener/instance/setModelDisabled", { ...params, ...origin });
+          // A same-instance alias and its target share one switch. The listing
+          // reports their flags, not their relationship. Compare with the rows
+          // at click time so a concurrent refresh can't supply the baseline.
+          const saved = response.instances.find((entry) => entry.name === params.name)?.models;
+          const previous = new Map(before?.map((row) => [row.id, !!row.disabled]));
+          for (const row of saved ?? []) {
+            if (!!row.disabled === params.disabled && previous.get(row.id) === !params.disabled) ids.add(row.id);
+          }
+          return response;
+        },
+        {
+          instance: params.name,
+          supersededFor: (response) => reconcileToggledModel(response, params.name, ids),
+          written: { instance: params.name, kind: "toggle", ids },
+        },
+      );
     },
 
     async getModel(params) {
