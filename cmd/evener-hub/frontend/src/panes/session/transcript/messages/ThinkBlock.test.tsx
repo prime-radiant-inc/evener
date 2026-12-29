@@ -820,6 +820,37 @@ test("no fabricated duration: without real item.startedAt/completedAt, the label
   expect(summary?.textContent).not.toMatch(/\d/);
 });
 
+test.each([
+  [
+    "a replay item's real startedAt/completedAt pair produces a duration label",
+    { startedAt: "2026-01-01T00:00:00.000Z", completedAt: "2026-01-01T00:00:04.000Z" },
+    "4000",
+  ],
+  [
+    "a live-observed timing pair (no wire pair) produces a real duration label once settled",
+    { observedStartedAt: "2026-01-01T00:00:00.000Z", observedCompletedAt: "2026-01-01T00:00:03.000Z" },
+    "3000",
+  ],
+  [
+    "the wire pair wins over the observed pair when both are present",
+    {
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:04.000Z",
+      observedStartedAt: "2026-01-01T00:00:00.000Z",
+      observedCompletedAt: "2026-01-01T00:00:09.000Z",
+    },
+    "4000",
+  ],
+  [
+    "a completed sub-second thought reports milliseconds, not a rounded second",
+    { startedAt: "2026-01-01T00:00:00.000Z", completedAt: "2026-01-01T00:00:00.250Z" },
+    "250",
+  ],
+])("%s", (_name, timing, durationMs) => {
+  renderTools(<ThinkBlock item={item({ reasoningSummaries: [["content"]], ...timing })} turn={turn} live={false} />);
+  expect(thoughtSummaryParts()).toEqual({ durationMs, preview: "content" });
+});
+
 test("a replay item's real startedAt/completedAt pair produces a duration label", () => {
   renderTools(
     <ThinkBlock
