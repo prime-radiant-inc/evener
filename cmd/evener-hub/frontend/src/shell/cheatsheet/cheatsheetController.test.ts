@@ -1,17 +1,12 @@
 import type { KeybindingsOverrides, KeybindingsRule } from "@evener/appwire-client";
 import { ACTIONS, CHARACTER_KEY_TRIGGER_BINDING_ID, registerDefaultBindings } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore } from "../../stores/connection";
 import { keybindingsStore, resetKeybindingsStoreForTests } from "../../stores/keybindings";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { installCharacterKeyTriggerReconcile, reconcileCharacterKeyTrigger } from "./cheatsheetController";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 function resetRegistryToDefaults(): void {
   for (const binding of keybindingsRegistry.getState().bindings) {

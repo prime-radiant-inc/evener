@@ -19,7 +19,6 @@ import { parseZoomParams, type SessionZoomParams } from "../panes/zoom/intent";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import "../panes/zoom";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import {
@@ -87,7 +86,6 @@ function FocusFixture({ paneId, focused }: PaneProps<{ ref: string }>) {
 
 beforeAll(async () => {
   globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
 
   registerPaneForTests({
     id: "doc",
