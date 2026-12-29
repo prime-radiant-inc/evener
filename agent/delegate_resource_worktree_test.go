@@ -166,9 +166,9 @@ func TestDelegateWorktree_ForcePreservesLockProvenanceAndEvidence(t *testing.T) 
 		// entry for lanePath itself, so a lock held by some other worktree
 		// cannot stand in for this one.
 		porcelain := worktree.ParsePorcelain(wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"))
-		locked, reason := lockStateFromPorcelain(porcelain, lanePath)
-		if !locked || reason != "foreign-owner" {
-			t.Fatalf("lane lock after forced refusal = (locked=%t, reason=%q), want (true, %q)", locked, reason, "foreign-owner")
+		entry, _ := worktree.EntryAt(porcelain, lanePath)
+		if !entry.Locked || entry.LockReason != "foreign-owner" {
+			t.Fatalf("lane lock after forced refusal = (locked=%t, reason=%q), want (true, %q)", entry.Locked, entry.LockReason, "foreign-owner")
 		}
 	})
 

@@ -234,14 +234,12 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	}()
 
 	// Git can still have the lane registered, and locked, when its folder is gone.
-	porcelain, lockErr := readWorktreePorcelain(run)
+	porcelain, lockErr := worktree.ReadPorcelain(run)
 	if lockErr != nil {
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s lock state could not be verified: %w", id, lockErr)
 	}
-	st := worktree.Unlocked
-	if locked, reason := lockStateFromPorcelain(porcelain, lanePath); locked {
-		st = worktree.ClassifyReason(reason, s.id, id)
-	}
+	entry, _ := worktree.EntryAt(porcelain, lanePath)
+	st := entry.LockState(s.id, id)
 	// Of a lane whose folder is gone, keep_branch takes only git's record, and
 	// leaves that too when another owner has locked it.
 	if worktree.Decide(worktree.EvDisposeUnchanged, st) == worktree.ActRefuse && (laneDirPresent || !opts.KeepBranch) {
@@ -384,16 +382,16 @@ func (s *Session) keepHalfRemovedBranch(run worktree.GitRunner, control *execenv
 // that its branch can be checked out again. A lock other than this disposer's
 // own marker stays, and the record with it.
 func (s *Session) releaseDeadLaneRecord(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lane isolationLane) error {
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return fmt.Errorf("listing worktrees: %w", err)
 	}
-	entry, ok := porcelainEntryAt(porcelain, lane.path)
+	entry, ok := worktree.EntryAt(porcelain, lane.path)
 	if !ok {
 		return nil
 	}
 	if entry.Locked {
-		if worktree.Decide(worktree.EvDisposeUnchanged, worktree.ClassifyReason(entry.LockReason, s.id, lane.delegateID)) != worktree.ActUnlock {
+		if worktree.Decide(worktree.EvDisposeUnchanged, entry.LockState(s.id, lane.delegateID)) != worktree.ActUnlock {
 			return nil
 		}
 		if _, err := run("worktree", "unlock", lane.path); err != nil {

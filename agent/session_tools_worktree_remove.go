@@ -63,9 +63,14 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	// env" refusal exists precisely for the launched-inside case (spec §5 remove
 	// step 7's own example).
 	activeLane, _ := rt.owned.laneHolding(st.env.WorkingDirectory())
-	currentlyInside := activeLane == canonicalOrClean(target)
+	currentlyInside := activeLane == worktree.CanonicalOrClean(target)
 
-	porcelain, unlockAtRestore, err := s.guardRemoveLock(run, target, currentlyInside)
+	porcelain, err := worktree.ReadPorcelain(run)
+	if err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: inspecting the target lock: %w", err)
+	}
+	entry, _ := worktree.EntryAt(porcelain, target)
+	unlockAtRestore, err := entry.Occupancy(target, s.id).BeforeRemoval(run, currentlyInside)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -147,55 +152,6 @@ func (s *Session) resolveRemoveTarget(st worktreeState, run worktree.GitRunner, 
 	return removeTarget{st: st, name: name, owned: owned, record: *record, path: target}, nil
 }
 
-// guardRemoveLock is step 3. It returns the worktree porcelain it read, and
-// whether the lock is this session's own marker on the worktree it is
-// currently inside, to be released at the restore.
-func (s *Session) guardRemoveLock(run worktree.GitRunner, target string, currentlyInside bool) ([]worktree.PorcelainEntry, bool, error) {
-	// Lock guard. A foreign lock refuses regardless of force; this
-	// session's own marker on a worktree it is not currently in is crash
-	// residue — unlocked here and the operation proceeds (spec §5 remove step
-	// 3). When the session IS currently inside the target, its own marker is
-	// ordinary occupancy and the unlock (if any) happens at the restore, step
-	// 7 below — not here (EvRemoveCurrent's own-marker row: "unlock at the
-	// restore step").
-	porcelain, err := readWorktreePorcelain(run)
-	if err != nil {
-		return nil, false, fmt.Errorf("manage_worktree remove: inspecting the target lock: %w", err)
-	}
-	locked, reason := lockStateFromPorcelain(porcelain, target)
-	lockSt := worktree.Unlocked
-	if locked {
-		lockSt = worktree.ClassifyReason(reason, s.id, "")
-	}
-	lockDetail := reason
-	if lockDetail == "" {
-		lockDetail = "no reason"
-	}
-	var unlockAtRestore bool
-	if currentlyInside {
-		switch worktree.Decide(worktree.EvRemoveCurrent, lockSt) {
-		case worktree.ActNone:
-			// unlocked; nothing to do here
-		case worktree.ActUnlock:
-			unlockAtRestore = true
-		default:
-			return nil, false, fmt.Errorf("manage_worktree remove: %s is locked (%s); refusing", target, lockDetail)
-		}
-	} else {
-		switch worktree.Decide(worktree.EvRemoveTarget, lockSt) {
-		case worktree.ActNone:
-			// unlocked; nothing to do here
-		case worktree.ActUnlockProceed:
-			if _, err := run("worktree", "unlock", target); err != nil {
-				return nil, false, fmt.Errorf("manage_worktree remove: unlocking crash-residue lock: %w", err)
-			}
-		default:
-			return nil, false, fmt.Errorf("manage_worktree remove: %s is locked (%s); refusing (force does not override a lock)", target, lockDetail)
-		}
-	}
-	return porcelain, unlockAtRestore, nil
-}
-
 // guardRemoveLiveWork is step 4. It returns the retained-idle children a force
 // remove retires through the sanctioned cascade, once the later refusal gates
 // have passed.
@@ -274,7 +230,7 @@ func guardRemoveDirty(run worktree.GitRunner, sc worktree.Sidecar, target string
 // holds commits, whether or not its folder still exists. force goes ahead and
 // gets a warning naming the HEAD to recover them from.
 func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
-	entry, ok := porcelainEntryAt(porcelain, target)
+	entry, ok := worktree.EntryAt(porcelain, target)
 	if !ok {
 		return "", nil
 	}
@@ -298,7 +254,7 @@ func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []wor
 func (s *Session) restoreFromRemovedWorktree(run worktree.GitRunner, rt removeTarget, porcelain []worktree.PorcelainEntry, currentlyInside, unlockAtRestore bool) (string, error) {
 	st, target := rt.st, rt.path
 	// If the session is currently in this worktree, unlock it (if
-	// step 3 deferred an unlock) and restore s.env via worktreeGuard, applying
+	// step 3 deferred an unlock) and restore s.env, applying
 	// the idempotent restore-land lock rule to the landing spot when it is
 	// itself a managed worktree (spec §5 "Restores follow the same rule";
 	// remove-current's restore reuses exit's applyRestoreLandRelock
@@ -449,8 +405,8 @@ func (s *Session) retireRetainedSharedChild(ctx context.Context, lanePath, child
 			sub.clearDisposeGate()
 		}
 	}()
-	recorded := canonicalOrClean(strings.TrimSpace(sub.sess.currentEnv().WorkingDirectory()))
-	if recorded == "" || !identifier.PathUnder(recorded, canonicalOrClean(lanePath)) {
+	recorded := worktree.CanonicalOrClean(strings.TrimSpace(sub.sess.currentEnv().WorkingDirectory()))
+	if recorded == "" || !identifier.PathUnder(recorded, worktree.CanonicalOrClean(lanePath)) {
 		return fmt.Errorf("manage_worktree remove: retained shared-workspace subagent %s no longer works under %s; retry", childID, lanePath)
 	}
 	// The receiver must not be closed while an armed or pending watch still

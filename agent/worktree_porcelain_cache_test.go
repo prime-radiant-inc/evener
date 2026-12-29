@@ -31,8 +31,8 @@ func TestPorcelainCacheReusesListingWithinAPass(t *testing.T) {
 	run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
 
 	for range 5 {
-		if _, err := readWorktreePorcelain(run); err != nil {
-			t.Fatalf("readWorktreePorcelain: %v", err)
+		if _, err := worktree.ReadPorcelain(run); err != nil {
+			t.Fatalf("worktree.ReadPorcelain: %v", err)
 		}
 	}
 
@@ -58,13 +58,13 @@ func TestPorcelainCacheInvalidatesOnMutation(t *testing.T) {
 			var calls []string
 			run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
 
-			if _, err := readWorktreePorcelain(run); err != nil {
+			if _, err := worktree.ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := run(mutation...); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readWorktreePorcelain(run); err != nil {
+			if _, err := worktree.ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 
@@ -83,7 +83,7 @@ func TestPorcelainCacheSurvivesReadOnlyCommands(t *testing.T) {
 	var calls []string
 	run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
 
-	if _, err := readWorktreePorcelain(run); err != nil {
+	if _, err := worktree.ReadPorcelain(run); err != nil {
 		t.Fatal(err)
 	}
 	for _, readOnly := range [][]string{
@@ -97,7 +97,7 @@ func TestPorcelainCacheSurvivesReadOnlyCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := readWorktreePorcelain(run); err != nil {
+	if _, err := worktree.ReadPorcelain(run); err != nil {
 		t.Fatal(err)
 	}
 
@@ -122,13 +122,13 @@ func TestPorcelainCacheInvalidatesOnRefMutation(t *testing.T) {
 			t.Parallel()
 			var calls []string
 			run := cachingWorktreeRunner(recordingRunner(&calls, twoLanePorcelain))
-			if _, err := readWorktreePorcelain(run); err != nil {
+			if _, err := worktree.ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := run(mutation...); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readWorktreePorcelain(run); err != nil {
+			if _, err := worktree.ReadPorcelain(run); err != nil {
 				t.Fatal(err)
 			}
 			if got := listCalls(calls); got != 2 {
@@ -151,11 +151,11 @@ func TestPorcelainCacheDoesNotCacheErrors(t *testing.T) {
 		return twoLanePorcelain, nil
 	})
 
-	if _, err := readWorktreePorcelain(run); err == nil {
+	if _, err := worktree.ReadPorcelain(run); err == nil {
 		t.Fatal("first read succeeded, want the runner's error")
 	}
 	fail = false
-	entries, err := readWorktreePorcelain(run)
+	entries, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		t.Fatalf("retry after failure: %v", err)
 	}
@@ -175,11 +175,11 @@ func TestPorcelainCacheReturnsSameEntriesAsUncached(t *testing.T) {
 	plain := recordingRunner(&direct, twoLanePorcelain)
 	run := cachingWorktreeRunner(recordingRunner(&cached, twoLanePorcelain))
 
-	want, err := readWorktreePorcelain(plain)
+	want, err := worktree.ReadPorcelain(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := readWorktreePorcelain(run)
+	got, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +193,10 @@ func TestPorcelainCacheReturnsSameEntriesAsUncached(t *testing.T) {
 	}
 	// And the lock state derived from it must agree.
 	for _, p := range []string{"/repo/wt/lane-a", "/repo/wt/lane-b", "/repo"} {
-		wl, wr := lockStateFromPorcelain(want, p)
-		gl, gr := lockStateFromPorcelain(got, p)
-		if wl != gl || wr != gr {
-			t.Fatalf("%s: cached (%v,%q), uncached (%v,%q)", p, gl, gr, wl, wr)
+		w, _ := worktree.EntryAt(want, p)
+		g, _ := worktree.EntryAt(got, p)
+		if w.Locked != g.Locked || w.LockReason != g.LockReason {
+			t.Fatalf("%s: cached (%v,%q), uncached (%v,%q)", p, g.Locked, g.LockReason, w.Locked, w.LockReason)
 		}
 	}
 }

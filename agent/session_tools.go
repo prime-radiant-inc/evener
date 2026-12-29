@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -1519,5 +1520,5 @@ func resolvePathIn(env execenv.ExecutionEnvironment, path string) string {
 	if parent == p {
 		return p
 	}
-	return filepath.Join(canonicalOrClean(parent), filepath.Base(p))
+	return filepath.Join(worktree.CanonicalOrClean(parent), filepath.Base(p))
 }

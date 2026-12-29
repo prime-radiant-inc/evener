@@ -149,14 +149,11 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	}
 	lane.branch = sc.BranchOrName()
 
-	locked, reason, lockErr := lockStateOf(run, lanePath)
+	entry, lockErr := worktree.ReadEntry(run, lanePath)
 	if lockErr != nil {
 		return "", false
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
-	}
+	st := entry.LockState(s.id, lane.delegateID)
 	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, controlEnv, metaDir, lanePath, sc)
 	defer doneRead()
 	collectible, _, evalErr := worktree.Automatic.CheckLane(laneRun, laneRun, lanePath, sc)
@@ -418,17 +415,14 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 		return ""
 	}
 
-	locked, reason, lsErr := lockStateOf(run, lanePath)
+	entry, lsErr := worktree.ReadEntry(run, lanePath)
 	if lsErr != nil {
 		// Lock state unverifiable: still touch so the lane's grace mtime is
 		// fresh; leave the lock alone (we cannot prove it is ours to release).
 		touchSidecar(metaDir, lane.delegateID)
 		return lane.delegateID + " at " + lanePath + " (lock state unverifiable)"
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
-	}
+	st := entry.LockState(s.id, lane.delegateID)
 	s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID)
 	return lane.delegateID + " at " + lanePath
 }
@@ -623,7 +617,7 @@ func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 	}
 	defer done()
 	owned := s.managedWorktreesFor(run, st.recordsRoot, st.project)
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", owned.createDir, err)})
 		return
@@ -632,7 +626,7 @@ func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 		if e.Record == nil {
 			continue
 		}
-		if err := s.releaseOwnWorktreeLock(run, e.Path, e.Locked, e.LockReason); err != nil {
+		if err := e.Occupancy(e.Path, s.id).Leave(run); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree %s at close failed: %v", e.Path, err)})
 		}
 	}

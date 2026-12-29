@@ -374,8 +374,8 @@ func TestDefaultLocationMayBeLinkedFromTheCheckout(t *testing.T) {
 	}
 	stateDir := filepath.Join(r.canonicalMain(t), "linked", "evener", "projects", "home")
 	r.s.stateDir, r.stateDir = stateDir, stateDir
-	r.assertLaneManageable(t, "default", canonicalOrClean(r.createAndLeave(t, "default")))
-	r.assertLaneManageable(t, "older", canonicalOrClean(r.addManagedWorktreeFixture(t, "older")))
+	r.assertLaneManageable(t, "default", worktree.CanonicalOrClean(r.createAndLeave(t, "default")))
+	r.assertLaneManageable(t, "older", worktree.CanonicalOrClean(r.addManagedWorktreeFixture(t, "older")))
 }
 
 // An absolute worktree_dir can name a directory inside the main checkout too,

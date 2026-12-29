@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -814,7 +815,7 @@ func sameActivityStateDir(left, right string) bool {
 	if left == "" || right == "" {
 		return left == right
 	}
-	return canonicalOrClean(left) == canonicalOrClean(right)
+	return worktree.CanonicalOrClean(left) == worktree.CanonicalOrClean(right)
 }
 
 func activitySessionLabel(meta schema.SessionMeta) string {

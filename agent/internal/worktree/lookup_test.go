@@ -1,9 +1,12 @@
 package worktree
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func TestLockStateFromPorcelain(t *testing.T) {
@@ -33,5 +36,37 @@ func TestLockStateFromPorcelain(t *testing.T) {
 	}
 	if _, err := ReadEntry(makeGitRunner(t, missing), path); err == nil {
 		t.Fatal("treated a failed listing as an unregistered checkout")
+	}
+}
+
+func TestCanonicalOrCleanNonExistent(t *testing.T) {
+	t.Parallel()
+	result := CanonicalOrClean("/nonexistent/path")
+	if result != filepath.Clean("/nonexistent/path") {
+		t.Fatalf("expected cleaned path, got %q", result)
+	}
+}
+
+// What is gone, or a link to nowhere, keeps its name; what is above it resolves.
+func TestCanonicalOrCleanResolvesTheParentsOfWhatIsMissing(t *testing.T) {
+	t.Parallel()
+	target := testfs.CanonicalTempDir(t)
+	link := filepath.Join(testfs.CanonicalTempDir(t), "link")
+	if err := errors.Join(os.Symlink(target, link), os.Symlink("nowhere", filepath.Join(target, "dangling"))); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	for _, rest := range []string{"gone", "gone/deeper", "dangling", "dangling/deeper"} {
+		if got, want := CanonicalOrClean(filepath.Join(link, rest)), filepath.Join(target, rest); got != want {
+			t.Errorf("CanonicalOrClean(link/%s) = %s, want %s", rest, got, want)
+		}
+	}
+}
+
+func TestCanonicalOrCleanExisting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	result := CanonicalOrClean(dir)
+	if result == "" {
+		t.Fatalf("expected non-empty result")
 	}
 }

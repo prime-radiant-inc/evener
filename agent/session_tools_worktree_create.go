@@ -130,11 +130,11 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	}
 	// This session's own worktree there would have the lock the add makes, which
 	// is what tells takeBackFailedAdd the two apart.
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: listing worktrees: %w", errPrefix, err)
 	}
-	if _, taken := porcelainEntryAt(porcelain, worktreePath); taken {
+	if _, taken := worktree.EntryAt(porcelain, worktreePath); taken {
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: git already has a worktree at %s", errPrefix, worktreePath)
 	}
 
@@ -169,7 +169,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	}
 	sc := worktree.Sidecar{
 		Name:           name,
-		Path:           canonicalOrClean(worktreePath), // as git registers it
+		Path:           worktree.CanonicalOrClean(worktreePath), // as git registers it
 		Branch:         branch,
 		BaseSHA:        baseSHA,
 		MergeTarget:    mergeTarget,
@@ -264,11 +264,11 @@ func (s *Session) takeBackFailedAdd(mainRoot, lanePath, lockReason, branch, meta
 		return err
 	}
 	defer done()
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil {
 		return err
 	}
-	if entry, registered := porcelainEntryAt(porcelain, lanePath); registered && entry.LockReason == lockReason {
+	if entry, registered := worktree.EntryAt(porcelain, lanePath); registered && entry.LockReason == lockReason {
 		return s.rollbackFreshWorktree(run, control, lanePath, branch, metaDir, name)
 	}
 	return s.deleteWorktreeSidecar(metaDir, name)

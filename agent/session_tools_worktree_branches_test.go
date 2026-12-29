@@ -113,42 +113,6 @@ func TestWorktreeStateResolutionErrorWithErr(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// canonicalOrClean
-// ---------------------------------------------------------------------------
-
-func TestCanonicalOrCleanNonExistent(t *testing.T) {
-	t.Parallel()
-	result := canonicalOrClean("/nonexistent/path")
-	if result != filepath.Clean("/nonexistent/path") {
-		t.Fatalf("expected cleaned path, got %q", result)
-	}
-}
-
-// What is gone, or a link to nowhere, keeps its name; what is above it resolves.
-func TestCanonicalOrCleanResolvesTheParentsOfWhatIsMissing(t *testing.T) {
-	t.Parallel()
-	target := realTempDirForTest(t)
-	link := filepath.Join(realTempDirForTest(t), "link")
-	if err := errors.Join(os.Symlink(target, link), os.Symlink("nowhere", filepath.Join(target, "dangling"))); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-	for _, rest := range []string{"gone", "gone/deeper", "dangling", "dangling/deeper"} {
-		if got, want := canonicalOrClean(filepath.Join(link, rest)), filepath.Join(target, rest); got != want {
-			t.Errorf("canonicalOrClean(link/%s) = %s, want %s", rest, got, want)
-		}
-	}
-}
-
-func TestCanonicalOrCleanExisting(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	result := canonicalOrClean(dir)
-	if result == "" {
-		t.Fatalf("expected non-empty result")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // relPathUnderManagedDir
 // ---------------------------------------------------------------------------
 
@@ -160,7 +124,7 @@ func TestRelPathUnderManagedDir(t *testing.T) {
 		if err := os.MkdirAll(sub, 0755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		rel, ok := relPathUnderManagedDir(canonicalOrClean(sub), dir)
+		rel, ok := relPathUnderManagedDir(worktree.CanonicalOrClean(sub), dir)
 		if !ok || rel != "subdir" {
 			t.Fatalf("rel=%q ok=%v", rel, ok)
 		}
@@ -194,7 +158,7 @@ func TestIsUnderManagedDir(t *testing.T) {
 		if err := os.MkdirAll(sub, 0755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		if !isUnderManagedDir(canonicalOrClean(sub), dir) {
+		if !isUnderManagedDir(worktree.CanonicalOrClean(sub), dir) {
 			t.Fatalf("expected true for path under dir")
 		}
 	})

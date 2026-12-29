@@ -75,11 +75,11 @@ func TestDelegateLaneBranchCanary_UnresolvedBranchLeavesLaneForSweep(t *testing.
 	defer done()
 	run := r.s.newWorktreeGitRunner(context.Background(), controlEnv)
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	locked, reason, lockErr := lockStateOf(run, lanePath)
-	if lockErr != nil || !locked {
-		t.Fatalf("lock state: locked=%v err=%v", locked, lockErr)
+	entry, lockErr := worktree.ReadEntry(run, lanePath)
+	if lockErr != nil || !entry.Locked {
+		t.Fatalf("lock state: locked=%v err=%v", entry.Locked, lockErr)
 	}
-	st := worktree.ClassifyReason(reason, r.s.id, id)
+	st := entry.LockState(r.s.id, id)
 
 	outcome, _ := r.s.disposeUnchangedLaneMechanics(run, controlEnv, st, isolationLane{delegateID: id, path: lanePath}, metaDir, downgradeUnlockKeep, false)
 

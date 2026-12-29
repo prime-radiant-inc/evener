@@ -226,7 +226,7 @@ func TestALaneAnotherWorktreeLinksToHasItsOwnState(t *testing.T) {
 				moveBehindALink(t, stateRoot)
 			}
 
-			inside := r.launchIn(t, canonicalOrClean(lane))
+			inside := r.launchIn(t, worktree.CanonicalOrClean(lane))
 			res, err := inside.s.worktreeCreate(context.Background(), "next", "")
 			if err != nil && !moved {
 				t.Fatalf("create: %v", err)

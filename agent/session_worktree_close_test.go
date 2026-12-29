@@ -654,14 +654,11 @@ func (r *wtRepo) laneDisposalRunner(t *testing.T, lane isolationLane) (worktree.
 	}
 	control := local.WithWorkingDirectory(mainRoot)
 	run := r.s.newWorktreeGitRunner(context.Background(), control)
-	locked, reason, err := lockStateOf(run, lanePath)
+	entry, err := worktree.ReadEntry(run, lanePath)
 	if err != nil {
-		t.Fatalf("lockStateOf: %v", err)
+		t.Fatalf("lock inspection: %v", err)
 	}
-	st := worktree.Unlocked
-	if locked {
-		st = worktree.ClassifyReason(reason, r.s.id, lane.delegateID)
-	}
+	st := entry.LockState(r.s.id, lane.delegateID)
 	return run, control, st
 }
 
@@ -810,7 +807,7 @@ func TestDisposeOneDelegateLane_MissingSidecarLeavesLane(t *testing.T) {
 }
 
 // TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane: when the git
-// call lockStateOf needs (`worktree list --porcelain`) itself fails, the lane
+// call lock inspection needs (`worktree list --porcelain`) itself fails, the lane
 // is left entirely alone rather than guessed at.
 func TestDisposeOneDelegateLane_LockStateUnverifiableLeavesLane(t *testing.T) {
 	t.Parallel()

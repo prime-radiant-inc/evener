@@ -58,7 +58,7 @@ func (s *Session) updateWorktreeSidecar(dir, name string, mutate func(*worktree.
 	return worktree.UpdateSidecar(dir, name, mutate)
 }
 
-// worktreeState is the snapshot worktreeGuard.state() returns (spec §7): the
+// worktreeState is the snapshot worktreeStateSnapshot returns: the
 // current env, the saved restore env, the resolved canonical Project, the
 // records root, and the managed worktree path the session currently
 // occupies (empty when none). env and restoreEnv are nil when the session env
@@ -224,27 +224,9 @@ type WorktreeSweepResult struct {
 	RegistrySkipReason string
 }
 
-// worktreeGuard is the toolDeps facade the manage_worktree handler reaches
-// session state through (spec §2 registration; §7 method list), mirroring
-// taskGuard/goalGuard. Its members are closures over the owning Session so the
-// handler never references the concrete *Session type; each forwards to a
-// Session method that preserves the session's locking discipline. Tasks 14-16
-// (switch/exit/remove/list/sweep) share this same guard.
+// worktreeGuard gives the handler complete operations. Session owns the
+// environment changes and live-work checks within each operation.
 type worktreeGuard struct {
-	// state snapshots the current worktree occupancy (spec §7 state()).
-	state func() worktreeState
-	// enterWorktree swaps the session env into path, saving the prior env the
-	// first time (spec §7 enterWorktree()). managed records whether path is a
-	// evener-managed worktree, persisted via SessionMeta.WorktreeManaged (spec §7
-	// "Persistence and resume"). It returns an error when the sandbox policy
-	// cannot be re-anchored to path, in which case the session stays in its prior
-	// (confined) env rather than running unconfined in the new worktree.
-	enterWorktree func(path string, managed bool) error
-	// exitWorktree restores the saved pre-worktree env and clears it, returning
-	// the restored root and ok=false when no restore env was saved (spec §7
-	// exitWorktree()), or an error when the swap was refused because the
-	// session is closing.
-	exitWorktree func() (restoredRoot string, ok bool, err error)
 	// beginOp admits a whole manage_worktree call on the session's close fence,
 	// labelled for a fence warning. ok is false when the session is already
 	// closing, in which case the operation runs unfenced — there is nothing left
@@ -252,9 +234,6 @@ type worktreeGuard struct {
 	beginOp func(label string) (envWorkID, bool)
 	// endOp releases an admission obtained from beginOp.
 	endOp func(envWorkID)
-	// liveWorkUnder reports live child/delegate/shell work rooted at or under
-	// path (spec §7 liveWorkUnder()); remove/sweep use it.
-	liveWorkUnder func(path string) []string
 	// create runs the create operation (spec §3) and returns its result.
 	create func(ctx context.Context, name, baseRef string) (WorktreeResult, error)
 	// switchByName runs the switch-by-name operation (spec §4 switch, by name).

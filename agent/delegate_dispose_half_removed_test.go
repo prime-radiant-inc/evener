@@ -26,7 +26,7 @@ func deleteLaneFolder(t *testing.T, lanePath string) {
 func hasWorktreeRecord(t *testing.T, r *wtRepo, lanePath string) bool {
 	t.Helper()
 	porcelain := worktree.ParsePorcelain(wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"))
-	_, ok := porcelainEntryAt(porcelain, lanePath)
+	_, ok := worktree.EntryAt(porcelain, lanePath)
 	return ok
 }
 

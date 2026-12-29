@@ -49,7 +49,7 @@ func worktreeCreationDir(recordsRoot string, project identifier.Project, setting
 			if dir[i] != filepath.Separator {
 				continue
 			}
-			if prefix := canonicalOrClean(dir[:i]); identifier.PathUnder(prefix, project.CanonicalPath) {
+			if prefix := worktree.CanonicalOrClean(dir[:i]); identifier.PathUnder(prefix, project.CanonicalPath) {
 				return prefix + dir[i:], nil
 			}
 		}
@@ -157,7 +157,7 @@ func grantWorktreeCreation(control *execenv.LocalExecutionEnvironment, mainRepoR
 // it cannot read are left out, so their worktrees are never removed as evener's.
 // A lane that moved along with the creation directory is where git says it is.
 func (s *Session) managedWorktreesFor(run worktree.GitRunner, recordsRoot string, project identifier.Project) managedWorktrees {
-	recordsDir := canonicalOrClean(filepath.Join(recordsRoot, project.ID))
+	recordsDir := worktree.CanonicalOrClean(filepath.Join(recordsRoot, project.ID))
 	createDir, _ := worktreeCreationDir(recordsRoot, project, s.cfg.WorktreeDir) // create reports a refused setting
 	m := managedWorktrees{
 		recordsDir: recordsDir,
@@ -174,7 +174,7 @@ func (s *Session) managedWorktreesFor(run worktree.GitRunner, recordsRoot string
 		// neither the name nor the path.
 		if !sc.WorktreeRemoved {
 			others := worktreesIfLaneMissing(run, sc.LanePath(recordsDir))
-			if moved, ok := porcelainEntryAt(others, filepath.Join(createDir, filepath.FromSlash(sc.Name))); ok {
+			if moved, ok := worktree.EntryAt(others, filepath.Join(createDir, filepath.FromSlash(sc.Name))); ok {
 				sc.Path = moved.Path
 			}
 			m.byName[sc.Name] = sc
@@ -192,11 +192,11 @@ func worktreesIfLaneMissing(run worktree.GitRunner, lanePath string) []worktree.
 	if _, err := os.Lstat(lanePath); !os.IsNotExist(err) {
 		return nil
 	}
-	porcelain, err := readWorktreePorcelain(run)
+	porcelain, err := worktree.ReadPorcelain(run)
 	if err != nil || len(porcelain) == 0 {
 		return nil
 	}
-	if _, registered := porcelainEntryAt(porcelain, lanePath); registered {
+	if _, registered := worktree.EntryAt(porcelain, lanePath); registered {
 		return nil
 	}
 	return porcelain[1:] // the first is the main checkout
@@ -218,7 +218,7 @@ func requireLaneNotMoved(run worktree.GitRunner, sc worktree.Sidecar, lanePath s
 // keeps the name when the worktree moves. Another worktree can have such a name
 // too, so the entry's log must also tell that the lane's branch was left there.
 func wasLane(sc worktree.Sidecar, lanePath, path string) bool {
-	entry, registered := worktreeRegistryEntry(sc.OriginalRoot, canonicalOrClean(path))
+	entry, registered := worktreeRegistryEntry(sc.OriginalRoot, worktree.CanonicalOrClean(path))
 	numberless := func(path string) string { return strings.TrimRight(filepath.Base(path), "0123456789") }
 	if !registered || numberless(entry) != numberless(lanePath) {
 		return false
@@ -236,7 +236,7 @@ func recordedPath(sc worktree.Sidecar, recordsDir string) string {
 	if isUnderManagedDir(path, sc.OriginalRoot) {
 		return path
 	}
-	return canonicalOrClean(path)
+	return worktree.CanonicalOrClean(path)
 }
 
 // pathFor is where the worktree named name is, or would be created.
@@ -250,7 +250,7 @@ func (m managedWorktrees) pathFor(name string) string {
 // lookup identifies the git-registered worktree at path. record is nil for a
 // worktree that sits in the creation directory with no record of its own.
 func (m managedWorktrees) lookup(path string) (name string, record *worktree.Sidecar, ok bool) {
-	canonical := canonicalOrClean(path)
+	canonical := worktree.CanonicalOrClean(path)
 	if sc, found := m.byPath[canonical]; found {
 		return sc.Name, &sc, true
 	}
@@ -262,7 +262,7 @@ func (m managedWorktrees) lookup(path string) (name string, record *worktree.Sid
 
 // records reports whether a record names path as a worktree.
 func (m managedWorktrees) records(path string) bool {
-	_, ok := m.byPath[canonicalOrClean(path)]
+	_, ok := m.byPath[worktree.CanonicalOrClean(path)]
 	return ok
 }
 
@@ -270,7 +270,7 @@ func (m managedWorktrees) records(path string) bool {
 // directory with a .git of its own starts another worktree, so one nested in a
 // lane is not the lane.
 func (m managedWorktrees) laneHolding(path string) (lanePath string, ok bool) {
-	root := canonicalOrClean(path)
+	root := worktree.CanonicalOrClean(path)
 	for {
 		if _, recorded := m.byPath[root]; recorded {
 			return root, true
@@ -307,12 +307,12 @@ func (s *Session) laneRecord(name, lanePath string) (metaDir string, sc worktree
 	if stateDir == "" {
 		return "", worktree.Sidecar{}, os.ErrNotExist
 	}
-	recordsRoot := canonicalOrClean(filepath.Join(stateDir, "worktrees"))
+	recordsRoot := worktree.CanonicalOrClean(filepath.Join(stateDir, "worktrees"))
 	projects, err := os.ReadDir(recordsRoot)
 	if err != nil {
 		return "", worktree.Sidecar{}, err
 	}
-	canonical, err := canonicalOrClean(lanePath), os.ErrNotExist
+	canonical, err := worktree.CanonicalOrClean(lanePath), os.ErrNotExist
 	present := laneWorktreePresent(canonical)
 	for _, p := range projects {
 		recordsDir := filepath.Join(recordsRoot, p.Name())

@@ -106,9 +106,7 @@ type toolDeps struct {
 	// leaking the concrete *Session type into the handler closures.
 	notesGuard notesGuard
 
-	// worktreeGuard exposes the native worktree lifecycle plumbing (env swap,
-	// control env, occupancy snapshot, create) to the manage_worktree handler,
-	// mirroring taskGuard/goalGuard (spec §2, §7).
+	// worktreeGuard admits whole manage_worktree operations on the close fence.
 	worktreeGuard worktreeGuard
 
 	// now reports the session's current time through its injected clock, so
@@ -391,23 +389,19 @@ func newToolDeps(s *Session) *toolDeps {
 			snapshotAll:     s.notesSnapshotAll,
 		},
 		worktreeGuard: worktreeGuard{
-			state:         s.worktreeStateSnapshot,
-			enterWorktree: s.enterWorktree,
-			exitWorktree:  s.exitWorktree,
-			beginOp:       s.beginEnvWork,
-			endOp:         s.endEnvWork,
-			liveWorkUnder: s.liveWorkUnder,
-			create:        s.worktreeCreate,
-			switchByName:  s.worktreeSwitchByName,
-			switchByPath:  s.worktreeSwitchByPath,
-			adoptOp:       s.worktreeAdopt,
-			exitOp:        s.worktreeExit,
-			removeOp:      s.worktreeRemove,
-			listOp:        s.worktreeList,
-			sweepOp:       s.worktreeSweep,
-			disposeOp:     s.worktreeDispose,
-			unlockOp:      s.worktreeUnlock,
-			disposeOnly:   s.worktreeDisposeOnlySurface,
+			beginOp:      s.beginEnvWork,
+			endOp:        s.endEnvWork,
+			create:       s.worktreeCreate,
+			switchByName: s.worktreeSwitchByName,
+			switchByPath: s.worktreeSwitchByPath,
+			adoptOp:      s.worktreeAdopt,
+			exitOp:       s.worktreeExit,
+			removeOp:     s.worktreeRemove,
+			listOp:       s.worktreeList,
+			sweepOp:      s.worktreeSweep,
+			disposeOp:    s.worktreeDispose,
+			unlockOp:     s.worktreeUnlock,
+			disposeOnly:  s.worktreeDisposeOnlySurface,
 		},
 		now: s.sclock().Now,
 		web: webDeps{

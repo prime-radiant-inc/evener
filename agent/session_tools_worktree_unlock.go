@@ -117,14 +117,15 @@ func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmis
 		sub = rechecked
 	}
 
-	locked, reason, lockErr := lockStateOf(run, lanePath)
+	entry, lockErr := worktree.ReadEntry(run, lanePath)
 	if lockErr != nil {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lock state could not be verified: %w", id, lockErr)
 	}
-	if !locked {
+	if !entry.Locked {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not locked with its own evener:dlg: marker (unlocked); refusing: %w", id, lanePath, errWorktreeLaneLockNotOwned)
 	}
-	if worktree.Decide(worktree.EvUnlockDelegate, worktree.ClassifyReason(reason, s.id, id)) != worktree.ActUnlock {
+	reason := entry.LockReason
+	if worktree.Decide(worktree.EvUnlockDelegate, entry.LockState(s.id, id)) != worktree.ActUnlock {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not locked with its own evener:dlg: marker (%s); refusing: %w", id, lanePath, reason, errWorktreeLaneLockNotOwned)
 	}
 	// Decide established that the lock is this delegate's own marker. The

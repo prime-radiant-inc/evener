@@ -156,10 +156,7 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 		}
 		// Not locked: the occupancy rule, owner-independent (spec §5 sweep 1;
 		// EvSweepCandidate skips any locked state regardless of whose marker).
-		lockSt := worktree.Unlocked
-		if e.Locked {
-			lockSt = worktree.ClassifyReason(e.LockReason, s.id, "")
-		}
+		lockSt := e.LockState(s.id, "")
 		// A lane carrying THIS session's own marker while the session does not
 		// occupy it is crash residue — what a process death inside the lane, or a
 		// resume whose re-entry was refused before the lane was recorded as
@@ -796,7 +793,7 @@ func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.Loca
 		// A worktree beside the records can be deleted together with its record.
 		// It is not out of reach then: the state directory is the session's own.
 		_, record, _ := owned.lookup(e.Path)
-		if record == nil && !isUnderManagedDir(canonicalOrClean(e.Path), owned.recordsDir) {
+		if record == nil && !isUnderManagedDir(worktree.CanonicalOrClean(e.Path), owned.recordsDir) {
 			return false, fmt.Sprintf("non-managed prunable entry: %s (%s)", e.Path, e.PrunableReason), nil
 		}
 		if _, err := os.Lstat(e.Path); !os.IsNotExist(err) {
@@ -826,7 +823,7 @@ func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.Loca
 			)
 			if _, record, _ := owned.lookup(path); record != nil {
 				removalControl, doneRemoval = s.worktreeRemovalControl(control, owned.metaDir, path, *record)
-			} else if isUnderManagedDir(canonicalOrClean(path), owned.recordsDir) {
+			} else if isUnderManagedDir(worktree.CanonicalOrClean(path), owned.recordsDir) {
 				removalControl, doneRemoval = s.worktreeRemovalControlForHolder(control, path, owned.recordsDir)
 			} else {
 				removalControl, doneRemoval = control, func() {}
