@@ -682,8 +682,8 @@ func TestPresentedTriggerStaysCoveredAcrossMidTurnCompaction(t *testing.T) {
 	sess.beginAttentionCoverageRounds()
 	defer sess.endAttentionCoverageRounds()
 	presentAttentionForTest(t, sess, attentionID)
-	if _, covered := rootCoveredAttention(sess)[attentionID]; !covered {
-		t.Error("the presented trigger left the covered set; a mid-turn fold would restore it as fresh steering")
+	if indexOfTurnText(currentHistory(t, sess), text) < 0 {
+		t.Fatal("the presented trigger is absent before compaction")
 	}
 
 	compactAfterAttention(t, sess)

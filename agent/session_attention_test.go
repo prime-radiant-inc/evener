@@ -3012,7 +3012,7 @@ func TestRootDelegateAttention_CoverageIncludesAttentionArmedBeforeTurnBegin(t *
 		t.Fatalf("settled round covered %v, want exactly the three presented attention items", covered)
 	}
 	for _, id := range []string{preTurnID, midTurnID, unarmedID} {
-		if _, ok := covered[id]; !ok {
+		if !slices.Contains(covered, id) {
 			t.Fatalf("presented attention %q was not marked covered", id)
 		}
 	}
@@ -3042,14 +3042,10 @@ func rootWithMidTurnAttention(t *testing.T, attentionID, content string) (*Sessi
 	}
 }
 
-func rootCoveredAttention(root *Session) map[string]struct{} {
+func rootCoveredAttention(root *Session) []string {
 	root.attentionMu.Lock()
 	defer root.attentionMu.Unlock()
-	covered := make(map[string]struct{})
-	for _, id := range root.attentionCov.CoveredIDs() {
-		covered[id] = struct{}{}
-	}
-	return covered
+	return root.attentionCov.CoveredIDs()
 }
 
 // A responses-continuation delta request carries only new items; older
@@ -3073,7 +3069,7 @@ func TestRootDelegateAttention_SettledDeltaCreditsNothing(t *testing.T) {
 	full := llm.Request{HistoryMode: llm.HistoryModeFullHistory}
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
 	root.promoteStagedAttentionCoverage(full)
-	if _, ok := rootCoveredAttention(root)[attentionID]; !ok {
+	if !slices.Contains(rootCoveredAttention(root), attentionID) {
 		t.Fatal("settled full-history request did not credit the presented attention")
 	}
 }
@@ -3108,7 +3104,7 @@ func TestRootDelegateAttention_FullHistoryFallbackCreditsWhatItCarried(t *testin
 
 	root.stagePresentedAttentionCoverage(context.Background(), historyTurns, nil)
 	root.promoteStagedAttentionCoverage(llm.Request{HistoryMode: llm.HistoryModeFullHistoryFallback})
-	if _, ok := rootCoveredAttention(root)[attentionID]; !ok {
+	if !slices.Contains(rootCoveredAttention(root), attentionID) {
 		t.Fatal("the settled full-history fallback did not credit the attention it carried")
 	}
 }

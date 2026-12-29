@@ -65,7 +65,7 @@ func presentAttentionForTest(t *testing.T, sess *Session, attentionID string) {
 	t.Helper()
 	sess.holdAcceptedTrigger(attentionID)
 	presentAttentionIDsForTest(sess, attentionID)
-	if _, covered := rootCoveredAttention(sess)[attentionID]; !covered {
+	if !slices.Contains(rootCoveredAttention(sess), attentionID) {
 		t.Fatalf("attention %q was not marked covered by its settled request", attentionID)
 	}
 	if got := sess.acceptedDelegateAttentionTriggerID(); got != "" {

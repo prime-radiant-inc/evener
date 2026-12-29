@@ -141,11 +141,6 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 		sessionID  = "child-dlg_target"
 		delegateID = "dlg_target"
 	)
-	coverAttention := func(sess *Session, ids ...string) {
-		for _, id := range ids {
-			presentAttentionIDsForTest(sess, id)
-		}
-	}
 	queuedRows := func(c *delegateTreeController) []string {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -173,7 +168,7 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 		c.mu.Lock()
 		c.emitUpdate = func(plan delegateUpdatePlan) { published = append(published, plan) }
 		c.mu.Unlock()
-		coverAttention(runtime, attentionID)
+		presentAttentionIDsForTest(runtime, attentionID)
 		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
 			t.Fatalf("finishAttentionTurn: %v", err)
 		}
@@ -195,7 +190,7 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 		c.mu.Lock()
 		c.emitUpdate = func(plan delegateUpdatePlan) { published = append(published, plan) }
 		c.mu.Unlock()
-		coverAttention(runtime, "attention-consumed")
+		presentAttentionIDsForTest(runtime, "attention-consumed")
 		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
 			t.Fatalf("finishAttentionTurn: %v", err)
 		}
@@ -228,7 +223,7 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 			return nil
 		}
 		c.mu.Unlock()
-		coverAttention(runtime, attentionID)
+		presentAttentionIDsForTest(runtime, attentionID)
 		if err := runtime.finishAttentionTurn(nil, nil); err != nil {
 			t.Fatalf("finishAttentionTurn failed on a queue append error: %v", err)
 		}
