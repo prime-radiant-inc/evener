@@ -29,6 +29,9 @@ export function FileOpenBesideButton({
   const owner = sourcePaneId ?? context?.sourcePaneId;
   if (owner === undefined) return null;
   return (
-    <DocumentOpenButton path={reference.path} onClick={() => openDocBeside({ session: sessionRef, reference, sourcePaneId: owner })} />
+    <DocumentOpenButton
+      path={reference.path}
+      onClick={() => openDocBeside({ session: sessionRef, reference, sourcePaneId: owner })}
+    />
   );
 }

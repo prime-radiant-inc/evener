@@ -465,16 +465,17 @@ export function useTranscriptViewRegistration(
     if (!enabled || !el || !saved?.anchorId || saved.followingBottom || !saved.readingPoint) return;
     let frame = 0;
     const revision = readView?.positioningRevision;
-    const events = ["wheel","touchstart","pointerdown","keydown"];
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
     const align = () => {
-      if (!captureIsCurrent(saved,readView) || revision !== readView?.positioningRevision) return;
+      if (!captureIsCurrent(saved, readView) || revision !== readView?.positioningRevision) return;
       const opts = optionsRef.current;
-      const position = (opts.measureAnchors ?? readAnchorPositions)(el).find(x=>x.id===saved.anchorId);
+      if (opts.id !== id) return;
+      const position = (opts.measureAnchors ?? readAnchorPositions)(el).find((x) => x.id === saved.anchorId);
       const layout = committedLayoutRef.current;
-      if(!position?.height || !layout?.isCurrent() || layout.virtualizer.scrollElement!==el) return;
-      const target = readingPointOffset(saved,position.height,el.clientHeight,el.clientWidth);
-      const delta = position.offset-target;
-      if(Math.abs(delta)>1.5) layout.scrollToOffset(Math.max(0,el.scrollTop+delta));
+      if (!position?.height || !layout?.isCurrent() || layout.virtualizer.scrollElement !== el) return;
+      const target = readingPointOffset(saved, position.height, el.clientHeight, el.clientWidth);
+      const delta = position.offset - target;
+      if (Math.abs(delta) > 1.5) layout.scrollToOffset(Math.max(0, el.scrollTop + delta));
     };
     const schedule = () => {
       cancelAnimationFrame(frame);
@@ -486,13 +487,13 @@ export function useTranscriptViewRegistration(
       observer.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(expiry);
-      for(const event of events) el.ownerDocument.removeEventListener(event,stop,true);
+      for (const event of events) el.ownerDocument.removeEventListener(event, stop, true);
     };
-    const expiry = setTimeout(stop,3000);
-    for(const event of events) el.ownerDocument.addEventListener(event,stop,true);
+    const expiry = setTimeout(stop, 3000);
+    for (const event of events) el.ownerDocument.addEventListener(event, stop, true);
     schedule();
     return stop;
-  },[enabled,id,readView,options.initialViewCapture,options.listRef]);
+  }, [enabled, id, readView, options.initialViewCapture, options.listRef]);
 
   const announce = useCallback((summary: string) => {
     optionsRef.current.announce?.(summary);

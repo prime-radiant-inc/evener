@@ -7,6 +7,7 @@
 // glyphs, and their counts come from the one ACTIVITY_TABS table - the same
 // table the status bar's chips read, so the two surfaces cannot drift.
 
+import { Info, Link2, ListChecks, Radio, SquareTerminal, Users, X } from "lucide-react";
 import {
   type CSSProperties,
   type ReactNode,
@@ -19,11 +20,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
+import { canUseAgentShortcut } from "../../keybindings/dispatcher";
 import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition } from "../../motion";
 import { ActivityBodyClock } from "../../panes/session/chrome/activityTime";
-import { zoomPaneCoversConversation } from "../../panes/zoom/cascadeCoverage";
-import { focusAgentColumn } from "../../panes/zoom/agentName";
 import { popAgentCascade } from "../../panes/zoom/actions";
+import { focusAgentColumn } from "../../panes/zoom/agentName";
+import { zoomPaneCoversConversation } from "../../panes/zoom/cascadeCoverage";
 import { cascadeOrigin, cascadeOriginRef } from "../../panes/zoom/inspectionOrigin";
 import { deriveCascadePath, parseZoomParams } from "../../panes/zoom/intent";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
@@ -38,24 +40,20 @@ import {
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
 import { useThreadsStore } from "../../stores/threads";
 import { EntityViewsProvider, sessionEntityViews } from "../../transcriptDisplay/entityViews";
-
-import phoneStyles from "./phoneOverview.module.css";
-import { X, Info, Link2, Users, SquareTerminal, Radio, ListChecks } from "lucide-react";
-import { FocusScope, IconButton } from "../../widgets";
+import { Button, FocusScope, IconButton } from "../../widgets";
 import { DisclosurePersistenceContext } from "../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { chromeStore } from "../chromeStore";
+import { SPLIT_READING_WIDTH, useDesktopEdges } from "../desktopEdges";
 import { EdgeResizeHandle } from "../EdgeResizeHandle";
 import { useMobileOverlayPortalHost } from "../mobileOverlayPortal";
 import { openSessionByRef } from "../sessionPlacement";
 import { ScopeCrumbs } from "../statusbar/ScopeCrumbs";
 import { deriveScope, type ScopeCounts } from "../statusbar/statusScope";
+import { useActivityTasks } from "../statusbar/useActivityScope";
 import { isMobileViewport } from "../useIsMobile";
 import { useWorkspaceStore, workspaceStore } from "../workspace";
-import { useActivityTasks } from "../statusbar/useActivityScope";
-import { useMobileOverviewBack } from "./useMobileOverviewBack";
 import { ActivityViewport } from "./ActivityViewport";
-import { SPLIT_READING_WIDTH, useDesktopEdges } from "../desktopEdges";
 import styles from "./activitybar.module.css";
 import {
   activitySidebarStore,
@@ -65,6 +63,8 @@ import {
   useActivitySidebarStore,
 } from "./activitySidebarStore";
 import { ACTIVITY_TABS, activityTabSpec } from "./activityTabs";
+import phoneStyles from "./phoneOverview.module.css";
+import { useMobileOverviewBack } from "./useMobileOverviewBack";
 
 // Custom property read by activitybar.module.css's `.sidebar`. Set inline on
 // render from persisted overviewWidth and imperatively mid-drag.
@@ -182,6 +182,13 @@ function ActivitySidebarFrame({
   );
 }
 
+function agentTreeTarget(panel: HTMLElement | null) {
+  const tree = panel?.querySelector("[data-agent-tree]");
+  return (
+    tree?.querySelector<HTMLButtonElement>("button[aria-current]") ?? tree?.querySelector<HTMLButtonElement>("button")
+  );
+}
+
 export function ActivitySidebar({
   mobile = false,
   hasRail = true,
@@ -270,13 +277,18 @@ export function ActivitySidebar({
   const ref = inspectedRef;
   const { snapshot } = useSessionActivity(open ? ref : null);
   const context = snapshot?.context;
-  const rootRef = context?.parentRef && context.rootRef !== context.ref
-    ? context.rootRef
-    : cascade ? (cascadeOriginRef(cascade) ?? parseZoomParams(cascade.params)?.source.params.ref) : null;
+  const rootRef =
+    context?.parentRef && context.rootRef !== context.ref
+      ? context.rootRef
+      : cascade
+        ? (cascadeOriginRef(cascade) ?? parseZoomParams(cascade.params)?.source.params.ref)
+        : null;
   const treeRef = rootRef && rootRef !== ref ? rootRef : null;
   const currentAgent = treeRef ? (context?.ref ?? ref) : null;
   const { snapshot: treeSnapshot } = useSessionActivity(open && tab === "agents" ? treeRef : null);
-  const mobilePane = useWorkspaceStore((state) => mobile ? state.panes.find((pane) => pane.id === state.focusedPaneId) : undefined);
+  const mobilePane = useWorkspaceStore((state) =>
+    mobile ? state.panes.find((pane) => pane.id === state.focusedPaneId) : undefined,
+  );
   const ownerPane = mobilePane ?? cascade;
   useEffect(() => {
     if (open && inspectedRef !== null) activitySidebarStore.getState().retainOpenView(inspectedRef);
@@ -326,9 +338,10 @@ export function ActivitySidebar({
     // The session entry focuses its existing main pane, never a new column.
     return { ...derived, path };
   }, [open, resources, ref, snapshot, subagents, linksCount, ownerPane, tasks]);
-  const treeScope = open && tab === "agents" && treeRef
-    ? deriveScope(navigationStore.getState(), treeRef, treeSnapshot, treeCounts)
-    : null;
+  const treeScope =
+    open && tab === "agents" && treeRef
+      ? deriveScope(navigationStore.getState(), treeRef, treeSnapshot, treeCounts)
+      : null;
   const bodyScope = treeScope ?? scope;
   const { split, overlayRail, dockWidth } = useDesktopEdges();
   useMobileOverviewBack(mobile && open && scope !== null, sidebar, close, inspectedRef);
@@ -344,8 +357,7 @@ export function ActivitySidebar({
   }, [sheetOwner]);
   const desktopVisible = !mobile && open && scope !== null;
   const minWidth = desktopVisible ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
-  const desiredRailWidth =
-    desktopVisible && hasRail && !sidebarHidden && !overlayRail ? dockWidth : 0;
+  const desiredRailWidth = desktopVisible && hasRail && !sidebarHidden && !overlayRail ? dockWidth : 0;
   const shouldYieldRail = overviewYieldsRail(viewportWidth, desiredRailWidth, minWidth);
   const activeRailWidth = shouldYieldRail ? 0 : desiredRailWidth;
   // Yield the left rail first. On smaller desktops dock Overview at
@@ -378,8 +390,8 @@ export function ActivitySidebar({
   }, [shouldYieldRail]);
   useEffect(() => {
     if (mobile || !inspectedRef) return;
-    let observer: MutationObserver | undefined;
     let frame = 0;
+    let cancelWait: (() => void) | undefined;
     const jump = (event: KeyboardEvent) => {
       if (
         event.code !== "KeyA" ||
@@ -387,37 +399,47 @@ export function ActivitySidebar({
         !event.altKey ||
         event.metaKey ||
         event.ctrlKey ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat
+        event.repeat ||
+        !canUseAgentShortcut(event)
       )
         return;
       if (document.querySelector('[role="dialog"],[role="menu"],[data-rail-overlay]')) return;
       event.preventDefault();
+      cancelWait?.();
+      cancelAnimationFrame(frame);
+      const origin = document.activeElement;
       activitySidebarStore.getState().openWith("agents");
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => {
-          const panel = sidebar.current;
-          if (!panel) return;
-          const focus = () => {
-            const row =
-              panel.querySelector<HTMLElement>("[data-agent-tree] button[aria-current]") ??
-              panel.querySelector<HTMLElement>("[data-agent-tree] button");
-            if (!row) return;
-            observer?.disconnect();
-            row.focus();
-          };
-          observer?.disconnect();
-          observer = new MutationObserver(focus);
-          observer.observe(panel, { childList: true, subtree: true });
-          focus();
-        });
+        const { open, tab } = activitySidebarStore.getState();
+        const panel = sidebar.current;
+        const trigger = strip.current?.querySelector<HTMLButtonElement>("[aria-selected=true]");
+        if (!open || tab !== "agents" || !panel || !trigger) return;
+        if (document.activeElement !== origin && document.activeElement !== trigger) return;
+        trigger.focus({ preventScroll: true });
+        // Wait only for the initial tree. An empty result leaves focus on
+        // the tab. Moving elsewhere cancels the jump even during a slow read.
+        const observer = new MutationObserver(focusTree);
+        function stop() {
+          observer.disconnect();
+          trigger?.removeEventListener("blur", stop);
+          cancelWait = undefined;
+        }
+        function focusTree() {
+          if (document.activeElement !== trigger || trigger?.getAttribute("aria-selected") !== "true") return stop();
+          if (!panel?.querySelector("[data-agent-tree]")) return;
+          stop();
+          agentTreeTarget(panel)?.focus();
+        }
+        cancelWait = stop;
+        trigger.addEventListener("blur", stop);
+        observer.observe(panel, { childList: true, subtree: true });
+        focusTree();
       });
     };
     window.addEventListener("keydown", jump);
     return () => {
       window.removeEventListener("keydown", jump);
-      observer?.disconnect();
+      cancelWait?.();
       cancelAnimationFrame(frame);
     };
   }, [mobile, inspectedRef]);
@@ -484,22 +506,22 @@ export function ActivitySidebar({
                   activitySidebarStore.getState().openFor(ancestor, tab);
                 }
               : ownerPane?.type === "sessionZoom"
-              ? (ancestor) => {
-                  // The origin conversation never renders inside a
-                  // separated inspector's cascade, and selecting it
-                  // there is refused: its crumb routes to the
-                  // retained origin pane instead of doing nothing.
-                  const origin = cascadeOriginRef(ownerPane) === ancestor ? cascadeOrigin(ownerPane) : null;
-                  if (origin) {
-                    workspaceStore.getState().focusPane(origin.id);
+                ? (ancestor) => {
+                    // The origin conversation never renders inside a
+                    // separated inspector's cascade, and selecting it
+                    // there is refused: its crumb routes to the
+                    // retained origin pane instead of doing nothing.
+                    const origin = cascadeOriginRef(ownerPane) === ancestor ? cascadeOrigin(ownerPane) : null;
+                    if (origin) {
+                      workspaceStore.getState().focusPane(origin.id);
+                      activitySidebarStore.getState().selectOwner(ancestor);
+                      return;
+                    }
+                    if (mobile) popAgentCascade(ownerPane.id, ancestor);
+                    else focusAgentColumn(ownerPane.id, ancestor);
                     activitySidebarStore.getState().selectOwner(ancestor);
-                    return;
                   }
-                  if (mobile) popAgentCascade(ownerPane.id, ancestor);
-                  else focusAgentColumn(ownerPane.id, ancestor);
-                  activitySidebarStore.getState().selectOwner(ancestor);
-                }
-              : undefined
+                : undefined
           }
         />
         {!scope.ancestryKnown ? <span className={CLASS.pending}>Finding session context…</span> : null}
@@ -508,13 +530,9 @@ export function ActivitySidebar({
   return (
     <>
       {overlay && (
-        <button
-          type="button"
-          tabIndex={-1}
-          className={styles.overlayDismiss}
-          aria-label="Dismiss Overview"
-          onClick={close}
-        />
+        <Button variant="quiet" tabIndex={-1} data-overview-dismiss="" aria-label="Dismiss Overview" onClick={close}>
+          {null}
+        </Button>
       )}
       <ReducedMotionPresence>
         {open && scope !== null && bodyScope !== null ? (
@@ -545,8 +563,8 @@ export function ActivitySidebar({
                     : scope.counts,
                 );
                 return (
-                  <button
-                    type="button"
+                  <Button
+                    variant="quiet"
                     key={spec.id}
                     role="tab"
                     title={spec.id === "agents" && !mobile ? `${label} · Alt+Shift+A` : label}
@@ -560,10 +578,7 @@ export function ActivitySidebar({
                     onKeyDown={(event) => {
                       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
                       if (spec.id === "agents" && tab === "agents" && event.key === "ArrowDown") {
-                        const tree = sidebar.current?.querySelector("[data-agent-tree]");
-                        const row =
-                          tree?.querySelector<HTMLButtonElement>("button[aria-current]") ??
-                          tree?.querySelector<HTMLButtonElement>("button");
+                        const row = agentTreeTarget(sidebar.current);
                         if (row) {
                           event.preventDefault();
                           row.focus();
@@ -587,13 +602,11 @@ export function ActivitySidebar({
                   >
                     <span>{spec.label}</span>
                     <Icon size={17} strokeWidth={1.7} aria-hidden />
-                  </button>
+                  </Button>
                 );
               })}
             </div>
-            {tab !== "about" && tab !== "links" && (
-              <ActivitySummary tab={tab} counts={bodyScope.counts} />
-            )}
+            {tab !== "about" && tab !== "links" && <ActivitySummary tab={tab} counts={bodyScope.counts} />}
             <DisclosurePersistenceContext.Provider value={JSON.stringify([inspectedRef, tab])}>
               <ActivityBodyClock>
                 {(now) => (
@@ -606,9 +619,7 @@ export function ActivitySidebar({
                       className={CLASS.body}
                       panel={{ id: panel, labelledBy: title }}
                     >
-                      {Body === null ? null : (
-                        <Body scope={bodyScope} now={now} currentAgent={currentAgent} />
-                      )}
+                      {Body === null ? null : <Body scope={bodyScope} now={now} currentAgent={currentAgent} />}
                     </ActivityViewport>
                   </EntityViewsProvider>
                 )}
@@ -635,20 +646,22 @@ export function ActivitySidebar({
   );
 }
 
-function ActivitySummary({ tab, counts }: {
-  tab: "agents" | "jobs" | "watches" | "tasks";
-  counts: ScopeCounts;
-}) {
-  const [amount, total, state] = ({
-    agents: [counts.activeSubagents, counts.delegatesTotal, "active"],
-    jobs: [counts.runningJobs, counts.jobsTotal, "running"],
-    watches: [counts.armedWatches, counts.watchesTotal, "armed"],
-    tasks: [counts.tasksSettled, counts.tasksTotal, "settled"],
-  } as const)[tab];
+function ActivitySummary({ tab, counts }: { tab: "agents" | "jobs" | "watches" | "tasks"; counts: ScopeCounts }) {
+  const [amount, total, state] = (
+    {
+      agents: [counts.activeSubagents, counts.delegatesTotal, "active"],
+      jobs: [counts.runningJobs, counts.jobsTotal, "running"],
+      watches: [counts.armedWatches, counts.watchesTotal, "armed"],
+      tasks: [counts.tasksSettled, counts.tasksTotal, "settled"],
+    } as const
+  )[tab];
   if (amount == null || !total) return null;
   return (
     <div className={styles.summary}>
-      <span>{tab === "agents" && "All agents · "}<strong>{amount}</strong> of {total} {state}</span>
+      <span>
+        {tab === "agents" && "All agents · "}
+        <strong>{amount}</strong> of {total} {state}
+      </span>
       {tab === "tasks" && <progress aria-label="Tasks settled" value={amount} max={total} />}
     </div>
   );

@@ -235,7 +235,7 @@
   z-index: 1;
   pointer-events: none;
 }
-.contextButton {
+.context [data-context-trigger] {
   padding: 0 var(--space-1) 0 21px;
   border: none;
   background: transparent;
@@ -247,10 +247,10 @@
   cursor: pointer;
   border-radius: var(--radius-pill);
 }
-.contextButton:hover, .contextButton[aria-expanded=true] {
+.context [data-context-trigger]:hover, .context [data-context-trigger][aria-expanded=true] {
   background: var(--hover-1);
 }
-.contextButton:focus-visible {
+.context [data-context-trigger]:focus-visible {
   outline: var(--focus-ring);
   outline-offset: -2px;
 }
@@ -275,7 +275,7 @@
 
 @container (min-width: 155px) and (max-width: 176px) {
   .identity .context { display: inline-flex; }
-  .identity .contextButton {
+  .identity .context [data-context-trigger] {
     padding: 0;
     font-size: 0;
     width: max(28px, var(--tap-min, 0px));

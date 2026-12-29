@@ -535,7 +535,9 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
   return (
     <section className={CLASS.page}>
       <h2 className={PANE_HEADING}>MCP servers</h2>
-      <p className={CLASS.help}>Choose which MCP servers Evener starts with each session. These settings apply across projects.</p>
+      <p className={CLASS.help}>
+        Choose which MCP servers Evener starts with each session. These settings apply across projects.
+      </p>
 
       <section className={CLASS.section} data-section="mcp-discovered">
         <h3 className={BODY_HEADING}>Discovered servers</h3>

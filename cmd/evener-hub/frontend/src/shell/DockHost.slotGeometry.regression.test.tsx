@@ -112,7 +112,10 @@ function expectMain(api: DockviewApi, id: string) {
   expect(node.data.views).toEqual([id]);
   expect(panel(api, id).group.model.header.hidden).toBe(true);
   for (const group of api.groups.filter((item) => item !== panel(api, id).group)) {
-    expect(group.model.header.hidden).toBe(false);
+    // A document or cascade exposes its own pane picker in the heading.
+    const selected = group.activePanel ?? group.panels[0];
+    const kind = store.getState().panes.find((pane) => pane.id === selected?.id)?.type;
+    expect(group.model.header.hidden).toBe(kind === "doc" || kind === "sessionZoom");
   }
 }
 

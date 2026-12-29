@@ -4784,3 +4784,40 @@ test("empty provider results explain what happened and Escape clears the filter 
   await user.keyboard("{Escape}");
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+test.each([true, false])(
+  "leaving an endpoint unchanged restores the pending key editor (discard=%s)",
+  async (discard) => {
+    const { user, client } = setup(fingerprintList("fp-original"));
+    await choose(user);
+    await enterText(user, screen.getByLabelText("API key"), "draft-original");
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    if (discard) {
+      fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: "https://other.example" } });
+      await user.click(screen.getByRole("button", { name: "Discard edit" }));
+    } else {
+      await user.click(screen.getByRole("button", { name: "Save endpoint" }));
+    }
+    expect(screen.getByLabelText("API key")).toHaveProperty("value", "draft-original");
+    expect(client.calls.filter((call) => call.method !== "evener/instance/list")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Cancel edit" }));
+    await user.click(screen.getByRole("button", { name: "Save and test" }));
+    expect(client.calls.filter((call) => call.method === "evener/auth/apiKey/set")).toHaveLength(0);
+  },
+);
+
+test("changing a new endpoint cannot carry its previous credential to the new URL", async () => {
+  const { user, client } = setup();
+  await choose(user, "Azure");
+  await enterName(user, "azure-team");
+  const url = screen.getByLabelText("Endpoint URL");
+  fireEvent.change(url, { target: { value: "https://previous.example/v1" } });
+  await enterText(user, screen.getByLabelText("API key"), "draft-original");
+  fireEvent.change(url, { target: { value: "https://team.azure.example/v1" } });
+  expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
+  scriptCreate(client, { instances: [azureTeamRow()], availableProviders: catalogue });
+  client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
+  await user.click(screen.getByRole("button", { name: "Save and test" }));
+  await waitFor(() => expect(client.calls.some((call) => call.method === "evener/auth/test")).toBe(true));
+  expect(client.calls.filter((call) => call.method === "evener/auth/apiKey/set")).toHaveLength(0);
+});

@@ -19,7 +19,7 @@ import type { ThreadModel } from "@evener/appwire-client";
 import { sessionActionError, sessionEffortLevels } from "@evener/appwire-client";
 import { useState } from "react";
 import { threadsStore } from "../../../stores/threads";
-import { Meter, Popover, useToasts } from "../../../widgets";
+import { Button, Meter, Popover, useToasts } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { ModelSwitch } from "./ModelSwitch";
 import { ReasoningEffortControl } from "./ReasoningEffortControl";
@@ -121,9 +121,10 @@ export function StatusRow({ sessionRef, model, now, align = "start" }: StatusRow
               open={usageOpen}
               onClose={() => setUsageOpen(false)}
               trigger={
-                <button
-                  type="button"
-                  className={styles.contextButton}
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  data-context-trigger=""
                   aria-label="Context usage"
                   aria-expanded={usageOpen}
                   onKeyDown={(event) => {
@@ -137,7 +138,7 @@ export function StatusRow({ sessionRef, model, now, align = "start" }: StatusRow
                   onClick={() => setUsageOpen((value) => !value)}
                 >
                   {contextPercent}%
-                </button>
+                </Button>
               }
             >
               <div className={styles.usageDetails} role="status">

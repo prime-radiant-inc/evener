@@ -8,6 +8,7 @@ import {
   goBackInAttentionHistory,
   openAttentionSession,
   restoreCurrentAttentionEntry,
+  stepSessionHistory,
 } from "./attentionHistory";
 import { conversationPaneLifetime } from "./paneLifetime";
 import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
@@ -49,6 +50,29 @@ function openedRef(ref: string): OpenPaneRecord | undefined {
 function expectPop(): Promise<PopStateEvent> {
   return new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
 }
+
+test("session shortcuts return to the first deep link and stop there", async () => {
+  history.replaceState(null, "", "/s/local%3Ainitial");
+  openSessionRoute("local:second");
+  const go = vi.spyOn(history, "go");
+  try {
+    let popped = expectPop();
+    stepSessionHistory("previous");
+    expect(go).toHaveBeenCalledWith(-1);
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Ainitial");
+    stepSessionHistory("previous");
+    expect(go).toHaveBeenCalledTimes(1);
+
+    popped = expectPop();
+    stepSessionHistory("next");
+    expect(go).toHaveBeenCalledWith(1);
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Asecond");
+  } finally {
+    go.mockRestore();
+  }
+});
 
 test("an attention hop binds the real initiating reader and keeps unrelated history state", () => {
   history.replaceState({ unrelated: "kept" }, "", "/s/local%3Aa");

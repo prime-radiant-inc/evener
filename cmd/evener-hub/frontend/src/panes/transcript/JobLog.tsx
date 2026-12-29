@@ -7,6 +7,8 @@ import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { useScopeTitle } from "../../shell/statusbar/ScopeCrumbs";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
+import { useConnectionStore } from "../../stores/connection";
+import { sessionActivitySnapshot } from "../../stores/sessionActivity";
 import {
   AnsiLineContent,
   Button,
@@ -195,7 +197,11 @@ function JobLogBody({
   // The owning session stays attached to the log even if the adjacent
   // agent column or the independently scoped Overview switches away.
   const session = useScopeTitle(ownerRef, "");
-  const owner = useAgentName(ownerRef) || session;
+  // A job reader owns its output pages only. Reuse a delegate name from
+  // an existing activity reader without opening its owner's transcript.
+  const client = useConnectionStore((state) => state.client);
+  const hasActivity = client && sessionActivitySnapshot(client, ownerRef, "session");
+  const owner = useAgentName(hasActivity ? ownerRef : null) || session;
   const mobile = useIsMobile();
   const snapshot = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
   const job = snapshot.job;

@@ -4,7 +4,7 @@
 import type { AppwireClient } from "@evener/appwire-client";
 import { connectJobOutputPeer, type JobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { chromeStore, resetChromeStoreForTests } from "../../shell/chromeStore";
@@ -13,6 +13,7 @@ import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { acquireSessionActivity } from "../../stores/sessionActivity";
 import { activityClient, activitySummary } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { emptyStateReasons } from "../../widgets/emptystate/emptyStateTestUtils";
@@ -149,6 +150,9 @@ describe("JobLog", () => {
         data: jobOutputMetadata({ description: "", command: "make lint", terminal: true }),
       }));
       connectionStore.getState().connect(fake);
+      // The owning agent already has an activity reader when opening a job.
+      const activity = acquireSessionActivity(fake, "ref_root");
+      onTestFinished(activity.release);
       mountJob();
       await screen.findByTestId("joblog-command");
       expect((await screen.findByTestId("pane-title-desktop")).textContent).toBe(`${owner} · Job log`);

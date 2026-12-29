@@ -2,13 +2,14 @@
 // It owns only "the list is open" and "a pointer hold is in progress"; every
 // session list, ordering, validity and navigation decision belongs to the
 // shared needs-you controller.
-import { ApprovalPreview } from "../../shell/ApprovalPreview";
+
 import { attentionState, type NavigationSessionSummary } from "@evener/appwire-client";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import type { ReactElement, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ApprovalPreview } from "../../shell/ApprovalPreview";
 import { useOptionalNeedsYou, useOptionalNeedsYouController } from "../../shell/NeedsYouProvider";
 import type { NeedsYouChoice, NeedsYouSnapshot } from "../../shell/needsYouActions";
-import { ArrowRight, ChevronDown } from "lucide-react";
 import { Button, IconButton, ListRow, Popover } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { useLongPress } from "../../widgets/internal/useLongPress";
@@ -119,7 +120,7 @@ function useMenuChoices(snapshot: NeedsYouSnapshot, sessionRef: string, open: bo
   const live = snapshot.choices.filter((choice) => choice.summary.ref !== sessionRef);
   useLayoutEffect(() => {
     if (!open) {
-      setSlots((prior) => prior.length ? [] : prior);
+      setSlots((prior) => (prior.length ? [] : prior));
       return;
     }
     setSlots((prior) => {
@@ -132,8 +133,9 @@ function useMenuChoices(snapshot: NeedsYouSnapshot, sessionRef: string, open: bo
   }, [open, sessionRef, snapshot.choices]);
   if (!open || !slots.length) return live;
   const current = new Map(live.map((choice) => [choice.summary.ref, choice]));
-  return slots.map((choice): NeedsYouChoice =>
-    current.get(choice.summary.ref) ?? { ...choice, selectable: false, refreshState: "removed" },
+  return slots.map(
+    (choice): NeedsYouChoice =>
+      current.get(choice.summary.ref) ?? { ...choice, selectable: false, refreshState: "removed" },
   );
 }
 
@@ -167,8 +169,8 @@ function OwnedNextNeedsYou({
 
   // Count live destinations rather than the manifest or any rows held in
   // place during interaction. Keep the menu open as its queue shrinks.
-  const hasAlternatives = snapshot.canLoadMore ||
-    snapshot.choices.filter((choice) => choice.summary.ref !== sessionRef).length > 1;
+  const hasAlternatives =
+    snapshot.canLoadMore || snapshot.choices.filter((choice) => choice.summary.ref !== sessionRef).length > 1;
   const showMenu = hasAlternatives || listOpen;
   const longPress = useLongPress({
     onLongPress: openList,
@@ -282,7 +284,8 @@ function OwnedNextNeedsYou({
     if (!lost && active !== previous.node) return;
     const rows = Array.from(list.querySelectorAll("button"));
     const enabled = (row: HTMLButtonElement) => !row.disabled && row.getAttribute("aria-disabled") !== "true";
-    if (previous.node !== list && !lost && previous.node.matches('button:not(:disabled):not([aria-disabled="true"])')) return;
+    if (previous.node !== list && !lost && previous.node.matches('button:not(:disabled):not([aria-disabled="true"])'))
+      return;
     const candidate = rows.slice(previous.index).find(enabled) ?? rows.slice(0, previous.index).reverse().find(enabled);
     (candidate ?? list).focus();
   });
@@ -358,78 +361,84 @@ function OwnedNextNeedsYou({
           </span>
         </Button>
       </div>
-      {showMenu && <Popover
-        open={listOpen}
-        onClose={() => closeList(false)}
-        preferAbove
-        autoFocus={false}
-        closeOnScroll={false}
-        data-testid="next-needs-you-list"
-        trigger={
-          <IconButton
-            ref={moreRef}
-            onFocus={() => { moreFocused.current = true; }}
-            onBlur={() => { moreFocused.current = false; }}
-            data-testid="next-needs-you-more"
-            label="More needs-you sessions"
-            aria-haspopup="true"
-            aria-expanded={listOpen}
-            icon={<ChevronDown size={16} />}
-            variant="secondary"
-            size="md"
-            onClick={() => {
-              if (listOpenRef.current) closeList(false);
-              else openList();
-            }}
-          />
-        }
-      >
-        <section
-          ref={anchorList}
-          className={CLASS.list}
-          aria-label="Needs you sessions"
-          tabIndex={-1}
-          onFocus={(event) => {
-            const list = event.currentTarget;
-            const node = event.target;
-            const index = Array.from(list.querySelectorAll<HTMLElement>("button")).indexOf(node);
-            focusedItem.current = { node, index: Math.max(0, index) };
-          }}
-          onKeyDown={handleListKeyDown}
+      {showMenu && (
+        <Popover
+          open={listOpen}
+          onClose={() => closeList(false)}
+          preferAbove
+          autoFocus={false}
+          closeOnScroll={false}
+          data-testid="next-needs-you-list"
+          trigger={
+            <IconButton
+              ref={moreRef}
+              onFocus={() => {
+                moreFocused.current = true;
+              }}
+              onBlur={() => {
+                moreFocused.current = false;
+              }}
+              data-testid="next-needs-you-more"
+              label="More needs-you sessions"
+              aria-haspopup="true"
+              aria-expanded={listOpen}
+              icon={<ChevronDown size={16} />}
+              variant="secondary"
+              size="md"
+              onClick={() => {
+                if (listOpenRef.current) closeList(false);
+                else openList();
+              }}
+            />
+          }
         >
-          {otherChoices.map((choice) => {
-            const reason = attentionReason(choice.summary);
-            return (
-              <ListRow
-                key={choice.summary.ref}
-                data-testid="next-needs-you-row"
-                data-ref={choice.summary.ref}
-                data-reason={reason}
-                variant="plain"
-                label={choice.summary.title || choice.summary.ref}
-                meta={rowMeta(choice, reason)}
-                data-refresh-state={choice.refreshState ?? undefined}
-                aria-disabled={choice.selectable ? undefined : "true"}
-                onSelect={() => {
-                  closeList(false);
-                  controller.select(choice.summary.ref);
-                }}
-              />
-            );
-          })}
-          {snapshot.canLoadMore && (
-            <Button
-              variant="quiet"
-              size="sm"
-              data-testid="next-needs-you-load-more"
-              disabled={snapshot.loading}
-              onClick={() => void controller.loadMore()}
-            >
-              Load more
-            </Button>
-          )}
-        </section>
-      </Popover>}
+          <section
+            ref={anchorList}
+            className={CLASS.list}
+            aria-label="Needs you sessions"
+            tabIndex={-1}
+            onFocus={(event) => {
+              const list = event.currentTarget;
+              const node = event.target;
+              const index = Array.from(list.querySelectorAll<HTMLElement>("button")).indexOf(node);
+              focusedItem.current = { node, index: Math.max(0, index) };
+            }}
+            onKeyDown={handleListKeyDown}
+          >
+            {otherChoices.map((choice) => {
+              const reason = attentionReason(choice.summary);
+              return (
+                <ListRow
+                  key={choice.summary.ref}
+                  data-testid="next-needs-you-row"
+                  data-ref={choice.summary.ref}
+                  data-reason={reason}
+                  variant="plain"
+                  label={choice.summary.title || choice.summary.ref}
+                  meta={rowMeta(choice, reason)}
+                  data-refresh-state={choice.refreshState ?? undefined}
+                  aria-disabled={choice.selectable ? undefined : "true"}
+                  onSelect={() => {
+                    closeList(false);
+                    controller.select(choice.summary.ref);
+                  }}
+                />
+              );
+            })}
+            {snapshot.canLoadMore && (
+              <Button
+                variant="quiet"
+                size="sm"
+                data-testid="next-needs-you-load-more"
+                disabled={snapshot.loading}
+                onClick={() => void controller.loadMore()}
+              >
+                Load more
+              </Button>
+            )}
+          </section>
+        </Popover>
+      )}
     </div>
   );
 }

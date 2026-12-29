@@ -1416,9 +1416,11 @@ test("visible retained transcript resolves qualified job and stable delegate row
     expect.arrayContaining([expect.objectContaining({ params: { ref: "job:provided-ref", parentRef: ref } })]),
   );
   fireEvent.click(agentLink);
-  expect(workspaceStore.getState().panes.filter((p) => p.type === "session")).toEqual(
-    expect.arrayContaining([expect.objectContaining({ params: { ref: "source:opaque-child" } })]),
-  );
+  const inspector = workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom");
+  expect(inspector?.params).toMatchObject({
+    ref: "source:opaque-child",
+    edges: [{ ownerRef: ref, childRef: "source:opaque-child", delegateId }],
+  });
   expect(
     fake.calls.filter((c) => c.method === "evener/jobs/list" || c.method === "evener/thread/watches/list"),
   ).toHaveLength(0);

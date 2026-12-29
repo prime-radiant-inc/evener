@@ -479,7 +479,11 @@ export function EntityLink({
       activitySidebarStore.getState().openFor(scopeRef, category, event.currentTarget, sourcePaneId);
     } else {
       const entity = openTarget ?? { ref: `job:${target.id}`, parentRef: jobOwnerRefFor(target.id, effectiveOwner) };
-      openTranscript(entity.ref, routeParentRef(routingRef, contextRef, entity.parentRef), target.kind === "agent" ? target.id : undefined);
+      openTranscript(
+        entity.ref,
+        routeParentRef(routingRef, contextRef, entity.parentRef),
+        target.kind === "agent" ? target.id : undefined,
+      );
     }
   };
   return (

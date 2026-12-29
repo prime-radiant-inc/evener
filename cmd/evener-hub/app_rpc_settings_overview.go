@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/appwire"
@@ -26,10 +27,14 @@ import (
 // field citations this mirrors — it is the JSON-RPC replacement for that file's
 // settingsData construction, for exactly those five sections.
 func hubSettingsOverview(ctx context.Context, cfg hubcore.WebConfig, mcpAuth *hubMCPAuthController) (appwire.SettingsOverviewResponse, error) {
+	names, err := agent.BuiltinAgentNames()
+	if err != nil {
+		return appwire.SettingsOverviewResponse{}, fmt.Errorf("load built-in agents: %w", err)
+	}
 	return appwire.SettingsOverviewResponse{
 		Hub:           settingsHubOverview(cfg),
 		Storage:       &appwire.SettingsStorageOverview{StateDir: cfg.StateDir},
-		Agents:        settingsAgentRoster(),
+		Agents:        settingsAgentRoster(names),
 		McpDiscovered: settingsMCPOverview(ctx, mcpAuth),
 	}, nil
 }
@@ -100,12 +105,9 @@ func operationStoreQuarantine(store *hostops.Store) *appwire.SettingsOperationSt
 	}
 }
 
-// settingsAgentRoster returns the built-in agent roster for Settings →
-// Agents. Mirrors renderSettingsPartial's agents construction over
-// builtinAgentNames — EditPath is always empty (see that var's doc comment).
-func settingsAgentRoster() []appwire.SettingsAgentEntry {
-	agents := make([]appwire.SettingsAgentEntry, 0, len(builtinAgentNames))
-	for _, name := range builtinAgentNames {
+func settingsAgentRoster(names []string) []appwire.SettingsAgentEntry {
+	agents := make([]appwire.SettingsAgentEntry, 0, len(names))
+	for _, name := range names {
 		agents = append(agents, appwire.SettingsAgentEntry{Name: name})
 	}
 	return agents

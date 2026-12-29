@@ -37,7 +37,7 @@ test.describe("navigation and surfaces", () => {
       await showOverview.click();
     }
     await expect(sidebar).toBeVisible();
-    await sidebar.getByRole("button", { name: "Hide Overview" }).click();
+    await page.getByRole("button", { name: "Hide Overview" }).click();
     await expect(sidebar).toBeHidden();
 
     await page.getByTestId("rail-settings").click();

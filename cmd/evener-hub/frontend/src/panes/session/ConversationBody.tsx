@@ -42,6 +42,7 @@ import {
 import { usePrefsStore } from "../../stores/prefs";
 import { ownerHandoffRef } from "../../stores/recoveryFence";
 import { threadsStore, useOutlineHydrator, useThreadsStore } from "../../stores/threads";
+import { useTopNotesExpanded } from "../../stores/topNotes";
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";
 import { getWiredClient } from "../../stores/wiredClient";
@@ -62,6 +63,7 @@ import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
 import { MobileAgentBar } from "../zoom/SiblingControls";
 import { ACPPermissionCard } from "./ACPPermissionCard";
 import { SessionChrome } from "./chrome/SessionChrome";
+import { TopNotesPanel } from "./chrome/TopNotesPanel";
 import { ColdStartSkeleton, useColdStartSkeleton } from "./coldStart";
 import { AskDock, AskDockAnnouncements, useAskDockActivationEpoch, useAskDockPending } from "./composer/askDock";
 import { Composer } from "./composer/Composer";
@@ -363,6 +365,7 @@ function LiveConversationBody({
   const restartPending = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(ref));
   const isMobile = useIsMobile();
+  const notesExpanded = useTopNotesExpanded(ref);
 
   // While any question batch is pending, the answering surface is the
   // transcript's trailing row below (scrollable content, not the footer).
@@ -897,6 +900,9 @@ function LiveConversationBody({
         } as CSSProperties
       }
     >
+      {(!isMobile || notesExpanded) && (
+        <TopNotesPanel sessionRef={ref} model={model} sourcePaneId={seat.viewFallbackId} />
+      )}
       {find.view && <FindBar view={find.view} />}
       {/* The held-steer ghosts' ONE live region, same rule as the ask
           dock's: outside the virtual list, live-gated per spec §1. */}

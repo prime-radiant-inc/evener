@@ -103,7 +103,6 @@ import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
 import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
-import { ApprovalPreview } from "../ApprovalPreview";
 import { useThreadsStore } from "../../stores/threads";
 import textStyles from "../../styles/text.module.css";
 import {
@@ -122,6 +121,7 @@ import {
   VisuallyHidden,
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { ApprovalPreview } from "../ApprovalPreview";
 import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
 import { useLocalSessionGit } from "../gitLocation";
 import { navigate } from "../routing";
@@ -583,7 +583,9 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
 function RailHostCue({ label, online }: NonNullable<SessionRailNode["liveHost"]>) {
   return (
     <span data-testid="rail-row-why-host" data-host-online={String(online)}>
-      <span className={CLASS.hostCueName} title={label}>{label}</span>
+      <span className={CLASS.hostCueName} title={label}>
+        {label}
+      </span>
       {!online && (
         <>
           {" "}
@@ -640,7 +642,11 @@ function RailWhyLine({ session, state, showQuestionText, now }: RailWhyProps & {
         data-hue={said.hue}
         className={said.hue === undefined ? undefined : CLASS.whyReason}
       >
-        {state === "approval" && (session.approval_tool || session.approval_target || session.approval_pending) ? <ApprovalPreview session={session} compact /> : said.text}
+        {state === "approval" && (session.approval_tool || session.approval_target || session.approval_pending) ? (
+          <ApprovalPreview session={session} compact />
+        ) : (
+          said.text
+        )}
       </span>
     </span>
   );
@@ -1206,7 +1212,9 @@ function ProjectRow({
   const canSpawn = useHostLaunchable(node.spawnHost);
   const owner = project.sources?.length === 1 ? project.sources[0] : undefined;
   const remote = useNavigationStore((state) =>
-    owner && owner !== LOCAL_HOST ? selectSources(state).find((source) => source.id === owner)?.label ?? owner : undefined,
+    owner && owner !== LOCAL_HOST
+      ? (selectSources(state).find((source) => source.id === owner)?.label ?? owner)
+      : undefined,
   );
   return (
     // Same title-line anatomy as SessionRow: outdented signal dot, name,

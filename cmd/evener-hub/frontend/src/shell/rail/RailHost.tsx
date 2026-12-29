@@ -7,7 +7,7 @@ import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { selectNeedsYouCount } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { clampSidebarWidth, overviewYieldsRail, prefsStore, usePrefsStore } from "../../stores/prefs";
-import { FocusScope, IconButton } from "../../widgets";
+import { Button, FocusScope, IconButton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
 import { chromeStore, useChromeStore } from "../chromeStore";
@@ -201,13 +201,18 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
       ) : null}
       {overlay && drawerOpen && (
         <>
-          <button
-            type="button"
-            tabIndex={-1}
-            className={styles.backdrop}
-            aria-label="Dismiss sidebar"
-            onClick={closeDrawer}
-          />
+          <div className={styles.backdrop}>
+            <Button
+              variant="quiet"
+              block
+              style={{ height: "100%" }}
+              tabIndex={-1}
+              aria-label="Dismiss sidebar"
+              onClick={closeDrawer}
+            >
+              {null}
+            </Button>
+          </div>
           <aside data-rail-overlay="" aria-label="Sessions" className={styles.overlay}>
             <FocusScope trap autoFocus={false} className={styles.drawerBody}>
               <NavigationChromeProvider value={dismiss}>

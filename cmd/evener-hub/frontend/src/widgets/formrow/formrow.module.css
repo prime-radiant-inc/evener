@@ -17,18 +17,19 @@
   min-width: 0;
 }
 
+.label {
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-medium);
+  color: var(--ink-hi);
+}
+
 /* errorRoot: the danger family is allowlisted for this widget in
  * src/styles/token-contract.test.ts (a field validation error is exactly
  * the "genuine semantic state", not decoration, that allowlist exists for).
  * Text uses the -ink companion, never the bare hue (design-system §2).
  */
-.errorRoot {
-}
-
-.label {
-  font-size: var(--font-size-ui);
-  font-weight: var(--font-weight-medium);
-  color: var(--ink-hi);
+.errorRoot .label {
+  color: var(--danger-ink);
 }
 
 .control {

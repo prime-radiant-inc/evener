@@ -1,6 +1,6 @@
 # Harbor design system
 
-Harbor’s web specification for desktop and mobile. Use these rules where Harbor diverges from the earlier editorial guide. This document does not change Evener main or the native iOS app.
+Use these rules for desktop and mobile web layouts together with the [shared widget guide](design-system.md).
 
 ## Start with the work
 
@@ -151,3 +151,16 @@ Separate in-app alerts on iPhone from browser preferences with headings when bot
 Show whether desktop alerts can actually fire. When permission is blocked or unavailable, show an off, disabled switch and explain the reason. If access was revoked, explain when alerts will resume and offer “Keep off”. Update permission changes without requiring a reload. Describe background delivery beside both sound and desktop notifications.
 
 Synchronize browser preferences between tabs. Use one tab for sound and system alerts when Web Locks are available. Verify with two tabs that muting either tab silences the next alert and that closing the first tab allows the other to take over.
+
+## Settings navigation
+
+The Agents pane lists built-in roles with a short description of each. AGENTS.md
+opens personal instructions. Search results distinguish these destinations.
+Enter opens an exact section name or an unambiguous keyword match. On a phone,
+move focus to the section heading and return it to the same list entry on Back.
+Closing Settings returns to the session that opened it.
+
+Keep endpoint and credential drafts separate. Resolve an endpoint edit before
+entering a credential. Show the active credential source without the value,
+and let addresses wrap on remote hosts. Keep validation next to the affected
+control until the user corrects the problem.

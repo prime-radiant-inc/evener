@@ -638,14 +638,17 @@ test("Back to an owner-backed job entry does not route straight through it to th
   await screen.findByText(/loading transcript/i);
   const owner = paneFor("local:owner");
   await act(async () => {
-    workspaceStore.getState().openPane("transcript", { ref: "job:run", parentRef: "local:owner" }, { slot: "secondary" });
+    workspaceStore
+      .getState()
+      .openPane("transcript", { ref: "job:run", parentRef: "local:owner" }, { slot: "secondary" });
   });
   const log = paneFor("job:run");
   expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
-  const pop = (state: Record<string, string>) => act(async () => {
-    window.history.replaceState(state, "");
-    window.dispatchEvent(new PopStateEvent("popstate", { state }));
-  });
+  const pop = (state: Record<string, string>) =>
+    act(async () => {
+      window.history.replaceState(state, "");
+      window.dispatchEvent(new PopStateEvent("popstate", { state }));
+    });
   await pop({ [OVERVIEW_HISTORY_KEY]: "job:inspection" });
   expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
   await pop({});

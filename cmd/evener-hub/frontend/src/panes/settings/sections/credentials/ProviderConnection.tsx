@@ -670,6 +670,7 @@ function SelectedConnection({
   const adding = !listed && needsConfiguration(row) && !configured;
   const [newName, setNewName] = useState(provider.setup?.name ?? provider.id);
   const [newBaseUrl, setNewBaseUrl] = useState("");
+  const [credentialCleared, setCredentialCleared] = useState(false);
   // Template variables a provider's registry entry declares. They are authored
   // here, on the add card, so a create carries them onto the instance; a
   // literal endpoint alone would drop the metadata those variables drive.
@@ -911,6 +912,7 @@ function SelectedConnection({
     pendingRecovery.current = null;
     acquisitionSource.current = undefined;
     operation.current += 1;
+    setCredentialCleared(false);
     draftValue.current = next;
     // A typed credential replaces host access: the flag applies only while the
     // field is empty and the card is about to test whatever the host resolves.
@@ -950,6 +952,13 @@ function SelectedConnection({
     setEndpointDraft("");
     setEndpointClaim(undefined);
     setEditing(null);
+  }
+
+  // Returning to the original destination keeps any unsaved key visible
+  // so the person can review or cancel it before submitting the form.
+  function discardEndpointEdit() {
+    closeEndpointEditor();
+    if (!saved && value.trim()) setEditing("key");
   }
 
   /** closeSettings ends the settings disclosure's edit and drops its claim. */
@@ -1544,7 +1553,7 @@ function SelectedConnection({
     if (next === endpointSeed.trim()) {
       // Nothing the editor can see changed. Close it without writing the
       // sanitized display value back over the endpoint's hidden parts.
-      closeEndpointEditor();
+      discardEndpointEdit();
       setError(null);
       return;
     }
@@ -1831,7 +1840,12 @@ function SelectedConnection({
             disabled={busy}
             fill
             onChange={(event) => {
-              setNewBaseUrl(event.target.value);
+              const next = event.target.value;
+              if (next.trim() !== newBaseUrl.trim() && value.trim()) {
+                dropDraft();
+                setCredentialCleared(true);
+              }
+              setNewBaseUrl(next);
               setError(null);
             }}
           />
@@ -1870,7 +1884,9 @@ function SelectedConnection({
           onChange={(event) => changeValue(event.target.value)}
         />
       ),
-      help: "Optional. Leave it empty to use the key this host resolves.",
+      help: credentialCleared
+        ? "The endpoint changed. Enter a credential for this URL or leave it empty to use host access."
+        : "Optional. Leave it empty to use the key this host resolves.",
       notice: missingCredential ? (
         <InlineNotice tone="danger" id="provider-credential-error">
           Enter a credential, or use this host&apos;s access.
@@ -1896,9 +1912,13 @@ function SelectedConnection({
         ) : (
           <span className={styles.monoValue}>{row?.baseUrl}</span>
         ),
+      help:
+        endpointChanged && row?.activeSource && row.activeSource !== "none"
+          ? "After saving, requests to this URL may include your current credential. Check that you trust this destination."
+          : undefined,
       actions:
         editing === "endpoint" ? (
-          <Button variant="quiet" size="xs" disabled={busy} onClick={closeEndpointEditor}>
+          <Button variant="quiet" size="xs" disabled={busy} onClick={discardEndpointEdit}>
             {endpointChanged ? "Discard edit" : "Cancel edit"}
           </Button>
         ) : (

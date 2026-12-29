@@ -1,17 +1,17 @@
 import { ChevronDown } from "lucide-react";
-import { usePaneDocument } from "../../shell/paneDocument";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { m, spatialTransition, useReducedMotion } from "../../motion";
+import { chromeStore } from "../../shell/chromeStore";
+import { usePaneDocument } from "../../shell/paneDocument";
 import { conversationPaneLifetime, type PaneLifetime } from "../../shell/paneLifetime";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { isSinglePaneRoute } from "../../shell/singlePane";
 import { useScopeTitle } from "../../shell/statusbar/ScopeCrumbs";
-import { chromeStore } from "../../shell/chromeStore";
 import { StatusBar } from "../../shell/statusbar/StatusBar";
 import { deriveScope } from "../../shell/statusbar/statusScope";
-import { requestPaneFocus, activeAgentColumn, type OpenPaneRecord, workspaceStore } from "../../shell/workspace";
+import { activeAgentColumn, type OpenPaneRecord, requestPaneFocus, workspaceStore } from "../../shell/workspace";
 import { navigationStore } from "../../stores/navigation/store";
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
 import { useThreadsStore } from "../../stores/threads";
@@ -20,14 +20,14 @@ import { Button, Loader, PaneScaffold, Skeleton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import {
   ConversationBody,
-  otherRetainedViewOf,
   ConversationDeletedFace,
   type ConversationSeat,
   ConversationUnavailableFace,
+  otherRetainedViewOf,
 } from "../session/ConversationBody";
-import { useConversationIdentity } from "../session/useConversationIdentity";
 import { retainedConversationComposer } from "../session/composer/retainedComposer";
 import { retainedTranscriptReadView } from "../session/transcript/transcriptReadView";
+import { useConversationIdentity } from "../session/useConversationIdentity";
 import {
   clearCascadeUserTransition,
   hasCascadeUserTransition,

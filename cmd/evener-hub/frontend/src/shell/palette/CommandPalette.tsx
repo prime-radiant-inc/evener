@@ -25,7 +25,6 @@ import {
   resolveEffectiveConfig,
   sessionPluginNames,
 } from "@evener/appwire-client";
-import { matchesSessionIdentity, useRemoteHost } from "../sessionIdentity";
 import { hostLabeler, keyID } from "@evener/appwire-client/state/navigation";
 import { type KeyboardEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
@@ -41,12 +40,12 @@ import { useCommandCatalog } from "../../stores/commandCatalog";
 import { useConnectionStore } from "../../stores/connection";
 import {
   relativeAge,
+  selectDisplaySources,
+  selectGlobalRows,
   selectNextSectionOffset,
   selectSectionCanDemand,
   selectSectionRemaining,
   selectSessionSummary,
-  selectDisplaySources,
-  selectGlobalRows,
 } from "../../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import { threadsStore, useOutlineHydrator } from "../../stores/threads";
@@ -74,6 +73,7 @@ import { openInNewTab } from "../openInNewTab";
 import { displayState } from "../rail/railNodes";
 import { RailTickProvider, useRailNow } from "../rail/railNow";
 import { observeRouteHistory } from "../routing";
+import { matchesSessionIdentity, useRemoteHost } from "../sessionIdentity";
 import { openSessionByRef } from "../sessionPlacement";
 import { cadenceStateFor } from "../sessionStatus";
 import { workspaceStore } from "../workspace";
@@ -662,9 +662,14 @@ function PaletteBody({
               if (seen.has(row.ref) || !matchesSessionIdentity(q, row, label)) continue;
               seen.add(row.ref);
               live.push({
-                ref: row.ref, id: row.session_id, title: row.title, project: row.project,
-                state: row.state, age: relativeAge(row.updated_at, Date.now()) ?? "",
-                askPending: row.ask_pending, approvalPending: row.approval_pending,
+                ref: row.ref,
+                id: row.session_id,
+                title: row.title,
+                project: row.project,
+                state: row.state,
+                age: relativeAge(row.updated_at, Date.now()) ?? "",
+                askPending: row.ask_pending,
+                approvalPending: row.approval_pending,
                 awaitingAnswer: row.awaiting_answer,
               });
             }

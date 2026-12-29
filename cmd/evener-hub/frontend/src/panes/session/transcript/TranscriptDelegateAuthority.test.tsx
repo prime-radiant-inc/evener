@@ -937,10 +937,12 @@ test("post-Clear workspace resolves finished delegate card and controls under re
   fireEvent.click(nestedOpen);
   expect(workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom")).toMatchObject({
     slot: "secondary",
-    params: { edges: [
-      { ownerRef: workspaceRef, childRef: "local:child-after-clear", delegateId: directDelegateId },
-      { ownerRef: "local:child-after-clear", childRef: "local:grandchild-after-clear", delegateId: nestedDelegateId },
-    ] },
+    params: {
+      edges: [
+        { ownerRef: workspaceRef, childRef: "local:child-after-clear", delegateId: directDelegateId },
+        { ownerRef: "local:child-after-clear", childRef: "local:grandchild-after-clear", delegateId: nestedDelegateId },
+      ],
+    },
   });
 });
 

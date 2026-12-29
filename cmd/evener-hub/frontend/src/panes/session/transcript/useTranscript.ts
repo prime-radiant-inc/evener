@@ -337,11 +337,15 @@ function useTranscriptInternal(
   );
   const warm = tail?.history?.turns;
   const hasTail = !!tail;
-  const missingPrefix = bookmark && (!hasTail || (session && warm &&
-    session.cacheKey === bookmark.cacheKey &&
-    session.incarnation === bookmark.incarnation &&
-    session.storedAuthority.epoch === bookmark.epoch &&
-    comparePositions(bookmark.first, outlineBounds(warm).first) < 0));
+  const missingPrefix =
+    bookmark &&
+    (!hasTail ||
+      (session &&
+        warm &&
+        session.cacheKey === bookmark.cacheKey &&
+        session.incarnation === bookmark.incarnation &&
+        session.storedAuthority.epoch === bookmark.epoch &&
+        comparePositions(bookmark.first, outlineBounds(warm).first) < 0));
   useLayoutEffect(() => {
     if (!bookmark) return;
     if (!missingPrefix) {
@@ -358,14 +362,21 @@ function useTranscriptInternal(
         if (result?.turns.length) {
           const newest = threadsStore.getState().threads.get(session.ref)?.history?.turns;
           const { first, last } = outlineBounds(result.turns);
-          if (first && last && comparePositions(first, bookmark.first) <= 0 && comparePositions(last, bookmark.first) >= 0) {
+          if (
+            first &&
+            last &&
+            comparePositions(first, bookmark.first) <= 0 &&
+            comparePositions(last, bookmark.first) >= 0
+          ) {
             const newer = newest && comparePositions(outlineBounds(newest).last, last) > 0;
             setPage(holdPage(session, viewId, result.turns, !!newer));
           }
         }
         setBookmark(undefined);
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [bookmark, missingPrefix, session, hasTail, viewId]);
   const restoring =
     retained?.session.ref === ref && retained.viewId === view?.id && (!tail || session) ? retained : undefined;
@@ -430,7 +441,13 @@ function useTranscriptInternal(
   const { model, hasNewer, first, last, localKey } = display;
   useLayoutEffect(() => {
     if (view && session && first && last) {
-      view.setRange({ cacheKey: session.cacheKey, incarnation: session.incarnation, epoch: session.storedAuthority.epoch, first, last });
+      view.setRange({
+        cacheKey: session.cacheKey,
+        incarnation: session.incarnation,
+        epoch: session.storedAuthority.epoch,
+        first,
+        last,
+      });
     }
   }, [view, session, first, last]);
   const tailTurns = model?.history?.turns;

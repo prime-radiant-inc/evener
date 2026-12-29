@@ -216,9 +216,10 @@ export function ScalarField({
         ? [
             {
               value: "",
-              label: resolvedLabel && typeof effective === "boolean"
-                ? `${effective ? "On" : "Off"} ${emptyChoiceLabel(layer)}`
-                : resolvedLabel ?? markerLabel(empty.label),
+              label:
+                resolvedLabel && typeof effective === "boolean"
+                  ? `${effective ? "On" : "Off"} ${emptyChoiceLabel(layer)}`
+                  : (resolvedLabel ?? markerLabel(empty.label)),
             },
             { value: "true", label: "On" },
             { value: "false", label: "Off" },

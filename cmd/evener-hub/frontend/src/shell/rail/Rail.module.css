@@ -327,12 +327,25 @@
   .rail .filterRow input {min-height:40px;}
 }
 
-.rail .newSessionRow {padding-inline:16px; bottom:calc(16px + var(--dock-clearance));}
-.rail .newSessionRow button {
- width:48px;height:48px;border-radius:50%;background:var(--accent);color:var(--on-accent);
- box-shadow:0 3px 10px #101a3030,0 0 0 3px var(--surface-canvas);
+.desktopBands button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-content: center;
+  flex: 1 1 auto;
+  gap: 2px 4px;
+  position: relative;
+  min-width: 0;
+  min-height: 38px;
+  padding: 4px 3px;
+  background: none;
+  border: 0;
+  font: 550 var(--font-size-caption)/1.35 var(--font-sans);
+  white-space: nowrap;
+  color: var(--ink-mid);
+  cursor: pointer;
 }
-.rail .newSessionRow button svg {width:23px;height:23px}
 
 .mobileBands {
   min-width: 0;
@@ -343,6 +356,15 @@
   align-items: stretch;
   gap: 2px;
   margin-inline: -4px;
+}
+
+.mobileBands button {
+  flex: auto;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  gap: 1px 5px;
+  white-space: nowrap;
 }
 
 .mobileBands button,
@@ -359,15 +381,6 @@
   cursor: pointer;
 }
 
-.mobileBands button {
-  flex: auto;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-content: center;
-  gap: 1px 5px;
-  white-space: nowrap;
-}
-
 .mobileBands span {
   color: var(--ink-low);
   font-variant-numeric: tabular-nums;
@@ -382,6 +395,13 @@
 .mobileBands button[aria-pressed="true"] span {
   color: inherit;
 }
+
+.rail .newSessionRow {padding-inline:16px; bottom:calc(16px + var(--dock-clearance));}
+.rail .newSessionRow button {
+ width:48px;height:48px;border-radius:50%;background:var(--accent);color:var(--on-accent);
+ box-shadow:0 3px 10px #101a3030,0 0 0 3px var(--surface-canvas);
+}
+.rail .newSessionRow button svg {width:23px;height:23px}
 
 .resumeAgent {
   display: flex;
@@ -486,10 +506,6 @@
   font-weight: 540;
 }
 
-.rail[data-mobile-list] .mobileBands button[aria-pressed=true] {
-  font-weight: 650;
-}
-
 .rail[data-mobile-list] .filterRow {margin-right: 0;}
 .rail[data-mobile-list] .filterRow input:focus {border-color: var(--accent);}
 .rail[data-mobile-list] .header {position: sticky; top: 0; z-index: var(--z-raised);}
@@ -535,26 +551,6 @@
   margin: 0 -4px;
   gap: 1px;
   border: 0;
-}
-
-.desktopBands button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  align-content: center;
-  flex: 1 1 auto;
-  gap: 2px 4px;
-  position: relative;
-  min-width: 0;
-  min-height: 38px;
-  padding: 4px 3px;
-  background: none;
-  border: 0;
-  font: 550 var(--font-size-caption)/1.35 var(--font-sans);
-  white-space: nowrap;
-  color: var(--ink-mid);
-  cursor: pointer;
 }
 
 .desktopBands button span {
@@ -631,6 +627,10 @@
   background: var(--accent-bg);
   border-radius: var(--radius-control);
 }
+.rail[data-mobile-list] .mobileBands button[aria-pressed=true] {
+  font-weight: 650;
+}
+
 .rail :is(.desktopBands,.mobileBands) button[aria-pressed=true]::after {
   display: none;
 }
@@ -671,7 +671,7 @@
 
 /* Keep the working ring visible across the list. Only the active row
    animates until the reader points to or focuses another one. */
-.rail [role="treeitem"]:not([aria-selected="true"]) > [data-session-ref]:not(:hover):not([data-row-focused]) [data-state="working"],
-.rail [data-project-key] [data-state="working"] {
+.rail [data-project-key] [data-state="working"],
+.rail [role="treeitem"]:not([aria-selected="true"]) > [data-session-ref]:not(:hover):not([data-row-focused]) [data-state="working"] {
   animation-play-state: paused;
 }

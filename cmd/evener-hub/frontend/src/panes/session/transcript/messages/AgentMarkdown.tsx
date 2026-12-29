@@ -139,10 +139,7 @@ export function AgentMarkdown({
         link.after(slot);
         slots.push(slot);
         affordances.push(
-          createPortal(
-            <DocumentOpenButton path={reference.path} onClick={() => openDocBeside(request)} />,
-            slot,
-          ),
+          createPortal(<DocumentOpenButton path={reference.path} onClick={() => openDocBeside(request)} />, slot),
         );
       }
     }

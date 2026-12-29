@@ -1,12 +1,19 @@
 /* Keep the app's live activity and disclosure behavior. The tree's own
    type, indentation and controls establish its hierarchy. */
 .tree {
+  margin: 0;
+  padding: 0;
+  border: 0;
   min-width: 0;
 }
 .tree[data-agent-tree] .branch {
   border: 0;
   margin-inline-start: 9px;
   padding-inline-start: 0;
+}
+[data-agent-tree] [data-agent-depth="0"] [data-agent-name] {
+  font-size: var(--font-size-activity);
+  font-weight: 650;
 }
 .tree div[data-agent-depth] [data-agent-name] {
   font-weight: 600;
@@ -31,10 +38,6 @@
     width: 32px;
     height: 32px;
   }
-}
-[data-agent-tree] [data-agent-depth="0"] [data-agent-name] {
-  font-size: var(--font-size-activity);
-  font-weight: 650;
 }
 [data-agent-tree] [data-agent-depth="0"]:not(:first-child) {
   margin-top: 8px;

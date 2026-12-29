@@ -22,7 +22,7 @@ import { requestComposerFocus } from "../panes/session/composer/composerFocus";
 import { conversationContextIncludes } from "../panes/session/transcript/openTranscript";
 import { SnapshotWorkspace } from "../panes/session/transcript/tools/SnapshotWorkspace";
 import { isKnownSettingsSection, resolveSettingsSection } from "../panes/settings/sections";
-import { zoomParamsCoverConversation } from "../panes/zoom/cascadeCoverage";
+import { zoomParamsColumnRefs, zoomParamsCoverConversation } from "../panes/zoom/cascadeCoverage";
 import { isCascadeReturnedOrigin } from "../panes/zoom/inspectionOrigin";
 import { type SessionZoomParams, zoomIntentOf } from "../panes/zoom/intent";
 import { archivedListStore } from "../stores/archivedList";
@@ -40,6 +40,7 @@ import {
 } from "../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../stores/navigation/store";
 import { setOutlineArchivedReader } from "../stores/outlineTranscriptSync";
+import { acquireSessionActivity, sessionActivitySnapshot } from "../stores/sessionActivity";
 import { syncSettingsHostToRoute } from "../stores/settingsHost";
 import { initTranscriptDisplay, transcriptDisplayStore, useTranscriptDisplayStore } from "../stores/transcriptDisplay";
 import { ActivitySidebar } from "./activitybar/ActivitySidebar";
@@ -624,6 +625,28 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   const isMobile = viewport === "mobile";
   const landscapePhone = useMediaQuery(LANDSCAPE_PHONE_QUERY);
   const handoffGeneration = conversationHandoffGeneration(viewport);
+  // Folded ancestors hold activity summaries, not foreground transcript
+  // claims. Keep just those existing subscriptions across the host swap
+  // until the incoming readers have attached in their passive effects.
+  const previousViewport = useRef(viewport);
+  const activityReleases = useRef<Array<() => void>>([]);
+  useLayoutEffect(() => {
+    if (previousViewport.current === viewport) return;
+    previousViewport.current = viewport;
+    const refs = new Set<string>();
+    for (const pane of presentedPanes(workspaceStore.getState().panes)) {
+      const params = zoomIntentOf(pane);
+      if (params) for (const ref of zoomParamsColumnRefs(params)) refs.add(ref);
+    }
+    for (const ref of refs) {
+      if (!sessionActivitySnapshot(client, ref, "session")) continue;
+      const lease = acquireSessionActivity(client, ref);
+      activityReleases.current.push(lease.release);
+    }
+  }, [client, viewport]);
+  useEffect(() => {
+    for (const release of activityReleases.current.splice(0)) release();
+  });
   const hasHost = route !== null;
   // A route departure can leave the workspace's retained pane record alive.
   // biome-ignore lint/correctness/useExhaustiveDependencies: pathname fences pending destination work

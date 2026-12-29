@@ -410,7 +410,11 @@ export function LaunchConfigForm({
         <div key={`${group.group}-${index}`} className={CLASS.group}>
           <div className={CLASS.groupHeader} data-launch-group="">
             <Eyebrow>
-              {group.group === "Agent" ? "Agent behavior" : group.group === "Model" ? "Model and reasoning" : group.group}
+              {group.group === "Agent"
+                ? "Agent behavior"
+                : group.group === "Model"
+                  ? "Model and reasoning"
+                  : group.group}
             </Eyebrow>
           </div>
           {group.options.map((opt) => (

@@ -110,7 +110,12 @@ observeRouteHistory((previousState, nextState, previousURL, nextURL, transition)
   }
   if (previousIndex >= 0) {
     cursor = previousIndex;
-  } else if (previousToken?.generation === generation && entries.has(key(previousToken))) {
+  } else if (
+    previousURL.startsWith("/s/") ||
+    (previousToken?.generation === generation && entries.has(key(previousToken)))
+  ) {
+    // A fresh deep link has no recorded push. This push proves its immediate
+    // predecessor, but tells us nothing about any earlier browser entry.
     branch = [{ token: previousToken, routeEntryId: previousEntryId, url: previousURL }];
     cursor = 0;
   } else {

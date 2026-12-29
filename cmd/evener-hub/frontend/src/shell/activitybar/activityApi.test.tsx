@@ -344,10 +344,13 @@ it("keeps the selected agent visible across completion without reopening a manua
     ...activitySummary(ref, scope),
     delegates: { known: true, active: done ? 1 : 2, total: 2, completed: done ? 1 : 0, failed: 0 },
   }));
-  const refresh = () => act(async () => {
-    client.emitNotification(activityChangedNotification({ ref: activityRef, threadId: "owner" }, ["summary", "delegates"]));
-    await settleSessionActivityForTests(client, activityRef, "subtree", "delegates");
-  });
+  const refresh = () =>
+    act(async () => {
+      client.emitNotification(
+        activityChangedNotification({ ref: activityRef, threadId: "owner" }, ["summary", "delegates"]),
+      );
+      await settleSessionActivityForTests(client, activityRef, "subtree", "delegates");
+    });
   connectionStore.getState().connect(client);
   render(<AgentsTab now={NOW} scope={scope()} currentAgent="remote:leaf" />);
   const selected = () => screen.getByRole("button", { current: true });

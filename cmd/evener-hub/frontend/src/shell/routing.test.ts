@@ -7,6 +7,7 @@ import {
   paneToURL,
   routeHistoryEntryId,
   sameParams,
+  settingsReturnURL,
   urlToPane,
 } from "./routing";
 
@@ -386,4 +387,24 @@ test("sameParams compares params bags by their JSON, key order included", () => 
   // JSON-string semantics are the contract: a reordered bag is a different
   // pane even though it carries the same entries.
   expect(sameParams({ ref: "local:a", path: "x" }, { path: "x", ref: "local:a" })).toBe(false);
+});
+
+test("settings keeps the opener through section switches and host selection, without leaking it elsewhere", () => {
+  navigate("/s/buildbox%3Aalpha?view=wide#turn");
+  navigate("/settings");
+  navigate("/settings/credentials?host=buildbox", { replace: true });
+  navigate("/settings/agents");
+  expect(settingsReturnURL()).toBe("/s/buildbox%3Aalpha?view=wide#turn");
+  navigate("/s/local%3Abeta");
+  expect(settingsReturnURL()).toBeNull();
+  navigate("/settings/agents");
+  expect(settingsReturnURL()).toBe("/s/local%3Abeta");
+});
+
+test("settings direct links and invalid opener history cannot redirect out of the workspace", () => {
+  for (const opener of [undefined, "//untrusted.test", "/settings/theme", "/s/%ZZ"]) {
+    history.pushState({ __evenerSettingsReturn: opener }, "", "/settings/agents");
+    navigate("/settings/theme");
+    expect(settingsReturnURL()).toBeNull();
+  }
 });

@@ -243,7 +243,7 @@ test("a named edit hides only its repeated header pair and copies the entire pat
   const writeText = vi.spyOn(navigator.clipboard, "writeText");
   const unified = "--- x.md\n+++ x.md\n--- text\n+++ text";
   const { container } = render(<DiffBlock unified={unified} namedPath="x.md" />);
-  expect(lineElements(container).map(line => line.textContent)).toEqual(["--- text", "+++ text"]);
+  expect(lineElements(container).map((line) => line.textContent)).toEqual(["--- text", "+++ text"]);
   await user.click(screen.getByRole("button", { name: "Copy diff" }));
   expect(writeText).toHaveBeenCalledWith(unified);
 });

@@ -5,12 +5,12 @@ import { activityNodeID, type JobActivityJob } from "@evener/appwire-client";
 import { useSessionActivity } from "../../stores/sessionActivity";
 import { Disclosure } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import { openActivityJob } from "./openActivityJob";
 import { ActivityCollectionGate } from "./ActivityCollectionGate";
 import { useActivityScrollProgress } from "./ActivityViewport";
 import styles from "./activitybar.module.css";
 import { JobRow } from "./activityRows";
 import type { ActivityTabBodyProps } from "./activityTabs";
+import { openActivityJob } from "./openActivityJob";
 import layout from "./workLists.module.css";
 
 const CLASS = {
@@ -38,14 +38,17 @@ export function JobsTab({ scope, now }: ActivityTabBodyProps) {
     running.length === 0 &&
     completed.length <= 5 &&
     (!summary?.known || (summary.active === 0 && summary.total === completed.length));
-  const renderJob = (job: JobActivityJob) => (
-    <JobRow
-      key={activityNodeID({ ...job, kind: "shell" })}
-      job={job}
-      now={now}
-      onOpen={job.transcriptRef ? () => openActivityJob(job.transcriptRef!, job.ownerRef) : undefined}
-    />
-  );
+  const renderJob = (job: JobActivityJob) => {
+    const { transcriptRef } = job;
+    return (
+      <JobRow
+        key={activityNodeID({ ...job, kind: "shell" })}
+        job={job}
+        now={now}
+        onOpen={transcriptRef ? () => openActivityJob(transcriptRef, job.ownerRef) : undefined}
+      />
+    );
+  };
   return (
     <div className={layout.jobs}>
       <ActivityCollectionGate noun="jobs" collection={collection} summary={summary} loadMore={loadMore}>

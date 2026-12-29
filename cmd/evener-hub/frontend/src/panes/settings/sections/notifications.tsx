@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { type NotificationKey, prefsStore, usePrefsStore } from "../../../stores/prefs";
-import { RadioGroup, type RadioGroupOption, Switch } from "../../../widgets";
+import { InlineNotice, RadioGroup, type RadioGroupOption, Switch } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { useDesktopNotifications } from "./DesktopNotifications";
 import styles from "./notifications.module.css";
@@ -91,7 +91,7 @@ export function NotificationsSection() {
           description="Play a tone for new alerts while Evener is in the background."
         />
 
-        {(desktopEnabled || notifications.sound) && (
+        {desktopEnabled || notifications.sound ? (
           <RadioGroup
             label="Alert for"
             value={loudScope}
@@ -101,6 +101,10 @@ export function NotificationsSection() {
             }}
             description="Applies to sound and desktop notifications only."
           />
+        ) : (
+          <InlineNotice tone="neutral" live="off">
+            Turn on sound or desktop notifications to choose which events trigger alerts, including approval requests.
+          </InlineNotice>
         )}
       </section>
     </div>

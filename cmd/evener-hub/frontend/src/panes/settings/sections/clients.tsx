@@ -220,7 +220,10 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
               label: expiresAt === undefined ? "Link with key" : "Sign-in link",
               value: (
                 <details key={authURL} className={styles.privateLink}>
-                  <summary><span>Show private link</span><span>Hide private link</span></summary>
+                  <summary>
+                    <span>Show private link</span>
+                    <span>Hide private link</span>
+                  </summary>
                   <span>{authURL}</span>
                 </details>
               ),

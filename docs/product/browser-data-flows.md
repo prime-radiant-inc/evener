@@ -53,6 +53,9 @@ flowchart LR
   pane identities, parameters, focus, slots and document bindings. `DockHost`
   restores layout from local storage. Dockview popouts share the workspace;
   new tabs boot their own. `StackHost` owns the mobile stack.
+  [Session shortcuts](../web-ui/keybindings.md#phase-3-session-pane-cycling)
+  use an in-memory list of routes visited since page load. The first
+  navigation from a session records its initial URL alongside the destination.
   AppShell sets `data-workspace-viewport` on the document root before panels
   measure their layout. The workspace and the portaled Sessions drawer use
   that same committed viewport. A streaming transcript update cannot change
@@ -586,7 +589,10 @@ for the background queue.
   resolves the path against session roots. [Same-origin HTTP](../../cmd/evener-hub/doc_serve.go)
   serves a capped preview or whole download at `/doc/file` and inline images
   at `/doc/image`. The pane renders Markdown or text locally. Reopening or
-  reloading can issue another read; superseded results cannot replace it.
+  reloading can issue another read. A visible mutable text file is checked
+  every three seconds while its pane and owning window are visible. Moving
+  it to a separate window transfers visibility tracking to that window.
+  Superseded results cannot replace the current file.
   [Transcript images](../../cmd/evener-hub/web_workspace.go) use a separate
   content-addressed route, `/s/<ref>/images/<sha>`. That route re-derives the
   media type from the stored bytes and serves only allowlisted raster image
@@ -682,11 +688,14 @@ for the background queue.
   that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.
 
-### Provider setup in the interactive site preview
+### Agents and provider setup
 
-The site preview simulates provider configuration in memory until reload.
-Its key handler records only whether a dummy key was set. Connection tests
-are simulated locally. Use dummy values only. The connected Hub uses the
-provider and authentication requests instead. While an endpoint edit is
-pending, save or discard it before entering credentials. The provider list
+Settings reads the Hub’s built-in agent names from the same embedded role
+definitions used by the runtime. The roster is read-only. A session can
+also receive plugin roles and different tool permissions at launch.
+
+While an endpoint edit is
+pending, save or discard it before entering credentials. Discarding the edit
+restores any unsaved credential for the original endpoint. Changing a new
+connection’s URL clears the credential draft before creation. The provider list
 shows the credential source without exposing the key.

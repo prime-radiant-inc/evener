@@ -1,6 +1,6 @@
-import { matchesSessionIdentity } from "../sessionIdentity";
 import { LOCAL_HOST, type Source } from "@evener/appwire-client";
 import { boardState, hostLabeler, stateWord, wakeFacts, whyLine } from "@evener/appwire-client/state/navigation";
+import { matchesSessionIdentity } from "../sessionIdentity";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
 import { effectiveSessionState, type RailNode, type SessionRailNode } from "./railNodes";
 

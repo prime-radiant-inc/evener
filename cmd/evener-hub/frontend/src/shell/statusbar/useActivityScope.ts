@@ -1,10 +1,10 @@
 import { useMemo } from "react";
-import { useTasksPanelStore } from "../../stores/tasksPanel";
-import { useThreadsStore } from "../../stores/threads";
 import { useShallow } from "zustand/react/shallow";
 import { selectSessionSummary } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { useSessionActivitySelector, useSubagentCounts } from "../../stores/sessionActivity";
+import { useTasksPanelStore } from "../../stores/tasksPanel";
+import { useThreadsStore } from "../../stores/threads";
 import { scopeCounts } from "./statusScope";
 
 // Nested agents may have no navigation row. Reuse their live task aggregate
@@ -16,11 +16,13 @@ export function useActivityTasks(sessionRef: string | null) {
       return progress && { total: progress.total, done: progress.done, cancelled: progress.cancelled };
     }),
   );
-  const thread = useThreadsStore(useShallow((state) => {
-    const tasks = sessionRef ? state.threads.get(sessionRef)?.tasks : null;
-    return tasks ? { total: tasks.total, done: tasks.done, cancelled: tasks.cancelled } : undefined;
-  }));
-  const rows = useTasksPanelStore((state) => sessionRef ? state.entries.get(sessionRef)?.rows : undefined);
+  const thread = useThreadsStore(
+    useShallow((state) => {
+      const tasks = sessionRef ? state.threads.get(sessionRef)?.tasks : null;
+      return tasks ? { total: tasks.total, done: tasks.done, cancelled: tasks.cancelled } : undefined;
+    }),
+  );
+  const rows = useTasksPanelStore((state) => (sessionRef ? state.entries.get(sessionRef)?.rows : undefined));
   return useMemo(() => {
     if (thread || navigation) return thread ?? navigation;
     if (!rows) return undefined;

@@ -16,9 +16,9 @@ import { resetThreadsStoreForTests } from "../../stores/threads";
 import { resetDisclosureStoreForTests } from "../../widgets/disclosure/disclosureStore";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
 import { resetWorkspaceStoreForTests } from "../workspace";
+import { ActivityViewport } from "./ActivityViewport";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
 import { ActivitySidebar } from "./activitySidebarTestUtils";
-import { ActivityViewport } from "./ActivityViewport";
 
 const ref = "remote:owner";
 const otherRef = "remote:other";
@@ -256,7 +256,9 @@ test("expanded inactive history reveals every downloaded row and survives reload
 test("an already visible sibling inherits the tree anchor without needing to scroll", () => {
   const panel = (owner: string) => (
     <ActivityViewport sessionRef={ref} inspectedRef={owner} tab="agents" className="agents">
-      <button type="button" data-activity-anchor="rounding">Rounding</button>
+      <button type="button" data-activity-anchor="rounding">
+        Rounding
+      </button>
     </ActivityViewport>
   );
   activitySidebarStore.getState().openFor(ref, "agents");

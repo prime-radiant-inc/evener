@@ -85,12 +85,7 @@ export function computePopoverPosition(
   const below = triggerRect.bottom + TRIGGER_GAP;
   return {
     left: resolveAxis(triggerRect.left, triggerRect.right - popupSize.width, popupSize.width, viewport.width),
-    top: resolveAxis(
-      preferAbove ? above : below,
-      preferAbove ? below : above,
-      popupSize.height,
-      viewport.height,
-    ),
+    top: resolveAxis(preferAbove ? above : below, preferAbove ? below : above, popupSize.height, viewport.height),
   };
 }
 

@@ -1,8 +1,10 @@
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
+import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { MotionProvider } from "../../motion";
 import { DesktopOverviewButton } from "../../panes/session/chrome/SessionInspectionActions";
 import Session, { type SessionPaneParams } from "../../panes/session/Session";
@@ -1684,4 +1686,53 @@ test("a phone ancestor breadcrumb returns keyboard focus to the same tab on the 
   await user.keyboard("{Enter}");
   await waitFor(() => expect(activitySidebarStore.getState().ref).toBe(root));
   await waitFor(() => expect(document.activeElement).toBe(selected()));
+});
+
+test("jump to agents respects editing, composition and configured shortcuts", async () => {
+  connectionStore.getState().connect(activityClient());
+  installFocusedScope(ref);
+  mount();
+  const event = { key: "A", code: "KeyA", altKey: true, shiftKey: true };
+  const editable = document.createElement("div");
+  editable.setAttribute("contenteditable", "plaintext-only");
+  document.body.append(editable);
+  try {
+    expect(fireEvent.keyDown(editable, event)).toBe(true);
+  } finally {
+    editable.remove();
+  }
+  expect(fireEvent.keyDown(window, { ...event, keyCode: 229 })).toBe(true);
+  const registry = keybindingsRegistry.getState();
+  registry.registerBinding({ id: "custom-jump", actionId: "jump", chord: "Alt+Shift+KeyA" });
+  try {
+    expect(fireEvent.keyDown(window, event)).toBe(true);
+  } finally {
+    registry.unregisterBinding("custom-jump");
+  }
+  fireEvent.keyDown(window, event);
+  await waitFor(() => expect(document.activeElement?.closest("[data-agent-tree]")).toBeTruthy());
+});
+
+test("a slow Agents response does not steal focus after leaving the tab", async () => {
+  const gate = deferred<void>();
+  const client = activityClient();
+  client.on("evener/thread/delegates/list", async ({ ref, scope }) => {
+    await gate.promise;
+    return {
+      context: activityContext(ref),
+      scope: scope ?? "session",
+      delegates: [activityDelegate({ ownerRef: ref, rootRef: ref })],
+      page: { complete: true, issues: [] },
+    };
+  });
+  connectionStore.getState().connect(client);
+  installFocusedScope(ref);
+  mount();
+  fireEvent.keyDown(window, { key: "A", code: "KeyA", altKey: true, shiftKey: true });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("tab", { selected: true })));
+  const other = screen.getByRole("tab", { name: "About" });
+  other.focus();
+  await act(async () => gate.resolve());
+  await waitFor(() => expect(document.querySelector("[data-agent-tree] button")).toBeTruthy());
+  expect(document.activeElement).toBe(other);
 });

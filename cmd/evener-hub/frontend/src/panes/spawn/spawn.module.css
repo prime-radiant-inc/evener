@@ -311,15 +311,16 @@
   }
 }
 
+.quietRow summary,
+.quietRow [data-testid="spawn-cwd-trigger"] {
+  min-height: 40px;
+}
+
 .quietRow [data-variant="quiet"] > summary,
 .form [data-testid="spawn-advanced-options"][data-variant="quiet"] > summary {
   padding-inline: var(--space-2);
 }
 
-.quietRow summary,
-.quietRow [data-testid="spawn-cwd-trigger"] {
-  min-height: 40px;
-}
 .dirValue [data-state="unset"] {
   color: var(--accent);
 }

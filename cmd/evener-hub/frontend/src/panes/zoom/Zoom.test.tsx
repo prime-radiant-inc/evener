@@ -274,34 +274,41 @@ function inspectedCascade() {
   return { source, inspector };
 }
 
-test.each(["loading", "deleted"])("a %s nested seat keeps its Conversation display control and composer source", async (state) => {
-  const { fake, response } = fixture();
-  const pending = deferred<ThreadReadResponse>();
-  fake.on("thread/read", ({ ref, requestGeneration }) => {
-    if (ref === "child") {
-      if (state === "loading") return pending.promise;
-      throw new WireError("child deleted", -32001, {
-        evenerErrorInfo: "actionUnavailable",
-        mutationOutcome: "targetDeleted",
-        retryDisposition: "none",
-      });
-    }
-    return { ...response(ref!), requestGeneration };
-  });
-  mount(fake);
-  await waitFor(() => expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBeDefined());
-  if (state === "deleted") await waitFor(() => expect(threadsStore.getState().deletedRefs.has("child")).toBe(true));
-  const pane = currentPane();
-  const source = conversationPaneLifetime(pane).composers.get("child");
-  expect(source).toBeDefined();
-  const url = window.location.href;
-  fireEvent.click(within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Conversation display" }));
-  expect(screen.getByRole("dialog", { name: "Conversation display" })).toBeTruthy();
-  expect(currentPane()).toBe(pane);
-  expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBe(source);
-  expect(window.location.href).toBe(url);
-  expect(within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Conversation display" })).toBeTruthy();
-});
+test.each(["loading", "deleted"])(
+  "a %s nested seat keeps its Conversation display control and composer source",
+  async (state) => {
+    const { fake, response } = fixture();
+    const pending = deferred<ThreadReadResponse>();
+    fake.on("thread/read", ({ ref, requestGeneration }) => {
+      if (ref === "child") {
+        if (state === "loading") return pending.promise;
+        throw new WireError("child deleted", -32001, {
+          evenerErrorInfo: "actionUnavailable",
+          mutationOutcome: "targetDeleted",
+          retryDisposition: "none",
+        });
+      }
+      return { ...response(ref!), requestGeneration };
+    });
+    mount(fake);
+    await waitFor(() => expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBeDefined());
+    if (state === "deleted") await waitFor(() => expect(threadsStore.getState().deletedRefs.has("child")).toBe(true));
+    const pane = currentPane();
+    const source = conversationPaneLifetime(pane).composers.get("child");
+    expect(source).toBeDefined();
+    const url = window.location.href;
+    fireEvent.click(
+      within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Conversation display" }),
+    );
+    expect(screen.getByRole("dialog", { name: "Conversation display" })).toBeTruthy();
+    expect(currentPane()).toBe(pane);
+    expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBe(source);
+    expect(window.location.href).toBe(url);
+    expect(
+      within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Conversation display" }),
+    ).toBeTruthy();
+  },
+);
 
 test("genuine cascade column movement supersedes reflow without Return or neighboring movement", async () => {
   const { fake, response } = fixture();
@@ -1032,14 +1039,14 @@ test.each([
   mount(fake);
   await screen.findByText("grandchild content grandchild-id");
   if (ref === "child") openFold(ref);
-  await screen.findByText(new RegExp(ref + " content " + ref + "-id"));
+  await screen.findByText(new RegExp(`${ref} content ${ref}-id`));
   const column = cascadeScope(ref, "cascade-column");
   const track = column.parentElement;
   if (!track) throw new Error("Missing accordion track");
   const editor = within(column).getByRole("textbox", { name: "Message" });
   editor.focus();
   for (const width of [before, after]) {
-    track.style.width = width + "px";
+    track.style.width = `${width}px`;
     fireEvent.resize(window);
     expect(track.scrollLeft).toBe(0);
     expect(cascadeScope(ref, "cascade-column")).toBe(column);
@@ -1092,7 +1099,11 @@ test.each([
     act(() => fireEvent.click(within(spine).getByRole("button", { name: "Show Tax review" })));
     await screen.findByText("child content child-id");
     const column = screen.getByTestId("cascade-column");
-    expect(within(column).getByText(state === "active" ? "Working" : runtimeText).getAttribute("data-runtime-state")).toBe(state);
+    expect(
+      within(column)
+        .getByText(state === "active" ? "Working" : runtimeText)
+        .getAttribute("data-runtime-state"),
+    ).toBe(state);
     expect(spineRefs()).toEqual(["grandchild"]);
     if (state === "active") {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("no Stop"), expect.objectContaining({ ref: "child" }));

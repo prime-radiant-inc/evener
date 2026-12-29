@@ -12,6 +12,7 @@ import {
   readDocFile,
 } from "@evener/appwire-client/docContent";
 import { useLayoutEffect, useRef, useState } from "react";
+import { usePaneDocument } from "../../shell/paneDocument";
 import { connectionStore, onConnectionNotification, readyConnectionTransition } from "../../stores/connection";
 import { browserDocPort } from "./browserDocPort";
 
@@ -45,9 +46,10 @@ export function useDocumentRead(
   port: DocPort = browserDocPort,
   watchChanges = false,
 ): DocumentReadState {
+  const paneDocument = usePaneDocument();
   const identity = JSON.stringify([session, port.origin, reference]);
   const [publication, setPublication] = useState<Publication>();
-  const current = useRef({ session, reference, port, identity, visible });
+  const current = useRef({ session, reference, port, identity });
   const demand = useRef<DocumentReadDemand | undefined>(undefined);
   const abandonImage = useRef<(() => void) | undefined>(undefined);
   const previous = useRef({ identity, reopen });
@@ -58,8 +60,8 @@ export function useDocumentRead(
   // Committed reads snapshot this binding. Rendering below independently
   // suppresses a previous identity, before any layout or passive effect runs.
   useLayoutEffect(() => {
-    current.current = { session, reference, port, identity, visible };
-  }, [session, reference, port, identity, visible]);
+    current.current = { session, reference, port, identity };
+  }, [session, reference, port, identity]);
 
   useLayoutEffect(() => {
     // Shell commands and other editors can change a file without producing
@@ -84,9 +86,17 @@ export function useDocumentRead(
             expectedSha: captured.reference.expectedSha,
           });
           publish({ content });
-          if (watchChanges && canPublish() && !content.binary && !isImagePath(captured.reference.path) &&
-              captured.reference.expectedSha === undefined && captured.reference.root !== "attached") {
-            recheck = setTimeout(()=>{ if(canPublish()) owner.refresh(); }, 3000);
+          if (
+            watchChanges &&
+            canPublish() &&
+            !content.binary &&
+            !isImagePath(captured.reference.path) &&
+            captured.reference.expectedSha === undefined &&
+            captured.reference.root !== "attached"
+          ) {
+            recheck = setTimeout(() => {
+              if (canPublish()) owner.refresh();
+            }, 3000);
           }
           return { outcome: "success", content };
         } catch (error) {
@@ -177,46 +187,53 @@ export function useDocumentRead(
       return (await readRawFile()).outcome;
     });
     demand.current = owner;
-    const updateActive = () =>
-      owner.setActive(
-        current.current.visible &&
-          document.visibilityState !== "hidden" &&
-          connectionStore.getState().state === "ready",
-      );
-    const unsubscribeConnection = connectionStore.subscribe((state, prior) => {
-      updateActive();
-      if (state.client !== prior.client && readyConnectionTransition(state, prior) && prior.state === "ready")
-        owner.refresh();
-    });
     // A resync names an exact session. There is no remote-attachment-ready
     // notification, so transient attachment failures also retain paced demand.
     const unsubscribeNotifications = onConnectionNotification((notification) => {
       if (notification.method === "evener/thread/resync" && notification.params.ref === current.current.session)
         owner.refresh();
     });
-    document.addEventListener("visibilitychange", updateActive);
-    updateActive();
     return () => {
       clearTimeout(recheck);
       owner.dispose();
       demand.current = undefined;
-      unsubscribeConnection();
       unsubscribeNotifications();
-      document.removeEventListener("visibilitychange", updateActive);
       abandonImage.current?.();
     };
   }, [watchChanges]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changing watchChanges replaces the demand owner above.
   useLayoutEffect(() => {
     const owner = demand.current;
-    owner?.setActive(visible && document.visibilityState !== "hidden" && connectionStore.getState().state === "ready");
+    if (!owner) return;
+    // Dockview moves the pane between windows without remounting it.
+    // Keep its read in flight and move only the visibility subscription.
+    const updateActive = () =>
+      owner.setActive(
+        visible && paneDocument.visibilityState !== "hidden" && connectionStore.getState().state === "ready",
+      );
+    const unsubscribeConnection = connectionStore.subscribe((state, prior) => {
+      updateActive();
+      if (state.client !== prior.client && readyConnectionTransition(state, prior) && prior.state === "ready")
+        owner.refresh();
+    });
+    paneDocument.addEventListener("visibilitychange", updateActive);
+    updateActive();
+    return () => {
+      unsubscribeConnection();
+      paneDocument.removeEventListener("visibilitychange", updateActive);
+    };
+  }, [paneDocument, visible, watchChanges]);
+
+  useLayoutEffect(() => {
+    const owner = demand.current;
     if (previous.current.identity !== identity) {
       setPublication(undefined);
       shownImage.current = undefined;
       owner?.replace();
     } else if (previous.current.reopen !== reopen) owner?.refresh();
     previous.current = { identity, reopen };
-  }, [identity, reopen, visible]);
+  }, [identity, reopen]);
 
   const displayed = publication?.identity === identity ? publication : undefined;
   return {

@@ -11,6 +11,7 @@ import {
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { PaneDocumentContext } from "../../shell/paneDocument";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
 import { useDocumentRead } from "./useDocumentRead";
@@ -711,15 +712,46 @@ test("an attached image upload falls back to the raw file route when /doc/image 
 test("a visible watched document rechecks changed bytes and stops when hidden", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const file = bound("implementation.py");
-  const view = renderHook((visible:boolean) => useDocumentRead(session, file, 0, visible, port, true), {initialProps:true});
+  const view = renderHook((visible: boolean) => useDocumentRead(session, file, 0, visible, port, true), {
+    initialProps: true,
+  });
   await readSettled(1);
   expect(view.result.current.content?.text).toBe("healthy bytes");
   recover();
-  await act(async()=>vi.advanceTimersByTimeAsync(3000));
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
   await readSettled(2);
   expect(view.result.current.content?.text).toBe("recovered bytes");
   view.rerender(false);
-  await act(async()=>vi.advanceTimersByTimeAsync(30000));
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
   expect(requests).toHaveLength(2);
   view.unmount();
+});
+
+test("watched file follows its popout's visibility after moving from the opener", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const file = bound("implementation.py");
+  const fetch = vi.spyOn(port, "fetch");
+  const popout = document.implementation.createHTMLDocument();
+  const visibility = vi.spyOn(popout, "visibilityState", "get").mockReturnValue("visible");
+  let owner = document;
+  const view = renderHook(() => useDocumentRead(session, file, 0, true, port, true), {
+    wrapper: ({ children }) => <PaneDocumentContext.Provider value={owner}>{children}</PaneDocumentContext.Provider>,
+  });
+  await readSettled(1);
+  owner = popout;
+  view.rerender();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  act(() => fireEvent(document, new Event("visibilitychange")));
+  recover();
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await readSettled(2);
+  expect(view.result.current.content?.text).toBe("recovered bytes");
+  visibility.mockReturnValue("hidden");
+  act(() => popout.dispatchEvent(new Event("visibilitychange")));
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  visibility.mockReturnValue("visible");
+  act(() => popout.dispatchEvent(new Event("visibilitychange")));
+  await readSettled(3);
 });

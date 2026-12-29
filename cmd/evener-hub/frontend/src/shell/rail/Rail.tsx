@@ -35,9 +35,9 @@ import { buildShutdownConvergence } from "../../stores/navigation/shutdownConver
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import { syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
 import {
-  useDefaultSessionListStyle,
   type ProjectSessionOrderPref,
   type SidebarGroupingPref,
+  useDefaultSessionListStyle,
   usePrefsStore,
 } from "../../stores/prefs";
 import { sessionReadProgress, useSessionSeen } from "../../stores/readProgress";
@@ -54,6 +54,7 @@ import {
   Menu,
   Popover,
   RadioGroup,
+  Select,
   Skeleton,
   Tooltip,
   Tree,
@@ -1464,9 +1465,10 @@ function NavigationRail({
         // Only move the rail, never move focus or scroll the session pane.
         if (item.top < top || item.bottom > bounds.bottom) {
           const previous = positions.current.get(positionKey);
-          const offset = previous === undefined
-            ? (bounds.bottom - top - item.height) / 2
-            : Math.min(previous, Math.max(0, bounds.bottom - top - item.height));
+          const offset =
+            previous === undefined
+              ? (bounds.bottom - top - item.height) / 2
+              : Math.min(previous, Math.max(0, bounds.bottom - top - item.height));
           viewport.scrollTop += item.top - top - offset;
         }
       } else if (
@@ -1487,7 +1489,10 @@ function NavigationRail({
       if (item.top < bounds.top || item.bottom > bounds.bottom) return;
       const map = positions.current;
       map.delete(positionKey);
-      if (map.size >= 64) map.delete(map.keys().next().value!);
+      if (map.size >= 64) {
+        const oldest = map.keys().next();
+        if (!oldest.done) map.delete(oldest.value);
+      }
       map.set(positionKey, item.top - bounds.top);
     };
     remember();
@@ -1602,61 +1607,59 @@ function NavigationRail({
             )}
             {createInToolbar && createAction}
             {displayed && compactFilters && (
-              <label
+              <span
                 className={styles.filterBand}
                 data-active={bandFilter !== null}
                 title={bandFilter ? "Change status filter" : "Filter live sessions by status"}
               >
                 <ListFilter aria-hidden="true" size={17} strokeWidth={1.8} />
-                <select
-                  aria-label="Filter live sessions"
+                <Select
+                  ariaLabel="Filter live sessions"
                   value={bandFilter ?? ""}
                   onChange={(event) => {
                     changeBand(RAIL_BAND_ORDER.find((key) => key === event.target.value) ?? null);
                   }}
-                >
-                  <option value="">All sessions</option>
-                  {RAIL_BAND_ORDER.map((band) => {
-                    if (band === "waiting" && !liveBands.waiting.length && bandFilter !== band) return null;
-                    const title = labels[band];
-                    const count = countBand(band);
-                    return (
-                      <option key={band} value={band}>
-                        {title} ({count})
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
+                  options={[
+                    { value: "", label: "All sessions" },
+                    ...RAIL_BAND_ORDER.filter(
+                      (band) => band !== "waiting" || liveBands.waiting.length > 0 || bandFilter === band,
+                    ).map((band) => ({ value: band, label: `${labels[band]} (${countBand(band)})` })),
+                  ]}
+                />
+              </span>
             )}
           </div>
           {displayed && !compactFilters && (
             <fieldset aria-label="Filter live sessions" className={isMobile ? styles.mobileBands : styles.desktopBands}>
-              <button type="button" aria-pressed={!bandFilter} onClick={() => changeBand(null)}>
+              <Button variant="quiet" size="sm" wrap aria-pressed={!bandFilter} onClick={() => changeBand(null)}>
                 All
-              </button>
+              </Button>
               {RAIL_BAND_ORDER.map((band) => {
                 if (band === "waiting" && !liveBands.waiting.length && bandFilter !== band) return null;
                 const count = countBand(band);
                 return (
-                  <button
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    wrap
                     key={band}
                     data-has-sessions={count > 0 || undefined}
                     data-status={band}
-                    type="button"
                     aria-pressed={bandFilter === band}
                     onClick={() => changeBand(bandFilter === band ? null : band)}
                   >
                     {labels[band]} <span>{count}</span>
-                  </button>
+                  </Button>
                 );
               })}
             </fieldset>
           )}
           {lastAgent && !filtering && (
             <nav className={styles.resumeAgent} aria-label="Last agent">
-              <button
-                type="button"
+              <Button
+                variant="quiet"
+                size="sm"
+                wrap
                 aria-label={lastAgent.root ? `Open main session: ${lastAgent.root}` : "Open main session"}
                 onClick={() => {
                   dismissNavigationChrome?.();
@@ -1664,17 +1667,19 @@ function NavigationRail({
                 }}
               >
                 {lastAgent.root || "Main session"}
-              </button>
+              </Button>
               <Chevron direction="right" size={16} />
-              <button
-                type="button"
+              <Button
+                variant="quiet"
+                size="sm"
+                wrap
                 onClick={() => {
                   dismissNavigationChrome?.();
                   openSessionByRef(lastAgent.ref);
                 }}
               >
                 Resume <strong>{lastAgent.label}</strong>
-              </button>
+              </Button>
             </nav>
           )}
         </div>

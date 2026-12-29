@@ -227,7 +227,11 @@ test("read notes keeps the original arguments under a disclosure", () => {
   const Body = toolRendererFor("notes_read").body!;
   render(
     <Body
-      item={item({ toolName: "notes_read", argumentsJSON: '{"intent":"Check notes"}', output: "Check the fallback" })}
+      item={toolItem({
+        toolName: "notes_read",
+        argumentsJSON: '{"intent":"Check notes"}',
+        output: "Check the fallback",
+      })}
       live={false}
     />,
   );

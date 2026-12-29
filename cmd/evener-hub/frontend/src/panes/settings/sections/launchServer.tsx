@@ -129,9 +129,7 @@ export function LaunchServerSection({ host = LOCAL_HOST }: LaunchServerSectionPr
 
   return (
     <div className={CLASS.root}>
-      <p className={CLASS.help}>
-        Project settings and choices at launch override these defaults.
-      </p>
+      <p className={CLASS.help}>Project settings and choices at launch override these defaults.</p>
       {load.phase === "loading" && <Loader label="Loading launch settings" />}
       {load.phase === "error" && (
         <InlineNotice

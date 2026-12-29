@@ -43,7 +43,15 @@ import {
   expandDetailsByDefault,
   useTranscriptRenderContext,
 } from "../../../../transcriptDisplay/renderContext";
-import { Chevron, Disclosure, disclosureDefault, FailureGlyph, isDisclosureOpen, Markdown } from "../../../../widgets";
+import {
+  Button,
+  Chevron,
+  Disclosure,
+  disclosureDefault,
+  FailureGlyph,
+  isDisclosureOpen,
+  Markdown,
+} from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "../bodyHydration";
 import { stableItemKey } from "../stableEntryKey";
@@ -249,14 +257,21 @@ function ApprovalDecisionLine({ item }: { item: ItemModel }) {
       <span data-testid="system-notice-approval-text" data-message-body="">
         {path && text.endsWith(path) ? (
           canShorten ? (
-            <button type="button" aria-label={text} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            <Button
+              variant="quiet"
+              size="sm"
+              wrap
+              aria-label={text}
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
               <span>{text.slice(0, -path.length)}</span>
               <bdi dir="ltr">
                 <span hidden={!expanded}>{path.slice(0, leafStart)}</span>
                 {path.slice(leafStart)}
               </bdi>
               <Chevron open={expanded} />
-            </button>
+            </Button>
           ) : (
             <>
               <span>{text.slice(0, -path.length)}</span>

@@ -30,10 +30,10 @@
 
 import {
   clip,
-  toolJSONResult,
   readTranscriptEnvelope,
   readTranscriptSummary,
   TOOL_BODY_MAX_CHARS,
+  toolJSONResult,
 } from "@evener/appwire-client";
 import { useState } from "react";
 import { Button, CodeBlock, Markdown } from "../../../../widgets";

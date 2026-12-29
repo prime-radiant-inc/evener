@@ -61,7 +61,9 @@ export function CascadeColumn({
               onClose={() => returnFromAgentCascade(paneId)}
             />
           </div>
-          {selected && <DesktopOverviewButton sessionRef={scope.leaf.ref} paneId={paneId} ownerName={scope.leaf.title} />}
+          {selected && (
+            <DesktopOverviewButton sessionRef={scope.leaf.ref} paneId={paneId} ownerName={scope.leaf.title} />
+          )}
           {!selected && <ScopeActivityControls paneId={paneId} scope={scope} compact />}
         </header>
       )}

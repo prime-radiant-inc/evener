@@ -12,6 +12,7 @@ import { ref, response, snapshot, sourceIds, sourceItems } from "../stores/conve
 import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
 import { resetNavigationStoreForTests } from "../stores/navigation/store";
 import { setTranscriptCachePortForTests } from "../stores/outlineTranscriptSync";
+import { sessionActivitySnapshot } from "../stores/sessionActivity";
 import { activityContext, activitySummary } from "../stores/sessionActivityTestUtils";
 import { foregroundHolds } from "../stores/threadOwners";
 import {
@@ -503,7 +504,7 @@ test("desktop inactive tab cannot keep a rejected pending conversation", async (
   await disposeFixture(fixture);
 });
 
-test("real Zoom preserves the leaf and retires readable parent ownership on phone admission", async () => {
+test("real Zoom retires a folded parent and preserves the selected leaf on phone admission", async () => {
   const ancestor = "local:ancestor";
   const parent = "local:parent";
   const lineage = (requested: string) =>
@@ -537,12 +538,24 @@ test("real Zoom preserves the leaf and retires readable parent ownership on phon
       ],
     };
   });
-  await act(async () => {
-    await settleEntryTranscriptForTests(parent);
-  });
-  expect(document.querySelector(`[data-testid="cascade-column"][data-scope-ref="${ref}"]`)).not.toBeNull();
-  expect(document.querySelector(`[data-testid="cascade-column"][data-scope-ref="${parent}"]`)).not.toBeNull();
-  expect(document.querySelector(`[data-testid="cascade-spine"][data-scope-ref="${ancestor}"]`)).not.toBeNull();
+  // Only the selected level is readable in the accordion. Exercise its
+  // parent and return before handing the loaded leaf to the phone.
+  const selectSpine = async (target: string) => {
+    const button = document.querySelector<HTMLElement>(
+      `[data-testid="cascade-spine"][data-scope-ref="${target}"] button`,
+    );
+    if (!button) throw new Error("Missing folded agent");
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    await act(async () => {
+      await settleEntryTranscriptForTests(target);
+    });
+    expect(screen.getByTestId("cascade-column").getAttribute("data-scope-ref")).toBe(target);
+  };
+  expect(screen.getByTestId("cascade-column").getAttribute("data-scope-ref")).toBe(ref);
+  expect(document.querySelector(`[data-testid="cascade-spine"][data-scope-ref="${ancestor}"]`)).toBeNull();
+  await selectSpine(parent);
   expect(foregroundHolds(parent)).toBe(1);
   expect(foregroundHolds(ancestor)).toBe(0);
   const parentBackground = acquireBackgroundThread(parent);
@@ -556,6 +569,11 @@ test("real Zoom preserves the leaf and retires readable parent ownership on phon
       .threads.get(parent)
       ?.turns.flatMap((turn) => turn.items),
   ).toHaveLength(2);
+  await selectSpine(ref);
+  expect(foregroundHolds(parent)).toBe(0);
+  expect(snapshot()).toMatchObject({ foreground: 1, sources: sourceIds });
+  fixture.publications.length = 0;
+  fixture.localRead.mockClear();
   // Include parent setup hydration, then forbid any handoff-triggered read.
   fixture.reads = fixture.client.calls.filter((call) => call.method === "thread/read").length;
   await act(async () => {
@@ -568,6 +586,8 @@ test("real Zoom preserves the leaf and retires readable parent ownership on phon
   assertPreserved(fixture);
   await disposeFixture(fixture);
   await parentBackground.release();
+  for (const scope of [ancestor, parent, ref])
+    expect(sessionActivitySnapshot(fixture.client, scope, "session")).toBeNull();
 });
 
 function installReaderGeometry() {
@@ -613,10 +633,9 @@ test("saved legacy cascade returned on phone preserves the conversation during d
         edges: [{ ownerRef: ref, childRef: child, delegateId: "legacy-edge" }],
       });
     });
-    expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
-      ref,
-      child,
-    ]);
+    expect(document.querySelector(`[data-scope-ref="${ref}"]`)).toBeNull();
+    expect(foregroundHolds(ref)).toBe(0);
+    expect(screen.getByTestId("cascade-column").getAttribute("data-scope-ref")).toBe(child);
     const layout = workspaceStore.getState().layoutJSON();
     expect(layout).not.toBeNull();
     localStorage.setItem("evener.workspace.layout.v2", JSON.stringify(layout));

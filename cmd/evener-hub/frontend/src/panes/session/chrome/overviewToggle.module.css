@@ -12,27 +12,8 @@
   color: var(--accent-ink);
 }
 .toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 100%;
-  padding: 0 2px 0 8px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: inherit;
-  font: 550 var(--font-size-caption)/1.25 var(--font-sans);
-  cursor: pointer;
-}
-.toggle span {
   max-width: clamp(66px, 7vw, 108px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.toggle:hover {
-  background: var(--hover-1);
-}
-.toggle:focus-visible {
-  outline: var(--focus-ring);
 }

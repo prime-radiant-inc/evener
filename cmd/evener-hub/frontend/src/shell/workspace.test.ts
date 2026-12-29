@@ -823,9 +823,13 @@ describe("replacePrimary", () => {
     const id = workspace.openPane("doc", { ref: "file", session: "local:session-a" });
     const original = workspaceStore.getState().panes.find((pane) => pane.id === id);
     expect(original).toBeDefined();
-    registerDockviewApi({
-      getPanel: (key: string) => (key === id ? { group: { api: { location: { type: "popout" } } } } : undefined),
-    } as unknown as DockviewApi);
+    registerDockviewApi(
+      asDockviewApi(
+        Object.assign(new FakeDockviewApi(), {
+          getPanel: (key: string) => (key === id ? { group: { api: { location: { type: "popout" } } } } : undefined),
+        }),
+      ),
+    );
     const settingsId = workspace.replacePrimary("settings", { section: "theme" });
     expect(workspaceStore.getState().focusedPaneId).toBe(settingsId);
     expect(workspaceStore.getState().panes).toContain(original);

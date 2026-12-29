@@ -81,7 +81,6 @@
  * the same quiet caption as the row's time. */
 .statusWord {
   composes: rowTime from "./activitytime.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
   overflow-wrap: anywhere;
   font-family: var(--font-sans);
   /* The word is untrusted and unbounded: cap it rather than let it squeeze

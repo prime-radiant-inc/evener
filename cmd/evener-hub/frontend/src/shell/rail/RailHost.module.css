@@ -33,6 +33,8 @@
   border: 0;
   padding: 0;
   background: color-mix(in oklab, var(--ink-hi) 10%, transparent);
+  --quiet-hover: transparent;
+  --quiet-active: transparent;
 }
 
 .overlay {

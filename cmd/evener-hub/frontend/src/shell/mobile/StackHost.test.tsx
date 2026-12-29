@@ -875,18 +875,6 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
   }
 });
 
-test("a session with a retained parent keeps Sessions beside Back", async () => {
-  const user = userEvent.setup();
-  const parent = openConversation("local:navigation-parent");
-  openConversation("local:navigation-child", "local:navigation-parent");
-  render(<StackHost />);
-  await screen.findByTestId("topbar-title");
-
-  expect(screen.getByRole("button", { name: "Sessions" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Back" }));
-  expect(workspaceStore.getState().focusedPaneId).toBe(parent);
-});
-
 test("a session gaining a valid back-stack destination adds Back alongside Sessions", async () => {
   const user = userEvent.setup();
   const documentPane = workspaceStore.getState().openPane("doc", { ref: "navigation-origin" });
@@ -1684,7 +1672,9 @@ test.each([false, true])(
     const user = userEvent.setup();
     if (!nested) {
       await screen.findByTestId("topbar-title");
-      expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
+      await openSessionsPanel(user);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     }
     if (nested) {
       await user.click(screen.getByRole("button", { name: "Back" }));

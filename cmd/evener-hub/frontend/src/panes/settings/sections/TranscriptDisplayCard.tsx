@@ -138,7 +138,8 @@ export function TranscriptDisplayCard({
           ) : (
             <div className={CLASS.scope} data-testid="transcript-display-scope" data-state="local-override">
               <p>
-                This browser uses {contentSummary(localOverride.content)}. Editing the shared default keeps that local choice.
+                This browser uses {contentSummary(localOverride.content)}. Editing the shared default keeps that local
+                choice.
               </p>
               <Button variant="secondary" onClick={onClearLocal}>
                 Use shared default

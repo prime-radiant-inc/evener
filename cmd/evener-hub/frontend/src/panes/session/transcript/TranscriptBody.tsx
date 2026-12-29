@@ -1,5 +1,3 @@
-import { usePrefsStore } from "../../../stores/prefs";
-import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import type {
   ItemModel,
   ThreadItemPosition,
@@ -18,9 +16,11 @@ import {
 import type { ReactNode, RefObject } from "react";
 import { createContext, useContext, useInsertionEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
+import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { workspaceStore } from "../../../shell/workspace";
 import type { BodyHydrator } from "../../../stores/bodyHydrator";
 import { outlineBounds, prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
+import { usePrefsStore } from "../../../stores/prefs";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
   createTranscriptRenderContext,

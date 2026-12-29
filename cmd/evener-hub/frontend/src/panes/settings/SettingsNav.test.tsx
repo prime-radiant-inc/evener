@@ -183,7 +183,7 @@ test.each([
   const user = userEvent.setup();
   const onNavigate = vi.fn();
   render(<SettingsNav activeId={null} onNavigate={onNavigate} />);
-  await user.type(screen.getByRole("searchbox"), query + "{Enter}");
+  await user.type(screen.getByRole("searchbox"), `${query}{Enter}`);
   expect(onNavigate).toHaveBeenCalledExactlyOnceWith(destination);
 });
 
@@ -191,7 +191,7 @@ test.each(["agent", "sign in", "missing control", " "])("Enter does not guess a 
   const user = userEvent.setup();
   const onNavigate = vi.fn();
   render(<SettingsNav activeId="theme" onNavigate={onNavigate} />);
-  await user.type(screen.getByRole("searchbox"), query + "{Enter}");
+  await user.type(screen.getByRole("searchbox"), `${query}{Enter}`);
   expect(onNavigate).not.toHaveBeenCalled();
 });
 

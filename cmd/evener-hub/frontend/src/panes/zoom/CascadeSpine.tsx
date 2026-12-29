@@ -1,6 +1,6 @@
-import { ScopeRuntimeState } from "./ActivityPeek";
 import type { ActivityScope } from "../../shell/statusbar/statusScope";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { ScopeRuntimeState } from "./ActivityPeek";
 
 import { focusAgentColumn } from "./agentName";
 import styles from "./zoom.module.css";

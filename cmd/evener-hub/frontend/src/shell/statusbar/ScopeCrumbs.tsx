@@ -159,8 +159,10 @@ function AgentPath({
   const parent = ancestors.at(-1);
   const middle = ancestors.slice(1, -1);
   const destination = (crumb: ScopeCrumb) => (
-    <button
-      type="button"
+    <Button
+      variant="quiet"
+      size="sm"
+      wrap
       key={crumb.ref}
       data-session-navigation-ref={crumb.ref}
       onClick={() => {
@@ -170,7 +172,7 @@ function AgentPath({
       }}
     >
       <PathTitle crumb={crumb} />
-    </button>
+    </Button>
   );
   return (
     <nav className={styles.agentPath} aria-label="Scope">

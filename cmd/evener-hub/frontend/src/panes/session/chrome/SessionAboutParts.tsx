@@ -280,9 +280,16 @@ export function SessionTimingGroup({
   now: number;
 }) {
   const fullDate = formatTimestamp(createdAt);
-  const started = fullDate && createdAt && Number.isFinite(Date.parse(createdAt))
-    ? new Date(createdAt).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",year:new Date(createdAt).getFullYear()===new Date(now).getFullYear()?undefined:"numeric"})
-    : fullDate;
+  const started =
+    fullDate && createdAt && Number.isFinite(Date.parse(createdAt))
+      ? new Date(createdAt).toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          year: new Date(createdAt).getFullYear() === new Date(now).getFullYear() ? undefined : "numeric",
+        })
+      : fullDate;
   const updated = Date.parse(updatedAt ?? "");
   const workMs = work ? totalWorkMillis(work.workMillis, work.activeTurnStartedAt, now) : 0;
   return (
@@ -290,9 +297,15 @@ export function SessionTimingGroup({
       label="Timing"
       rows={[
         started
-          ? sessionDetailRow("Started", <time title={fullDate ?? undefined} dateTime={createdAt}>{started}</time>, {
-              testId: "session-details-created",
-            })
+          ? sessionDetailRow(
+              "Started",
+              <time title={fullDate ?? undefined} dateTime={createdAt}>
+                {started}
+              </time>,
+              {
+                testId: "session-details-created",
+              },
+            )
           : null,
         Number.isFinite(updated)
           ? sessionDetailRow("Updated", <Timestamp value={updated} now={now} />, { testId: "session-details-updated" })
@@ -446,11 +459,13 @@ export function sessionGitRows(
   const { repo, head } = sessionGitIdentity(branch, originUrl, local);
   if (!repo && !head) return [];
   return [
-    repo ? sessionDetailRow("Repo", repo, {
-      testId: "session-details-repo",
-      mono: !!repo,
-      clampLines: compact ? 1 : undefined,
-    }) : null,
+    repo
+      ? sessionDetailRow("Repo", repo, {
+          testId: "session-details-repo",
+          mono: !!repo,
+          clampLines: compact ? 1 : undefined,
+        })
+      : null,
     head
       ? sessionDetailRow("Branch", head, {
           testId: "session-details-branch",

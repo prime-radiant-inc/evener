@@ -1,11 +1,12 @@
 import { type SessionDelegate, statedIntentOf } from "@evener/appwire-client";
 import { ArrowLeftRight, ArrowUp, Users } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
+import { canUseAgentShortcut } from "../../keybindings/dispatcher";
 import { activitySidebarStore } from "../../shell/activitybar/activitySidebarStore";
 import { selectSessionSummary } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { useSessionActivity } from "../../stores/sessionActivity";
-import { Chevron } from "../../widgets";
+import { Button, Chevron, IconButton, Select } from "../../widgets";
 import { openTranscript } from "../session/transcript/openTranscript";
 import { enterAgentCascade } from "./actions";
 import { useAgentName } from "./agentName";
@@ -43,64 +44,48 @@ export function useSiblingControls(
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (
-      event.defaultPrevented ||
-      event.ctrlKey ||
-      event.altKey ||
-      event.metaKey ||
-      event.shiftKey ||
-      event.nativeEvent.isComposing ||
-      !["[", "]"].includes(event.key)
-    )
-      return;
-    if (
-      (event.target as HTMLElement).closest(
-        'input,textarea,select,[contenteditable="true"],[role="textbox"],[role="dialog"]',
-      )
-    )
-      return;
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !["[", "]"].includes(event.key)) return;
+    if (!canUseAgentShortcut(event.nativeEvent)) return;
     event.preventDefault();
-    event.stopPropagation();
     open(event.key === "[" ? previous : next);
   }
 
   const controls = (
     <nav aria-label="Sibling agents" className={styles.siblings}>
-      <button
-        type="button"
-        aria-label={`Previous sibling: ${label(previous)}`}
+      <IconButton
+        variant="quiet"
+        size="sm"
+        label={`Previous sibling: ${label(previous)}`}
         aria-keyshortcuts="["
         title={`Previous sibling · ${label(previous)}  [`}
         onClick={() => open(previous)}
-      >
-        <Chevron direction="left" size={16} />
-      </button>
-      <label title="Switch sibling agent">
+        icon={<Chevron direction="left" size={16} />}
+      />
+      <span className={styles.switchPicker} title="Switch sibling agent">
         <ArrowLeftRight size={16} aria-hidden className={styles.switchGlyph} />
-        <span aria-hidden="true">Switch agent</span>
-        <Chevron direction="down" size={13} />
-        <select
-          aria-label="Switch agent"
-          value={current.delegateId}
-          onChange={(event) => open(rows.find((row) => row.delegateId === event.target.value))}
-        >
-          {rows.map((row) => (
-            <option key={row.delegateId} value={row.delegateId}>
-              {label(row)}
-              {row.terminal ? " · finished" : ""}
-            </option>
-          ))}
-        </select>
-      </label>
-      <button
-        type="button"
-        aria-label={`Next sibling: ${label(next)}`}
+        <span className={styles.switchControl}>
+          <Select
+            variant="quiet"
+            ariaLabel="Switch agent"
+            readout="Switch agent"
+            value={current.delegateId}
+            onChange={(event) => open(rows.find((row) => row.delegateId === event.target.value))}
+            options={rows.map((row) => ({
+              value: row.delegateId,
+              label: label(row) + (row.terminal ? " · finished" : ""),
+            }))}
+          />
+        </span>
+      </span>
+      <IconButton
+        variant="quiet"
+        size="sm"
+        label={`Next sibling: ${label(next)}`}
         aria-keyshortcuts="]"
         title={`Next sibling · ${label(next)}  ]`}
         onClick={() => open(next)}
-      >
-        <Chevron direction="right" size={16} />
-      </button>
+        icon={<Chevron direction="right" size={16} />}
+      />
     </nav>
   );
   return { controls, onKeyDown };
@@ -124,30 +109,29 @@ export function MobileAgentBar({
   const parentName = useAgentName(parentRef);
   const parentTitle = useNavigationStore((state) => selectSessionSummary(parentRef, state)?.title);
   const name = parentName || parentTitle || "Parent";
-  const { controls } = useSiblingControls(paneId, parentRef, sessionRef, canonicalRef, openTranscript);
+  const { controls, onKeyDown } = useSiblingControls(paneId, parentRef, sessionRef, canonicalRef, openTranscript);
   return (
-    <div className={styles.mobileSiblings} role="group" aria-label="Agent navigation">
-      <button
-        type="button"
-        className={styles.parent}
+    <nav className={styles.mobileSiblings} aria-label="Agent navigation" onKeyDown={onKeyDown}>
+      <Button
+        variant="quiet"
+        data-agent-parent=""
         onClick={openParent}
         aria-label="Open parent"
         aria-description={name}
         title={name}
       >
         <ArrowUp size={17} aria-hidden />
-        <span>{name}</span>
-      </button>
+        <span className={styles.parent}>{name}</span>
+      </Button>
       {controls}
-      <button
-        type="button"
-        aria-label="All agents"
+      <IconButton
+        variant="quiet"
+        label="All agents"
         title="All agents"
         onClick={(event) => activitySidebarStore.getState().openFor(sessionRef, "agents", event.currentTarget, paneId)}
-      >
-        <Users size={18} aria-hidden />
-      </button>
+        icon={<Users size={18} aria-hidden />}
+      />
       {actions}
-    </div>
+    </nav>
   );
 }

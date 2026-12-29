@@ -1,6 +1,7 @@
 import { friendlyErrorMessage, type SettingsOverviewResponse, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetSettingsOverviewStoreForTests, type SettingsOverviewStoreState } from "../../../stores/settingsOverview";
@@ -37,37 +38,38 @@ describe("AgentsSection", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  test("leaves the section title to the shared pane", () => {
-    const data = { agents: [{ name: "default" }] };
-    render(<AgentsSection sectionId="agents" useOverview={fixture({ data })} />);
-    expect(screen.queryByRole("heading")).toBeNull();
+  test("only editor links participate in keyboard navigation and each identifies its agent", async () => {
+    const user = userEvent.setup();
+    const agents = [
+      { name: "reviewer", editPath: "editor://open?path=/reviewer.md" },
+      { name: "doctor" },
+      { name: "explorer", editPath: "editor://open?path=/explorer.md" },
+    ];
+    render(<AgentsSection sectionId="agents" useOverview={fixture({ data: { agents } })} />);
+    const [first, readOnly, last] = screen.getAllByRole("listitem");
+    if (!first || !readOnly || !last) throw new Error("Missing roster entries");
+    expect(within(readOnly).queryByRole("link")).toBeNull();
+    expect(within(readOnly).queryByRole("button")).toBeNull();
+    await user.tab();
+    expect(document.activeElement).toBe(within(first).getByRole("link", { name: /reviewer/ }));
+    await user.tab();
+    expect(document.activeElement).toBe(within(last).getByRole("link", { name: /explorer/ }));
   });
 
-  test("explains read-only definitions once without advertising plugin discovery or actions", () => {
-    const data = { agents: [{ name: "default" }, { name: "explorer" }] };
-    render(<AgentsSection sectionId="agents" useOverview={fixture({ data })} />);
-    expect(screen.getAllByText(/read-only/)).toHaveLength(1);
-    expect(screen.queryByText("Built-in")).toBeNull();
-    expect(screen.queryByText(/plugin/i)).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByRole("link")).toBeNull();
+  test("does not claim an empty roster before the first connection", () => {
+    render(<AgentsSection sectionId="agents" useOverview={fixture({})} />);
+    expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
+    expect(screen.queryByTestId("empty-state")).toBeNull();
   });
 
-  test("describes each bundled agent, in the order returned by the hub", () => {
-    const data = { agents: ["doctor", "explorer", "default", "subagent"].map(name=>({ name })) };
-    render(<AgentsSection sectionId="agents" useOverview={fixture({ data })} />);
-    const rows = screen.getAllByRole("listitem");
-    for (const [index,fragment] of ["jobs, and watches", "without changing files", "changing code", "delegated task"].entries()) {
-      expect(rows[index]?.textContent).toContain(fragment);
-    }
-  });
-
-  test("does not invent roles for unknown or external agents", () => {
-    const data = {agents:[{name:"constructor"}, {name:"doctor",editPath:"editor://open?path=/doctor.md"}]};
-    render(<AgentsSection sectionId="agents" useOverview={fixture({data})}/>);
-    expect(screen.getByText("constructor")).toBeTruthy();
-    expect(screen.queryByText(/jobs, and watches/)).toBeNull();
-    expect(screen.queryByText("explorer")).toBeNull();
+  test("allows retry after an overview error", async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<AgentsSection sectionId="agents" useOverview={fixture({ error: "Unavailable", refresh })} />);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
+    await user.keyboard("{Enter}");
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   test("shows a loading indicator while loading", () => {

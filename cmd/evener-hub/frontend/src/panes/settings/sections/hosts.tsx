@@ -469,7 +469,11 @@ export function HostsSection(_props: HostsSectionProps) {
       <div className={styles.hostIntro}>
         <div>
           <h3>Remote hosts</h3>
-          <p>{load.hosts.length ? "Manage the hubs connected to this controller." : "Connect another hub to start and follow sessions on a remote machine."}</p>
+          <p>
+            {load.hosts.length
+              ? "Manage the hubs connected to this controller."
+              : "Connect another hub to start and follow sessions on a remote machine."}
+          </p>
         </div>
         <Button size="sm" onClick={() => setDialog({ mode: "add" })}>
           Add host

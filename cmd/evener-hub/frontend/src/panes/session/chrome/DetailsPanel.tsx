@@ -217,12 +217,20 @@ function GoalSection({
   return (
     <section ref={groupRef} className={SESSION_ABOUT_GROUP_CLASS} aria-label="Goal">
       {!editing && !hasGoal ? (
-        <button type="button" className="startGoal" onClick={()=>{
-          setDraft("");
-          setEditingWithMotion(true);
-          requestAnimationFrame(()=>textareaRef.current?.focus());
-        }}>＋ Add a goal</button>
-      ) : <SessionGoalHeader status={hasGoal ? goalStatus : ""} />}
+        <Button
+          variant="quiet"
+          size="sm"
+          onClick={() => {
+            setDraft("");
+            setEditingWithMotion(true);
+            requestAnimationFrame(() => textareaRef.current?.focus());
+          }}
+        >
+          ＋ Add a goal
+        </Button>
+      ) : (
+        <SessionGoalHeader status={hasGoal ? goalStatus : ""} />
+      )}
       <div ref={bodyRef} className={CLASS.goalBody} hidden={!editing && !hasGoal}>
         <div className={CLASS.goalField} data-testid="session-details-goal" data-editing={editing ? "true" : undefined}>
           <Textarea
@@ -305,12 +313,16 @@ export function DetailsPanelBody({
   const workspaceRows = [
     ...sessionGitRows(branch, model.gitOriginUrl, resolvedGit),
     model.cwd
-      ? sessionDetailRow("Directory", model.cwd.length > 36 ? `…/${model.cwd.split("/").filter(Boolean).at(-1)}` : model.cwd, {
-          testId: "session-details-cwd",
-          mono: true,
-          title: model.cwd,
-          copyAction: <CopyButton text={model.cwd} label="Copy working directory" size="xs" />,
-        })
+      ? sessionDetailRow(
+          "Directory",
+          model.cwd.length > 36 ? `…/${model.cwd.split("/").filter(Boolean).at(-1)}` : model.cwd,
+          {
+            testId: "session-details-cwd",
+            mono: true,
+            title: model.cwd,
+            copyAction: <CopyButton text={model.cwd} label="Copy working directory" size="xs" />,
+          },
+        )
       : null,
     projectPath ? sessionDetailRow("Project", projectPath, { testId: "session-details-project", mono: true }) : null,
     host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,

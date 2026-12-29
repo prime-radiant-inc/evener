@@ -474,13 +474,13 @@ test.each([
         // Every three-line session row keeps a status word rather than a blank line.
         expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === asked ? "reason" : "state");
         if (entry === asked) {
-          // Online Live rows pair the remote host with its project in
-          // the status line. Neither should repeat in the age metadata.
-          const host = inStatus.getByTestId("rail-row-why-host");
+          // Hosts stay beside the age. Compact Live rows move their
+          // project beside the intent without repeating either label.
+          const host = target.getByTestId("rail-row-why-host");
           expect(host.textContent).toBe(remote.label);
-          expect(host.parentElement).toBe(inStatus.getByText(project).parentElement);
-          expect(target.getByTestId("rail-row-why-host")).toBe(host);
-          expect(target.getByText(project)).toBe(inStatus.getByText(project));
+          expect(inStatus.queryByTestId("rail-row-why-host")).toBeNull();
+          expect(target.getAllByText(project)).toHaveLength(1);
+          expect(inStatus.queryByText(project) !== null).toBe(!flat);
         }
       }
     }

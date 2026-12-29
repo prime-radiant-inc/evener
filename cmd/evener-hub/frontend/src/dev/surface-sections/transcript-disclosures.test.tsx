@@ -8,11 +8,11 @@ afterEach(() => {
   resetDisclosureStoreForTests();
 });
 
-test("every folded transcript row is a quiet Disclosure, and every intent group a rule one", () => {
+test("folded transcript rows and intent groups use quiet disclosures", () => {
   const { container } = render(<TranscriptDisclosuresSurfaceSection />);
   const intentGroups = screen.getAllByTestId("intent-group");
   expect(intentGroups).toHaveLength(4);
-  for (const group of intentGroups) expect(group.getAttribute("data-variant")).toBe("rule");
+  for (const group of intentGroups) expect(group.getAttribute("data-variant")).toBe("quiet");
   const rows = [
     ...screen.getAllByTestId("steering-item"),
     ...screen.getAllByTestId("system-notice-scaffold"),

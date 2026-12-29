@@ -9,6 +9,7 @@ import { activityChangedNotification } from "@evener/appwire-client/testing/noti
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { MotionProvider } from "../../motion";
 import { ActivitySidebar } from "../../shell/activitybar/ActivitySidebar";
 import { ActivityBoundaryObserver } from "../../shell/activitybar/activityPagingTestUtils";
@@ -163,7 +164,7 @@ test("desktop folds ancestors into one keyboard target each and keeps activity i
   expect(screen.queryByTestId("cascade-activity-controls")).toBeNull();
   const bar = within(screen.getByTestId("statusbar"));
   for (const category of ["Agents", "Jobs", "Watches"])
-    expect(bar.getByRole("button", { name: new RegExp("^" + category + ",") })).toBeTruthy();
+    expect(bar.getByRole("button", { name: new RegExp(`^${category},`) })).toBeTruthy();
 });
 test("mobile cascade column keeps About out of its four activity peeks", async ({ onTestFinished }) => {
   onTestFinished(installMobileCascadeViewport());
@@ -570,4 +571,34 @@ test("desktop never exposes ancestor content or controls above a hidden origin",
   expect(screen.queryByTestId("cascade-spine")).toBeNull();
   expect(screen.queryByTestId("cascade-activity-controls")).toBeNull();
   expect(screen.queryByText("root real content")).toBeNull();
+});
+
+test("sibling navigation leaves configured brackets to the dispatcher", async () => {
+  const f = fixture();
+  f.client.on("evener/thread/delegates/list", ({ ref, scope }) => {
+    const page = f.delegatesPage(ref, scope);
+    return {
+      ...page,
+      delegates: [
+        activityDelegate({ ownerRef: ref, childRef: "grandchild", delegateId: "edge-grandchild" }),
+        ...page.delegates,
+      ],
+    };
+  });
+  f.mount();
+  await conversationMounted("grandchild");
+  const button = await scope("grandchild").findByRole("button", { name: /Next sibling/ });
+  const event = { key: "]", code: "BracketRight" };
+  const registry = keybindingsRegistry.getState();
+  registry.registerBinding({ id: "custom-sibling", actionId: "jump", chord: "BracketRight" });
+  try {
+    fireEvent.keyDown(button, event);
+    expect(leaf()).toBe("grandchild");
+  } finally {
+    registry.unregisterBinding("custom-sibling");
+  }
+  await act(async () => {
+    fireEvent.keyDown(button, event);
+  });
+  expect(leaf()).toBe("sibling");
 });

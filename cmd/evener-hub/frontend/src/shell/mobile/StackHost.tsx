@@ -1,4 +1,3 @@
-import { useRemoteHost } from "../sessionIdentity";
 // The <900px workspace host: exactly one pane, full-screen, with its own
 // slim back/drawer top bar - the mobile counterpart to DockHost's
 // multi-pane dockview desktop layout. Both hosts read the SAME
@@ -55,7 +54,11 @@ import {
 } from "react";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
-import { MobileOverviewButton, openSessionOverview, SessionInspectionActions } from "../../panes/session/chrome/SessionInspectionActions";
+import {
+  MobileOverviewButton,
+  openSessionOverview,
+  SessionInspectionActions,
+} from "../../panes/session/chrome/SessionInspectionActions";
 import { readerScrollInput } from "../../panes/session/transcript/flow/useReaderGestures";
 import { returnFromAgentCascade } from "../../panes/zoom/actions";
 import { isCascadeReturnedOrigin } from "../../panes/zoom/inspectionOrigin";
@@ -88,6 +91,7 @@ import { attentionEntryOwnsReader, goBackInAttentionHistory, publishFocusedPaneU
 import { ConversationHandoffBoundary } from "../ConversationHandoffBoundary";
 import { ReaderHeaderPinContext, useChromeStore } from "../chromeStore";
 import { EvenerMark } from "../EvenerMark";
+import { installKeybindings } from "../installKeybindings";
 import {
   hasIPhonePaneNavigation,
   hasIPhoneSessionHeader,
@@ -96,7 +100,6 @@ import {
   tellIPhoneHost,
   useIPhoneEdgeToolbar,
 } from "../iPhoneHost";
-import { installKeybindings } from "../installKeybindings";
 import { openSearchPalette, openSearchPaletteFromTrigger } from "../palette/paletteController";
 import { paneFor } from "../paneRegistry";
 import { PaneVisibilityContext } from "../paneVisibility";
@@ -104,6 +107,7 @@ import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "../rail/RailResizeHandle"
 import { RailHeaderActionProvider } from "../rail/railHeaderAction";
 import { SearchIcon, SidebarIcon } from "../rail/railIcons";
 import { navigate, paneToURL, refParam, urlToPane } from "../routing";
+import { useRemoteHost } from "../sessionIdentity";
 import { openSessionByRef } from "../sessionPlacement";
 import { isSinglePaneRoute } from "../singlePane";
 import {

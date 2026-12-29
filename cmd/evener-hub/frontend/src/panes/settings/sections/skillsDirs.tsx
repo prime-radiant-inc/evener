@@ -109,9 +109,7 @@ function BuiltInSkillDirs({ host }: { host: string }) {
   return (
     <div className={styles.builtins}>
       <h3>Built-in locations</h3>
-      <p className={styles.help}>
-        Evener always checks these locations. Project and launch settings can add others.
-      </p>
+      <p className={styles.help}>Evener always checks these locations. Project and launch settings can add others.</p>
       <SectionGate loading={pending} error={null}>
         <PropertyList layout="stacked" rows={rows} />
       </SectionGate>

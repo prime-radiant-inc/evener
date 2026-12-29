@@ -11,7 +11,6 @@ import {
 } from "@evener/appwire-client";
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { openTranscript } from "../../panes/session/transcript/openTranscript";
-import { activitySidebarStore } from "./activitySidebarStore";
 import { enterAgentCascade } from "../../panes/zoom/actions";
 import { useSessionActivity } from "../../stores/sessionActivity";
 import { Chevron, Disclosure, IconButton } from "../../widgets";
@@ -21,9 +20,10 @@ import { isMobileViewport } from "../useIsMobile";
 import { ActivityCollectionGate } from "./ActivityCollectionGate";
 import { useActivityScrollProgress } from "./ActivityViewport";
 import styles from "./activitybar.module.css";
-import treeStyles from "./agents.module.css";
 import { AgentRow, delegateRowName } from "./activityRows";
+import { activitySidebarStore } from "./activitySidebarStore";
 import type { ActivityTabBodyProps } from "./activityTabs";
+import treeStyles from "./agents.module.css";
 
 const CLASS = {
   stack: requireClass(styles.stack, "activitybar.module.css", "stack"),
@@ -177,6 +177,7 @@ function AgentBranch({
       : 0,
   );
   const name = delegateRowName(node.sub);
+  const parent = node.chain[depth - 1];
   const renderedChildren = visibleChildren.map((child) => (
     <AgentBranch
       key={child.id}
@@ -224,7 +225,7 @@ function AgentBranch({
         current={node.sub.childRef === currentAgent}
         currentInside={!expanded && currentAgent ? findCurrent(visibleChildren, currentAgent, mode) : undefined}
         treeDepth={depth}
-        treeParent={depth > 0 ? delegateRowName(node.chain[depth - 1]!) : undefined}
+        treeParent={parent ? delegateRowName(parent) : undefined}
         now={now}
         omitSubagentWait={showsChildren && visibleActiveRows >= (node.sub.runningSubagentCount ?? 0)}
         trailingAction={
@@ -267,7 +268,7 @@ function drillInto(scopeRef: string): (sub: SessionDelegate, chain?: readonly Se
 
 // Preserve native buttons and the separate, independently operable fold
 // controls. Navigation follows rendered rows, so a folded branch is skipped.
-function navigateTree(event: KeyboardEvent<HTMLDivElement>) {
+function navigateTree(event: KeyboardEvent<HTMLFieldSetElement>) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
   const row = (event.target as HTMLElement).closest<HTMLElement>("[data-agent-depth]");
   if (!row) return;
@@ -356,7 +357,7 @@ export function AgentsTab({ scope, now, onDrill, currentAgent }: ActivityTabBody
   for (const root of settledRoots) markRevealedBranches(root);
   const scrollIds = useMemo(() => rows.map((sub) => activityNodeID({ ...sub, kind: "delegate" })), [rows]);
   useActivityScrollProgress(scrollIds, collection?.complete ?? false, collection?.hasMore ?? false);
-  const tree = useRef<HTMLDivElement>(null);
+  const tree = useRef<HTMLFieldSetElement>(null);
   // The selected agent can move between two independently folded trees
   // without changing identity. Re-open its path on that transition or when
   // a paged ancestor arrives, but respect manual folds on ordinary updates.
@@ -460,8 +461,7 @@ export function AgentsTab({ scope, now, onDrill, currentAgent }: ActivityTabBody
   );
   return (
     <ActivityCollectionGate noun="subagents" collection={collection} summary={summary} loadMore={loadMore}>
-      <div
-        role="group"
+      <fieldset
         aria-label="Agent tree"
         data-agent-tree=""
         className={`${CLASS.stack} ${treeStyles.tree}`}
@@ -500,7 +500,7 @@ export function AgentsTab({ scope, now, onDrill, currentAgent }: ActivityTabBody
             {history}
           </Disclosure>
         ) : null}
-      </div>
+      </fieldset>
     </ActivityCollectionGate>
   );
 }

@@ -244,10 +244,16 @@ function syncGroupHeaders(api: DockviewApi): void {
       (group.api?.location?.type === "grid" || (!!only && group.api?.location?.type === "popout")) &&
       state.panes.some((p) => p.id === selected.id && p.type === "sessionZoom");
     group.element?.toggleAttribute("data-agent-header", agent);
-    const file = selected && selected.id !== mainPaneId &&
+    const file =
+      selected &&
+      selected.id !== mainPaneId &&
       (group.api?.location?.type === "grid" || (!!only && group.api?.location?.type === "popout")) &&
-      state.panes.some((p) => p.id === selected.id && p.type === "doc" &&
-        typeof (p.params as { path?: unknown } | undefined)?.path === "string");
+      state.panes.some(
+        (p) =>
+          p.id === selected.id &&
+          p.type === "doc" &&
+          typeof (p.params as { path?: unknown } | undefined)?.path === "string",
+      );
     const hidden = (!!only && only.id === mainPaneId) || agent || !!file;
     if (group.model.header.hidden !== hidden) group.model.header.hidden = hidden;
   }
@@ -484,8 +490,11 @@ export function DockHost() {
           const panel = api.getPanel(pane.id);
           // A mounted inspector manages its own title and cleanup. Its leaf
           // can already have published the new title during this commit.
-          if (pushed && (pushed.paneType !== pane.type ||
-            (pane.type !== "sessionZoom" && refParam(pushed.paneParams) !== refParam(pane.params)))) {
+          if (
+            pushed &&
+            (pushed.paneType !== pane.type ||
+              (pane.type !== "sessionZoom" && refParam(pushed.paneParams) !== refParam(pane.params)))
+          ) {
             chromeStore.getState().setPaneTitleFor(pane.id, null);
             panel?.setTitle(paneFor(pane.type).title(pane.params, bootTitleCtx));
           }

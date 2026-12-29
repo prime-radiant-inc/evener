@@ -2,6 +2,7 @@ import type { NavigationSessionLocation } from "@evener/appwire-client";
 import * as paneActions from "../../../shell/paneActions";
 import { refParam } from "../../../shell/routing";
 import { openTopLevelSession } from "../../../shell/sessionPlacement";
+import { isMobileViewport } from "../../../shell/useIsMobile";
 import {
   conversationOpenParentRef,
   presentedPanes,
@@ -11,9 +12,8 @@ import {
 } from "../../../shell/workspace";
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { navigationStore } from "../../../stores/navigation/store";
-import { isMobileViewport } from "../../../shell/useIsMobile";
-import { enterAgentLink } from "../../zoom/actions";
 import { OpenButton } from "../../../widgets";
+import { enterAgentLink } from "../../zoom/actions";
 
 function transcriptRefOf(params: unknown): string | undefined {
   return refParam(params) ?? undefined;
@@ -80,7 +80,14 @@ export function openTranscript(ref: string, parentRef?: string, delegateId?: str
   // this against parentRef and the surviving pane lifetime.
   const workspace = workspaceStore.getState();
   const origin = presentedPanes(workspace.panes).find((pane) => pane.id === workspace.focusedPaneId);
-  if (!peer && parentRef && !ref.startsWith("job:") && !isMobileViewport() && enterAgentLink(ref, parentRef, delegateId)) return;
+  if (
+    !peer &&
+    parentRef &&
+    !ref.startsWith("job:") &&
+    !isMobileViewport() &&
+    enterAgentLink(ref, parentRef, delegateId)
+  )
+    return;
   const params = parentRef === undefined ? { ref } : { ref, parentRef };
   if (parentRef !== undefined) {
     const main = workspaceStore.getState().mainPane();

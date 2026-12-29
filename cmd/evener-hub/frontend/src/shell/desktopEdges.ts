@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 import {
-  DESKTOP_DUAL_SIDEBAR_CENTER_MIN,
   clampSidebarWidth,
-  sidebarWidthMin,
+  DESKTOP_DUAL_SIDEBAR_CENTER_MIN,
   overviewWidthMin,
+  sidebarWidthMin,
   usePrefsStore,
 } from "../stores/prefs";
 import { useActivitySidebarStore } from "./activitybar/activitySidebarStore";

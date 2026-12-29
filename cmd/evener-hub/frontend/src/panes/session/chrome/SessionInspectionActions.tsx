@@ -15,7 +15,7 @@ import { usePaneVisible } from "../../../shell/paneVisibility";
 import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { useWorkspaceStore, workspaceStore } from "../../../shell/workspace";
-import { IconButton, Menu } from "../../../widgets";
+import { Button, IconButton, Menu } from "../../../widgets";
 import { requestFindInSession } from "../find/findRequest";
 import styles from "./overviewToggle.module.css";
 
@@ -123,10 +123,10 @@ export function DesktopOverviewButton({
   if (!split) return <IconButton {...props} label={label} icon={<OverviewIcon />} variant="quiet" />;
   return (
     <div className={styles.split} data-open={overviewOpen}>
-      <button {...props} type="button" className={styles.toggle} aria-label={label}>
+      <Button {...props} variant="quiet" size="sm" aria-label={label}>
         <OverviewIcon />
-        <span>{target === primary ? "Main" : name}</span>
-      </button>
+        <span className={styles.toggle}>{target === primary ? "Main" : name}</span>
+      </Button>
       <Menu
         icon={<ChevronDown size={14} />}
         label="Choose Overview target"

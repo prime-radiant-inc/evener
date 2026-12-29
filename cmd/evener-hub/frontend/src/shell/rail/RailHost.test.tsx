@@ -303,7 +303,11 @@ describe("reveal seam (railController /project)", () => {
 
 describe("desktop dock visibility", () => {
   test("rapid toggles leave one usable frame with no exiting copy over the workspace", () => {
-    render(<MotionProvider><RailHost /></MotionProvider>);
+    render(
+      <MotionProvider>
+        <RailHost />
+      </MotionProvider>,
+    );
     for (let i = 0; i < 3; i++) {
       const frame = screen.getByRole("complementary", { name: "Sessions" });
       expect(frame.style.transform).toBe("");
@@ -429,14 +433,14 @@ describe("transient dual-sidebar yield for Overview", () => {
       railBody.scrollTop = 240;
 
       // Opening Overview while focus sits inside the yielding rail (e.g. row actions menu)
-      // hands focus to Hide Overview instead of leaving it inside the inert rail.
+      // hands focus to the selected Overview tab instead of leaving it inside the inert rail.
       const hideSidebarBtn = screen.getByRole("button", { name: "Hide sidebar" });
       hideSidebarBtn.focus();
       expect(document.activeElement).toBe(hideSidebarBtn);
       act(() => activitySidebarStore.getState().openWith("about"));
       const overview = await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);
-      expect(document.activeElement).toBe(within(overview).getByRole("button", { name: "Hide Overview" }));
+      expect(document.activeElement).toBe(within(overview).getByRole("tab", { selected: true }));
       expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
       expect(screen.getByRole("button", { name: /show sidebar/i })).toBeTruthy();
       expect(prefsStore.getState().sidebarHidden).toBe(false);
@@ -473,13 +477,13 @@ describe("transient dual-sidebar yield for Overview", () => {
       await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(restoredHideSidebar));
 
-      // Firing ⌘B (ACTIONS.railToggle) while focus sits on Hide Overview restores focus instead of dropping to body.
+      // Firing ⌘B (ACTIONS.railToggle) while focus sits on the selected Overview tab restores focus instead of dropping to body.
       act(() => activitySidebarStore.getState().openWith("about"));
       const focusedOverview = await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);
-      const hideOverview = within(focusedOverview).getByRole("button", { name: "Hide Overview" });
-      hideOverview.focus();
-      expect(document.activeElement).toBe(hideOverview);
+      const selectedTab = within(focusedOverview).getByRole("tab", { selected: true });
+      selectedTab.focus();
+      expect(document.activeElement).toBe(selectedTab);
       act(() => {
         window.dispatchEvent(
           new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }),

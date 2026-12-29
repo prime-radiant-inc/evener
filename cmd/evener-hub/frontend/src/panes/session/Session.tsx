@@ -16,12 +16,13 @@ import { attentionEntryOwnsReader } from "../../shell/attentionHistory";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { navigate, paneToURL, refParam } from "../../shell/routing";
+import { useRemoteHost } from "../../shell/sessionIdentity";
 import { ForceStopDialog } from "../../shell/sessionMenu/ForceStopDialog";
 import { StatusBar } from "../../shell/statusbar/StatusBar";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { carryComposerSeatForPlacement, workspaceStore } from "../../shell/workspace";
-import { useRemoteHost } from "../../shell/sessionIdentity";
 import { useNavigationStore } from "../../stores/navigation/store";
+import { useSessionActivitySelector } from "../../stores/sessionActivity";
 import { useThreadsStore } from "../../stores/threads";
 import { Button, InlineNotice, Loader, PaneScaffold, Skeleton } from "../../widgets";
 import { ConversationBody, ConversationDeletedFace, type ConversationSeat } from "./ConversationBody";
@@ -29,10 +30,8 @@ import { SessionInspectionActions } from "./chrome/SessionInspectionActions";
 import { RepoLocation } from "./composer/RepoLocation";
 import { forceStopAndRefresh } from "./forceStop";
 import styles from "./session.module.css";
-import { useSessionActivitySelector } from "../../stores/sessionActivity";
-import { openTranscript } from "./transcript/openTranscript";
-import { useAgentName } from "../zoom/agentName";
 import { resolveThreadName } from "./threadTitle";
+import { openTranscript } from "./transcript/openTranscript";
 import { retainedTranscriptReadView } from "./transcript/transcriptReadView";
 
 export interface SessionPaneParams {
@@ -112,7 +111,15 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   // tree store title, else the raw ref. Never the raw ref while the deleted
   // state is showing: the ref is the one thing about a gone session that
   // means nothing to a person reading the pane's own header.
-  const delegateName = useAgentName(deletedRef ? undefined : ref);
+  // Activity discovery can acquire its own background thread. Let the
+  // conversation claim hydrate first so it owns the only initial read.
+  const hydrated = useThreadsStore((state) => state.threads.has(ref));
+  const { snapshot: agentContext } = useSessionActivitySelector(
+    hydrated && !deletedRef ? ref : null,
+    "session",
+    (s) => s?.context,
+  );
+  const delegateName = agentContext?.delegateName?.trim() || undefined;
   const title = deletedRef ? "Session deleted" : (delegateName ?? resolvedTitle ?? ref);
 
   // Closing follows Settings.tsx's own handleClose seam exactly: navigate()
@@ -139,8 +146,7 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
 
   // Mobile links open standalone sessions. The recovery owner can be the
   // top-level session, whereas Open parent must move exactly one level.
-  const { snapshot: agentContext } = useSessionActivitySelector(isMobile ? ref : null, "session", (s) => s?.context);
-  const parent = agentContext?.parentRef;
+  const parent = isMobile ? agentContext?.parentRef : undefined;
   const seat = useMemo<ConversationSeat>(
     () => ({
       readView,
@@ -227,7 +233,9 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
             {...scaffold}
             focusSelector='[data-composer] [role="textbox"]'
             cadence={cadence}
-            actions={isMobile ? undefined : <SessionInspectionActions sessionRef={ref} paneId={paneId} ownerName={title} />}
+            actions={
+              isMobile ? undefined : <SessionInspectionActions sessionRef={ref} paneId={paneId} ownerName={title} />
+            }
             footer={footer}
           >
             {content}

@@ -1,15 +1,12 @@
-// Settings -> Agents (#8): server-rendered, read-only agent roster, overview-
-// fed (evener/settings/overview -> data.agents). No add/remove/edit affordance
-// in this view - editing happens externally in the linked editor
-// (parity-m7-settings.md §8). The overview hook is injectable (`useOverview`)
-// so tests can supply a fixture; it defaults to the real
-// stores/settingsOverview adapter.
-import { type SettingsOverviewStoreState, useSettingsOverviewStore } from "../../../stores/settingsOverview";
-import { EmptyState, ListRow, OpenButton } from "../../../widgets";
+import {
+  type SettingsOverviewStoreState,
+  useRosterOverview,
+  useSettingsOverviewStore,
+} from "../../../stores/settingsOverview";
+import { EmptyState, OpenButton } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./agents.module.css";
 import { SectionGate } from "./sectionGate";
-import { useConnectedEffect } from "./useConnectedEffect";
 
 // Short descriptions of internal/bundled/agents/*.md. The hub decides
 // which agents exist and their order. An external agent can share a name.
@@ -23,6 +20,9 @@ const BUILT_IN_ROLES = new Map([
 const CLASS = {
   root: requireClass(styles.root, "agents.module.css", "root"),
   help: requireClass(styles.help, "agents.module.css", "help"),
+  row: requireClass(styles.row, "agents.module.css", "row"),
+  editor: requireClass(styles.editor, "agents.module.css", "editor"),
+  role: requireClass(styles.role, "agents.module.css", "role"),
   list: requireClass(styles.list, "agents.module.css", "list"),
 };
 
@@ -34,15 +34,8 @@ export interface AgentsSectionProps {
 }
 
 export function AgentsSection({ useOverview = useSettingsOverviewStore }: AgentsSectionProps) {
-  const { data, loading, error, fetch } = useOverview();
-
-  // fetch caches internally (settingsOverview.ts's own contract), so it's safe
-  // to depend on it honestly - a re-mount or an unstable fetch reference
-  // re-runs this harmlessly. useConnectedEffect (not a bare useEffect) because
-  // stores/settingsOverview.ts requires a connected client the same way
-  // credentialsStore/launchConfigStore do - see that hook's own doc comment
-  // for the direct-deep-link race this guards against.
-  useConnectedEffect(fetch, [fetch]);
+  const { data, loading, error, fetch, refresh } = useOverview();
+  useRosterOverview(fetch, useOverview === useSettingsOverviewStore);
 
   const agents = data?.agents ?? [];
 
@@ -51,25 +44,39 @@ export function AgentsSection({ useOverview = useSettingsOverviewStore }: Agents
       {/* The overview store already holds the friendly text (it translates
           the error while it still has its type); converting again would turn
           a hub-reported explanation into the generic fallback. */}
-      <SectionGate loading={loading} error={error && `Failed to load: ${error}`}>
+      <SectionGate
+        loading={loading || (!data && !error)}
+        error={error}
+        title="Couldn’t load agents"
+        onRetry={() => void refresh()}
+      >
         {agents.length === 0 ? (
           <EmptyState title="No agents listed." />
         ) : (
           <>
-          {agents.some((agent) => !agent.editPath) && (
-            <p className={CLASS.help}>Built-in agent definitions are read-only.</p>
-          )}
-          <ul className={CLASS.list}>
-            {agents.map((agent) => (
-              <li key={agent.name}>
-                <ListRow
-                  label={agent.name}
-                  meta={agent.editPath ? undefined : BUILT_IN_ROLES.get(agent.name)}
-                  action={agent.editPath ? <OpenButton href={agent.editPath} word="open in editor" /> : undefined}
-                />
-              </li>
-            ))}
-          </ul>
+            {agents.some((agent) => !agent.editPath) && (
+              <p className={CLASS.help}>Built-in agent definitions are read-only.</p>
+            )}
+            <ul className={CLASS.list} aria-label="Agent definitions">
+              {agents.map((agent) => {
+                const role = !agent.editPath && BUILT_IN_ROLES.get(agent.name);
+                return (
+                  <li className={CLASS.row} key={agent.name}>
+                    <strong>{agent.name}</strong>
+                    {role && <p className={CLASS.role}>{role}</p>}
+                    {agent.editPath && (
+                      <span className={CLASS.editor}>
+                        <OpenButton
+                          href={agent.editPath}
+                          word="Open in editor"
+                          label={`Open in editor: ${agent.name}`}
+                        />
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           </>
         )}
       </SectionGate>

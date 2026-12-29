@@ -126,8 +126,6 @@ export interface ActivitySidebarState {
    * ref always owns the inspection, even when focus moves elsewhere. */
   explicitScopeRef: string | null;
   taskReveal: TaskRevealRequest | null;
-  noteFocus: { ref: string } | null;
-  showNotes(ref: string, opener?: HTMLElement, sourcePaneId?: string): void;
   views: ReadonlyMap<string, ActivitySessionView>;
   dismissed?: { ref: string; tab: ActivityTab };
   switchSibling(from: string, to: string, navigate: () => void): void;
@@ -171,7 +169,6 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
     tab: "about",
     ref: null,
     explicitScopeRef: null,
-    noteFocus: null,
     taskReveal: null,
     views: new Map(),
     switchSibling(from, to, navigate) {
@@ -206,7 +203,7 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       // Deliberate navigation keeps the inspector open but restores the
       // destination's own tab, including after an earlier dismissal.
       state.retarget(ref, true, true);
-      set({ explicitScopeRef: focusedActivityScopeRef() === ref ? null : ref, taskReveal: null, noteFocus: null });
+      set({ explicitScopeRef: focusedActivityScopeRef() === ref ? null : ref, taskReveal: null });
     },
     openWith: (tab, opener) => {
       captureActivitySidebarOpener(opener);
@@ -248,10 +245,6 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       }
       get().openWith(tab, opener);
     },
-    showNotes: (ref, opener, sourcePaneId) => {
-      get().openFor(ref, "about", opener, sourcePaneId);
-      set({ noteFocus: { ref } });
-    },
     revealTask: (ref, taskId, opener, sourcePaneId) => {
       taskRevealSeq += 1;
       set({ taskReveal: { ref, taskId, seq: taskRevealSeq } });
@@ -266,7 +259,7 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       update({ open: false });
       // The inspection ended: release any held column scope and leave
       // preference saves with the focused conversation.
-      set({ explicitScopeRef: null, taskReveal: null, noteFocus: null });
+      set({ explicitScopeRef: null, taskReveal: null });
       const focused = focusedActivityScopeRef();
       if (get().ref !== focused) {
         get().retarget(focused);
@@ -490,7 +483,6 @@ export function resetActivitySidebarStoreForTests({ preserveStorage = false } = 
     tab: "about",
     ref: null,
     explicitScopeRef: null,
-    noteFocus: null,
     taskReveal: null,
     views: new Map(),
   });

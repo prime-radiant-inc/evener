@@ -353,16 +353,13 @@ test.each([
       expect(workspaceStore.getState().focusedPaneId).toBe("pane_session_1");
       expect(getDockviewApi()?.activePanel?.id).toBe("pane_session_1");
       await screen.findAllByTestId("cascade-column");
-      expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
-        "local:step-5",
-        "local:step-6",
-      ]);
+      expect(screen.getByTestId("cascade-column").getAttribute("data-scope-ref")).toBe("local:step-6");
       expect(screen.getAllByTestId("cascade-spine").map((spine) => spine.getAttribute("data-scope-ref"))).toEqual([
-        "local:root",
         "local:step-1",
         "local:step-2",
         "local:step-3",
         "local:step-4",
+        "local:step-5",
       ]);
       expect(screen.getByRole("heading", { name: "local:neighbor" })).toBeTruthy();
       expect(window.location.pathname).toBe("/s/local%3Aroot");

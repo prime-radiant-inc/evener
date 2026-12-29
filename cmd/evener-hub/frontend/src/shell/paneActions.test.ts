@@ -206,9 +206,11 @@ test("flipping the opener's theme with no dockview host at all is a safe no-op (
 
 test("open popouts follow typography, measure and a return to system dark", async () => {
   const docs = [document.implementation.createHTMLDocument(), document.implementation.createHTMLDocument()];
-  registerDockviewApi(fakeApi({
-    getPopouts: (() => docs.map((doc) => ({ window: { document: doc } }))) as unknown as DockviewApi["getPopouts"],
-  }));
+  registerDockviewApi(
+    fakeApi({
+      getPopouts: (() => docs.map((doc) => ({ window: { document: doc } }))) as unknown as DockviewApi["getPopouts"],
+    }),
+  );
   document.documentElement.setAttribute("data-theme", "light");
   await Promise.resolve();
   document.documentElement.removeAttribute("data-theme");

@@ -66,7 +66,9 @@ test.describe("browser sign-in", () => {
   }) => {
     const info = await authenticate(page);
     await page.goto("/settings/clients");
-    const link = await page.locator('[data-field="hub-link"]').getByText("/auth/code/").innerText();
+    const signIn = page.locator('[data-field="hub-link"]');
+    await signIn.locator("summary").click();
+    const link = await signIn.getByText("/auth/code/").innerText();
 
     const other = await browser.newContext({ baseURL: info.base_url });
     const otherPage = await other.newPage();

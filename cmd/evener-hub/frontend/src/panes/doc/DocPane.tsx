@@ -17,12 +17,11 @@ import {
 import Upload from "lucide-react/icons/upload";
 import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
+import { PanelControls } from "../../shell/PanelControls";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { usePaneVisible } from "../../shell/paneVisibility";
-import { PanelControls } from "../../shell/PanelControls";
 import { useIsMobile } from "../../shell/useIsMobile";
-import { CodeBlockPre } from "../../widgets/codeblock";
-import { workspaceStore, documentPaneState, recordDocumentPaneState, useWorkspaceStore } from "../../shell/workspace";
+import { documentPaneState, recordDocumentPaneState, useWorkspaceStore, workspaceStore } from "../../shell/workspace";
 import { useThreadsStore } from "../../stores/threads";
 import { useThreadClaim } from "../../stores/useThreadModel";
 import symbolStyles from "../../styles/actionSymbol.module.css";
@@ -39,6 +38,7 @@ import {
   Skeleton,
   ZoomableMedia,
 } from "../../widgets";
+import { CodeBlockPre } from "../../widgets/codeblock";
 import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { SnapshotPane } from "../session/transcript/tools/displayHtml";
@@ -239,7 +239,9 @@ function DocFileView({ reload, content, path, downloadURL, remote, expectedSha, 
           <Markdown source={content.text} />
         </div>
       ) : (
-        <CodeBlockPre wrap={false} className={styles.source}>{content.text}</CodeBlockPre>
+        <CodeBlockPre wrap={false} className={styles.source}>
+          {content.text}
+        </CodeBlockPre>
       )}
     </>
   );

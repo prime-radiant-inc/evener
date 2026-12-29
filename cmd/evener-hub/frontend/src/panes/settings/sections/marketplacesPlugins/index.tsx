@@ -199,8 +199,8 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
         fullWidth
       />
       <p className={CLASS.help}>
-        Install plugins on this host and choose defaults for new sessions. Custom launches and existing sessions
-        keep their own plugin selections.
+        Install plugins on this host and choose defaults for new sessions. Custom launches and existing sessions keep
+        their own plugin selections.
       </p>
       {pluginsError !== null && (
         <LoadErrorNotice

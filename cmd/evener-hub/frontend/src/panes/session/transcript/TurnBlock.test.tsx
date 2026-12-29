@@ -193,7 +193,7 @@ test("a thought whose visible successor is filtered out keeps the projector's se
   expect(block.querySelector("details")).not.toBeNull();
 });
 
-test("the trace journey: thoughts disclose at tools, the switch opens them, and Chat omits reasoning", () => {
+test("the trace journey: thoughts disclose at tools, hidden reasoning overrides saved expansion, and Chat omits reasoning", () => {
   const tools = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
   const openThinking = makeTranscriptDisplayConfig({
     kind: "custom",
@@ -231,12 +231,16 @@ test("the trace journey: thoughts disclose at tools, the switch opens them, and 
   expect(screen.getByText("the failed trace body")).toBeTruthy();
   unmountTools();
 
-  // The switch: every thinking trace starts open, the failure row's neutral
-  // label staying its summary; the reader can still fold it.
+  // An expansion preference retained from a previous mode must not reveal
+  // hidden reasoning. The reader can still open and fold individual traces.
   const { unmount: unmountOpen } = render(
     inScope("journey-open", openThinking, <TurnBlock turn={turn(items(), { status: "completed" }, openThinking)} />),
   );
   details = screen.getAllByRole("group") as HTMLDetailsElement[];
+  expect(details).toHaveLength(2);
+  expect(details.every((row) => !row.open)).toBe(true);
+  expect(screen.queryByText("the settled trace body")).toBeNull();
+  for (const row of details) fireEvent.click(row.querySelector("summary")!);
   expect(details.filter((row) => row.open)).toHaveLength(2);
   expect(screen.getByText("the settled trace body")).toBeTruthy();
   expect(screen.getByText("the failed trace body")).toBeTruthy();

@@ -12,7 +12,7 @@ import { prefsStore, usePrefsStore } from "../../stores/prefs";
 import { settingsHostStore } from "../../stores/settingsHost";
 import { CloseIcon, IconButton, PaneScaffold } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import preferences from "./preferences.module.css";
+import preferenceStyles from "./preferences.module.css";
 import { SettingsNav } from "./SettingsNav";
 import { isKnownSettingsSection, resolveSettingsSection, settingsSectionLabel } from "./sections";
 import { AboutSection } from "./sections/about";
@@ -236,7 +236,7 @@ export default function Settings({ params, paneId }: PaneProps<SettingsPaneParam
         <SettingsNav activeId={showingList ? null : activeId} onNavigate={handleNavigate} />
         {!showingList && (
           <section
-            className={`${CLASS.content} ${preferences.preferences}`}
+            className={`${CLASS.content} ${preferenceStyles.preferences}`}
             ref={content}
             aria-label={settingsSectionLabel(activeId)}
             tabIndex={-1}

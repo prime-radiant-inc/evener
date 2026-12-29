@@ -1,9 +1,9 @@
-import { usePaneDocument } from "./paneDocument";
-import { popOutPane } from "./paneActions";
 import { List } from "lucide-react";
 import { useSyncExternalStore } from "react";
+import { CloseIcon, IconButton, Menu, OpenIcon } from "../widgets";
+import { popOutPane } from "./paneActions";
+import { usePaneDocument } from "./paneDocument";
 import { getDockviewApi, workspaceStore } from "./workspace";
-import { Menu, CloseIcon, IconButton, OpenIcon } from "../widgets";
 
 export function PanelControls({
   paneId,

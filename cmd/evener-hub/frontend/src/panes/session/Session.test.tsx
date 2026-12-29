@@ -210,14 +210,14 @@ test("activity and provenance stay current without scanning unchanged rows", asy
     scans.mockClear();
   }
   expect(threadsStore.getState().threads.get(ref)?.conversationProvenance?.revision).toBe(2);
-  const heading = () => screen.getByRole("heading", { level: 2 }).textContent;
+  const heading = (name: string) => screen.getByRole("heading", { level: 2, name });
   const workTime = () => Number.parseInt(screen.getByTestId("status-row-work-time").textContent ?? "", 10);
   const editor = screen.getByRole("textbox", { name: "Message" });
-  expect(heading()).toBe(originalName);
+  expect(heading(originalName)).toBeTruthy();
   expect(workTime()).toBe(40);
   act(() => setNavigationTitle("local:unrelated", "t_812"));
   expect.soft(scans.mock.calls.length, "unrelated navigation publication").toBe(0);
-  expect(heading()).toBe(originalName);
+  expect(heading(originalName)).toBeTruthy();
   expect(status()).toBe("done");
   await act(async () =>
     client.emitNotification({
@@ -225,7 +225,7 @@ test("activity and provenance stay current without scanning unchanged rows", asy
       params: { threadId: "root", ref, name: newName },
     }),
   );
-  expect(heading()).toBe(newName);
+  expect(heading(newName)).toBeTruthy();
   expect(status()).toBe("done");
   const cadenceXs = () =>
     Array.from(cadence.getByTestId("cadence-trace").querySelectorAll("rect"), (rect) => rect.getAttribute("x"));

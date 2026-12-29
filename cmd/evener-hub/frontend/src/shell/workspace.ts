@@ -893,7 +893,8 @@ export const workspaceStore = createStore<WorkspaceStoreState>((set, get) => ({
       // A restored agent keeps focus. Match the no-op check to the focus
       // we actually publish, or routing can keep observing fresh pane arrays.
       const nextFocusedPaneId = !options?.focusRoot && reviewingAgent(main) ? state.focusedPaneId : main.id;
-      if (!paramsChanged && !duplicatesRemoved && !seatChanged && state.focusedPaneId === nextFocusedPaneId) return main.id;
+      if (!paramsChanged && !duplicatesRemoved && !seatChanged && state.focusedPaneId === nextFocusedPaneId)
+        return main.id;
       const mainWithParams = paramsChanged ? { ...main, params } : main;
       const nextPanes = panes.map((pane) => (pane.id === main.id ? mainWithParams : pane));
       set({ panes: nextPanes, focusedPaneId: nextFocusedPaneId });
@@ -926,13 +927,16 @@ export const workspaceStore = createStore<WorkspaceStoreState>((set, get) => ({
     const id = nextPaneId(type);
     const composerSeatId = ref === null ? undefined : placeComposerSeat(params, []);
     set(
-      restoreReview({
-        id,
-        type,
-        params,
-        slot: "main",
-        ...(composerSeatId === undefined ? {} : { composerSeatId }),
-      }, options?.focusRoot),
+      restoreReview(
+        {
+          id,
+          type,
+          params,
+          slot: "main",
+          ...(composerSeatId === undefined ? {} : { composerSeatId }),
+        },
+        options?.focusRoot,
+      ),
     );
     return id;
   },

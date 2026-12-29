@@ -31,12 +31,15 @@ registerToolRenderer({
       </>
     );
     if (!names) return original;
+    const occurrences = new Map<string, number>();
     return (
       <>
         <ul className={styles.names}>
-          {names.map((name, i) => (
-            <li key={`${i}-${name}`}>{name}</li>
-          ))}
+          {names.map((name) => {
+            const occurrence = occurrences.get(name) ?? 0;
+            occurrences.set(name, occurrence + 1);
+            return <li key={`${occurrence}:${name}`}>{name}</li>;
+          })}
         </ul>
         <details className={styles.details}>
           <summary>Arguments and definitions</summary>
