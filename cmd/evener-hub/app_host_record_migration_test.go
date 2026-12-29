@@ -57,17 +57,21 @@ func bootOverStore(t *testing.T, configPath, stateRoot string) (*hubHostManager,
 
 // restartOver is a process start over configPath and a store that is already
 // open: the registry is built from the files the way startup builds it, then the
-// manager boots.
-func restartOver(t *testing.T, configPath string, store *hostops.Store) *hubHostManager {
+// manager boots with each option applied to its WebConfig.
+func restartOver(t *testing.T, configPath string, store *hostops.Store, configure ...func(*hubcore.WebConfig)) *hubHostManager {
 	t.Helper()
 	doc := hostBootDocument(mustLoadConfig(t, configPath).Config, legacyRecordsOf(t, configPath), store)
 	hosts, err := hostreg.NewSeeded(doc.Hosts, doc.Records.highWaterMarks())
 	if err != nil {
 		t.Fatalf("hostreg.NewSeeded: %v", err)
 	}
-	return newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
+	webCfg := hubcore.WebConfig{
 		RemoteHostRegistry: hosts, RemoteHostOpsStore: store, RemoteHostConfigPath: configPath,
-	}, configPath, hosts, testLogger(t))
+	}
+	for _, apply := range configure {
+		apply(&webCfg)
+	}
+	return newHubHostManager(appsource.NewRegistry(), nil, webCfg, configPath, hosts, testLogger(t))
 }
 
 // legacyHub builds a hub.toml the previous build could have left: hosts, and
