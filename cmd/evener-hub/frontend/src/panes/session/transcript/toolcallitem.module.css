@@ -687,6 +687,13 @@
   overflow-wrap: anywhere;
 }
 
+/* A delegate is a continuation of its intent, not a block of tool output. */
+.body[data-tool-body="delegate"] {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+
 /* The source and copy target supply the block padding inside plain output. */
 .body[data-tool-body]:has(> [data-code-block]) {
   padding-block: var(--space-1);

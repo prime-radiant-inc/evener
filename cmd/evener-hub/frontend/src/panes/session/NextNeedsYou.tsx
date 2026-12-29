@@ -3,10 +3,18 @@
 // session list, ordering, validity and navigation decision belongs to the
 // shared needs-you controller.
 
-import { attentionState, type NavigationSessionSummary } from "@evener/appwire-client";
+import {
+  ACTIONS,
+  attentionState,
+  displayBindingFor,
+  formatSequence,
+  type NavigationSessionSummary,
+} from "@evener/appwire-client";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import type { ReactElement, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useStore } from "zustand";
+import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { ApprovalPreview } from "../../shell/ApprovalPreview";
 import { useOptionalNeedsYou, useOptionalNeedsYouController } from "../../shell/NeedsYouProvider";
 import type { NeedsYouChoice, NeedsYouSnapshot } from "../../shell/needsYouActions";
@@ -152,6 +160,7 @@ function OwnedNextNeedsYou({
   needsYou,
 }: NextNeedsYouProps & { needsYou: NonNullable<ReturnType<typeof useOptionalNeedsYou>> }): ReactElement | null {
   const { controller, snapshot } = needsYou;
+  const shortcut = useStore(keybindingsRegistry, (s) => displayBindingFor(s.bindings, ACTIONS.nextNeedsYou)?.chord);
   const [listOpen, setListOpen] = useState(false);
   const listOpenRef = useRef(listOpen);
   listOpenRef.current = listOpen;
@@ -337,7 +346,7 @@ function OwnedNextNeedsYou({
           ref={nextRef}
           data-testid="next-needs-you-next"
           aria-label={nextAccessibleName}
-          title={`${nextAccessibleName} (Ctrl J)`}
+          title={shortcut ? `${nextAccessibleName} (${formatSequence(shortcut)})` : nextAccessibleName}
           {...longPress.handlers}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}

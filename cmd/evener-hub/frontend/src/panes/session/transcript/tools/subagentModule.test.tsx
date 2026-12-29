@@ -851,7 +851,7 @@ test("an expanded card with no child activity yet says so instead of rendering a
   expect(within(quotes).queryAllByRole("listitem")).toHaveLength(0);
 });
 
-test("a closed card with no child activity yet says so through the shared empty state", () => {
+test("an empty running delegate keeps only the recent activity disclosure until opened", () => {
   const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
     id: "d_closed_empty_quotes",
@@ -863,8 +863,9 @@ test("a closed card with no child activity yet says so through the shared empty 
     watchedThreads: new Map(state.watchedThreads).set("ref_closed_empty", { turns: [] } as unknown as ThreadModel),
   }));
   render(<Body item={running} live={false} />);
-  const empty = screen.getByTestId("subagent-quotes-empty");
-  expect(within(empty).getByTestId("empty-state").dataset.reason).toBe("empty");
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+  expect(screen.getByTestId("subagent-stats").hidden).toBe(true);
+  expect(screen.getByRole("button", { name: "Show recent activity" })).toBeTruthy();
 });
 
 // A child thread/read fixture with MANY intent-bearing steps.

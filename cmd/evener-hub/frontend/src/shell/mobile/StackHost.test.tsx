@@ -2253,7 +2253,9 @@ test.each(["button", "browser", "native"])(
         dismiss === "native" ? ["Overview"] : ["Back", "Sessions", "Search", "Overview"],
       );
       const user = userEvent.setup();
-      await user.click(topbar.getByRole("button", { name: "Overview" }));
+      const overview = topbar.getByRole("button", { name: "Overview" });
+      expect(overview.closest(`.${stackStyles.trailing}`)).toBeTruthy();
+      await user.click(overview);
       expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "local:owner", tab: "jobs" });
       expect(workspaceStore.getState().focusedPaneId).toBe(log);
       expect(window.history.state[key]).not.toBe(marker);

@@ -204,7 +204,11 @@ export function WatchRow({ row, now, viewing }: { row: ActivityWatchRow; now: nu
           <ListRow
             variant="plain"
             leading={<WatchGlyph className={CLASS.watchGlyph} testId={`sidebar-watch-${watch.watch.id}`} />}
-            label={<span title={watchName(watch)}>{watchName(watch)}</span>}
+            label={
+              <span data-watch-name="" title={watchName(watch)}>
+                {watchName(watch)}
+              </span>
+            }
             chips={<ActivityTime value={watchActivityTime(watch)} now={now} />}
             meta={watchMeta(watch, now).replace(/^ended: completed\b/, "Completed")}
           />
