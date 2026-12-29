@@ -486,3 +486,64 @@ test("starts a selected code fence on its own line after list item prose", () =>
     },
   );
 });
+
+test("preserves a file link inside a selected inline code span", () => {
+  withFixture(
+    '<p>Open <code><a href="https://hub.example/file?path=src%2Fretry.go">src/retry.go</a></code></p>',
+    (root, messageRoot) => {
+      const label = root.querySelector("code a")?.firstChild;
+      if (!label) throw new Error("fixture has no linked code text");
+      const text = label.textContent ?? "";
+      const formats = selectionFormats(selectRange(label, 0, label, text.length), messageRoot);
+      expect(formats.markdown).toBe("[`src/retry.go`](https://hub.example/file?path=src%2Fretry.go)");
+      expect(formats.html).toBe(
+        '<p><code><a href="https://hub.example/file?path=src%2Fretry.go">src/retry.go</a></code></p>',
+      );
+    },
+  );
+});
+
+test("drops an empty heading wrapper touched only at its boundary", () => {
+  withFixture("<p>Before</p><h2>Heading</h2>", (root, messageRoot) => {
+    const prose = root.querySelector("p")?.firstChild;
+    const heading = root.querySelector("h2")?.firstChild;
+    if (!prose || !heading) throw new Error("fixture has no prose and heading");
+    const formats = selectionFormats(selectRange(prose, 0, heading, 0), messageRoot);
+    expect(formats.markdown).toBe("Before");
+    expect(formats.html).toBe("<p>Before</p>");
+  });
+});
+
+test("drops an empty list wrapper touched only at its boundary", () => {
+  withFixture("<p>Before</p><ul><li>item</li></ul>", (root, messageRoot) => {
+    const prose = root.querySelector("p")?.firstChild;
+    const item = root.querySelector("li")?.firstChild;
+    if (!prose || !item) throw new Error("fixture has no prose and list item");
+    const formats = selectionFormats(selectRange(prose, 0, item, 0), messageRoot);
+    expect(formats.markdown).toBe("Before");
+    expect(formats.html).toBe("<p>Before</p>");
+  });
+});
+
+test("keeps ordered-list numbering after dropping an empty boundary item", () => {
+  withFixture('<ol start="3"><li>three</li><li>four</li></ol>', (root, messageRoot) => {
+    const items = root.querySelectorAll("li");
+    const first = items[0]?.firstChild;
+    const second = items[1]?.firstChild;
+    if (!first || !second) throw new Error("fixture has no list item text");
+    const formats = selectionFormats(selectRange(first, 5, second, 4), messageRoot);
+    expect(formats.markdown).toBe("4. four");
+    expect(formats.html).toBe('<ol start="4"><li>four</li></ol>');
+  });
+});
+
+test("keeps an indented blockquote on its own line inside a list item", () => {
+  withFixture("<ul><li>Intro<blockquote><p>quote</p></blockquote></li></ul>", (root, messageRoot) => {
+    const item = root.querySelector("li");
+    if (!item) throw new Error("fixture has no list item");
+    const formats = selectionFormats(selectRange(item, 0, item, item.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("- Intro\n  > quote");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("li > blockquote")?.textContent?.trim()).toBe("quote");
+  });
+});

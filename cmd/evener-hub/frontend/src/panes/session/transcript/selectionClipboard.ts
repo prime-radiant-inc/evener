@@ -138,18 +138,31 @@ function applySelectedListStarts(container: Element, range: Range, messageRoot: 
   const originalLists = Array.from(messageRoot.querySelectorAll("ol"))
     .map((list) => ({
       list,
-      firstSelected: Array.from(list.children)
+      selected: Array.from(list.children)
         .filter((child) => tagOf(child) === "LI")
-        .findIndex((item) => range.intersectsNode(item)),
+        .map((item, originalIndex) => ({ item, originalIndex }))
+        .filter(({ item }) => range.intersectsNode(item)),
     }))
-    .filter((entry) => entry.firstSelected >= 0);
+    .filter((entry) => entry.selected.length > 0);
   const clonedLists = Array.from(container.querySelectorAll("ol"));
   if (originalLists.length !== clonedLists.length) return;
-  originalLists.forEach(({ list, firstSelected }, index) => {
+  originalLists.forEach(({ list, selected }, index) => {
     const clone = clonedLists[index];
     if (!clone) return;
-    if (validListStart(list) !== null || firstSelected > 0) {
-      clone.setAttribute("start", String(listStartNumber(list) + firstSelected));
+    const cloneItems = Array.from(clone.children).filter((child) => tagOf(child) === "LI");
+    if (cloneItems.length !== selected.length) return;
+    let firstSelected = 0;
+    while (firstSelected < cloneItems.length) {
+      const cloneItem = cloneItems[firstSelected];
+      const originalItem = selected[firstSelected]?.item;
+      if (!cloneItem || !originalItem) break;
+      if (visibleText(cloneItem) !== "" || visibleText(originalItem) === "") break;
+      firstSelected += 1;
+    }
+    const firstOriginalIndex = selected[firstSelected]?.originalIndex;
+    if (firstOriginalIndex === undefined) return;
+    if (validListStart(list) !== null || firstOriginalIndex > 0) {
+      clone.setAttribute("start", String(listStartNumber(list) + firstOriginalIndex));
     }
   });
 }
@@ -174,8 +187,16 @@ function htmlFromNode(node: Node): string {
       return "<hr>";
     case "PRE":
       return `<pre><code>${escapeHtml(visibleText(node))}</code></pre>`;
-    case "CODE":
+    case "CODE": {
+      const link = node.querySelector("a[href], [data-entity-href]");
+      if (link) {
+        const content = Array.from(node.childNodes)
+          .map((child) => (child.nodeType === 3 ? escapeHtml(child.nodeValue ?? "") : htmlFromNode(child)))
+          .join("");
+        return `<code>${content}</code>`;
+      }
       return `<code>${escapeHtml(node.textContent ?? "")}</code>`;
+    }
     case "STRONG":
     case "B":
       return `<strong>${children()}</strong>`;
@@ -299,16 +320,36 @@ function emptyTableCellLike(cell: Element): Element {
   return empty;
 }
 
-function dropBoundaryOnlyCodeBlocks(container: Element, range: Range, messageRoot: Element | null): void {
+const BOUNDARY_WRAPPER_SELECTORS = [
+  "blockquote",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "li",
+  "ol",
+  "p",
+  "pre",
+  "table",
+  "ul",
+];
+
+function dropBoundaryWrapperElements(container: Element, range: Range, messageRoot: Element | null): void {
   if (!messageRoot) return;
-  const originalPres = Array.from(messageRoot.querySelectorAll("pre")).filter((pre) => range.intersectsNode(pre));
-  const clonedPres = Array.from(container.querySelectorAll("pre"));
-  if (originalPres.length !== clonedPres.length) return;
-  clonedPres.forEach((clone, index) => {
-    if (visibleText(clone) !== "") return;
-    const original = originalPres[index];
-    if (original && visibleText(original) !== "") clone.remove();
-  });
+  for (const selector of BOUNDARY_WRAPPER_SELECTORS) {
+    const originals = Array.from(messageRoot.querySelectorAll(selector)).filter((element) =>
+      range.intersectsNode(element),
+    );
+    const clones = Array.from(container.querySelectorAll(selector));
+    if (originals.length !== clones.length) continue;
+    clones.forEach((clone, index) => {
+      if (visibleText(clone) !== "") return;
+      const original = originals[index];
+      if (original && visibleText(original) !== "") clone.remove();
+    });
+  }
 }
 
 function alignSelectedTableColumns(container: Element, range: Range, messageRoot: Element | null): void {
@@ -421,8 +462,8 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
       chunks.push(renderList(child, ""));
       afterNestedList = true;
     } else {
-      const isCodeBlock = isElement(child) && (tagOf(child) === "PRE" || child.querySelector("pre") !== null);
-      if (isCodeBlock && inline !== "" && !inline.endsWith("\n")) inline += "\n";
+      const isBlockChild = isElement(child) && (BLOCK_TAGS.has(tagOf(child)) || child.querySelector("pre") !== null);
+      if (isBlockChild && inline !== "" && !inline.endsWith("\n")) inline += "\n";
       inline += markdownFromNode(child);
     }
   }
@@ -492,8 +533,13 @@ function markdownFromNode(node: Node): string {
       return "---\n\n";
     case "PRE":
       return markdownCodeBlock(node);
-    case "CODE":
-      return inlineCode(node.textContent ?? "");
+    case "CODE": {
+      const link = node.querySelector("a[href], [data-entity-href]");
+      const href = link?.getAttribute("href") ?? link?.getAttribute("data-entity-href");
+      const code = inlineCode(node.textContent ?? "");
+      if (link && href && code !== "") return markdownLink(code, href, link.getAttribute("title"));
+      return code;
+    }
     case "STRONG":
     case "B":
       return wrapInline("**", children());
@@ -555,8 +601,8 @@ export function selectionFormats(
     const container = doc.createElement("div");
     container.appendChild(wrapSelection(fragment, range, messageRoot));
     applySelectedListStarts(container, range, messageRoot);
-    dropBoundaryOnlyCodeBlocks(container, range, messageRoot);
     alignSelectedTableColumns(container, range, messageRoot);
+    dropBoundaryWrapperElements(container, range, messageRoot);
     const html = htmlFromNode(container) || escapeHtml(text);
     const markdown = tidyMarkdown(markdownFromNode(container)) || text;
     return { text, html, markdown };
