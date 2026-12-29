@@ -5630,6 +5630,12 @@ describe("archived rows come from evener/archived/list", () => {
 
         const filter = screen.getByRole("searchbox") as HTMLInputElement;
 
+        fireEvent.change(filter, { target: { value: "no-such-title" } });
+        expect(screen.getByText("No matching sessions").closest('[role="status"]')?.textContent).toBe(
+          "No matching sessions",
+        );
+        expect(screen.getByTestId("rail-filter-clear")).toBeTruthy();
+
         // Match by pending question subtitle: only Needs you row stays, other sections hide.
         fireEvent.change(filter, { target: { value: "roll forward" } });
         expect(screen.queryByRole("button", { name: "Organize by" })).toBeNull();
@@ -5814,7 +5820,7 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
-    test("shows an empty-filter status with clear action on zero matches and suppresses archive auto-load while filtering", async () => {
+    test("shows a single empty-filter message on zero matches and suppresses archive auto-load while filtering", async () => {
       const restoreViewport = installMobileViewport(MOBILE_QUERY);
       resetMobileViewportForTests();
       vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
@@ -5846,9 +5852,10 @@ describe("archived rows come from evener/archived/list", () => {
         expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
         expect(RailBoundaryObserver.observers).toHaveLength(0);
 
-        // Clear from the empty-filter state button restores the list.
+        // The existing search clear button restores the list.
         fireEvent.change(filter, { target: { value: "no-such-session-xyz" } });
-        fireEvent.click(within(screen.getByRole("status")).getByRole("button"));
+        expect(screen.getByRole("status").textContent).toBe("No matching sessions");
+        fireEvent.click(screen.getByTestId("rail-filter-clear"));
         expect(filter.value).toBe("");
         expect(screen.queryByRole("status")).toBeNull();
       } finally {

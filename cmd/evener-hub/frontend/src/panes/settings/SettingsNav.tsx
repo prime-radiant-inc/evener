@@ -96,12 +96,7 @@ export function SettingsNav({ activeId, onNavigate }: SettingsNavProps) {
       </div>
       {matching.length === 0 && (
         <div role="status">
-          <EmptyState
-            size="compact"
-            reason="empty"
-            title="No matching settings"
-            hint="Try a control name, such as font or marketplace."
-          />
+          <EmptyState size="compact" reason="empty" title="No matching settings" />
         </div>
       )}
       {SETTINGS_CLUSTERS.map((cluster) => {

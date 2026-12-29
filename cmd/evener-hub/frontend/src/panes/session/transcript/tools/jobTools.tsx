@@ -22,7 +22,7 @@ import { jobStatusDisplay } from "../../chrome/activityFormat";
 import { EntityRef } from "../EntityRef";
 import { UserMessageView } from "../messages/UserMessageItem";
 import type { ToolRenderProps } from "../toolRenderers";
-import { registerToolRenderer } from "../toolRenderers";
+import { outputAsShown, registerToolRenderer } from "../toolRenderers";
 import { HeadClippedOutputBody } from "./bodies";
 import { DelegateStatusBody } from "./delegateStatus";
 import styles from "./jobTools.module.css";
@@ -110,22 +110,28 @@ function JobListBody({ item, live }: ToolRenderProps) {
 
 // Only project fields supplied by the shell job. Keep the original output
 // available for copying, including any annotations attached by the hub.
-function JobStatusBody(props: ToolRenderProps) {
-  const { item } = props;
+function shellJobStatus(item: ItemModel) {
   const state = asJsonObject(item.raw);
   const status = state && textField(state, "status");
   if (item.toolName !== "job_status" || state?.type !== "shell" || !status || !item.output) {
-    return <DelegateStatusBody {...props} />;
+    return undefined;
   }
   const facts = [
     jobStatusDisplay(status, textField(state, "reason")),
     typeof state.exit_code === "number" ? `Exit ${state.exit_code}` : undefined,
     typeof state.duration_ms === "number" ? `${state.duration_ms.toLocaleString()} ms` : undefined,
   ];
+  return { description: textField(state, "description") ?? "", meta: facts.filter(Boolean).join(" · ") };
+}
+
+function JobStatusBody(props: ToolRenderProps) {
+  const { item } = props;
+  const status = shellJobStatus(item);
+  if (!status) return <DelegateStatusBody {...props} />;
   return (
     <div className={styles.row}>
-      <div className={styles.description}>{textField(state, "description")}</div>
-      <div className={styles.meta}>{facts.filter(Boolean).join(" · ")}</div>
+      <div className={styles.description}>{status.description}</div>
+      <div className={styles.meta}>{status.meta}</div>
       <details className={styles.details}>
         <summary>Job details</summary>
         <HeadClippedOutputBody item={item} live={props.live} />
@@ -142,6 +148,15 @@ registerToolRenderer({
   fold: "never",
   summary: jobStatusSummary,
   body: JobStatusBody,
+  bodyTexts(item) {
+    const status = shellJobStatus(item);
+    const output = outputAsShown(item.output ?? "");
+    return status ? [status.description, status.meta, output] : [output];
+  },
+  bodyPreviewTexts(item) {
+    const status = shellJobStatus(item);
+    return status ? [status.description, status.meta] : [];
+  },
 });
 
 registerToolRenderer({

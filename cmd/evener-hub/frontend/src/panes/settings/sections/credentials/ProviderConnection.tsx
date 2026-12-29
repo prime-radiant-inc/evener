@@ -499,7 +499,7 @@ export function ProviderConnection(props: ProviderConnectionProps) {
               />
             </label>
             {!listingUnavailable && matching.length === 0 ? (
-              <p role="status">No matching providers. Try another name.</p>
+              <p role="status">No matching providers</p>
             ) : (
               <ProviderChoices rows={matching} disabled={listingUnavailable} onSelect={selectProvider} />
             )}

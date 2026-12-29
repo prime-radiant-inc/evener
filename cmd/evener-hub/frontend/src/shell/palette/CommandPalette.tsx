@@ -1706,9 +1706,7 @@ function renderResults(args: {
     return <EmptyState size="compact" title="No matches" hint="Nothing in live, past, or this session." />;
   }
   if (mode === "command-filter") {
-    return (
-      <EmptyState size="compact" title="No commands match" hint="Try a different keyword or open a session first." />
-    );
+    return <EmptyState size="compact" title="No commands match" />;
   }
   // command-args
   if (selectedCommand?.args?.kind === "enum") {

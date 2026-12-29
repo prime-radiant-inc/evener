@@ -1715,9 +1715,7 @@ function NavigationRail({
             }
           />
         )}
-        {!loading && !displayed && !loadError && manifest && (
-          <EmptyState title="No sessions yet" hint="Start one with the button below." />
-        )}
+        {!loading && !displayed && !loadError && manifest && <EmptyState title="No sessions yet" />}
         {!displayed && manifest && organizeAction !== undefined && (
           <RailSection
             title={projectsTier.title}
@@ -1738,14 +1736,6 @@ function NavigationRail({
               size="compact"
               reason="empty"
               title={statusOnly ? emptyStatus[statusOnly] : "No matching sessions"}
-              hint={
-                statusOnly ? "Choose another status or see all sessions." : "Try another title, status, or project."
-              }
-              action={
-                <Button variant="link" size="sm" onClick={statusOnly ? () => changeBand(null) : clearFilter}>
-                  {statusOnly ? "Show all sessions" : "Clear filter"}
-                </Button>
-              }
             />
           </div>
         )}

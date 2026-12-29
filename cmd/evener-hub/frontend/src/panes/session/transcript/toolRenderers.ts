@@ -5,7 +5,7 @@
 // patch/web fetch+search/delegate/job_*/ask_user/sandbox escalation).
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
-import { hasItemFailure, parseArgs, prettyJSON, toolStepSummary } from "@evener/appwire-client";
+import { hasItemFailure, parseAnsiLines, parseArgs, prettyJSON, toolStepSummary } from "@evener/appwire-client";
 import { type ComponentType, createElement, Fragment } from "react";
 import type { ToolIconKind } from "../../../widgets";
 import { MCPToolArguments } from "./MCPToolArguments";
@@ -299,6 +299,15 @@ function hasSummary(d: ToolRendererDescriptor): d is ResolvedToolRendererDescrip
 
 export function defaultToolBody(props: ToolRenderProps) {
   return createElement(Fragment, null, createElement(MCPToolArguments, props), createElement(RawToolOutput, props));
+}
+
+/** Tool output as a reader sees it: terminal control codes interpreted away,
+ * so words split by a colour change still read as one phrase. */
+export function outputAsShown(text: string): string {
+  if (!text.includes("\u001b")) return text;
+  return parseAnsiLines(text)
+    .map((line) => line.map((run) => run.text).join(""))
+    .join("\n");
 }
 
 // The texts the generic body paints: its pretty-printed output (else the raw

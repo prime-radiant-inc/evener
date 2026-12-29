@@ -14,13 +14,12 @@
 
 import {
   type ItemModel,
-  parseAnsiLines,
   type TranscriptDisplayConfigV1,
   type TurnModel,
   textMatchesFind,
 } from "@evener/appwire-client";
 import { fileCallOutcome } from "../transcript/fileCallOutcome";
-import { defaultToolBody, defaultToolBodyTexts, toolRendererFor } from "../transcript/toolRenderers";
+import { defaultToolBody, defaultToolBodyTexts, outputAsShown, toolRendererFor } from "../transcript/toolRenderers";
 
 // Even with intent off, a call without a separate summary needs its identifying line.
 export function hidesToolIntent(summary: string, config?: TranscriptDisplayConfigV1): boolean {
@@ -59,15 +58,6 @@ export const FIND_EXCERPT_MAX_CHARS = 400;
  * summary() returns text. Both the renderer and Find read this one rule. */
 export function displayedSummaryOf(item: ItemModel, summary: string): string {
   return item.toolName === "delegate" ? "" : summary;
-}
-
-/** Tool output as a reader sees it: terminal control codes interpreted away,
- * so words split by a colour change still read as one phrase. */
-function outputAsShown(text: string): string {
-  if (!text.includes("\u001b")) return text;
-  return parseAnsiLines(text)
-    .map((line) => line.map((run) => run.text).join(""))
-    .join("\n");
 }
 
 /** The texts one tool call shows, or null where its descriptor suppresses the
