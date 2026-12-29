@@ -352,7 +352,6 @@ func run(ctx context.Context, cfg runConfig) error {
 	}
 	defer closeAPILog() //nolint:errcheck
 	var resumeWithChildID string
-	resumeWithRollbackAllowed := false
 	resumeWithCommitted := false
 	if meta != nil && cfg.resumeWith != "" {
 		childConfig := meta.Config.Clone()
@@ -361,22 +360,30 @@ func run(ctx context.Context, cfg runConfig) error {
 		if err != nil {
 			return fmt.Errorf("create resume-with session: %w", err)
 		}
+		if err := requireFreshResumeWithChildID(stateDir, childID, false); err != nil {
+			return fmt.Errorf("create resume-with session: %w", err)
+		}
 		if err := reserveSession(childID); err != nil {
 			return err
 		}
+		if err := requireFreshResumeWithChildID(stateDir, childID, true); err != nil {
+			return fmt.Errorf("create resume-with session: %w", err)
+		}
+		if _, err := agent.AsideSessionWithConfig(stateDir, meta.ID, childConfig, agent.WithForkChildID(childID)); err != nil {
+			if removeErr := os.Remove(schema.SessionAPILogPath(stateDir, childID)); removeErr != nil && !os.IsNotExist(removeErr) {
+				fmt.Fprintf(cfg.stderr, "warning: could not clean up resume-with reservation %s: %v\n", childID, removeErr) //nolint:errcheck
+			}
+			return fmt.Errorf("create resume-with session: %w", err)
+		}
 		resumeWithChildID = childID
-		resumeWithRollbackAllowed = true
 		defer func() {
-			if resumeWithCommitted || !resumeWithRollbackAllowed {
+			if resumeWithCommitted {
 				return
 			}
 			if err := agent.RemoveSessionArtifacts(stateDir, resumeWithChildID); err != nil {
 				fmt.Fprintf(cfg.stderr, "warning: could not roll back resume-with session %s: %v\n", resumeWithChildID, err) //nolint:errcheck
 			}
 		}()
-		if _, err := agent.AsideSessionWithConfig(stateDir, meta.ID, childConfig, agent.WithForkChildID(childID)); err != nil {
-			return fmt.Errorf("create resume-with session: %w", err)
-		}
 		childMeta, err := schema.LoadSessionMeta(stateDir, childID)
 		if err != nil {
 			return fmt.Errorf("load resume-with session: %w", err)
@@ -633,6 +640,34 @@ func run(ctx context.Context, cfg runConfig) error {
 	}
 
 	fmt.Fprintln(cfg.stdout, result) //nolint:errcheck
+	return nil
+}
+
+// requireFreshResumeWithChildID refuses an ID that already owns session
+// artifacts. reservedAPILog skips the API-log target only immediately after
+// this launch reserved it, when any other artifact still proves a prior child.
+func requireFreshResumeWithChildID(stateDir, childID string, reservedAPILog bool) error {
+	sessionsDir := schema.SessionsDir(stateDir)
+	for _, suffix := range schema.SessionArtifactSuffixes {
+		if reservedAPILog && suffix == schema.SessionAPILogSuffix {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(sessionsDir, childID+suffix)); err == nil {
+			return fmt.Errorf("resume-with child session %s is already occupied", childID)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect resume-with child artifact %s%s: %w", childID, suffix, err)
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(sessionsDir, childID+schema.SessionMetaTombstoneSuffix),
+		filepath.Join(sessionsDir, childID),
+	} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("resume-with child session %s is already occupied", childID)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect resume-with child path %s: %w", path, err)
+		}
+	}
 	return nil
 }
 
