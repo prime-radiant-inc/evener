@@ -301,17 +301,18 @@ test("keeps block separators to one blank line around a horizontal rule", () => 
 
 test("aligns a multi-row body selection to its original columns", () => {
   withFixture(
-    "<table><thead><tr><th>Name</th><th>Status</th></tr></thead><tbody>" +
-      "<tr><td>Alpha</td><td>Active</td></tr><tr><td>Beta</td><td>Inactive</td></tr></tbody></table>",
+    '<table><thead><tr><th>Name</th><th align="center">Status</th></tr></thead><tbody>' +
+      '<tr><td>Alpha</td><td align="center">Active</td></tr>' +
+      '<tr><td>Beta</td><td align="center">Inactive</td></tr></tbody></table>',
     (root, messageRoot) => {
       const rows = root.querySelectorAll("tbody tr");
       const active = rows[0]?.querySelectorAll("td")[1]?.firstChild;
       const inactive = rows[1]?.querySelectorAll("td")[1]?.firstChild;
       if (!active || !inactive) throw new Error("fixture has no selected body cells");
       const formats = selectionFormats(selectRange(active, 0, inactive, 8), messageRoot);
-      expect(formats.markdown).toBe("|  |  |\n| --- | --- |\n|  | Active |\n| Beta | Inactive |");
-      expect(formats.html).toContain("<tr><td></td><td>Active</td></tr>");
-      expect(formats.html).toContain("<tr><td>Beta</td><td>Inactive</td></tr>");
+      expect(formats.markdown).toBe("|  |  |\n| --- | :---: |\n|  | Active |\n| Beta | Inactive |");
+      expect(formats.html).toContain('<tr><td></td><td align="center">Active</td></tr>');
+      expect(formats.html).toContain('<tr><td>Beta</td><td align="center">Inactive</td></tr>');
       expect(formats.markdown).not.toContain("Name");
       expect(formats.markdown).not.toContain("Status");
     },
@@ -379,5 +380,71 @@ test("does not invent a link label when the selection stops at a link boundary",
     expect(emptyLabel.markdown).not.toContain("example.com");
     const partialLabel = selectionFormats(selectRange(prose, 0, linkText, 1), messageRoot);
     expect(partialLabel.markdown).toBe("Read [d](https://example.com)");
+  });
+});
+
+test("keeps the parent list marker when a nested selection also includes a parent sibling", () => {
+  withFixture(
+    "<ol><li>Parent one<ul><li>Nested a</li><li>Nested b</li></ul></li><li>Parent two</li></ol>",
+    (root, messageRoot) => {
+      const nested = root.querySelectorAll("ul li")[0]?.firstChild;
+      const sibling = root.querySelectorAll("ol > li")[1]?.firstChild;
+      if (!nested || !sibling) throw new Error("fixture has no list selection endpoints");
+      const formats = selectionFormats(selectRange(nested, 0, sibling, 10), messageRoot);
+      expect(formats.markdown).toBe("1.\n   - Nested a\n   - Nested b\n2. Parent two");
+      const { container } = render(<Markdown source={formats.markdown} />);
+      expect(container.querySelectorAll("ol")).toHaveLength(1);
+      expect(container.querySelectorAll("ol > li")).toHaveLength(2);
+      expect(container.querySelector("ol > li ul")?.textContent).toContain("Nested a");
+    },
+  );
+});
+
+test("uses an empty-header GFM table for one row with multiple selected cells", () => {
+  withFixture(
+    '<table><thead><tr><th>Name</th><th align="center">Status</th><th align="right">Score</th></tr></thead>' +
+      '<tbody><tr><td>Alpha</td><td align="center">Active</td><td align="right">7</td></tr></tbody></table>',
+    (root, messageRoot) => {
+      const cells = root.querySelectorAll("tbody td");
+      const active = cells[1]?.firstChild;
+      const score = cells[2]?.firstChild;
+      if (!active || !score) throw new Error("fixture has no selected body cells");
+      const formats = selectionFormats(selectRange(active, 0, score, 1), messageRoot);
+      expect(formats.markdown).toBe("|  |  |  |\n| --- | :---: | ---: |\n|  | Active | 7 |");
+      expect(formats.html).toContain('<tr><td></td><td align="center">Active</td><td align="right">7</td></tr>');
+    },
+  );
+});
+
+test("omits a code block only touched at its text boundary", () => {
+  withFixture('<p>Before</p><pre data-code-language="go"><code>func main() {}</code></pre>', (root, messageRoot) => {
+    const prose = root.querySelector("p")?.firstChild;
+    const code = root.querySelector("code")?.firstChild;
+    if (!prose || !code) throw new Error("fixture has no prose and code text");
+    const boundary = selectionFormats(selectRange(prose, 0, code, 0), messageRoot);
+    expect(boundary.markdown).toBe("Before");
+    expect(boundary.html).toBe("<p>Before</p>");
+    const partial = selectionFormats(selectRange(prose, 0, code, 1), messageRoot);
+    expect(partial.markdown).toBe("Before\n\n```go\nf\n```");
+    expect(partial.html).toContain("<pre><code>f</code></pre>");
+  });
+});
+
+test("preserves an intentionally selected empty code block", () => {
+  withFixture('<p>Before</p><pre data-code-language="go"><code></code></pre>', (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("Before\n\n```go\n\n```");
+    expect(formats.html).toBe("<p>Before</p><pre><code></code></pre>");
+  });
+});
+
+test("preserves a trailing newline in a selected code fence", () => {
+  withFixture('<pre data-code-language="go"><code>line\n</code></pre>', (root, messageRoot) => {
+    const code = root.querySelector("code")?.firstChild;
+    if (!code) throw new Error("fixture has no code text");
+    const formats = selectionFormats(selectRange(code, 0, code, (code.textContent ?? "").length), messageRoot);
+    expect(formats.markdown).toBe("```go\nline\n\n```");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("code")?.textContent).toBe("line\n");
   });
 });

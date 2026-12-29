@@ -256,8 +256,7 @@ function markdownCodeBlock(element: Element, languageOverride?: string): string 
   const content = visibleText(element);
   const language = (languageOverride ?? element.getAttribute("data-code-language") ?? "").trim();
   const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));
-  const body = content.endsWith("\n") ? content : `${content}\n`;
-  return `${fence}${language}\n${body}${fence}\n\n`;
+  return `${fence}${language}\n${content}\n${fence}\n\n`;
 }
 
 function tableCells(row: Element): Element[] {
@@ -298,6 +297,18 @@ function emptyTableCellLike(cell: Element): Element {
   return empty;
 }
 
+function dropBoundaryOnlyCodeBlocks(container: Element, range: Range, messageRoot: Element | null): void {
+  if (!messageRoot) return;
+  const originalPres = Array.from(messageRoot.querySelectorAll("pre")).filter((pre) => range.intersectsNode(pre));
+  const clonedPres = Array.from(container.querySelectorAll("pre"));
+  if (originalPres.length !== clonedPres.length) return;
+  clonedPres.forEach((clone, index) => {
+    if (visibleText(clone) !== "") return;
+    const original = originalPres[index];
+    if (original && visibleText(original) !== "") clone.remove();
+  });
+}
+
 function alignSelectedTableColumns(container: Element, range: Range, messageRoot: Element | null): void {
   if (!messageRoot) return;
   const originalTables = Array.from(messageRoot.querySelectorAll("table")).filter((table) =>
@@ -309,7 +320,8 @@ function alignSelectedTableColumns(container: Element, range: Range, messageRoot
     const clonedTable = clonedTables[tableIndex];
     if (!clonedTable) return;
     const clonedRows = tableRows(clonedTable);
-    if (!tableHeaderRow(clonedTable) && clonedRows.length <= 1) return;
+    const hasMultipleCells = clonedRows.some((row) => tableCells(row).length > 1);
+    if (!tableHeaderRow(clonedTable) && clonedRows.length <= 1 && !hasMultipleCells) return;
     const selectedRows = tableRows(originalTable).filter((row) => range.intersectsNode(row));
     if (selectedRows.length !== clonedRows.length) return;
     selectedRows.forEach((originalRow, rowIndex) => {
@@ -351,11 +363,15 @@ function markdownTable(table: Element): string {
   const header = tableHeaderRow(table);
   if (!header) {
     const rowCells = rows.map(tableCells);
-    if (rows.length > 1) {
-      const width = rowCells.reduce((max, cells) => Math.max(max, cells.length), 0);
+    const width = rowCells.reduce((max, cells) => Math.max(max, cells.length), 0);
+    const needsTable = rows.length > 1 || rowCells.some((cells) => cells.length > 1);
+    if (needsTable) {
       if (width === 0) return "";
       const emptyHeader = Array.from({ length: width }, () => "").join(" | ");
-      const separator = Array.from({ length: width }, () => "---").join(" | ");
+      const separator = Array.from({ length: width }, (_, columnIndex) => {
+        const cell = rowCells.map((cells) => cells[columnIndex]).find((candidate) => candidate !== undefined);
+        return cell ? tableAlignment(cell) : "---";
+      }).join(" | ");
       const lines = [`| ${emptyHeader} |`, `| ${separator} |`];
       for (const cells of rowCells) {
         lines.push(`| ${cells.map(tableCellMarkdown).join(" | ")} |`);
@@ -377,7 +393,7 @@ function markdownTable(table: Element): string {
   return `${lines.join("\n")}\n\n`;
 }
 
-function renderListItem(item: Element, marker: string, indent: string): string[] {
+function renderListItem(item: Element, marker: string, indent: string, hasSiblings: boolean): string[] {
   const continuation = `${indent}${" ".repeat(marker.length)}`;
   const chunks: string[] = [];
   let inline = "";
@@ -405,7 +421,14 @@ function renderListItem(item: Element, marker: string, indent: string): string[]
   flushInline();
   if (!hasInline) {
     const nested = chunks.join("\n").replace(/^\n+|\n+$/g, "");
-    return nested === "" ? [] : nested.split("\n");
+    if (nested === "") return [];
+    const nestedLines = nested.split("\n");
+    if (!hasSiblings) return nestedLines;
+    const lines = [`${indent}${marker.trimEnd()}`];
+    for (const line of nestedLines) {
+      lines.push(line === "" ? "" : `${continuation}${line}`);
+    }
+    return lines;
   }
   const content = chunks.join("\n").replace(/^\n+|\n+$/g, "");
   const contentLines = content.split("\n");
@@ -420,12 +443,13 @@ function renderListItem(item: Element, marker: string, indent: string): string[]
 function renderList(list: Element, indent: string): string {
   const ordered = tagOf(list) === "OL";
   const start = listStartNumber(list);
+  const items = Array.from(list.children).filter((child) => tagOf(child) === "LI");
+  const hasSiblings = items.length > 1;
   const lines: string[] = [];
   let itemIndex = 0;
-  for (const child of Array.from(list.children)) {
-    if (tagOf(child) !== "LI") continue;
+  for (const child of items) {
     const marker = ordered ? `${start + itemIndex}. ` : "- ";
-    lines.push(...renderListItem(child, marker, indent));
+    lines.push(...renderListItem(child, marker, indent, hasSiblings));
     itemIndex += 1;
   }
   return lines.join("\n");
@@ -523,6 +547,7 @@ export function selectionFormats(
     const container = doc.createElement("div");
     container.appendChild(wrapSelection(fragment, range, messageRoot));
     applySelectedListStarts(container, range, messageRoot);
+    dropBoundaryOnlyCodeBlocks(container, range, messageRoot);
     alignSelectedTableColumns(container, range, messageRoot);
     const html = htmlFromNode(container) || escapeHtml(text);
     const markdown = tidyMarkdown(markdownFromNode(container)) || text;
