@@ -3,6 +3,7 @@ import "../session/testing/editorGeometry";
 import type {
   HostRequestParams,
   InstanceListResponse,
+  LaunchConfigLayer,
   LaunchConfigResolved,
   LaunchOption,
   ModelListResponse,
@@ -80,11 +81,32 @@ installSpawnTestHooks();
 // state. The preview is fail-open (an unmocked/failing resolve never blocks
 // Spawn) - only a CONFIRMED empty default does.
 
-test.each([
+test.each<{
+  source: string;
+  configured: LaunchConfigLayer;
+  unlisted?: boolean;
+  inherited: string | undefined;
+}>([
   { source: "the catalog", configured: {}, inherited: "low" },
   { source: "project env", configured: { env: { EVENER_REASONING_EFFORT: "high" } }, inherited: "high" },
   { source: "clamped project env", configured: { env: { EVENER_REASONING_EFFORT: " MAX " } }, inherited: "high" },
   { source: "blank project env", configured: { env: { EVENER_REASONING_EFFORT: "  " } }, inherited: "low" },
+  {
+    source: "a project provider file",
+    configured: { env: { EVENER_PROVIDERS_CONFIG: "/tmp/project/providers.toml" } },
+    inherited: undefined,
+  },
+  { source: "no user provider layer", configured: { env: { EVENER_PROVIDERS_CONFIG: "" } }, inherited: undefined },
+  {
+    source: "project effort with different provider limits",
+    configured: { env: { EVENER_PROVIDERS_CONFIG: "/tmp/project/providers.toml", EVENER_REASONING_EFFORT: "max" } },
+    inherited: undefined,
+  },
+  {
+    source: "off with a project provider file",
+    configured: { reasoningEffort: "off", env: { EVENER_PROVIDERS_CONFIG: "/tmp/project/providers.toml" } },
+    inherited: "none",
+  },
   {
     source: "project env without reported levels",
     configured: { env: { EVENER_REASONING_EFFORT: "high" } },

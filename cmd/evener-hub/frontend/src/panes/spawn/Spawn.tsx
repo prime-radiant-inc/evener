@@ -2314,10 +2314,14 @@ function SpawnForm({
     const entry = !effortDisabled && modelTriggerState !== "required" ? modelDecision.entry : undefined;
     const configured =
       resolvedDefaults.reasoningEffort?.trim() || resolvedDefaults.env?.EVENER_REASONING_EFFORT?.trim();
-    const preview = configured ? configuredEffortPreview(configured, knownEffortLevels) : entry?.defaultReasoningEffort;
+    const preview = configured ? configuredEffortPreview(configured, knownEffortLevels) : undefined;
+    // model/list uses the hub's provider settings. Even an empty override
+    // changes which settings Start loads, so neither defaults nor limits carry over.
+    const usesHubProviders = resolvedDefaults.env?.EVENER_PROVIDERS_CONFIG === undefined;
     // Fallback menu choices don't establish that the adapter sends a named tier.
-    if (!entry || knownEffortLevels || entry.defaultReasoningEffort || preview === "none") {
-      effortDefault = preview;
+    const unreported = entry && !knownEffortLevels && !entry.defaultReasoningEffort;
+    if (preview === "none" || (usesHubProviders && !unreported)) {
+      effortDefault = preview ?? entry?.defaultReasoningEffort;
     }
   }
   // The preview includes explicit access overrides. Only name it as the
