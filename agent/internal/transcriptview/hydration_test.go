@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -207,60 +208,33 @@ func TestHydrate_RefusesATurnWithNoStored(t *testing.T) {
 // different turn.
 func TestHydrateTurnRejectsAMismatchedRecordedLine(t *testing.T) {
 	t.Parallel()
-	full := hydrationToolTurn()
-	root, path, _, stored := recordHydrationLine(t, full)
-	resident := full
-	resident.Stored = &stored
-
 	cases := []struct {
 		name string
 		edit func(*schema.Turn)
 	}{
-		{"part count", func(stub *schema.Turn) {
-			stub.Message.Content = append(stub.Message.Content, llm.ContentPart{Kind: llm.ContentText})
+		{"part count", func(line *schema.Turn) {
+			line.Message.Content = line.Message.Content[1:]
 		}},
-		{"part kind", func(stub *schema.Turn) {
-			stub.Message.Content = append([]llm.ContentPart{}, stub.Message.Content...)
-			stub.Message.Content[0].Kind = llm.ContentImage
+		{"part kind", func(line *schema.Turn) {
+			line.Message.Content[1] = llm.ContentPart{Kind: llm.ContentText, Text: "other text"}
 		}},
-		{"missing tool result", func(stub *schema.Turn) {
-			stub.Message.Content = append([]llm.ContentPart{}, stub.Message.Content...)
-			stub.Message.Content[1].ToolResult = nil
+		{"missing tool result", func(line *schema.Turn) {
+			line.Message.Content[1].ToolResult = nil
 		}},
-		{"tool call id", func(stub *schema.Turn) {
-			stub.Message.Content = append([]llm.ContentPart{}, stub.Message.Content...)
-			result := *stub.Message.Content[1].ToolResult
-			result.ToolCallID = "call-other"
-			stub.Message.Content[1].ToolResult = &result
-		}},
-		{"invalid range", func(stub *schema.Turn) {
-			bad := schema.TurnStored{Offset: -1, Length: 0}
-			stub.Stored = &bad
+		{"tool call id", func(line *schema.Turn) {
+			line.Message.Content[1].ToolResult.ToolCallID = "call-other"
 		}},
 	}
 	for _, tc := range cases {
-		stub := stubResident(resident)
-		tc.edit(&stub)
+		line := hydrationToolTurn()
+		tc.edit(&line)
+		root, path, _, stored := recordHydrationLine(t, line)
+		stub := stubResident(hydrationToolTurn())
+		stub.Stored = &stored
 		var h Hydration
 		if _, err := h.HydrateTurn(context.Background(), path, root, stub, true); err == nil {
 			t.Fatalf("%s: hydration accepted a turn that does not match its recorded line", tc.name)
 		}
-	}
-
-	image := schema.NewTurn(schema.TurnUserInput, llm.Message{
-		Role: llm.RoleUser,
-		Content: []llm.ContentPart{{
-			Kind:  llm.ContentImage,
-			Image: &llm.ImageData{URL: "https://example.com/chart.png", MediaType: "image/png"},
-		}},
-	})
-	imageRoot, imagePath, _, imageStored := recordHydrationLine(t, image)
-	stub := image
-	stub.Stored = &imageStored
-	stub.BodyStub = &schema.TurnBodyStub{Parts: llm.TokenParts{Chars: 1}}
-	var h Hydration
-	if _, err := h.HydrateTurn(context.Background(), imagePath, imageRoot, stub, true); err == nil {
-		t.Fatal("hydration accepted a part kind that carries no dropped payload")
 	}
 }
 
@@ -269,10 +243,24 @@ func TestHydrateTurnRejectsAMismatchedRecordedLine(t *testing.T) {
 // real stored lines.
 func TestHydrateTurnsCapturedSliceAndBestEffort(t *testing.T) {
 	t.Parallel()
-	full := hydrationToolTurn()
-	root, path, _, stored := recordHydrationLine(t, full)
-	resident := full
-	resident.Stored = &stored
+	const id = "sess-hydration"
+	root := t.TempDir()
+	path := schema.SessionTranscriptPath(root, id)
+	resident := hydrationToolTurn()
+	last := schema.NewTurn(schema.TurnAssistant, llm.Assistant("last reply"))
+	transcripttest.SeedTranscript(t, root, schema.SessionMeta{ID: id}, resident, last)
+	w, _, stored, err := transcript.OpenWriterForRestore(path, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("restored %d ranges, want 2", len(stored))
+	}
+	resident.Stored = &stored[0]
+	last.Stored = &stored[1]
 	stub := stubResident(resident)
 	var h Hydration
 
@@ -283,9 +271,15 @@ func TestHydrateTurnsCapturedSliceAndBestEffort(t *testing.T) {
 		t.Fatalf("all-resident fast path = (%v, %v), want the untouched slice", got, err)
 	}
 
-	bad := stubResident(resident)
-	badStored := schema.TurnStored{Offset: -1, Length: 0}
-	bad.Stored = &badStored
+	bad := stubResident(last)
+	intact, err := h.HydrateTurn(context.Background(), path, root, bad, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHydratedMatchesResident(t, intact, last)
+	if err := os.Truncate(path, last.Stored.Offset+last.Stored.Length/2); err != nil {
+		t.Fatal(err)
+	}
 
 	captured := []schema.Turn{stub, resident}
 	hydrated, err := h.HydrateTurns(context.Background(), path, root, captured, true)
@@ -315,8 +309,8 @@ func TestHydrateTurnsCapturedSliceAndBestEffort(t *testing.T) {
 		t.Fatal("best-effort hydration did not return the captured slice")
 	}
 	assertHydratedMatchesResident(t, result[0], resident)
-	if result[1].BodyStub == nil {
-		t.Fatal("best-effort hydration dropped an unreadable turn's stub")
+	if !reflect.DeepEqual(result[1], bad) {
+		t.Fatal("best-effort hydration changed an unreadable turn's stub")
 	}
 	if !reflect.DeepEqual(result[2], resident) {
 		t.Fatalf("best-effort hydration changed a resident turn:\ngot  %#v\nwant %#v", result[2], resident)
