@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
-	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -994,18 +992,17 @@ func TestAParkedSteerSurvivesACrashDuringANoticeTurn(t *testing.T) {
 	t.Parallel()
 	crashed := t.TempDir()
 	var s *Session
-	var copied error
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		copied = errors.Join(s.autoSaveMeta(), os.CopyFS(crashed, os.DirFS(s.stateDir)))
+		if err := s.autoSaveMeta(); err != nil {
+			t.Errorf("save the metadata of the running turn: %v", err)
+		}
+		copyCrashImage(t, s.stateDir, crashed)
 		return agenttest.FinalResponse("read the notice")
 	})
 	s = newTestSessionForEnvctx(t, withAdapter(adapter))
 	serveSessionWithMutationStore(t, s)
 	steerThenStop(t, s)
 	runNoticeTurn(t, s)
-	if copied != nil {
-		t.Fatalf("copy the state of the running turn: %v", copied)
-	}
 
 	restored := restoreWithScriptedModel(t, crashed, s.ID())
 	requireSteerParked(t, restored)
