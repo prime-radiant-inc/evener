@@ -47,7 +47,7 @@ func validateACPLaunch(fs *flag.FlagSet, fullMode bool) error {
 			return
 		case "sandbox", "sandbox-net", "disable-memory",
 			"skills-dir", "plugin-dir", "enabled-plugins", "plugin-root",
-			"mcp", "mcp-config",
+			"mcp", "mcp-config", "trust-project-mcp",
 			"system-prompt", "system-prompt-append", "agents-doc", "agent",
 			"non-interactive", "manager",
 			"preload-tool", "code-mode", "tool-mode",

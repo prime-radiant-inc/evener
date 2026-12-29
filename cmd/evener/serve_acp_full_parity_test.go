@@ -65,6 +65,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		{"--acp-harness=claude", "--skills-dir=/tmp/skills"},
 		{"--acp-harness=claude", "--plugin-dir=/tmp/p", "--enabled-plugins=foo", "--plugin-root=/tmp/pr"},
 		{"--acp-harness=claude", "--mcp=ext:/bin/true", "--mcp-config=/tmp/mcp.json"},
+		{"--acp-harness=claude", "--trust-project-mcp"},
 		{"--acp-harness=claude", "--system-prompt=/tmp/sys.md", "--system-prompt-append=/tmp/app.md", "--agents-doc=/tmp/AGENTS.md", "--agent=explorer"},
 		{"--acp-harness=claude", "--non-interactive", "--manager"},
 		{"--acp-harness=claude", "--preload-tool=grep", "--code-mode", "--tool-mode=hybrid"},
