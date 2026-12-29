@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -101,20 +102,6 @@ func (e *bareTextWithoutResultToolError) Error() string {
 func (e *bareTextWithoutResultToolError) Is(target error) bool {
 	return target == errBareTextWithoutResultTool
 }
-
-// Retry budgets for degenerate model responses within a single input turn.
-const (
-	maxEmptyRetries           = 3
-	maxTotalEmptyResponses    = 8 // prevent repeated burst-and-recover spirals
-	maxBareTextRetries        = 3
-	maxTotalBareTextResponses = 8 // prevent repeated burst-and-recover spirals
-	// maxServerContinuations bounds one input turn's run of consecutive
-	// pause_turn responses. A pause is a legitimate protocol continuation, so it
-	// still refunds its tool round (see TestSession_PauseTurn_*), but a provider
-	// that returns them forever must not keep a single turn alive indefinitely:
-	// the chain is a distinct budget from the tool-round cap.
-	maxServerContinuations = 8
-)
 
 // maxHookStopReasonRunes bounds a hook-supplied stop reason at the dispatch
 // site. It becomes a user-visible warning AND a steering turn, so a shell
@@ -1346,14 +1333,14 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		return "", false, nil
 	}
 
-	// Continuation (goal) turns clamp the per-input round cap to GoalTurnMaxRounds
-	// (spec §2b/C13); a config of <0 is "unbounded", so a bare min would be wrong.
-	run.configureRounds(s.cfg.MaxToolRoundsPerInput, s.executionSpentRounds())
+	// Continuation (goal) turns clamp the per-input round cap to the goal limit;
+	// a config of <0 is "unbounded", so a bare min would be wrong.
+	run.rounds = turn.NewRounds(run.kind.isContinuation(), s.cfg.MaxToolRoundsPerInput, s.executionSpentRounds())
 
 	run.admittedToRounds = true
 	s.beginAttentionCoverageRounds()
 	defer s.endAttentionCoverageRounds()
-	for run.moreRounds() {
+	for run.rounds.More() {
 		if err := s.beginInputRound(ctx, run); err != nil {
 			return "", run.progressed, err
 		}
@@ -1363,7 +1350,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			return "", run.progressed, callErr
 		}
 		if retryRound {
-			run.afterRound()
+			run.rounds.Advance()
 			continue
 		}
 		stageOut, returnNow, continueRound, retrySameRound, retErr := s.processRoundResponse(ctx, run)
@@ -1372,7 +1359,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 		if continueRound {
 			if !retrySameRound {
-				run.afterRound()
+				run.rounds.Advance()
 			}
 			continue
 		}
@@ -1381,7 +1368,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if returnNow {
 			return stageOut, run.progressed, retErr
 		}
-		run.afterRound()
+		run.rounds.Advance()
 	}
 
 	return s.finalizeInputRounds(ctx, run)

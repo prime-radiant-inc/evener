@@ -10,80 +10,10 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
-
-// roundContentClass classifies a model round's assistant content. NoContent marks
-// a round with no text and no tool calls (a model glitch that triggers the
-// empty-retry path). HasPhase marks any content part carrying OpenAI Responses
-// phase metadata (e.g. "final_answer"), which must be preserved in history even
-// when otherwise empty so the model sees its own phase annotation and can
-// course-correct. SkipHistory is a no-content round with no phase metadata — truly
-// nothing to append.
-type roundContentClass struct {
-	NoContent   bool
-	HasPhase    bool
-	SkipHistory bool
-}
-
-// classifyRoundContent derives the round-content classification from the assistant
-// text, the tool-call count, and the response content parts. It is pure: no
-// locking, I/O, or mutation.
-func classifyRoundContent(txt string, callCount int, content []llm.ContentPart) roundContentClass {
-	noContent := strings.TrimSpace(txt) == "" && callCount == 0
-	hasPhase := false
-	for _, p := range content {
-		if p.Phase != "" {
-			hasPhase = true
-			break
-		}
-	}
-	return roundContentClass{
-		NoContent:   noContent,
-		HasPhase:    hasPhase,
-		SkipHistory: noContent && !hasPhase,
-	}
-}
-
-// noCallsRoute selects how the round handles a response that produced no tool
-// calls.
-type noCallsRoute int
-
-const (
-	// finishIdle ends a notification turn without resurrecting a completed run.
-	finishIdle noCallsRoute = iota
-	// runNoToolCalls routes through the empty/bare-text retry budget.
-	runNoToolCalls
-)
-
-// After a terminal communicate, notification silence must not resurrect the run (#329).
-func routeNoToolCalls(kind EntryKind, afterTerminalCommunicate bool) noCallsRoute {
-	if kind == EntryNotification && afterTerminalCommunicate {
-		return finishIdle
-	}
-	return runNoToolCalls
-}
-
-func (r *turnRun) configureRounds(maxToolRounds, spent int) {
-	r.maxToolRounds = maxToolRounds
-	r.goalControlsCap = goalControlsRoundCap(maxToolRounds, r.kind)
-	r.roundCap = goalRoundCap(maxToolRounds, r.kind)
-	if r.roundCap >= 0 {
-		r.roundCap = max(r.roundCap-spent, 0)
-	}
-	r.round = 0
-}
-
-func (r *turnRun) moreRounds() bool {
-	return r.roundCap < 0 || r.round < r.roundCap
-}
-
-// afterRound advances to the next round index. A provider-attempt retry and a
-// completed round both advance; a same-round response retry leaves the index.
-func (r *turnRun) afterRound() {
-	r.round++
-}
 
 func (r *turnRun) clearRoundAttemptState() {
 	r.accepted = attemptResult{}
@@ -95,30 +25,19 @@ func (r *turnRun) clearRoundAttemptState() {
 func (r *turnRun) startRound(now time.Time, askBefore int) {
 	r.roundStart = now
 	r.askBefore = askBefore
-	r.timings = events.RoundTimings{Round: r.round}
+	r.timings = events.RoundTimings{Round: r.rounds.Index()}
 }
 
-// A clamped continuation exits successfully. Only a live goal resumes silently.
-func (r *turnRun) finishRounds(goalLive bool) (goalBoundary bool, err error) {
-	if r.goalControlsCap {
-		return goalLive, nil
+// finishRounds turns the owner's end-of-rounds decision into the turn's error:
+// a goal-controlled cut succeeds, and only a spent input cap reports exhaustion.
+func (r *turnRun) finishRounds(goalLive bool) (finished turn.Outcome, err error) {
+	finished = r.rounds.Finish(goalLive)
+	if !finished.Exhausted {
+		return finished, nil
 	}
-	return false, &budgetExhaustionError{
+	return finished, &budgetExhaustionError{
 		Budget:    exhaustedBudgetToolRounds,
-		Limit:     r.maxToolRounds,
-		Resumable: true,
-	}
-}
-
-// A provider pause spends the continuation budget, not a tool round.
-func (r *turnRun) notePauseTurn() *budgetExhaustionError {
-	r.serverContinuations++
-	if r.serverContinuations < maxServerContinuations {
-		return nil
-	}
-	return &budgetExhaustionError{
-		Budget:    exhaustedBudgetServerContinuations,
-		Limit:     maxServerContinuations,
+		Limit:     finished.Limit,
 		Resumable: true,
 	}
 }
@@ -145,12 +64,6 @@ func (r *turnRun) finishRoundTimings(elapsed time.Duration, includeToolPhases bo
 	}
 	r.timings.LoopOverhead = overhead
 	return r.timings
-}
-
-func (r *turnRun) decideNoToolCalls(noContent bool, resultToolName string) noToolCallsDecision {
-	dec := decideNoToolCalls(noContent, r.tracker, resultToolName)
-	r.tracker = dec.Tracker
-	return dec
 }
 
 func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out string, returnNow, continueRound, retrySameRound bool, retErr error) {
@@ -209,7 +122,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		calls = nil
 		s.resetCommunicatePreviews(run.communicatePreviewCalls)
 	}
-	content := classifyRoundContent(run.lastText, len(calls), reply.Message.Content)
+	content := turn.ClassifyContent(run.lastText, len(calls), reply.Message.Content)
 	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
 	// Keep partial provider state (such as a server-side web search) and
 	// terminal settlements even when they have no text or client tool calls.
@@ -285,7 +198,14 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 	}
 	// pause_turn: model needs another turn (e.g. server-side web search still running).
 	if pauseTurn {
-		exhausted := run.notePauseTurn()
+		var exhausted *budgetExhaustionError
+		if !run.rounds.NotePause() {
+			exhausted = &budgetExhaustionError{
+				Budget:    exhaustedBudgetServerContinuations,
+				Limit:     turn.MaxServerContinuations,
+				Resumable: true,
+			}
+		}
 		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
 		if exhausted != nil {
 			s.emitBudgetExhaustionFailure(exhausted)
@@ -293,7 +213,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		}
 		return "", false, true, true, nil
 	}
-	run.serverContinuations = 0
+	run.rounds.ResetPauses()
 
 	// Reverse-map provider-specific tool names to canonical names for registry lookup.
 	for i := range calls {
@@ -344,8 +264,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		}
 	}
 	if len(calls) == 0 {
-		route := routeNoToolCalls(run.kind, s.hasAcceptedTerminalCommunicate())
-		if route == finishIdle {
+		if turn.RouteNoToolCalls(run.kind == EntryNotification, s.hasAcceptedTerminalCommunicate()) == turn.FinishIdle {
 			s.noteGoalBoundary(wouldStop)
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
 			return "", true, false, false, nil
@@ -364,12 +283,12 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 
 func (s *Session) finalizeInputRounds(ctx context.Context, run *turnRun) (out string, progressed bool, err error) {
 	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
-	goalBoundary, err := run.finishRounds(goalLive)
-	if goalBoundary {
+	finished, err := run.finishRounds(goalLive)
+	if finished.GoalBoundary {
 		s.noteGoalBoundary(moreWork)
 	} else {
-		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: run.maxToolRounds}})
-		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: run.maxToolRounds})
+		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: finished.Limit}})
+		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: finished.Limit})
 	}
 	s.finishProcessingAtFailureBoundary(ctx)
 	return run.lastText, run.progressed, err

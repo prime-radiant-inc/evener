@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
@@ -39,7 +40,7 @@ import (
 func TestApplyNoToolCallsDecision_PersistsNoToolCallsKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	retry, err := s.applyNoToolCallsDecision(noToolCallsDecision{Retry: true, SteeringText: "go on"})
+	retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Retry: true, SteeringText: "go on"})
 	if !retry || err != nil {
 		t.Fatalf("applyNoToolCallsDecision = retry %v err %v, want retry=true err=nil", retry, err)
 	}

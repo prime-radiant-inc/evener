@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
@@ -202,7 +203,7 @@ func FuzzSessionGoalCompactState(f *testing.F) {
 			instructions = instructions[:4096]
 		}
 		kind := EntryKind(int(kindByte) % int(entryKindCount))
-		cap := goalRoundCap(configured, kind)
+		cap := turn.Cap(configured, kind.isContinuation())
 		if kind.isContinuation() && (configured < 0 || configured > goal.GoalTurnMaxRounds) && cap != goal.GoalTurnMaxRounds {
 			t.Fatalf("continuation round cap=%d, want %d for configured=%d", cap, goal.GoalTurnMaxRounds, configured)
 		}

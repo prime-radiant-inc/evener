@@ -177,23 +177,6 @@ func (s *Session) currentGoalContinuation() (string, bool) {
 	return goal.Render(snap.Objective), true
 }
 
-// goalRoundCap selects the per-input tool-round cap. User-input turns use the
-// configured cap verbatim. Continuation turns (the goal engine) clamp an
-// unbounded (cfg<0) or at-least-GoalTurnMaxRounds config down to
-// GoalTurnMaxRounds, bounding per-goal-turn spend and reducing the likelihood of
-// intra-turn compaction eroding the re-injected objective (spec §2b/C13). A bare
-// min(cfg, cap) is wrong because cfg<0 means "unbounded", not "smallest".
-func goalRoundCap(cfg int, kind EntryKind) int {
-	if goalControlsRoundCap(cfg, kind) {
-		return goal.GoalTurnMaxRounds
-	}
-	return cfg
-}
-
-func goalControlsRoundCap(cfg int, kind EntryKind) bool {
-	return kind.isContinuation() && (cfg < 0 || cfg >= goal.GoalTurnMaxRounds)
-}
-
 // toolResultsMadeProgress reports whether any executed tool result in a round is
 // a real mutating action for the goal no-progress signal: a result whose tool is
 // !ReadOnly, is neither the result/communicate tool nor task_list, and whose

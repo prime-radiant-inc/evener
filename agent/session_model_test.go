@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -502,7 +503,7 @@ func TestSession_EmptyResponseExhaustedFlushesMeta(t *testing.T) {
 	dir := t.TempDir()
 	c := llm.NewClient()
 	// Each empty response increments modelResponses (the loop bumps it before
-	// retrying). After maxEmptyRetries=3 consecutive empties, the loop returns
+	// retrying). After turn.MaxEmptyRetries=3 consecutive empties, the loop returns
 	// emptyResponseExhaustedError. modelResponses ends at 4 (1 initial + 3 retries).
 	emptyStep := func(req llm.Request) llm.Response {
 		return llm.Response{
@@ -529,9 +530,9 @@ func TestSession_EmptyResponseExhaustedFlushesMeta(t *testing.T) {
 	}
 	// Each empty response (initial + 3 retries) bumps modelResponses, then
 	// the loop hits the exhausted exit. meta.json must reflect exactly
-	// maxEmptyRetries+1 rounds.
-	if want := maxEmptyRetries + 1; meta.TurnCount != want {
-		t.Fatalf("turn_count after empty-response exhaustion: got %d, want %d (1 initial + maxEmptyRetries retries)", meta.TurnCount, want)
+	// turn.MaxEmptyRetries+1 rounds.
+	if want := turn.MaxEmptyRetries + 1; meta.TurnCount != want {
+		t.Fatalf("turn_count after empty-response exhaustion: got %d, want %d (1 initial + turn.MaxEmptyRetries retries)", meta.TurnCount, want)
 	}
 }
 
@@ -563,8 +564,8 @@ func TestSession_BareTextWithoutResultToolFlushesMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSessionMeta: %v", err)
 	}
-	if want := maxBareTextRetries + 1; meta.TurnCount != want {
-		t.Fatalf("turn_count after bare-text exhaustion: got %d, want %d (1 initial + maxBareTextRetries retries)", meta.TurnCount, want)
+	if want := turn.MaxBareTextRetries + 1; meta.TurnCount != want {
+		t.Fatalf("turn_count after bare-text exhaustion: got %d, want %d (1 initial + turn.MaxBareTextRetries retries)", meta.TurnCount, want)
 	}
 }
 
@@ -1013,7 +1014,7 @@ func TestSession_PauseTurn_ConsecutiveBudget(t *testing.T) {
 	var calls int
 	responder := func(llm.Request) llm.Response {
 		calls++
-		if calls > 2*maxServerContinuations {
+		if calls > 2*turn.MaxServerContinuations {
 			return agenttest.CommunicateResponse(true, "done")
 		}
 		return llm.Response{
@@ -1025,9 +1026,9 @@ func TestSession_PauseTurn_ConsecutiveBudget(t *testing.T) {
 	sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 2}, responder)
 
 	_, err := sess.processInputKindWithProvenance(context.Background(), "search for something", nil, EntryUserInput, nil)
-	requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, maxServerContinuations, true)
-	if got := len(adapter.Requests()); got != maxServerContinuations {
-		t.Fatalf("model requests = %d, want the %d-call consecutive-pause budget", got, maxServerContinuations)
+	requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, turn.MaxServerContinuations, true)
+	if got := len(adapter.Requests()); got != turn.MaxServerContinuations {
+		t.Fatalf("model requests = %d, want the %d-call consecutive-pause budget", got, turn.MaxServerContinuations)
 	}
 }
 
@@ -1039,7 +1040,7 @@ func TestSession_PauseTurn_ExhaustionPersistsTurnFailure(t *testing.T) {
 	var calls int
 	responder := func(llm.Request) llm.Response {
 		calls++
-		if calls > 2*maxServerContinuations {
+		if calls > 2*turn.MaxServerContinuations {
 			return agenttest.CommunicateResponse(true, "done")
 		}
 		return llm.Response{
@@ -1051,7 +1052,7 @@ func TestSession_PauseTurn_ExhaustionPersistsTurnFailure(t *testing.T) {
 	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 2}, responder)
 
 	_, err := sess.processInputKindWithProvenance(context.Background(), "search for something", nil, EntryUserInput, nil)
-	exhausted := requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, maxServerContinuations, true)
+	exhausted := requireBudgetExhaustion(t, err, exhaustedBudgetServerContinuations, turn.MaxServerContinuations, true)
 
 	for _, turn := range budgetHistory(sess) {
 		if turn.Kind == schema.TurnFailure && turn.Error != nil &&
@@ -1125,7 +1126,7 @@ func TestSession_PauseTurn_CancellationDuringChain(t *testing.T) {
 	if _, exhausted := budgetExhaustionFromError(err); exhausted {
 		t.Fatal("cancellation during a pause chain was reported as budget exhaustion")
 	}
-	if got := len(adapter.Requests()); got >= maxServerContinuations {
+	if got := len(adapter.Requests()); got >= turn.MaxServerContinuations {
 		t.Fatalf("cancellation made %d requests, want it to stop the chain before the budget", got)
 	}
 }

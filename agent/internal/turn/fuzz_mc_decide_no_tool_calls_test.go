@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package turn
 
 import (
 	"strings"
@@ -54,7 +54,7 @@ func FuzzMcDecideNoToolCalls(f *testing.F) {
 		}
 
 		// Retry XOR terminal.
-		terminal := dec.TerminalKind != noToolTerminalNone
+		terminal := dec.Terminal != NoToolCallsNone
 		if dec.Retry == terminal {
 			t.Fatalf("Retry and terminal not mutually exclusive: %+v", dec)
 		}
@@ -64,30 +64,30 @@ func FuzzMcDecideNoToolCalls(f *testing.F) {
 
 		// Counter accounting.
 		if noContent {
-			if dec.Tracker.consecutiveEmpty != in.consecutiveEmpty+1 {
-				t.Fatalf("consecutiveEmpty not incremented: %d -> %d", in.consecutiveEmpty, dec.Tracker.consecutiveEmpty)
+			if dec.tracker.consecutiveEmpty != in.consecutiveEmpty+1 {
+				t.Fatalf("consecutiveEmpty not incremented: %d -> %d", in.consecutiveEmpty, dec.tracker.consecutiveEmpty)
 			}
-			if dec.Tracker.totalEmpty != in.totalEmpty+1 {
-				t.Fatalf("totalEmpty not incremented: %d -> %d", in.totalEmpty, dec.Tracker.totalEmpty)
+			if dec.tracker.totalEmpty != in.totalEmpty+1 {
+				t.Fatalf("totalEmpty not incremented: %d -> %d", in.totalEmpty, dec.tracker.totalEmpty)
 			}
-			if dec.Tracker.consecutiveBareText != in.consecutiveBareText {
-				t.Fatalf("consecutiveBareText changed on empty path: %d -> %d", in.consecutiveBareText, dec.Tracker.consecutiveBareText)
+			if dec.tracker.consecutiveBareText != in.consecutiveBareText {
+				t.Fatalf("consecutiveBareText changed on empty path: %d -> %d", in.consecutiveBareText, dec.tracker.consecutiveBareText)
 			}
-			if dec.Tracker.totalBareText != in.totalBareText {
-				t.Fatalf("totalBareText changed on empty path: %d -> %d", in.totalBareText, dec.Tracker.totalBareText)
+			if dec.tracker.totalBareText != in.totalBareText {
+				t.Fatalf("totalBareText changed on empty path: %d -> %d", in.totalBareText, dec.tracker.totalBareText)
 			}
 			// Empty-budget exhaustion.
-			exhausted := dec.Tracker.consecutiveEmpty > maxEmptyRetries || dec.Tracker.totalEmpty > maxTotalEmptyResponses
+			exhausted := dec.tracker.consecutiveEmpty > MaxEmptyRetries || dec.tracker.totalEmpty > maxTotalEmptyResponses
 			if exhausted {
-				if dec.TerminalKind != noToolTerminalEmptyExhausted {
-					t.Fatalf("expected emptyExhausted, got %v", dec.TerminalKind)
+				if dec.Terminal != NoToolCallsEmptyExhausted {
+					t.Fatalf("expected emptyExhausted, got %v", dec.Terminal)
 				}
 			} else {
 				if !dec.Retry {
 					t.Fatalf("expected retry within budget: %+v", dec)
 				}
 				// Empty-steering variant mapping.
-				switch dec.Tracker.consecutiveEmpty {
+				switch dec.tracker.consecutiveEmpty {
 				case 1:
 					if !strings.Contains(dec.SteeringText, "Your previous response was empty") {
 						t.Fatalf("variant 1 mismatch: %q", dec.SteeringText)
@@ -103,21 +103,21 @@ func FuzzMcDecideNoToolCalls(f *testing.F) {
 				}
 			}
 		} else {
-			if dec.Tracker.consecutiveEmpty != 0 {
-				t.Fatalf("consecutiveEmpty not reset on bare-text branch: %d", dec.Tracker.consecutiveEmpty)
+			if dec.tracker.consecutiveEmpty != 0 {
+				t.Fatalf("consecutiveEmpty not reset on bare-text branch: %d", dec.tracker.consecutiveEmpty)
 			}
-			if dec.Tracker.consecutiveBareText != in.consecutiveBareText+1 {
-				t.Fatalf("consecutiveBareText not incremented: %d -> %d", in.consecutiveBareText, dec.Tracker.consecutiveBareText)
+			if dec.tracker.consecutiveBareText != in.consecutiveBareText+1 {
+				t.Fatalf("consecutiveBareText not incremented: %d -> %d", in.consecutiveBareText, dec.tracker.consecutiveBareText)
 			}
-			if dec.Tracker.totalBareText != in.totalBareText+1 {
-				t.Fatalf("totalBareText not incremented: %d -> %d", in.totalBareText, dec.Tracker.totalBareText)
+			if dec.tracker.totalBareText != in.totalBareText+1 {
+				t.Fatalf("totalBareText not incremented: %d -> %d", in.totalBareText, dec.tracker.totalBareText)
 			}
-			if dec.Tracker.totalEmpty != in.totalEmpty {
-				t.Fatalf("totalEmpty changed on bare-text path: %d -> %d", in.totalEmpty, dec.Tracker.totalEmpty)
+			if dec.tracker.totalEmpty != in.totalEmpty {
+				t.Fatalf("totalEmpty changed on bare-text path: %d -> %d", in.totalEmpty, dec.tracker.totalEmpty)
 			}
-			if dec.Tracker.consecutiveBareText > maxBareTextRetries || dec.Tracker.totalBareText > maxTotalBareTextResponses {
-				if dec.TerminalKind != noToolTerminalBareTextExhausted {
-					t.Fatalf("expected bareTextExhausted, got %v", dec.TerminalKind)
+			if dec.tracker.consecutiveBareText > MaxBareTextRetries || dec.tracker.totalBareText > maxTotalBareTextResponses {
+				if dec.Terminal != NoToolCallsBareTextExhausted {
+					t.Fatalf("expected bareTextExhausted, got %v", dec.Terminal)
 				}
 			} else {
 				if !dec.Retry {
