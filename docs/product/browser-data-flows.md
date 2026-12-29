@@ -425,9 +425,9 @@ for the background queue.
   preview. The inherited effort preview leaves out any Advanced effort override.
   It shows the configured launch effort adjusted to the model's supported
   levels, or the model's `defaultReasoningEffort` from `model/list` when no
-  effort is configured. The list belongs to the current host, harness and
-  directory. A refresh can change or withdraw that
-  default. The form ignores results from a previous selection and never copies
+  effort is configured. A refresh can fill in missing model limits from an
+  earlier list for the same host, harness and directory. The latest list can
+  change or withdraw the default. The form ignores results from a previous selection and never copies
   preview values into the draft or sends them as overrides on Start.
   A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already

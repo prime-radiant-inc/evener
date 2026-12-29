@@ -1700,37 +1700,45 @@ test("an open model picker updates in place when the hub announces a refreshed l
   expect(screen.getByRole("combobox", { name: "Model" })).toBeTruthy();
 });
 
-test("switching hosts clears the local tier and stays neutral when the new host omits its default", async () => {
-  const user = setupUser();
-  seedSources([
-    { id: "local", label: "Local", kind: "local", online: true },
-    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
-  ]);
-  const remote = deferred<LaunchConfigResolved>();
-  const row = { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true };
-  const preview = { effective: { model: "anthropic/claude-sonnet-4-5" }, layers: {}, provenance: {} };
-  const fake = readyClient((f) => {
-    f.on("model/list", () => ({ data: [{ ...row, defaultReasoningEffort: "high" }] }));
-    f.on("evener/launch/resolve", () => preview);
-    readyRemoteHost(f, {
-      "evener/launch/resolve": remote.promise,
-      "model/list": { data: [row] },
-      "evener/harnesses/list": routedDiscoveryDefault("evener/harnesses/list"),
+test.each([undefined, "medium"])(
+  "switching hosts drops local effort limits with remote effort %s",
+  async (reasoningEffort) => {
+    const user = setupUser();
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+    ]);
+    const remote = deferred<LaunchConfigResolved>();
+    const row = { provider: "anthropic", model: "claude-sonnet-4-5", supportsReasoning: true };
+    const preview = { effective: { model: "anthropic/claude-sonnet-4-5" }, layers: {}, provenance: {} };
+    const fake = readyClient((f) => {
+      f.on("model/list", () => ({
+        data: [{ ...row, defaultReasoningEffort: "high", reasoningEffortLevels: ["low", "high"] }],
+      }));
+      f.on("evener/launch/resolve", () => preview);
+      readyRemoteHost(f, {
+        "evener/launch/resolve": remote.promise,
+        "model/list": { data: [row] },
+        "evener/harnesses/list": routedDiscoveryDefault("evener/harnesses/list"),
+      });
     });
-  });
-  renderSpawn(fake);
-  await settled();
-  const pending = effortReadout().textContent;
-  await setWorkingDir(user, "/tmp/project");
-  await waitFor(() => expectEffortDefaultNames("high"));
-  await chooseHost("buildbox");
-  await waitFor(() => expect(effortReadout().textContent).toBe(pending));
-  await act(async () => remote.resolve(preview));
-  await waitFor(() => expectResolvedDefaultModel(preview.effective.model));
-  expect(effortSelect().value).toBe("");
-  expect(effortReadout().textContent).toBe(pending);
-  expect(effortOptionLabels()).not.toContain(effortReadout().textContent);
-});
+    renderSpawn(fake);
+    await settled();
+    const pending = effortReadout().textContent;
+    await setWorkingDir(user, "/tmp/project");
+    await waitFor(() => expectEffortDefaultNames("high"));
+    expect(effortOptionValues()).not.toContain("medium");
+    await chooseHost("buildbox");
+    await waitFor(() => expect(effortReadout().textContent).toBe(pending));
+    await act(async () => remote.resolve({ ...preview, effective: { ...preview.effective, reasoningEffort } }));
+    await waitFor(() => expectResolvedDefaultModel(preview.effective.model));
+    expect(effortSelect().value).toBe("");
+    expect(effortReadout().textContent).toBe(reasoningEffort ?? pending);
+    expect(effortOptionValues()).toContain("medium");
+    if (reasoningEffort) expectEffortDefaultNames(reasoningEffort);
+    else expect(effortOptionLabels()).not.toContain(pending);
+  },
+);
 
 // A host switch is a new scope, not newer data: the picker drops the old
 // host's list and loads the new host's from scratch, even though the switch

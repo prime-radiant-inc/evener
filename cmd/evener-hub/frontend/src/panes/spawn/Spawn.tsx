@@ -1035,30 +1035,6 @@ function SpawnForm({
   // unconfirmable state never blocks Start (same fail-open shape as
   // preflightDir).
   const noDefaultModel = resolvedDefaults !== null && (resolvedDefaults.model ?? "").trim() === "";
-  // The launchable-model catalog, loaded at pane level so the Effort select can
-  // read the selected model's own reasoningEffortLevels without waiting for a
-  // picker to open. null = not loaded or the load failed - the select stays on
-  // the fallback ladder.
-  const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
-  // Validity stamp for the pane catalog: the scope ("harness + cwd") the
-  // committed snapshot was fetched for, plus the loader identity that
-  // fetched it. The catalog merges snapshots across scopes for picker
-  // display continuity, but /model pre-start validation must only read a
-  // snapshot fetched for the CURRENT scope by the CURRENT loader: during
-  // the settle window after a cwd/harness change — or while a credential
-  // change-triggered refresh is pending — modelCatalog still holds the
-  // previous snapshot, and a value valid only there must not validate.
-  // null means never successfully loaded (or the last refresh failed): a
-  // /model value then cannot be validated against this scope at all, so the
-  // pre-start check treats it as "don't know" and forwards a shape-valid value
-  // for thread/start to judge (effort falls back to its ladder). Only a
-  // scope/loader MISMATCH is proven staleness and still fail-closes: there
-  // modelCatalog holds the previous snapshot, and a value valid only in that
-  // scope must not validate.
-  const [modelCatalogStamp, setModelCatalogStamp] = useState<{
-    scope: string;
-    loader: () => Promise<ModelCatalog>;
-  } | null>(null);
   // The inherited model supplies the effort ladder until a choice overrides it.
   const resolvedDefaultModel = (resolvedDefaults?.model ?? "").trim();
   const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
@@ -1406,6 +1382,7 @@ function SpawnForm({
     generation: number;
     entries: Map<string, Promise<ModelListResponse>>;
   }>({ client, instances: providerSetup.instances, generation: credentialsGeneration, entries: new Map() });
+  const modelListScope = `${submittedSource}\0${harness}\0${cwd}`;
   const loadModelList = useCallback(
     (refresh = false): Promise<ModelListResponse> => {
       if (
@@ -1421,8 +1398,7 @@ function SpawnForm({
         };
       }
       const cache = modelListCache.current.entries;
-      const key = `${submittedSource}\0${harness}\0${cwd}`;
-      const cached = cache.get(key);
+      const cached = cache.get(modelListScope);
       if (cached && !refresh) return cached;
 
       const request = hostRequest(client, submittedSource, "model/list", {
@@ -1433,13 +1409,13 @@ function SpawnForm({
       });
       let tracked: Promise<ModelListResponse>;
       tracked = request.catch((error) => {
-        if (cache.get(key) === tracked) cache.delete(key);
+        if (cache.get(modelListScope) === tracked) cache.delete(modelListScope);
         throw error;
       });
-      cache.set(key, tracked);
+      cache.set(modelListScope, tracked);
       return tracked;
     },
-    [client, submittedSource, harness, cwd, providerSetup.instances, credentialsGeneration],
+    [client, submittedSource, harness, cwd, modelListScope, providerSetup.instances, credentialsGeneration],
   );
   const filterCatalog = useCallback(
     (response: ModelListResponse): ModelListResponse => ({
@@ -1462,30 +1438,36 @@ function SpawnForm({
     [providerSetup.instances, providerInstancesSettled, sessionInstances, submittedSource],
   );
   const modelListRevision = useSameScopeRevision(submittedSource, credentialsGeneration, providerSetup.instances);
-  // Every model-valued control in the spawn pane consumes this one scoped
-  // response, including default-model adoption, so opening a picker and
-  // resolving the working directory share one model/list request.
-  // The pane retains the complete scoped response. Availability is derived
-  // without refetching; loadCatalog remains the picker-facing filtered adapter.
+  // Only refreshes of the same host, harness and directory can fill gaps
+  // from a richer snapshot. Loader identity also fences client, instance
+  // and credential changes while a pane or picker request is in flight.
+  const [modelCatalog, setModelCatalog] = useState<{
+    scope: string;
+    loader: typeof loadModelList | null;
+    catalog: ModelCatalog;
+  } | null>(null);
+  const currentModelList = useRef(loadModelList);
+  currentModelList.current = loadModelList;
   const loadCompleteCatalog = useCallback(
-    (refresh?: boolean) => loadModelList(refresh).then((response) => modelListToCatalog(response)),
-    [loadModelList],
-  );
-  const loadCatalog = useCallback(
-    (refresh?: boolean) => {
-      // ModelSwitchTrigger's contract: refresh:true must bypass the caller's
-      // cache. Without this, the pane's per-scope request cache could answer a
-      // post-connection refresh with the listing it fetched before connecting,
-      // and only providerConnected's own entries.clear() would be holding that
-      // apart - an invisible coupling the loader itself should own.
-      return loadModelList(refresh).then((response) => {
-        const complete = modelListToCatalog(response);
-        setModelCatalog((previous) => mergeCatalogSnapshot(previous, complete));
-        setModelCatalogStamp({ scope: `${harness}\0${cwd}`, loader: loadCompleteCatalog });
-        return modelListToCatalog(filterCatalog(response));
-      });
+    async (refresh?: boolean) => {
+      const response = await loadModelList(refresh);
+      if (currentModelList.current === loadModelList) {
+        const catalog = modelListToCatalog(response);
+        setModelCatalog((previous) => ({
+          scope: modelListScope,
+          loader: loadModelList,
+          catalog: mergeCatalogSnapshot(previous?.scope === modelListScope ? previous.catalog : null, catalog),
+        }));
+      }
+      return response;
     },
-    [loadModelList, filterCatalog, harness, cwd, loadCompleteCatalog],
+    [loadModelList, modelListScope],
+  );
+  // Picker availability is filtered from the same complete response the
+  // pane uses for defaults and effort. Forward refresh to bypass the cache.
+  const loadCatalog = useCallback(
+    async (refresh?: boolean) => modelListToCatalog(filterCatalog(await loadCompleteCatalog(refresh))),
+    [loadCompleteCatalog, filterCatalog],
   );
   // A successful access check returns to the draft that opened setup. The
   // connector has already retired its own operation; here we close the dialog
@@ -2127,65 +2109,25 @@ function SpawnForm({
     submittedSource,
   ]);
 
-  // Pane-level merged catalog for the Effort select's per-model ladder: the
-  // same model/list catalog the pickers load on demand. Reloads with the
-  // harness/cwd scope, exactly like loadCatalog itself. Fail-open: a rejected
-  // load leaves modelCatalog null and the select on the fallback ladder.
-  // Debounced because cwd updates straight from the path field's onChange. The
-  // catalog is scoped by harness+cwd, so it settles with the path instead of
-  // chasing every keystroke; model pickers call the same keyed loader on
-  // demand.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: harness/cwd are trigger-only deps - the effect body only snapshots them into requestScope, but must re-run (and re-stamp) whenever the scope they define changes, same idiom as the cursor-restore layout effect in the composer
+  // Load the model's effort ladder even if the picker never opens. Let
+  // the directory field settle instead of chasing every keystroke.
   useEffect(() => {
     if (!nativeSettings) return;
     let active = true;
-    // The scope this request fetches for, stamped on commit below. A scope
-    // change re-runs the effect and retires the previous run via active, so
-    // only the latest scope's response commits its stamp. loadCatalog's own
-    // identity is the full refresh-trigger key (client, harness, cwd,
-    // instances, generation), so stamping it invalidates the snapshot across
-    // credential/client refreshes too — not just scope changes.
-    const requestScope = `${harness}\0${cwd}`;
-    const requestLoader = loadCompleteCatalog;
     const settle = setTimeout(() => {
-      loadCompleteCatalog().then(
-        (catalog) => {
-          if (active) {
-            setModelCatalog((previous) => mergeCatalogSnapshot(previous, catalog));
-            setModelCatalogStamp({ scope: requestScope, loader: requestLoader });
-          }
-        },
-        () => {
-          // Fail the stamp closed on refresh failure: the merged catalog
-          // keeps serving display, but validation must not accept values
-          // against a snapshot a failed refresh may have left behind.
-          if (active) setModelCatalogStamp(null);
-        },
-      );
+      loadCompleteCatalog().catch(() => {
+        if (active) setModelCatalog((previous) => previous && { ...previous, loader: null });
+      });
     }, CATALOG_SETTLE_MS);
     return () => {
       active = false;
       clearTimeout(settle);
     };
   }, [loadCompleteCatalog, nativeSettings]);
-  // The catalog pre-start /model validation may read: the pane catalog only
-  // when its stamp matches the current scope AND the current loader, null
-  // otherwise. Display surfaces (pickers, effort ladder) keep the merged
-  // catalog for continuity; validation fail-closes through the mismatch
-  // window instead of accepting a value the new scope never offered.
-  const scopedModelCatalog =
-    modelCatalogStamp !== null &&
-    modelCatalogStamp.scope === `${harness}\0${cwd}` &&
-    modelCatalogStamp.loader === loadCompleteCatalog
-      ? modelCatalog
-      : null;
-  // Proven staleness: a snapshot committed for a DIFFERENT scope or loader.
-  // Unlike a never-committed catalog (stamp null), this is positive knowledge
-  // that the snapshot on hand belongs elsewhere, so validation fail-closes on
-  // it rather than treating the value as "don't know".
-  const modelCatalogScopeMismatch =
-    modelCatalogStamp !== null &&
-    (modelCatalogStamp.scope !== `${harness}\0${cwd}` || modelCatalogStamp.loader !== loadCompleteCatalog);
+  // A mismatched loader means the snapshot is stale. With no successful
+  // load or a failed refresh, leave validation of a well-formed /model to Start.
+  const scopedModelCatalog = modelCatalog?.loader === loadModelList ? modelCatalog.catalog : null;
+  const modelCatalogScopeMismatch = modelCatalog?.loader != null && modelCatalog.loader !== loadModelList;
 
   const allowAutomaticFallback = !remoteLaunch && usesEvenerModels && !providerConnectionScopeMatches;
   const slashModelMatch =
@@ -2585,30 +2527,18 @@ function SpawnForm({
     clearAdvancedOverride("reasoningEffort");
   }
 
-  // The picker already loaded the picked entry's catalog (with
-  // reasoningEffortLevels / supportsReasoning) when the user selected a model;
-  // merge that entry into the pane-level modelCatalog so the Effort ladder is
-  // correct immediately. Without this, the Effort select waits for the
-  // pane-level debounced catalog load (which may have failed enrichment, or
-  // not landed yet) and falls back to the generic ladder instead of the
-  // model's own.
+  // The picker can supply richer metadata for its selected entry. Only
+  // enrich the complete snapshot loaded by that picker.
   function handleModelPickEntry(entry: ModelCatalogEntry): void {
     handleModelChange(`${entry.provider}/${entry.model}`);
     setModelCatalog((prev) => {
-      const models = prev?.models ?? [];
-      const recent = prev?.recent ?? [];
-      const diagnostics = prev?.diagnostics ?? [];
-      const key = `${entry.provider}/${entry.model}`;
-      const idx = models.findIndex((m) => `${m.provider}/${m.model}` === key);
-      if (idx >= 0) {
-        const nextModels = [...models];
-        nextModels[idx] = mergeCatalogEntry(nextModels[idx], entry);
-        return { models: nextModels, recent, diagnostics };
-      }
-      return { models: [...models, entry], recent, diagnostics };
+      if (prev?.loader !== loadModelList) return prev;
+      const models = [...prev.catalog.models];
+      const idx = models.findIndex((m) => m.provider === entry.provider && m.model === entry.model);
+      if (idx >= 0) models[idx] = mergeCatalogEntry(models[idx], entry);
+      else models.push(entry);
+      return { ...prev, catalog: { ...prev.catalog, models } };
     });
-    // The successful picker load already stamped its complete raw response;
-    // this merge contributes only the picked entry's richer metadata.
   }
 
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
