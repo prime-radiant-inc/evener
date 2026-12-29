@@ -1345,11 +1345,12 @@ func TestInstances_RemoveFailsWhenTheStoredCredentialCannotBeCleared(t *testing.
 	if err := f.store.Set("work", "sk-stored"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-	f.ctl.auth.clearCredential = func(string) error { return errors.New("clear refused") }
+	clearErr := errors.New("clear refused")
+	f.ctl.auth.clearCredential = func(string) error { return clearErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "clear refused") {
+	if !errors.Is(err, clearErr) {
 		t.Fatalf("Remove = %v, want the stored-key cleanup failure", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-stored" {
@@ -1372,11 +1373,12 @@ func TestInstances_RemoveFailsWhenTheOAuthRecordCannotBeDeleted(t *testing.T) {
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, errors.New("delete refused") }
+	deleteErr := errors.New("delete refused")
+	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, deleteErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "delete refused") {
+	if !errors.Is(err, deleteErr) {
 		t.Fatalf("Remove = %v, want the OAuth-record cleanup failure", err)
 	}
 	if _, loadErr := authopenai.LoadAuth(f.stateDir, "work"); loadErr != nil {
@@ -1535,11 +1537,12 @@ func TestInstances_RemoveRestoresTheStoredKeyWhenTheOAuthRecordCannotBeDeleted(t
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, errors.New("delete refused") }
+	deleteErr := errors.New("delete refused")
+	f.ctl.auth.deleteAuth = func(string, string) (bool, error) { return false, deleteErr }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
-	if err == nil || !strings.Contains(err.Error(), "delete refused") {
+	if !errors.Is(err, deleteErr) {
 		t.Fatalf("Remove = %v, want the OAuth-record cleanup failure", err)
 	}
 	if v, _ := f.store.Get("work"); v != "sk-stored" {
