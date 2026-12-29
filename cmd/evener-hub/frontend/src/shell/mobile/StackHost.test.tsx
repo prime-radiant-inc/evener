@@ -2757,6 +2757,55 @@ async function mountScrollPane({
   }
 }
 
+async function mountMobileNotes({
+  ref,
+  scrollHeight,
+}: {
+  ref: string;
+  scrollHeight: number | ((notes: HTMLElement) => number);
+}) {
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  window.history.replaceState({}, "", "/");
+  const restoreViewport = installMobileViewport();
+  const restore = () => {
+    topNotesStore.getState().resetForTests();
+    restoreViewport();
+    vi.unstubAllGlobals();
+  };
+  try {
+    const client = activityClient();
+    client.on("thread/read", ({ ref }) => {
+      const result = activityDetailsThread(ref, {
+        turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
+      });
+      result.thread.evener.capabilities.sharedNotes = true;
+      return result;
+    });
+    connectionStore.getState().connect(client);
+    workspaceStore.getState().openPane("session", { ref });
+    const host = render(
+      <ClientProvider client={client}>
+        <StackHost />
+      </ClientProvider>,
+    );
+    const notes = await screen.findByTestId("top-notes-panel");
+    Object.defineProperty(notes, "offsetHeight", { configurable: true, value: 44 });
+    const bar = screen.getByTestId("topbar");
+    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
+    const scroller = document.querySelector("[data-reading-scroll-host] > *");
+    if (!(scroller instanceof HTMLElement)) throw new Error("missing transcript scroller");
+    if (typeof scrollHeight === "function") {
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight(notes) });
+    } else {
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: scrollHeight });
+    }
+    return { host, notes, bar, scroller, client, restore };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
 test.each([
   { paneType: "session" as const, params: { ref: "local:a" }, collapses: true },
   {
@@ -3258,34 +3307,9 @@ test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New 
 });
 
 test("mobile notes tuck in the reading direction and return on reversal or explicit open", async () => {
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
-  window.history.replaceState({}, "", "/");
-  const restoreViewport = installMobileViewport();
   const ref = "remote:mobile-notes";
-  const client = activityClient();
-  client.on("thread/read", ({ ref }) => {
-    const result = activityDetailsThread(ref, {
-      turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
-    });
-    result.thread.evener.capabilities.sharedNotes = true;
-    return result;
-  });
-  connectionStore.getState().connect(client);
-  workspaceStore.getState().openPane("session", { ref });
+  const { host, notes, bar, scroller, client, restore } = await mountMobileNotes({ ref, scrollHeight: 2400 });
   try {
-    const host = render(
-      <ClientProvider client={client}>
-        <StackHost />
-      </ClientProvider>,
-    );
-    const notes = await screen.findByTestId("top-notes-panel");
-    Object.defineProperty(notes, "offsetHeight", { configurable: true, value: 44 });
-    const bar = screen.getByTestId("topbar");
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
-    const scroller = document.querySelector("[data-reading-scroll-host] > *");
-    if (!scroller) throw new Error("missing transcript scroller");
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
-
     // The initial end landing can move again with the same measured height.
     // Neither automatic offset establishes the reader's direction.
     dispatchScroll(scroller, 1800);
@@ -3410,46 +3434,19 @@ test("mobile notes tuck in the reading direction and return on reversal or expli
     expect(scroller.scrollTop).toBe(46);
     host.unmount();
   } finally {
-    topNotesStore.getState().resetForTests();
-    restoreViewport();
-    vi.unstubAllGlobals();
+    restore();
   }
 });
 
 test("a reversal that arrives with a measurement height change still reveals Notes", async () => {
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
-  window.history.replaceState({}, "", "/");
-  const restoreViewport = installMobileViewport();
   const ref = "remote:notes-reversal-coalesced";
-  const client = activityClient();
-  client.on("thread/read", ({ ref }) => {
-    const result = activityDetailsThread(ref, {
-      turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
-    });
-    result.thread.evener.capabilities.sharedNotes = true;
-    return result;
+  // A measurement below the reader changes the transcript's extent without
+  // moving the offset the reader holds.
+  const { host, notes, bar, scroller, restore } = await mountMobileNotes({
+    ref,
+    scrollHeight: (notes) => (notes.closest("[data-notes-hidden]") ? 2356 : 2400),
   });
-  connectionStore.getState().connect(client);
-  workspaceStore.getState().openPane("session", { ref });
   try {
-    const host = render(
-      <ClientProvider client={client}>
-        <StackHost />
-      </ClientProvider>,
-    );
-    const notes = await screen.findByTestId("top-notes-panel");
-    Object.defineProperty(notes, "offsetHeight", { configurable: true, value: 44 });
-    const bar = screen.getByTestId("topbar");
-    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
-    const scroller = document.querySelector("[data-reading-scroll-host] > *");
-    if (!(scroller instanceof HTMLElement)) throw new Error("missing transcript scroller");
-    // A measurement below the reader changes the transcript's extent without
-    // moving the offset the reader holds.
-    Object.defineProperty(scroller, "scrollHeight", {
-      configurable: true,
-      get: () => (notes.closest("[data-notes-hidden]") ? 2356 : 2400),
-    });
-
     // A wheel takes the port out of its opening hold, as the browser's first
     // gesture does; the first event then only observes the opening height.
     fireEvent.wheel(scroller, { deltaY: 240 });
@@ -3502,9 +3499,7 @@ test("a reversal that arrives with a measurement height change still reveals Not
     expect(notes.closest("[data-notes-hidden]")).toBeNull();
     host.unmount();
   } finally {
-    topNotesStore.getState().resetForTests();
-    restoreViewport();
-    vi.unstubAllGlobals();
+    restore();
   }
 });
 
