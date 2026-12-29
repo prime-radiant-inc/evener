@@ -126,11 +126,15 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 
 ### `serve` options
 
-`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root`, `--manager` and `--session-spawning`.
+`serve` takes all one-shot options except `--resume-with`, `--list-sessions`, `--no-default-marketplaces`, `--timeout` and `--ask-responder`.
+
+It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root`, `--manager`, `--session-spawning` and `--peer-messaging`.
 
 `--manager` starts the session as a [Manager](automation.md#manager-sessions). It is saved with the session and can't be turned off.
 
 `--session-spawning` allows a fresh native root session to [start independent sessions](automation.md#sessions-that-start-sessions). It is saved with the session and is not reapplied on resume. The [host default](configuration.md#session-spawning) is off.
+
+`--peer-messaging` lets the session list and message other sessions on the same hub. The hub passes its `peer_messaging` setting when it starts the session.
 
 On SIGTERM, a turn in progress is kept and resumes at the next start. An explicit Stop ends it as interrupted. To connect a client, see [Integrations](integrations.md).
 
@@ -245,6 +249,7 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--vision-model` | session model | model that describes images: `off`, `provider/model` or `model` |
 | `--reasoning-effort` | unset | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `none` |
 | `--dir` | current directory | working directory |
+| `--worktree-dir` | under the state root | create managed worktrees under `<dir>/<project id>` for an absolute path, or inside the main checkout for a relative path |
 | `--timeout` | `0` | overall run timeout; `0` disables |
 | `--max-rounds` | unlimited | tool rounds per input; `0` or `-1` is unlimited |
 | `--sandbox` | `off` | `off`, `read-only`, `workspace-write` or `restricted` |
