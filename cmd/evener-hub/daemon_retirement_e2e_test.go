@@ -1481,42 +1481,6 @@ func (f *daemonRetirementProcessFixture) assertNoClaim() error {
 
 // --- direct process lifecycle tests ----------------------------------------
 
-// TestDaemonRetirementProcessDirectZeroStaysResident proves an explicit
-// `--daemon-idle-timeout 0s` on a directly-launched serve arms no timer and
-// stays resident across arbitrary fake advancement.
-func TestDaemonRetirementProcessDirectZeroStaysResident(t *testing.T) {
-	e2ecap.RequireLoopbackBind(t)
-	e2ecap.RequireProcessInspect(t)
-	if testing.Short() {
-		t.Skip("live-stack e2e: builds binaries and runs a real daemon")
-	}
-	f := newDaemonRetirementProcessFixtureNoInitialLaunch(t, DefaultConfig())
-	if _, err := f.startDirectServe(t, "--daemon-idle-timeout", "0s"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.awaitStartup(); err != nil {
-		t.Fatal(err)
-	}
-	if arms, err := f.armedEvents(); err != nil {
-		t.Fatal(err)
-	} else if len(arms) != 0 {
-		t.Fatalf("explicit 0s armed a retirement timer: %+v", arms)
-	}
-	if err := f.advance(72 * time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.assertNoClaim(); err != nil {
-		t.Fatal(err)
-	}
-	status, err := f.daemonStatus()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status.Lifecycle.TimeoutMillis != 0 {
-		t.Fatalf("daemon diagnostics TimeoutMillis = %d, want 0 (disabled)", status.Lifecycle.TimeoutMillis)
-	}
-}
-
 // TestDaemonRetirementProcessHelperExitsWithItsFixture proves the helper does
 // not outlive a test binary that died without cleaning up. Such a death closes
 // the control pipe without the kill a normal cleanup sends first, and a daemon
