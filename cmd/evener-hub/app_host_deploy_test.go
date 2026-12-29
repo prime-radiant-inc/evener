@@ -108,6 +108,19 @@ func deployTestConfigPath(t *testing.T, entries ...hostreg.Host) string {
 	return configPath
 }
 
+// restartAttachFixture builds the restart-attach fixture: the entry at the
+// next generation and incarnation with its hub.toml written, and the before
+// and after probe times.
+func restartAttachFixture(t *testing.T, entry hostreg.Host) (hostreg.Host, string, time.Time, time.Time) {
+	t.Helper()
+	entry.Generation = 2
+	entry.IncarnationID = "inc-new"
+	configPath := deployTestConfigPath(t, entry)
+	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+	after := before.Add(time.Minute)
+	return entry, configPath, before, after
+}
+
 // restartProbeScript scripts the two probes a restart-follows operation makes:
 // the pre-replacement probe (beforeVersion at before) and the post-operation
 // refresh probe (afterVersion at after).
