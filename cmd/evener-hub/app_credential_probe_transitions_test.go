@@ -230,15 +230,15 @@ func requireRefused(t *testing.T, got probeOutcome, forbidden string, why string
 	}
 }
 
-// requireCurrent fails unless the probe settled without error and reported want
-// as its verdict.
-func requireCurrent(t *testing.T, got probeOutcome, want string, why string) {
+// requireCurrent fails unless the probe settled without error and reported
+// success.
+func requireCurrent(t *testing.T, got probeOutcome, why string) {
 	t.Helper()
 	if got.err != nil {
 		t.Fatalf("%s: %v", why, got.err)
 	}
-	if got.resp.Status != want {
-		t.Fatalf("status = %q (%q), want %q", got.resp.Status, got.resp.Message, want)
+	if got.resp.Status != appwire.AuthTestStatusSuccess {
+		t.Fatalf("status = %q (%q), want success", got.resp.Status, got.resp.Message)
 	}
 }
 
@@ -551,7 +551,12 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 
 		b.unleash()
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusAuthRejected, "equal effective access refused a pending probe")
+		if got.err != nil {
+			t.Fatalf("equal effective access refused a pending probe: %v", got.err)
+		}
+		if got.resp.Status != appwire.AuthTestStatusAuthRejected {
+			t.Fatalf("probe status = %q (%q), want the standing rejection's own answer", got.resp.Status, got.resp.Message)
+		}
 		if f.status(t, "anthropic").Error == "" {
 			t.Fatal("the standing rejection disappeared after the probe settled")
 		}
@@ -629,7 +634,12 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		}
 		b.unleash()
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusAuthRejected, "a refused-before-write edit refused the pending probe")
+		if got.err != nil {
+			t.Fatalf("a refused-before-write edit refused the pending probe: %v", got.err)
+		}
+		if got.resp.Status != appwire.AuthTestStatusAuthRejected {
+			t.Fatalf("probe status = %q (%q), want the standing rejection's answer", got.resp.Status, got.resp.Message)
+		}
 		if f.status(t, "local").Error == "" {
 			t.Fatal("the standing rejection disappeared after the probe settled")
 		}
@@ -741,7 +751,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusSuccess, "an edit that re-authored the same access refused the probe")
+		requireCurrent(t, got, "an edit that re-authored the same access refused the probe")
 	})
 
 	t.Run("model-only change keeps the probe current", func(t *testing.T) {
@@ -757,7 +767,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusSuccess, "a model-only change refused the probe")
+		requireCurrent(t, got, "a model-only change refused the probe")
 	})
 
 	t.Run("unrelated instance access edit keeps the probe current", func(t *testing.T) {
@@ -772,7 +782,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusSuccess, "an unrelated instance's edit refused this probe")
+		requireCurrent(t, got, "an unrelated instance's edit refused this probe")
 	})
 
 	t.Run("failed edit that rolls back keeps the probe current", func(t *testing.T) {
@@ -790,7 +800,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusSuccess, "a rolled-back edit refused the probe")
+		requireCurrent(t, got, "a rolled-back edit refused the probe")
 	})
 
 	t.Run("stored key replacement refuses the probe that dialed the old key", func(t *testing.T) {
@@ -919,7 +929,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusSuccess, "an edit that re-authored the template the instance already resolves from refused the probe")
+		requireCurrent(t, got, "an edit that re-authored the template the instance already resolves from refused the probe")
 		reqs := b.requests()
 		if len(reqs) != 1 || reqs[0].quotaProject != "fixture-project" {
 			t.Fatalf("probe requests = %+v, want the one held check still carrying the quota-project header", reqs)
@@ -969,7 +979,12 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		requireCurrent(t, got, appwire.AuthTestStatusAuthRejected, "an edit that changed no request refused the pending probe")
+		if got.err != nil {
+			t.Fatalf("an edit that changed no request refused the pending probe: %v", got.err)
+		}
+		if got.resp.Status != appwire.AuthTestStatusAuthRejected {
+			t.Fatalf("probe status = %q (%q), want the standing rejection's own answer", got.resp.Status, got.resp.Message)
+		}
 		if f.status(t, "local").Error == "" {
 			t.Fatal("the standing rejection disappeared after the probe settled")
 		}
