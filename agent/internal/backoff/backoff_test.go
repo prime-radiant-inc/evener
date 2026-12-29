@@ -45,7 +45,7 @@ func TestBackoffTimerFiringOwnsTheTimerUntilSuperseded(t *testing.T) {
 	}
 
 	_, stale := b.Arm()
-	b.Disarm()
+	b.disarm()
 	_, current := b.Arm()
 	if b.Fire(stale) || !b.Fire(current) {
 		t.Fatalf("only the newest arm may fire after a disarm and re-arm")

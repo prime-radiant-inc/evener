@@ -87,24 +87,24 @@ func (b *Timer) Fire(generation int) bool {
 	return true
 }
 
-// Disarm strands an armed firing and leaves the backoff delay where it is.
-func (b *Timer) Disarm() {
+// disarm strands an armed firing and leaves the backoff delay where it is.
+func (b *Timer) disarm() {
 	b.generation++
 	b.active = false
 }
 
-// DisarmIfArmed is Disarm for a timer that may not be armed: an idle timer
+// DisarmIfArmed is disarm for a timer that may not be armed: an idle timer
 // keeps its generation.
 func (b *Timer) DisarmIfArmed() {
 	if b.active {
-		b.Disarm()
+		b.disarm()
 	}
 }
 
 // Reset ends the backoff episode: it strands an armed firing and returns the
 // delay to the initial one.
 func (b *Timer) Reset() {
-	b.Disarm()
+	b.disarm()
 	b.delay = InitialDelay
 }
 

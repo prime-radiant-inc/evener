@@ -7,6 +7,20 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 )
 
+func TestBackoffDelayCallersKeepTheirSchedules(t *testing.T) {
+	ms := time.Millisecond
+	for attempt, want := range []time.Duration{20 * ms, 40 * ms, 50 * ms, 50 * ms} {
+		if got := shellFinalizeBackoff(attempt); got != want {
+			t.Fatalf("shellFinalizeBackoff(%d) = %v, want %v", attempt, got, want)
+		}
+	}
+	for attempt, want := range []time.Duration{20 * ms, 40 * ms, 80 * ms, 160 * ms, 200 * ms, 200 * ms} {
+		if got := durabilityRetryBackoff(attempt); got != want {
+			t.Fatalf("durabilityRetryBackoff(%d) = %v, want %v", attempt, got, want)
+		}
+	}
+}
+
 // Each retry rail is a generation-guarded one-shot timer: a reset that lands
 // while the timer is armed strands that firing, and a firing that stays current
 // doubles the delay for the next arm. These pin both for the rails whose
