@@ -179,79 +179,96 @@ test("past the stuck threshold a retry still surfaces the silence rather than hi
   expect(el.textContent).toContain(formatExactGap(630_000));
 });
 
-// Component 1's second honesty rule: the denominator must be the effective
-// bound (AttemptCap), which can differ from the raw policy budget once a
-// consume-phase failure drops it - a fail-fast group at attempt 3 of a
-// cap-4 group, not the maxAttempts:11 the notification also still carries.
-test("renders the attemptCap denominator, not maxAttempts", () => {
-  render(
-    <LivenessLine
-      lastFrameAt={0}
-      now={30_000}
-      active={true}
-      sessionRef="s1"
-      turnId="turn_0"
-      retry={rawRetry({ attempt: 3, maxAttempts: 11, attemptCap: 4, delayMs: 5_000, receivedAt: 30_000 })}
-    />,
-  );
-  expect(screen.getByTestId("liveness-line").textContent).toBe(
+type RetryTextRow = [
+  name: string,
+  lastFrameAt: number,
+  now: number,
+  primaryModel: string | undefined,
+  overrides: Parameters<typeof rawRetry>[0],
+  expected: string,
+];
+
+const retryTextRows: RetryTextRow[] = [
+  // Component 1's second honesty rule: the denominator must be the effective
+  // bound (AttemptCap), which can differ from the raw policy budget once a
+  // consume-phase failure drops it - a fail-fast group at attempt 3 of a
+  // cap-4 group, not the maxAttempts:11 the notification also still carries.
+  [
+    "renders the attemptCap denominator, not maxAttempts",
+    0,
+    30_000,
+    undefined,
+    { attempt: 3, maxAttempts: 11, attemptCap: 4, delayMs: 5_000, receivedAt: 30_000 },
     "rate limited — attempt 3/4 — retrying in 5s — 5s on this call",
-  );
-});
-
-// A hub too old to send AttemptCap reports it as 0 (attemptCap is a required
-// wire field, but an old daemon's payload omits it, so the reducer stores the
-// JSON zero value) - rendering "attempt 3/0" would promise a denominator that
-// was never honest, so the chip drops the "/N" entirely rather than
-// substituting maxAttempts or any other budget.
-test("omits the denominator entirely when attemptCap is 0 (a hub too old to send it)", () => {
-  render(
-    <LivenessLine
-      lastFrameAt={0}
-      now={30_000}
-      active={true}
-      sessionRef="s1"
-      turnId="turn_0"
-      retry={rawRetry({ attempt: 3, maxAttempts: 11, attemptCap: 0, delayMs: 5_000, receivedAt: 30_000 })}
-    />,
-  );
-  expect(screen.getByTestId("liveness-line").textContent).toBe(
+  ],
+  // A hub too old to send AttemptCap reports it as 0 (attemptCap is a required
+  // wire field, but an old daemon's payload omits it, so the reducer stores the
+  // JSON zero value) - rendering "attempt 3/0" would promise a denominator that
+  // was never honest, so the chip drops the "/N" entirely rather than
+  // substituting maxAttempts or any other budget.
+  [
+    "omits the denominator entirely when attemptCap is 0 (a hub too old to send it)",
+    0,
+    30_000,
+    undefined,
+    { attempt: 3, maxAttempts: 11, attemptCap: 0, delayMs: 5_000, receivedAt: 30_000 },
     "rate limited — attempt 3 — retrying in 5s — 5s on this call",
-  );
-});
-
-test("shows the retry's model tag when a fallback chain walk switched off the session's primary model", () => {
-  render(
-    <LivenessLine
-      lastFrameAt={0}
-      now={30_000}
-      active={true}
-      sessionRef="s1"
-      turnId="turn_0"
-      primaryModel="claude-opus-4"
-      retry={rawRetry({ attempt: 1, attemptCap: 4, delayMs: 5_000, model: "gpt-5", receivedAt: 30_000 })}
-    />,
-  );
-  expect(screen.getByTestId("liveness-line").textContent).toBe(
+  ],
+  [
+    "shows the retry's model tag when a fallback chain walk switched off the session's primary model",
+    0,
+    30_000,
+    "claude-opus-4",
+    { attempt: 1, attemptCap: 4, delayMs: 5_000, model: "gpt-5", receivedAt: 30_000 },
     "rate limited (gpt-5) — attempt 1/4 — retrying in 5s — 5s on this call",
-  );
-});
+  ],
+  [
+    "omits the model tag when the retry's model matches the session's primary model - same model, still failing",
+    0,
+    30_000,
+    "claude-opus-4",
+    { attempt: 1, attemptCap: 4, delayMs: 5_000, model: "claude-opus-4", receivedAt: 30_000 },
+    "rate limited — attempt 1/4 — retrying in 5s — 5s on this call",
+  ],
+  // Web-only difference from the TUI (task 11 brief): once a delta has landed
+  // since the retry was reported, the wait it described is over, so the line
+  // says "in progress" instead of leaving a stale "retrying in 60s" countdown
+  // sitting there next to live output.
+  [
+    "renders 'in progress' once a frame has landed since the retry was reported, instead of clearing",
+    5_000,
+    30_000,
+    undefined,
+    { receivedAt: 0 },
+    "rate limited — attempt 9/11 — in progress — 5s on this call",
+  ],
+  // The other half of the same rule (spec: "delay expired, or a delta
+  // arrived"): even with no frame yet, once the reported delay has elapsed the
+  // wait itself is over, so the line stops counting down a delay that's
+  // already spent.
+  [
+    "renders 'in progress' once the reported delay has elapsed, even with no new frame yet",
+    0,
+    70_000,
+    undefined,
+    { receivedAt: 0, delayMs: 60_000 },
+    "rate limited — attempt 9/11 — in progress — 5s on this call",
+  ],
+];
 
-test("omits the model tag when the retry's model matches the session's primary model - same model, still failing", () => {
+test.each(retryTextRows)("%s", (_name, lastFrameAt, now, primaryModel, overrides, expected) => {
   render(
     <LivenessLine
-      lastFrameAt={0}
-      now={30_000}
+      lastFrameAt={lastFrameAt}
+      now={now}
       active={true}
       sessionRef="s1"
       turnId="turn_0"
-      primaryModel="claude-opus-4"
-      retry={rawRetry({ attempt: 1, attemptCap: 4, delayMs: 5_000, model: "claude-opus-4", receivedAt: 30_000 })}
+      primaryModel={primaryModel}
+      retry={rawRetry(overrides)}
     />,
   );
-  expect(screen.getByTestId("liveness-line").textContent).toBe(
-    "rate limited — attempt 1/4 — retrying in 5s — 5s on this call",
-  );
+  expect(screen.getByTestId("liveness-line").textContent).toBe(expected);
 });
 
 test("shows the retry group's elapsed time from groupElapsedMs", () => {
@@ -266,46 +283,6 @@ test("shows the retry group's elapsed time from groupElapsedMs", () => {
     />,
   );
   expect(screen.getByTestId("liveness-line").textContent).toContain(formatExactGap(14 * 60_000));
-});
-
-// Web-only difference from the TUI (task 11 brief): once a delta has landed
-// since the retry was reported, the wait it described is over, so the line
-// says "in progress" instead of leaving a stale "retrying in 60s" countdown
-// sitting there next to live output.
-test("renders 'in progress' once a frame has landed since the retry was reported, instead of clearing", () => {
-  render(
-    <LivenessLine
-      lastFrameAt={5_000}
-      now={30_000}
-      active={true}
-      sessionRef="s1"
-      turnId="turn_0"
-      retry={rawRetry({ receivedAt: 0 })}
-    />,
-  );
-  expect(screen.getByTestId("liveness-line").textContent).toBe(
-    "rate limited — attempt 9/11 — in progress — 5s on this call",
-  );
-});
-
-// The other half of the same rule (spec: "delay expired, or a delta
-// arrived"): even with no frame yet, once the reported delay has elapsed the
-// wait itself is over, so the line stops counting down a delay that's
-// already spent.
-test("renders 'in progress' once the reported delay has elapsed, even with no new frame yet", () => {
-  render(
-    <LivenessLine
-      lastFrameAt={0}
-      now={70_000}
-      active={true}
-      sessionRef="s1"
-      turnId="turn_0"
-      retry={rawRetry({ receivedAt: 0, delayMs: 60_000 })}
-    />,
-  );
-  expect(screen.getByTestId("liveness-line").textContent).toBe(
-    "rate limited — attempt 9/11 — in progress — 5s on this call",
-  );
 });
 
 // --- a usage-limit wait (issue #6657) ---------------------------------------
@@ -440,22 +417,7 @@ test("a background job finishing during a usage-limit wait does not end the wait
   let model = hydrateThread({ thread: testThread({ status: { type: "active" } }) }, "s1", receivedAt);
   model = applyNotification(
     model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_1",
-        ref: "s1",
-        turnId: "turn_0",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: sixHours,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 1,
-        resumesAt: receivedAt + sixHours,
-      },
-    },
+    quotaRetryFrame(1, { delayMs: sixHours, resumesAt: receivedAt + sixHours }),
     receivedAt,
   );
   // A job ending mid-wait: scalar-only, so it restamps lastFrameAt and never
@@ -539,26 +501,7 @@ test("a read showing the turn resumed retires a quota retry retained from before
   const now = 1_000_000;
   const sixHours = 6 * 60 * 60_000;
   let model = hydrateThread({ thread: testThread({ status: { type: "active" } }) }, "s1", now - 5_000);
-  model = applyNotification(
-    model,
-    {
-      method: "evener/thread/modelRetry",
-      params: {
-        threadId: "thr_1",
-        ref: "s1",
-        turnId: "turn_0",
-        attempt: 1,
-        maxAttempts: 0,
-        delayMs: sixHours,
-        errorClass: "quota_exceeded",
-        groupElapsedMs: 5_000,
-        attemptCap: 0,
-        waitStartedAt: 3,
-        resumesAt: now + sixHours,
-      },
-    },
-    now - 5_000,
-  );
+  model = applyNotification(model, quotaRetryFrame(3, { delayMs: sixHours, resumesAt: now + sixHours }), now - 5_000);
   expect(model.modelRetry?.errorClass).toBe("quota_exceeded");
 
   // The reconnect read: the same turn, still running, and NO wait - the
