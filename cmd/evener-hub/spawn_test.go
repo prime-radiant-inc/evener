@@ -1228,138 +1228,167 @@ func TestHubSpawnerListsModelsFromEvenerLaunchContract(t *testing.T) {
 	}
 }
 
-// TestListEvenerLaunchModelContractCarriesModelFacts: the launch contract's
-// models are the picker's primary source and the spawn composer's inputs, so
-// the facts a child's contract states must survive the hub's parse instead of
-// being flattened to provider/model.
-func TestListEvenerLaunchModelContractCarriesModelFacts(t *testing.T) {
+// TestListEvenerLaunchModelContractCarriesWarnings: the launch contract's
+// models are the picker's primary source, so a resolved row's registry warning
+// (a global-only model under a regional Vertex location) must survive the
+// parse instead of being flattened to provider/model.
+func TestListEvenerLaunchModelContractCarriesWarnings(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		contract string
-		check    func(t *testing.T, resp appwire.ModelListResponse)
-	}{
-		{
-			// The launch contract's models are the picker's primary source, so a
-			// resolved row's registry warning (a global-only model under a regional
-			// Vertex location) must survive the parse instead of being flattened to
-			// provider/model.
-			name:     "warnings survive",
-			contract: `{"protocol":"` + appwire.ProtocolVersion + `","models":[{"provider":"vertex","model":"gemini-3.5-flash","warnings":["regional Vertex location \\"us-central1\\" does not serve Gemini 3 or later; use global, us, or eu for gemini-3.5-flash"]}]}`,
-			check: func(t *testing.T, resp appwire.ModelListResponse) {
-				if len(resp.Data) != 1 {
-					t.Fatalf("data=%+v, want one model", resp.Data)
-				}
-				got := resp.Data[0]
-				if got.Provider != "vertex" || got.Model != "gemini-3.5-flash" {
-					t.Fatalf("descriptor=%+v", got)
-				}
-				if !slices.ContainsFunc(got.Warnings, func(w string) bool {
-					return strings.Contains(w, "regional Vertex location")
-				}) {
-					t.Fatalf("warnings=%v, want the regional-location note", got.Warnings)
-				}
-			},
-		},
-		{
-			// The launch contract's instance-default marker decides whether
-			// onboarding may adopt a model automatically, so the child's JSON must
-			// survive the parse instead of being flattened to provider/model.
-			name:     "instance default survives",
-			contract: `{"protocol":"` + appwire.ProtocolVersion + `","models":[{"provider":"team","model":"chosen","instanceDefault":true},{"provider":"team","model":"first"}]}`,
-			check: func(t *testing.T, resp appwire.ModelListResponse) {
-				if len(resp.Data) != 2 {
-					t.Fatalf("data=%+v, want two models", resp.Data)
-				}
-				if got := resp.Data[0]; got.Provider != "team" || got.Model != "chosen" || !got.InstanceDefault {
-					t.Fatalf("descriptor=%+v, want team/chosen marked as the instance default", got)
-				}
-				if got := resp.Data[1]; got.Provider != "team" || got.Model != "first" || got.InstanceDefault {
-					t.Fatalf("descriptor=%+v, want team/first unmarked", got)
-				}
-			},
-		},
-		{
-			// The contract's rows are appwire.ModelDescriptor, and a capability the
-			// child's contract states — context window, token limits, tools, vision,
-			// costs — must survive the hub's parse into the composer's model list,
-			// not be rebuilt down to a hand-maintained subset that silently drops
-			// whatever was not re-listed (the failure mode behind 52315a95de, fixed
-			// wholesale).
-			name:     "every stated capability survives",
-			contract: `{"protocol":"` + appwire.ProtocolVersion + `","models":[{"provider":"team","model":"glm-5.3","contextWindow":200000,"maxInputTokens":190000,"maxOutputTokens":32000,"supportsTools":true,"supportsVision":true,"inputCostPerMillion":3,"outputCostPerMillion":15}]}`,
-			check: func(t *testing.T, resp appwire.ModelListResponse) {
-				if len(resp.Data) != 1 {
-					t.Fatalf("data=%+v, want one model", resp.Data)
-				}
-				got := resp.Data[0]
-				if got.ContextWindow == nil || *got.ContextWindow != 200000 {
-					t.Fatalf("contextWindow=%v, want the stated 200000", got.ContextWindow)
-				}
-				if got.MaxInputTokens == nil || *got.MaxInputTokens != 190000 {
-					t.Fatalf("maxInputTokens=%v, want the stated 190000", got.MaxInputTokens)
-				}
-				if got.MaxOutputTokens == nil || *got.MaxOutputTokens != 32000 {
-					t.Fatalf("maxOutputTokens=%v, want the stated 32000", got.MaxOutputTokens)
-				}
-				if got.SupportsTools == nil || !*got.SupportsTools {
-					t.Fatalf("supportsTools=%v, want the stated tools support", got.SupportsTools)
-				}
-				if got.SupportsVision == nil || !*got.SupportsVision {
-					t.Fatalf("supportsVision=%v, want the stated vision support", got.SupportsVision)
-				}
-				if got.InputCostPerMillion == nil || *got.InputCostPerMillion != 3 {
-					t.Fatalf("inputCostPerMillion=%v, want the stated 3", got.InputCostPerMillion)
-				}
-				if got.OutputCostPerMillion == nil || *got.OutputCostPerMillion != 15 {
-					t.Fatalf("outputCostPerMillion=%v, want the stated 15", got.OutputCostPerMillion)
-				}
-			},
-		},
-		{
-			// The spawn composer builds its effort options from the served
-			// descriptor's ladder (catalogEffortLevels), so the child's
-			// reasoning-effort facts must survive the parse instead of being flattened
-			// to provider/model - a flattened row falls back to a generic ladder, and
-			// the composer's levels stop matching the running session's.
-			name:     "effort levels survive",
-			contract: `{"protocol":"` + appwire.ProtocolVersion + `","models":[{"provider":"lunaroute","model":"glm-5.3","reasoningEffortLevels":["low","high","max"],"supportsReasoning":true},{"provider":"lunaroute","model":"plain"}]}`,
-			check: func(t *testing.T, resp appwire.ModelListResponse) {
-				if len(resp.Data) != 2 {
-					t.Fatalf("data=%+v, want two models", resp.Data)
-				}
-				glm := resp.Data[0]
-				if glm.Provider != "lunaroute" || glm.Model != "glm-5.3" {
-					t.Fatalf("descriptor=%+v, want lunaroute/glm-5.3", glm)
-				}
-				if !slices.Equal(glm.ReasoningEffortLevels, []string{"low", "high", "max"}) {
-					t.Fatalf("reasoningEffortLevels=%v, want the ladder the contract carried", glm.ReasoningEffortLevels)
-				}
-				if glm.SupportsReasoning == nil || !*glm.SupportsReasoning {
-					t.Fatalf("supportsReasoning=%v, want the carried capability", glm.SupportsReasoning)
-				}
-				plain := resp.Data[1]
-				if len(plain.ReasoningEffortLevels) != 0 || plain.SupportsReasoning != nil {
-					t.Fatalf("plain carries no reasoning facts the contract did not state: %+v", plain)
-				}
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			bin := filepath.Join(dir, "fake-evener")
-			writeFakeEvener(t, bin, fakeEvenerScript("  printf '"+tc.contract+`\n'
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-evener")
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"vertex","model":"gemini-3.5-flash","warnings":["regional Vertex location \\"us-central1\\" does not serve Gemini 3 or later; use global, us, or eu for gemini-3.5-flash"]}]}\n'
   exit 0
-`, ""))
+`, "")
+	writeFakeEvener(t, bin, script)
 
-			resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
-			if err != nil {
-				t.Fatalf("listEvenerLaunchModelContract: %v", err)
-			}
-			tc.check(t, resp)
-		})
+	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
+	if err != nil {
+		t.Fatalf("listEvenerLaunchModelContract: %v", err)
 	}
+	if len(resp.Data) != 1 {
+		t.Fatalf("data=%+v, want one model", resp.Data)
+	}
+	got := resp.Data[0]
+	if got.Provider != "vertex" || got.Model != "gemini-3.5-flash" {
+		t.Fatalf("descriptor=%+v", got)
+	}
+	if !slices.ContainsFunc(got.Warnings, func(w string) bool {
+		return strings.Contains(w, "regional Vertex location")
+	}) {
+		t.Fatalf("warnings=%v, want the regional-location note", got.Warnings)
+	}
+}
+
+// TestListEvenerLaunchModelContractCarriesInstanceDefault: the launch
+// contract's instance-default marker decides whether onboarding may adopt a
+// model automatically, so the child's JSON must survive the parse instead of
+// being flattened to provider/model.
+func TestListEvenerLaunchModelContractCarriesInstanceDefault(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-evener")
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"team","model":"chosen","instanceDefault":true},{"provider":"team","model":"first"}]}\n'
+  exit 0
+`, "")
+	writeFakeEvener(t, bin, script)
+
+	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
+	if err != nil {
+		t.Fatalf("listEvenerLaunchModelContract: %v", err)
+	}
+	if len(resp.Data) != 2 {
+		t.Fatalf("data=%+v, want two models", resp.Data)
+	}
+	if got := resp.Data[0]; got.Provider != "team" || got.Model != "chosen" || !got.InstanceDefault {
+		t.Fatalf("descriptor=%+v, want team/chosen marked as the instance default", got)
+	}
+	if got := resp.Data[1]; got.Provider != "team" || got.Model != "first" || got.InstanceDefault {
+		t.Fatalf("descriptor=%+v, want team/first unmarked", got)
+	}
+}
+
+// TestListEvenerLaunchModelContractCarriesEveryDescriptorCapability: the
+// contract's rows are appwire.ModelDescriptor, and a capability the child's
+// contract states — context window, token limits, tools, vision, costs — must
+// survive the hub's parse into the composer's model list, not be rebuilt down
+// to a hand-maintained subset that silently drops whatever was not re-listed
+// (the failure mode behind 52315a95de, fixed wholesale).
+func TestListEvenerLaunchModelContractCarriesEveryDescriptorCapability(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-evener")
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"team","model":"glm-5.3","contextWindow":200000,"maxInputTokens":190000,"maxOutputTokens":32000,"supportsTools":true,"supportsVision":true,"inputCostPerMillion":3,"outputCostPerMillion":15}]}\n'
+  exit 0
+`, "")
+	writeFakeEvener(t, bin, script)
+
+	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
+	if err != nil {
+		t.Fatalf("listEvenerLaunchModelContract: %v", err)
+	}
+	if len(resp.Data) != 1 {
+		t.Fatalf("data=%+v, want one model", resp.Data)
+	}
+	got := resp.Data[0]
+	if got.ContextWindow == nil || *got.ContextWindow != 200000 {
+		t.Fatalf("contextWindow=%v, want the stated 200000", got.ContextWindow)
+	}
+	if got.MaxInputTokens == nil || *got.MaxInputTokens != 190000 {
+		t.Fatalf("maxInputTokens=%v, want the stated 190000", got.MaxInputTokens)
+	}
+	if got.MaxOutputTokens == nil || *got.MaxOutputTokens != 32000 {
+		t.Fatalf("maxOutputTokens=%v, want the stated 32000", got.MaxOutputTokens)
+	}
+	if got.SupportsTools == nil || !*got.SupportsTools {
+		t.Fatalf("supportsTools=%v, want the stated tools support", got.SupportsTools)
+	}
+	if got.SupportsVision == nil || !*got.SupportsVision {
+		t.Fatalf("supportsVision=%v, want the stated vision support", got.SupportsVision)
+	}
+	if got.InputCostPerMillion == nil || *got.InputCostPerMillion != 3 {
+		t.Fatalf("inputCostPerMillion=%v, want the stated 3", got.InputCostPerMillion)
+	}
+	if got.OutputCostPerMillion == nil || *got.OutputCostPerMillion != 15 {
+		t.Fatalf("outputCostPerMillion=%v, want the stated 15", got.OutputCostPerMillion)
+	}
+}
+
+// TestListEvenerLaunchModelContractCarriesEffortLevels: the spawn composer
+// builds its effort options from the served descriptor's ladder
+// (catalogEffortLevels), so the child's reasoning-effort facts must survive
+// the parse instead of being flattened to provider/model - a flattened row
+// falls back to a generic ladder, and the composer's levels stop matching the
+// running session's.
+func TestListEvenerLaunchModelContractCarriesEffortLevels(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-evener")
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"lunaroute","model":"glm-5.3","reasoningEffortLevels":["low","high","max"],"supportsReasoning":true},{"provider":"lunaroute","model":"plain"}]}\n'
+  exit 0
+`, "")
+	writeFakeEvener(t, bin, script)
+
+	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
+	if err != nil {
+		t.Fatalf("listEvenerLaunchModelContract: %v", err)
+	}
+	if len(resp.Data) != 2 {
+		t.Fatalf("data=%+v, want two models", resp.Data)
+	}
+	glm := resp.Data[0]
+	if glm.Provider != "lunaroute" || glm.Model != "glm-5.3" {
+		t.Fatalf("descriptor=%+v, want lunaroute/glm-5.3", glm)
+	}
+	if !slices.Equal(glm.ReasoningEffortLevels, []string{"low", "high", "max"}) {
+		t.Fatalf("reasoningEffortLevels=%v, want the ladder the contract carried", glm.ReasoningEffortLevels)
+	}
+	if glm.SupportsReasoning == nil || !*glm.SupportsReasoning {
+		t.Fatalf("supportsReasoning=%v, want the carried capability", glm.SupportsReasoning)
+	}
+	plain := resp.Data[1]
+	if len(plain.ReasoningEffortLevels) != 0 || plain.SupportsReasoning != nil {
+		t.Fatalf("plain carries no reasoning facts the contract did not state: %+v", plain)
+	}
+}
+
+func TestValidateEvenerLaunchContractRejectsIncompatibleProtocolBinary(t *testing.T) {
+	evenerBinary := filepath.Join(t.TempDir(), "old-evener")
+	writeFakeEvener(t, evenerBinary, `#!/bin/sh
+case " $* " in
+	  *" --protocol evener-appwire-v7 "*)
+    printf '{"protocol":"evener-appwire-v2"}\n'
+    exit 0
+    ;;
+esac
+echo 'unsupported appwire protocol' >&2
+exit 2
+`)
+
+	err := validateEvenerLaunchContract(context.Background(), evenerBinary, "", nil)
+	if err == nil {
+		t.Fatal("validateEvenerLaunchContract accepted an evener-appwire-v2 child binary")
+	}
+	assertHubLaunchError(t, err)
 }
 
 // A launch-check that never produced a verdict was stopped for one of two
@@ -1477,6 +1506,26 @@ exit 2
 				}
 			})
 		}
+	}
+}
+
+func TestValidateEvenerLaunchContractRejectsUnsupportedProvider(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-evener")
+	writeFakeEvener(t, bin, "#!/bin/sh\necho 'unknown provider: openrouter' >&2\nexit 2\n")
+	err := validateEvenerLaunchContract(context.Background(), bin, "openrouter/free", envFromMap(map[string]string{}))
+	assertHubLaunchError(t, err)
+	if !errors.Is(err, errLaunchCheckFailed) {
+		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestValidateEvenerLaunchContractMissingBinaryReturnsStructuredDiagnostic(t *testing.T) {
+	err := validateEvenerLaunchContract(context.Background(), filepath.Join(t.TempDir(), "missing-evener"), "openai/gpt-5", envFromMap(map[string]string{}))
+	assertHubLaunchError(t, err)
+	if !errors.Is(err, errLaunchCheckFailed) {
+		t.Fatalf("error=%v", err)
 	}
 }
 
@@ -2093,10 +2142,8 @@ func TestHubSpawnerNoUserLayerHonoursTheTriState(t *testing.T) {
 }
 
 // Both launch-check entry points share one subprocess path, so a secret in a
-// failing check's output, an unparseable answer, a wrong-protocol answer, a
-// refusal by the child, a binary that checks the protocol argument before
-// answering with another protocol, and a missing binary must each land the
-// same way through either one.
+// failing check's output, an unparseable answer, a wrong-protocol answer and a
+// missing binary must each land the same way through either one.
 func TestEvenerLaunchCheckEntryPointsShareFailureHandling(t *testing.T) {
 	t.Parallel()
 	checks := map[string]func(ctx context.Context, evenerBinary string, env []string) error{
@@ -2119,20 +2166,6 @@ func TestEvenerLaunchCheckEntryPointsShareFailureHandling(t *testing.T) {
 		{name: "failing check echoes a secret", script: "#!/bin/sh\necho \"$OPENROUTER_API_KEY\" >&2\nexit 2\n", wantFailed: true, wantNoSecret: true, wantRedacted: true},
 		{name: "answer is not JSON", script: "#!/bin/sh\necho not-json\n"},
 		{name: "answer names another protocol", script: "#!/bin/sh\nprintf '{\"protocol\":\"evener-appwire-v2\"}\\n'\n"},
-		{name: "refusal from the child", script: "#!/bin/sh\necho 'unknown provider: openrouter' >&2\nexit 2\n", wantFailed: true},
-		{
-			name: "old binary checks the protocol argument then answers another protocol",
-			script: `#!/bin/sh
-case " $* " in
-	  *" --protocol evener-appwire-v7 "*)
-    printf '{"protocol":"evener-appwire-v2"}\n'
-    exit 0
-    ;;
-esac
-echo 'unsupported appwire protocol' >&2
-exit 2
-`,
-		},
 		{name: "binary is missing", wantFailed: true},
 	}
 	for checkName, call := range checks {
