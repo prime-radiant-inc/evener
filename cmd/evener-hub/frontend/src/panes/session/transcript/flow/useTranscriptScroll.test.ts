@@ -1019,8 +1019,7 @@ describe("stick-to-bottom vs. the new-content pill", () => {
     expect(result.current.pillCount).toBe(0);
 
     // A held steer arrives while the reader is scrolled away: no turn/item
-    // shape changed, so the epoch is the only edge. Pinned after roborev
-    // #2140 found the edge effect had no observable-behavior test at all.
+    // shape changed, so the epoch is the only edge.
     rerender({ model: model([turn("t1", ["i1"])]), pendingRowsVisible: true, heldEpoch: 1, renderedRowCount: 2 });
     expect(result.current.pillCount).toBe(1);
 
@@ -1301,7 +1300,7 @@ describe("the pill while scrolled back (no new content)", () => {
     // Mounted at the bottom: both trackers say at-bottom. Then the DOM moves
     // WITHOUT a scroll event (content growth above the viewport, measurement
     // corrections): the seam now reads scrolled-away, but the trackers are
-    // stale - exactly the state roborev's race describes.
+    // stale.
     const { result, rerender, scrollToIndex, set } = mountScroll({
       metrics: AT_BOTTOM,
       model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
@@ -1343,17 +1342,15 @@ describe("jumpToBottom landing reliability", () => {
     expect(el.scrollTop).toBe(SCROLLED_AWAY.scrollHeight - SCROLLED_AWAY.clientHeight);
   });
 
-  // The transcript scroll guard's "pill is visible at mount" failure, root-caused
-  // in headless Chrome: the virtualizer's scroll-to-end reconcile loop settles
-  // after ONE frame whose target stopped moving (virtual-core 3.17
-  // reconcileScroll, STABLE_FRAMES = 1), so a measurement batch landing after
-  // that frame grows the content with the loop already torn down. The end-anchor
-  // that is meant to hold the end then follows only part of the growth - measured
-  // there as scrollHeight 17076 -> 17221 while the offset moved 16374 -> 16432,
-  // leaving 87px - and 87px is far past its own 4px threshold, so it disengages
-  // for good. The geometry then never moves again (the guard held it still for
-  // 3s), and a session the reader has not touched sits short of the latest
-  // content offering a jump-to-latest pill.
+  // The virtualizer's scroll-to-end reconcile loop settles after ONE frame
+  // whose target stopped moving (virtual-core 3.17 reconcileScroll,
+  // STABLE_FRAMES = 1), so a measurement batch landing after that frame grows
+  // the content with the loop already torn down. The end-anchor that is meant
+  // to hold the end then follows only part of the growth - scrollHeight 17076
+  // -> 17221 while the offset moves 16374 -> 16432, leaving 87px - and 87px is
+  // far past its own 4px threshold, so it disengages for good. The geometry
+  // then never moves again, and a session the reader has not touched sits
+  // short of the latest content offering a jump-to-latest pill.
   test("content measured in below a transcript already at the bottom re-pins to the new bottom rather than reading as the reader leaving", () => {
     const { result, el, set } = mountScroll({
       metrics: { scrollTop: 16374, scrollHeight: 17076, clientHeight: 702 },
@@ -1405,9 +1402,9 @@ describe("jumpToBottom landing reliability", () => {
   // walk pass, the port marks, the nested scroller eats the wheel, and the port
   // never moves - the false veto the predicate's own comment rules out.
   //
-  // Reachable only downward, and only in this PR's own scenario: the port clause
-  // needs room below the port, which means content grew there since the last
-  // scroll event while wasAtBottom is still true.
+  // Reachable only downward, and only when the port has room below: the port
+  // clause requires content to have grown below the port since the last scroll
+  // event while wasAtBottom is still true.
   const NESTED_3PX_FROM_ITS_BOTTOM: ScrollMetrics = { scrollTop: 1597, scrollHeight: 2000, clientHeight: 400 };
 
   /** Content measured in below the port, with no scroll event yet. */
@@ -1448,7 +1445,7 @@ describe("jumpToBottom landing reliability", () => {
     });
   }
 
-  test("a stalled animation frame cannot leave a gesture vetoing later corrections (roborev low 2)", () => {
+  test("a stalled animation frame cannot leave a gesture vetoing later corrections", () => {
     // requestAnimationFrame does not run in a hidden tab, so the frame-boundary
     // clear can be arbitrarily late. The gesture is therefore also consumed by
     // the scroll event it explains: here the gesture's own event is still at the
@@ -1565,10 +1562,10 @@ describe("jumpToBottom landing reliability", () => {
   // --- a session switch is nobody's gesture -------------------------------
   //
   // A marker exists to veto the event its own gesture caused. The first scroll
-  // event a newly-opened session gets is its mount's scroll-to-end - the most
-  // consequential one it will ever get, and the one this PR exists to land at
-  // the true bottom. No gesture aimed at the previous transcript can be
-  // responsible for it, so a switch must not leave a marker standing.
+  // event a newly-opened session gets is its mount's landing - the most
+  // consequential one it will ever get, and for a default open the one that
+  // lands at the true bottom. No gesture aimed at the previous transcript can
+  // be responsible for it, so a switch must not leave a marker standing.
   //
   // requestAnimationFrame is stubbed out in these: the clearing frame not having
   // run is exactly the reachable window (a wheel and a sidebar click in one
@@ -1655,8 +1652,9 @@ describe("jumpToBottom landing reliability", () => {
   // the other half of the switch's cleanup: cancelling the old session's
   // clearing frame AND nulling its handle, so the new session's first gesture
   // can schedule a frame of its own. Without the null, markGesture sees a
-  // non-null handle, returns early, and session B's marker is never cleared at
-  // all - a permanently pending veto, the failure this PR exists to prevent.
+  // non-null handle, returns early, and schedules no clearing frame for session
+  // B - a marker whose scroll does not arrive stays pending and vetoes
+  // corrections.
   // So this case uses captureFrames, which keeps the callbacks.
 
   test("a session switch cancels the old clearing frame and lets the new session schedule its own", () => {
@@ -1800,8 +1798,8 @@ describe("jumpToBottom landing reliability", () => {
     ],
     // The app's own Alt+Arrow scroll chords are dispatched from `window` by
     // useTranscriptScrollKeys, which then writes scrollTop directly - a port
-    // listener never sees them (roborev medium 1 on f998582). So the marker is
-    // exposed and called at the source instead of inferred from key names.
+    // listener never sees them. So the marker is exposed and called at the
+    // source instead of inferred from key names.
     [
       "a transcript scroll action routed through markGesture vetoes the correction re-pin",
       PORT_AT_BOTTOM,
@@ -1810,12 +1808,12 @@ describe("jumpToBottom landing reliability", () => {
       16577,
       true,
     ],
-    // roborev medium 2 on f998582. Space activates a focused button and types a
-    // space in the ask dock's input (the port's own trailing row); neither
-    // scrolls the transcript. A veto here is a FALSE veto, and a false veto is
-    // not neutral - the fall-through marks the reader away from the bottom, so
-    // every later correction fails the at-bottom clause and the strand this PR
-    // fixes comes back for good.
+    // Space activates a focused button and types a space in the ask dock's
+    // input (the port's own trailing row); neither scrolls the transcript. A
+    // veto here is a FALSE veto, and a false veto is not neutral - the
+    // fall-through marks the reader away from the bottom, so every later
+    // correction fails the at-bottom clause until the reader returns to the
+    // bottom.
     [
       "Space on a focused control inside the transcript is not a scroll - the correction still re-pins",
       PORT_AT_BOTTOM,
@@ -1829,10 +1827,12 @@ describe("jumpToBottom landing reliability", () => {
       false,
     ],
     // The veto must stay narrow: a pointerdown with no movement - a click, or
-    // the start of a text selection - leaves the mount fix working. A veto that
-    // fired on it would put the strand back. (Keystrokes are no longer part of
-    // this: the port has no keydown listener at all since the marker moved to
-    // useTranscriptScrollKeys, which the Space test above pins.)
+    // the start of a text selection - leaves the correction re-pinning. A veto
+    // that fired on it would leave the reader stranded. (Native keydowns reach
+    // the port's markNativeKey, which applies the same scroll predicate before
+    // marking - Space on a focused control is covered above - while the app's
+    // own scroll chords are dispatched from window by useTranscriptScrollKeys
+    // and are covered by the markGesture row above.)
     [
       "a bare click is not a gesture - the correction still re-pins",
       PORT_AT_BOTTOM,
@@ -2169,7 +2169,7 @@ describe("jumpToBottom landing reliability", () => {
     }
   });
 
-  test("a drag released outside the transcript stops marking gestures (roborev low 1)", () => {
+  test("a drag released outside the transcript stops marking gestures", () => {
     // pointerdown lands on the port, but a mouse pointer gets no implicit
     // capture, so a selection drag released over the composer or another pane
     // never delivers pointerup here. Tracking "a drag is in progress" from those
@@ -2281,8 +2281,8 @@ describe("jumpToBottom landing reliability", () => {
 // Re-anchor once the fonts settle and on every resize of the scroll content,
 // while the reader was at the bottom before the change.
 describe("late content growth with no scroll event", () => {
-  // The issue's figures: the mount landed at the true bottom (16519 =
-  // 17221 - 702), then the content grew below while the offset stayed pinned.
+  // The mount lands at the true bottom (16519 = 17221 - 702), then the content
+  // grows below while the offset stays pinned.
   const MOUNTED_AT_BOTTOM: ScrollMetrics = { scrollTop: 16519, scrollHeight: 17221, clientHeight: 702 };
   const GREW_AT_BOTTOM: ScrollMetrics = { scrollTop: 16519, scrollHeight: 17366, clientHeight: 702 };
   const TRUE_BOTTOM_AFTER_GROWTH = GREW_AT_BOTTOM.scrollHeight - GREW_AT_BOTTOM.clientHeight;
@@ -2345,7 +2345,7 @@ describe("late content growth with no scroll event", () => {
       const { el, set } = mountWithContent();
 
       // The swap: content grew below the fold, the offset stayed pinned and
-      // NO scroll event fired (the exact 21px stranding the issue measured).
+      // NO scroll event fired - a 145px stranding.
       definePort(el, GREW_AT_BOTTOM);
       set(GREW_AT_BOTTOM);
       expect(el.scrollTop).toBe(MOUNTED_AT_BOTTOM.scrollTop);
@@ -2403,8 +2403,8 @@ describe("late content growth with no scroll event", () => {
 
   // The port itself can shrink under a reader at the bottom: something above
   // or below the transcript grows (the pane header's cadence trace appearing
-  // grew the header 6px -> 10px, measured in the transcript scroll guard as
-  // clientHeight 671 -> 667; a composer growing a line as the reader types).
+  // grows the header 6px -> 10px and shrinks clientHeight 671 -> 667; a
+  // composer growing a line as the reader types).
   // scrollTop stays put, so no scroll event fires and the content never
   // resized - the reader is left short of the latest lines by exactly the
   // shrink, with wasAtBottomRef still true and no pill. A 4px shrink even
@@ -2695,9 +2695,8 @@ function anchored(handle: ReturnType<typeof makeListHandle>) {
   return { ...rendered, set: seam.set };
 }
 
-// The error anchor (contracts-transcript-scroll-liveness.md §5, lines
-// 113-114): a failed turn arriving while the reader is scrolled away is
-// remembered so the pill can point at it and jump straight there, instead
+// The error anchor: a failed turn arriving while the reader is scrolled away
+// is remembered so the pill can point at it and jump straight there, instead
 // of the usual "scroll to bottom" - see NewContentPill.tsx for the danger-
 // tone rendering this state drives (precedence: error > needs-you > plain
 // count, resolved there, not here - the hook exposes independent booleans).
@@ -3131,7 +3130,7 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillArrowDirection).toBe("down"); // Anchor is below visible range
   });
 
-  // Wire-true siblings (review finding): the failed-turn rows below construct t2
+  // Wire-true siblings: the failed-turn rows below construct t2
   // already-failed-with-an-item in one step. The REAL turn/completed EventError
   // path settles with a BARE stamp instead - itemsView:"", no items array (see
   // reducer.test.ts's own failed-turn coverage) - so itemCount never grows
@@ -3230,7 +3229,7 @@ describe("the error anchor (failed turn)", () => {
     ],
     [
       // The virtualizer reports the row as rendered (it is in the overscan),
-      // which the old range check took as "seen".
+      // but its rect is below the viewport, so the anchor stays unresolved.
       "the pill's arrow points down when the error anchor is below the visible range",
       turn("t2", ["i2"], { status: "failed" }),
       (el: HTMLDivElement) => {
@@ -3458,7 +3457,7 @@ describe("near-top triggers loadOlder", () => {
     }
   });
 
-  // N2: Session persists across ref changes. An unkeyed previous-pending flag
+  // Session persists across ref changes. An unkeyed previous-pending flag
   // would read the next session's ordinary state as the previous session's
   // opening settling, and submit the NEXT ref's older-page demand before its
   // own initial scroll placement. The transition memory is keyed to ref+port,
@@ -3504,7 +3503,7 @@ describe("near-top triggers loadOlder", () => {
     }
   });
 
-  // N2: the resume re-check must keep the readiness gates the normal triggers
+  // The resume re-check must keep the readiness gates the normal triggers
   // use. Releasing the hold while a rendered row is still unmeasured must not
   // page; after genuine measurement, the ordinary near-top trigger resumes.
   test("releasing the opening hold with an unmeasured row does not page, then measurement resumes paging", () => {
@@ -3591,14 +3590,11 @@ describe("prepend anchoring (loadOlder resolving)", () => {
   });
 
   test("a prepend does NOT write scrollTop itself - the end-anchored VirtualList owns position anchoring across a prepend", () => {
-    // Ownership split (2026-08): the virtualizer's anchorTo:"end" re-anchors
-    // the visible row across a prepend using REAL per-item geometry; this
-    // hook's old hand-rolled "scrollTop += scrollHeight delta" compensation
-    // ran on top of it and double-shifted the viewport. What this hook still
-    // owns on a prepend is pure bookkeeping (baseline/pill, error-anchor
-    // index shift - the other tests in this block); the DOM's scrollTop is
-    // the list's to move, never the hook's. The sentinel below would be
-    // stomped by the old math (200 + (800 - 500) = 500); it must survive.
+    // The virtualizer's anchorTo:"end" re-anchors the visible row across a
+    // prepend using REAL per-item geometry; this hook owns pure bookkeeping on
+    // a prepend (baseline/pill, error-anchor index shift - the other tests in
+    // this block). The DOM's scrollTop is the list's to move, never the
+    // hook's: the sentinel below must survive.
     const { rerender, el, set } = mountScroll({
       metrics: { scrollTop: 200, scrollHeight: 500, clientHeight: 100 },
       model: model([turn("t2", ["i2"])]),
@@ -3656,15 +3652,10 @@ describe("prepend anchoring (loadOlder resolving)", () => {
     expect(scrollToIndex).not.toHaveBeenCalled();
   });
 
-  // Not named in the brief's own test list, but a direct consequence of
-  // storing the error anchor as an absolute turn INDEX (see "the error
-  // anchor" describe block above): a prepend shifts every existing turn's
-  // index by the prepended count, exactly like baselineItemCountRef already
-  // does for the item count above - an anchor left un-shifted would silently
-  // point at the wrong turn (or the wrong row entirely) the next time it's
-  // clicked. Covered here rather than skipped since it's the same file,
-  // same function, same class of staleness bug the existing prepend tests
-  // already guard against for other refs.
+  // The error anchor is stored by turn ID and resolved to its current row
+  // index on each render. A prepend shifts every existing turn's index by the
+  // prepended count, so the anchor's index moves with it and jumpToBottom
+  // still targets the same turn rather than the wrong turn or row.
   test("a prepend shifts an active error anchor's index to keep pointing at the same turn", () => {
     const { result, rerender, scrollToIndex } = mountScroll({
       metrics: SCROLLED_AWAY,
@@ -3683,13 +3674,12 @@ describe("prepend anchoring (loadOlder resolving)", () => {
     expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "start" });
   });
 
-  // Review finding follow-up: the error-anchor scan tracks "already
-  // accounted for" turns by ID (not a scan position), so a prepend bringing
-  // in ALREADY-failed historical turns must explicitly mark them resolved -
-  // otherwise a later, unrelated append-triggered scan would find that old
-  // history as "the first unresolved failed turn" and wrongly anchor on
-  // stale, already-known history instead of (or ahead of) a genuinely new,
-  // live failure.
+  // The error-anchor scan tracks "already accounted for" turns by ID (not a
+  // scan position), so a prepend bringing in ALREADY-failed historical turns
+  // must explicitly mark them resolved - otherwise a later, unrelated
+  // append-triggered scan would find that old history as "the first
+  // unresolved failed turn" and wrongly anchor on stale, already-known
+  // history instead of (or ahead of) a genuinely new, live failure.
   test("a prepend bringing in an already-failed historical turn does not retroactively anchor it", () => {
     const { result, rerender, scrollToIndex } = mountScroll({
       metrics: SCROLLED_AWAY,
@@ -4096,15 +4086,13 @@ describe("mount positioning", () => {
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
   });
 
-  test("kata cmjb: reopening a session lands at the end even when the viewport was left scrolled away", () => {
-    // Pre-cmjb, a per-ref scroll offset persisted across close/reopen
-    // (threads.ts scrollPositions + a debounced writer here) and was
-    // restored on mount in preference to the bottom. Jesse's call on the
-    // kata: clicking into a session defaults to the latest content, always
-    // — so the whole persistence was removed, and mount unconditionally
-    // scrolls to the last turn. SCROLLED_AWAY metrics stand in for "the
-    // reader left this pane mid-history"; el.scrollTop staying 0 proves no
-    // stored offset was written back.
+  test("Reopening a session lands at the end even when the viewport was left scrolled away", () => {
+    // Reopening a session lands at the end by default: clicking into a session
+    // defaults to the latest content, so no per-ref scroll offset persists
+    // across close and reopen or is written back on mount. An open with an
+    // eligible unseen reply lands at that reply's start instead. SCROLLED_AWAY
+    // metrics stand in for "the reader left this pane mid-history"; el.scrollTop
+    // staying 0 proves no stored offset was written back.
     const { el, scrollToIndex } = mountScroll({
       metrics: SCROLLED_AWAY,
       model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
@@ -4864,10 +4852,9 @@ function captureFrames() {
 }
 
 // A native scrolling key's smooth scroll starts a frame or two AFTER the key:
-// Chrome dispatched Shift-Space's first scroll event 20ms after its keydown,
-// after the gesture's one-frame clear had already run (#3880), and once 37.8ms
-// after it (#4065). Unrecorded, the reader's backward movement left
-// VirtualList's size-change rule unprotected.
+// Chrome dispatches Shift-Space's first scroll event after the gesture's
+// one-frame clear has already run. Unrecorded, the reader's backward movement
+// leaves VirtualList's size-change rule unprotected.
 describe("native key scrolling that begins a frame later", () => {
   const PORT: ScrollMetrics = { scrollTop: 900, scrollHeight: 2000, clientHeight: 500 };
 
@@ -4932,9 +4919,8 @@ describe("native key scrolling that begins a frame later", () => {
     }
   });
 
-  // Chrome sometimes starts the smooth scroll a frame later still: 37.8ms
-  // after Shift-Space's keydown in cascadeguard, against about 20ms usually
-  // (#4065).
+  // Chrome sometimes starts the smooth scroll a frame later still, so the
+  // key's first scroll event is not delivered until the third frame.
   test("the key's first scroll event, on the third frame, is recorded as the reader's movement", () => {
     const reader = mountKeyReader();
     try {
@@ -5043,8 +5029,7 @@ describe("native key scrolling that begins a frame later", () => {
 });
 
 // A frame marker cannot bound the key's smooth scroll: the first scroll event
-// can arrive after the marker's frames (#4065: 37.8ms late once, 54.4ms
-// another time, about 20ms usually), and then the reader's movement is never
+// can arrive after the marker's frames, and then the reader's movement is never
 // recorded and VirtualList's size-change rule is never armed. The key knows its
 // direction at keydown, so the rule is armed there instead of waiting for the
 // event.
@@ -5099,7 +5084,7 @@ describe("no-model / not-yet-mounted safety", () => {
   });
 });
 
-describe("ask dock activation edge (roborev PR #854)", () => {
+describe("ask dock activation edge", () => {
   // The pending-questions dock is a virtual row now (TranscriptBody's
   // trailingRow), and an in-progress ask_user item COMPLETING activates it
   // without any turn/item shape change - neither itemCount nor firstTurnId
@@ -5131,7 +5116,7 @@ describe("ask dock activation edge (roborev PR #854)", () => {
     expect(result.current.pillCount).toBe(1);
     expect(result.current.pillNeedsYou).toBe(true);
 
-    // The pill's jump lands on the dock row itself (the count fix's half).
+    // The pill's jump lands on the dock row itself and clears the count.
     act(() => result.current.jumpToBottom());
     expect(scrollToIndex).toHaveBeenLastCalledWith(1, { align: "end" });
     expect(result.current.pillCount).toBe(0);
@@ -5210,12 +5195,14 @@ test("the pill is needs-you on the dock edge even when the wire's snapshot-only 
   expect(result.current.pillNeedsYou).toBe(true);
 });
 
-// The transcript's paging triggers used to fire on POSITION alone: any scroll
-// that left scrollTop small - the mount's own placement, a measurement
-// correction, a session opened near the top - read as "the reader wants older
-// turns". The gate is the reader's own upward movement (and the keyboard chords
-// that cannot be observed from the port): only then does the 3-viewport band
-// above the top authorize a page.
+// Upward lookahead pages older turns only on the reader's own upward movement,
+// not on POSITION alone: a scroll that leaves scrollTop small without reader
+// movement - the mount's own placement, a measurement correction, a session
+// opened near the top - must not read as a request for older turns. The gate is
+// the reader's own upward movement (and the keyboard chords that cannot be
+// observed from the port): only then does the 3-viewport band above the top
+// authorize a page. A page too short to fill the viewport loads older turns
+// through the automatic fill instead.
 describe("gated upward lookahead", () => {
   test("an overflowing opening that settles near the top pages nothing without reader movement", () => {
     const { ref, el } = makeListHandle();
