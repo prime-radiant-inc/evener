@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -337,7 +336,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	s.mu.Lock()
 	previousEnvironmentIDs := environmentTurnIDs(s.history)
 	voiceBefore := latestVoicePresentationTurn(s.history)
-	conversationBefore := s.conversationInputsLocked(s.history[:min(snapLen, len(s.history))])
+	conversationBefore := s.conversation.inputsForTurns(s.history[:min(snapLen, len(s.history))], nil)
 	published, publishedOK := s.publishFoldedHistory(snapLen, snapRevision, folded)
 	if !publishedOK {
 		s.mu.Unlock()
@@ -678,7 +677,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 		// before it is folded. A damaged transcript refuses the fold rather than
 		// summarizing turns whose payloads it could not restore.
-		hydrated, hydrateErr := s.decodeCapturedTurns(ctx, histCopy)
+		hydrated, hydrateErr := s.hydration.HydrateTurns(ctx, s.TranscriptPath(), s.stateDir, histCopy, false)
 		if hydrateErr != nil {
 			return false, hydrateErr
 		}
@@ -1092,23 +1091,12 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			}
 		}
 	}
-	var conversationInputs []string
-	var conversationNode *schema.ConversationFrontier
-	var conversationRef string
 	commit.prepareConversationLocked = func(before []string, published []schema.Turn) {
 		if len(pendingCompactionTurns) == 0 {
 			return
 		}
-		retained := s.conversationInputsLocked(published)
-		for _, id := range before {
-			if _, ok := slices.BinarySearch(retained, id); !ok {
-				conversationInputs = append(conversationInputs, id)
-			}
-		}
-		conversationNode = s.conversationDeltaLocked(identifier.MustNewTurnID(), conversationInputs)
-		conversationRef = s.conversation.frontierID
+		conversationNode, conversationRef := s.conversation.foldTransition(before, published)
 		if conversationNode != nil {
-			conversationRef = conversationNode.ID
 			commit.frontier = conversationNode
 		}
 		last := len(pendingCompactionTurns) - 1

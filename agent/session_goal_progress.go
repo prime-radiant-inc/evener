@@ -123,7 +123,7 @@ func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState,
 	// Older resident turns may carry stubbed bodies on sessions with a durable
 	// transcript; hydrate the bounded tail outside s.mu so the evaluator sees
 	// real tool outputs and steering turns.
-	hist = s.hydrateCapturedTurnsBestEffort(hist)
+	hist = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, hist)
 
 	rt := s.goalProgressRuntimeSnapshot()
 	userPrompt := buildGoalProgressPrompt(eval, rt, hist, loopDetected)

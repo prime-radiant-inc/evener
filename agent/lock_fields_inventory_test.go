@@ -68,21 +68,21 @@ const (
 // removed.
 var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Order rules.
-	{agentPackagePath, "Session", "mu"}:                    lockOrder, // under session serializers, jm.watchNotifyMu and sub.mu; before readFilesMu, executionFrontierMu and subagentManager.mu
-	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesUpdateMu, metaSaveMu, executionFrontierMu, controller.mu, jm.mu and subagentManager.mu
+	{agentPackagePath, "Session", "mu"}:                    lockOrder, // under session serializers, jm.watchNotifyMu and sub.mu; before readFilesMu, executionAnnouncements.mu and subagentManager.mu
+	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesUpdateMu, metaSaveMu, executionAnnouncements.mu, controller.mu, jm.mu and subagentManager.mu
 	{agentPackagePath, "Session", "delegateDeliveryMu"}:    lockOrder, // delegateDeliveryMu > mu, attentionMu and controller.mu
 	{agentPackagePath, "Session", "metaSaveMu"}:            lockOrder, // under responseSideEffectsMu, notesUpdateMu and modelSwitchPublishMu; before mu
 	{agentPackagePath, "Session", "goalUpdateMu"}:          lockOrder, // goalUpdateMu > mu and jm.mu
-	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu, attentionMu, metaSaveMu, executionFrontierMu and jm.mu
+	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu, attentionMu, metaSaveMu, executionAnnouncements.mu and jm.mu
 	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > queuePersistMu and mu
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
-	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // before mu, attentionMu, executionFrontierMu, metaSaveMu and jm.mu; never under mu
+	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // before mu, attentionMu, executionAnnouncements.mu, metaSaveMu and jm.mu; never under mu
 	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
 	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
 	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // subagentManager.mu > controller.mu > jm.mu
 	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
 	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // fold takes this leaf for writing under attentionMu and mu
-	{agentPackagePath, "Session", "executionFrontierMu"}:   lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
+	{agentPackagePath, "executionAnnouncements", "mu"}:     lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
 	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // before s.mu, controller.mu and jm.mu; descendant before root on retry; non-blocking readers use TryLock
 	{agentPackagePath, "subagentManager", "mu"}:            lockOrder, // under responseSideEffectsMu and s.mu on close; before controller.mu on reconstruction
 	{agentPackagePath, "subagent", "mu"}:                   lockOrder, // sub.mu > s.mu on notification drive; retirement releases the manager mutex before taking sub.mu
@@ -128,7 +128,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "shellEvidenceMemo", "mu"}:           lockUnclassified,
 	{"primeradiant.com/evener/agent", "startOnlyContext", "mu"}:            lockUnclassified,
-	{"primeradiant.com/evener/agent", "transcriptHydration", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "treeCounter", "freedMu"}:            lockUnclassified,
 	// primeradiant.com/evener/agent/acpdelegate
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "closeMu"}: lockUnclassified,
@@ -196,6 +195,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/transcript", "appendTail", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent/transcript", "openTails", "mu"}:          lockUnclassified,
 	{"primeradiant.com/evener/agent/transcript", "resumeDecodeBudget", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/transcriptview
+	{"primeradiant.com/evener/agent/internal/transcriptview", "Hydration", "mu"}: lockUnclassified,
 }
 
 // TestLockFieldsAreInventoriedAndClassified pins every plain and traced

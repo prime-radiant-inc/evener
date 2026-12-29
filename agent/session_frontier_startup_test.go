@@ -27,7 +27,7 @@ func newStartupFrontierPhase(t *testing.T, constructing bool) *Session {
 	s := &Session{
 		id: identifier.MustNewSessionID(), stateDir: t.TempDir(),
 		stream:     newEventStream(256),
-		sessionCtx: ctx, cancelFunc: cancel, frontierStartupPending: constructing,
+		sessionCtx: ctx, cancelFunc: cancel, announcements: executionAnnouncements{startupPending: constructing},
 	}
 	w, err := transcript.NewWriter(transcriptPath(s.stateDir, s.id), transcript.Header{SessionID: s.id})
 	if err != nil {
@@ -68,10 +68,10 @@ func joinStartupFrontier(t *testing.T, s *Session) {
 	case <-tripwireCtx(t).Done():
 		t.Fatal("pre-start emitter did not finish")
 	}
-	s.executionFrontierMu.Lock()
-	defer s.executionFrontierMu.Unlock()
-	if !s.frontierStopped || len(s.frontierPending) != 0 {
-		t.Fatalf("pre-start cleanup retained worker state: stopped=%v pending=%v", s.frontierStopped, s.frontierPending)
+	s.announcements.mu.Lock()
+	defer s.announcements.mu.Unlock()
+	if !s.announcements.stopped || len(s.announcements.pending) != 0 {
+		t.Fatalf("pre-start cleanup retained worker state: stopped=%v pending=%v", s.announcements.stopped, s.announcements.pending)
 	}
 }
 
@@ -143,9 +143,9 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 	if first.Kind != events.EventSessionStart {
 		t.Fatalf("descendant callback did not introduce session first: %+v", first)
 	}
-	s.executionFrontierMu.Lock()
-	stopped := s.frontierStopped
-	s.executionFrontierMu.Unlock()
+	s.announcements.mu.Lock()
+	stopped := s.announcements.stopped
+	s.announcements.mu.Unlock()
 	if stopped {
 		t.Fatal("SessionStart reached the descendant callback but permanently stopped frontier publication")
 	}

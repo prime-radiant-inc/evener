@@ -228,6 +228,18 @@ assembly to dispatch. It carries the primary request and its priced route.
 If a fallback runs, it can project the original messages for its own model,
 including images the primary could not use.
 
+The session copies the history it needs under its lock. After it releases
+the lock, [the transcript reader](../../agent/internal/transcriptview)
+restores missing payloads from recorded byte ranges. The resident turn
+keeps its identity. Request preparation can reuse decoded bodies across
+rounds of one turn. Metadata saves and manual compaction can read that
+cache but never add to it.
+
+[Conversation provenance](../../agent/session_conversation_provenance.go)
+captures which inputs each history summary covers alongside the copied
+turns. Each provider attempt freezes the input IDs it presents. Later
+steering or compaction cannot change which inputs that attempt saw.
+
 The session keeps [media replay decisions](../../agent/media_replay.go)
 across calls. A retry can omit a suspect document provisionally. Success
 confirms the omission; an unrelated failure rolls it back. Each request

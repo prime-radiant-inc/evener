@@ -574,7 +574,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		hubWatchSignal:                make(chan struct{}),
 		stream:                        newEventStream(256),
 		history:                       []schema.Turn{},
-		frontierStartupPending:        true,
+		announcements:                 executionAnnouncements{startupPending: true},
 		responsesContinuationDisabled: map[responsesContinuationDisabledKey]bool{},
 		sessionCtx:                    sessCtx,
 		cancelFunc:                    sessCancel,

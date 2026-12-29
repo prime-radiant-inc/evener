@@ -247,7 +247,7 @@ func (s *Session) discardRestoredCandidate() {
 			s.mcpMgr.Close()
 		}
 		_ = s.closeAttachedTranscript()
-		s.stopFrontierEmitter()
+		s.announcements.stop()
 		s.mu.Lock()
 		s.state = SessionClosed
 		s.mu.Unlock()

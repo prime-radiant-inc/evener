@@ -1,12 +1,207 @@
 package agent
 
 import (
+	"context"
 	"sync/atomic"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
+
+// executionAnnouncements owns the recorded execution frontier and the
+// first-record announcements derived from it: the commit-time stamp readers
+// sample, the readable and publication-fenced turn queues, and the wake,
+// drain and startup state that releases queued turn IDs to the emitter.
+//
+// The commit stamp advances as soon as a record commits, before the record is
+// readable or announced. A record whose history is already readable enters
+// pending; one fenced behind a pending publication waits in deferred until the
+// publication handoff advances the readable boundary. Startup holds every
+// announcement until SessionStart reaches the stream; shutdown and failed
+// startup stop publication.
+//
+// mu is a leaf: the recorded listener takes only this lock, releases it before
+// any callback or emit, and never acquires Session.mu. Sampling takes
+// Session.mu then this leaf. Session owns the writer hook, event publication,
+// the emitter goroutine, shutdown and joins; this owner owns their queue, wake
+// and publication state.
+type executionAnnouncements struct {
+	// mu is a leaf: the append hook never acquires Session.mu or emits while
+	// holding it. Sampling takes Session.mu before this leaf.
+	mu tracedMutex
+
+	// committed is the newest recorded execution's turn ID and process-local
+	// sequence. Only descendant installation consumes the sequence; event JSON
+	// and wire responses never carry it.
+	committed events.ExecutionFrontier
+
+	// wake signals the emitter. The buffered channel coalesces repeated wakes
+	// into one pending drain.
+	wake chan struct{}
+
+	// pending holds committed execution turn IDs whose history is readable and
+	// that the emitter has not consumed yet, in commit order.
+	pending []string
+
+	// deferred holds committed execution turn IDs fenced behind a pending
+	// publication handoff. They enter pending only when that handoff advances
+	// the readable boundary, so a buffered wake cannot emit a turn the history
+	// cannot read yet.
+	deferred []string
+
+	// stopped records that the emitter must not publish again.
+	stopped bool
+
+	// startupPending holds construction-time announcements until SessionStart
+	// reaches the stream. Only constructors arm it; bare sessions and runtime
+	// writes never do.
+	startupPending bool
+}
+
+// enableWake allocates the coalescing wake channel when the session has an
+// event sink. It reports whether a new channel was created, so the caller
+// starts the emitter once; a session without a sink queues no announcements.
+func (a *executionAnnouncements) enableWake(sink bool) (chan struct{}, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.wake != nil || !sink {
+		return a.wake, false
+	}
+	a.wake = make(chan struct{}, 1)
+	return a.wake, true
+}
+
+// snapshot samples the commit-time frontier pair under the leaf lock.
+func (a *executionAnnouncements) snapshot() events.ExecutionFrontier {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.committed
+}
+
+// seed consumes the constructor's validated view. A committed stamp always
+// wins, including a queued stamp whose event has not been emitted. Reopens
+// only reinstall the dispatcher and never seed again.
+func (a *executionAnnouncements) seed(entries *transcript.Entries) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.committed.TurnID != "" || len(a.pending) != 0 {
+		return
+	}
+	for _, entry := range entries.Backward() {
+		turn := entry.Turn
+		if turn.OriginalOrdinal == nil && turn.TurnKind == schema.TurnSpanExecution {
+			a.committed = events.ExecutionFrontier{TurnID: turn.TurnID, Sequence: a.committed.Sequence + 1}
+			return
+		}
+	}
+}
+
+// stamp advances the commit-time frontier pair. The stamp is visible to
+// LatestExecutionTurnID and to descendant install before the record becomes
+// readable or announced.
+func (a *executionAnnouncements) stamp(turnID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.committed = events.ExecutionFrontier{TurnID: turnID, Sequence: a.committed.Sequence + 1}
+}
+
+// queue places a committed execution in the queue its readability allows while
+// the writer hook's installation still carries its wake channel. A readable
+// record enters pending and reports that an announcement is owed; a deferred
+// record waits behind the publication handoff. A stopped emitter or a hook
+// installed without a wake channel queues nothing, even after a later sink
+// creates one.
+func (a *executionAnnouncements) queue(wake chan struct{}, turnID string, deferred bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped || wake == nil {
+		return false
+	}
+	if deferred {
+		a.deferred = append(a.deferred, turnID)
+		return false
+	}
+	a.pending = append(a.pending, turnID)
+	return true
+}
+
+// advanceReadable moves deferred executions into pending when the publication
+// handoff proves their history readable. It returns the wake channel and newest
+// pending turn ID when an announcement is owed; for a deferred record this is
+// its only announcement, and for one the hook already announced it is a
+// redundant re-wake that the emitter's pending drain absorbs.
+func (a *executionAnnouncements) advanceReadable() (chan struct{}, string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.deferred) > 0 {
+		a.pending = append(a.pending, a.deferred...)
+		a.deferred = nil
+	}
+	if a.stopped || len(a.pending) == 0 || a.wake == nil {
+		return nil, "", false
+	}
+	return a.wake, a.pending[len(a.pending)-1], true
+}
+
+// drain consumes pending turn IDs once startup has released announcements.
+// held reports that startup still holds publication, and stopped reports that
+// the emitter must return after emitting what was consumed.
+func (a *executionAnnouncements) drain() (pending []string, stopped, held bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.startupPending {
+		return nil, a.stopped, true
+	}
+	pending = a.pending
+	a.pending = nil
+	return pending, a.stopped, false
+}
+
+// releaseStartup ends the construction-time publication hold after SessionStart
+// enters the stream. The guard and the session context are both checked under
+// the leaf, so a constructor cancelled while waiting on the leaf drops held
+// announcements instead of releasing them. Re-waking preserves commits whose
+// earlier wake the worker already consumed while publication was held.
+func (a *executionAnnouncements) releaseStartup(ctx context.Context, published bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.startupPending || a.stopped {
+		return
+	}
+	if !published || ctx.Err() != nil {
+		a.stopped = true
+		a.pending = nil
+		a.deferred = nil
+	} else {
+		a.startupPending = false
+	}
+	signalExecutionWake(a.wake)
+}
+
+// stop ends publication. A runtime stop moves deferred executions into pending
+// so the emitter drains what was already recorded before it returns; a
+// construction-time stop drops held announcements.
+func (a *executionAnnouncements) stop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stopped = true
+	if a.startupPending {
+		a.pending = nil
+	} else {
+		a.pending = append(a.pending, a.deferred...)
+	}
+	a.deferred = nil
+	signalExecutionWake(a.wake)
+}
+
+// A nil channel means no emitter; a full one already promises a drain.
+func signalExecutionWake(wake chan<- struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
 
 // ObserveExecutionFrontierWake is the observation seam for the recorded
 // execution announcement (#6816): it runs on the recording goroutine at the
@@ -29,27 +224,7 @@ func (s *Session) LatestExecutionTurnID() string {
 func (s *Session) LatestExecutionFrontier() events.ExecutionFrontier {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.executionFrontierMu.Lock()
-	defer s.executionFrontierMu.Unlock()
-	return s.executionFrontier
-}
-
-// seedExecutionFrontier consumes the constructor's validated view. A committed
-// stamp always wins, including a queued stamp whose event has not been emitted.
-// Reopens only reinstall the dispatcher and never seed again.
-func (s *Session) seedExecutionFrontier(entries *transcript.Entries) {
-	s.executionFrontierMu.Lock()
-	defer s.executionFrontierMu.Unlock()
-	if s.executionFrontier.TurnID != "" || len(s.frontierPending) != 0 {
-		return
-	}
-	for _, entry := range entries.Backward() {
-		turn := entry.Turn
-		if turn.OriginalOrdinal == nil && turn.TurnKind == schema.TurnSpanExecution {
-			s.executionFrontier = events.ExecutionFrontier{TurnID: turn.TurnID, Sequence: s.executionFrontier.Sequence + 1}
-			return
-		}
-	}
+	return s.announcements.snapshot()
 }
 
 // installTranscriptRecordedLocked preserves the internal listener across every
@@ -58,14 +233,11 @@ func (s *Session) installTranscriptRecordedLocked() {
 	if s.transcript == nil {
 		return
 	}
-	s.executionFrontierMu.Lock()
-	if s.frontierWake == nil && !s.closing && (s.stream.queue != nil || s.descendantEvent != nil) {
-		s.frontierWake = make(chan struct{}, 1)
+	wake, started := s.announcements.enableWake(!s.closing && (s.stream.queue != nil || s.descendantEvent != nil))
+	if started {
 		s.frontierEmitterWG.Add(1)
-		go s.emitRecordedExecutions()
+		go s.emitRecordedExecutions(wake)
 	}
-	wake := s.frontierWake
-	s.executionFrontierMu.Unlock()
 	external := s.transcriptRecorded
 	s.transcript.OnRecorded(func(rec transcript.Record) {
 		execution := rec.Recorded && rec.Turn.OriginalOrdinal == nil && rec.Turn.TurnKind == schema.TurnSpanExecution
@@ -79,92 +251,50 @@ func (s *Session) installTranscriptRecordedLocked() {
 			deferred = rec.Turn.ConversationFrontier != nil || rec.Turn.ConversationProvenance != nil
 			// The commit-time stamp is visible to LatestExecutionTurnID and to
 			// descendant install before the record is readable.
-			s.executionFrontierMu.Lock()
-			s.executionFrontier = events.ExecutionFrontier{TurnID: rec.Turn.TurnID, Sequence: s.executionFrontier.Sequence + 1}
-			s.executionFrontierMu.Unlock()
+			s.announcements.stamp(rec.Turn.TurnID)
 		}
 		if external != nil {
 			external(rec)
 		}
 		// external staged the record. Only now may the emitter announce it: a
-		// buffered earlier wake drains frontierPending, so an ID queued before
-		// staging could be emitted for a turn the history cannot read yet.
+		// buffered earlier wake drains pending, so an ID queued before staging
+		// could be emitted for a turn the history cannot read yet.
 		// Deferred records wait for their publication handoff.
-		if execution {
-			announce := false
-			s.executionFrontierMu.Lock()
-			if !s.frontierStopped && wake != nil {
-				if deferred {
-					s.frontierDeferred = append(s.frontierDeferred, rec.Turn.TurnID)
-				} else {
-					s.frontierPending = append(s.frontierPending, rec.Turn.TurnID)
-					announce = true
-				}
-			}
-			s.executionFrontierMu.Unlock()
-			if announce {
-				s.announceFrontier(wake, rec.Turn.TurnID)
-			}
+		if execution && s.announcements.queue(wake, rec.Turn.TurnID, deferred) {
+			s.announceFrontier(wake, rec.Turn.TurnID)
 		}
 	})
 }
 
 // announceFrontier reports the wake to the test seam and signals the
 // recorded-execution emitter. The caller passes the turn the wake covers and
-// the wake channel it sampled while appending to frontierPending.
+// the wake channel it sampled while queuing the readable announcement.
 func (s *Session) announceFrontier(wake chan struct{}, turnID string) {
 	if observe := ObserveExecutionFrontierWake.Load(); observe != nil {
 		(*observe)(s.id, turnID)
 	}
-	select {
-	case wake <- struct{}{}:
-	default:
-	}
-}
-
-// wakeFrontierPending moves the executions the publication handoff just made
-// readable into the pending queue and wakes the emitter. For a deferred record
-// this is its only announcement; for one the hook already announced it is a
-// redundant re-wake that the emitter's pending drain absorbs (#6816).
-func (s *Session) wakeFrontierPending() {
-	s.executionFrontierMu.Lock()
-	if len(s.frontierDeferred) > 0 {
-		s.frontierPending = append(s.frontierPending, s.frontierDeferred...)
-		s.frontierDeferred = nil
-	}
-	pending, stopped, wake := s.frontierPending, s.frontierStopped, s.frontierWake
-	s.executionFrontierMu.Unlock()
-	if stopped || len(pending) == 0 || wake == nil {
-		return
-	}
-	s.announceFrontier(wake, pending[len(pending)-1])
+	signalExecutionWake(wake)
 }
 
 // emitRecordedExecutions takes no append lock and releases the leaf before
 // emit, which acquires Session.mu. Close joins the lifetime worker at the
 // event-stream boundary under the ordinary shared close budget.
-func (s *Session) emitRecordedExecutions() {
+func (s *Session) emitRecordedExecutions(wake chan struct{}) {
 	defer s.frontierEmitterWG.Done()
 	done := s.sessionContext().Done()
 	for {
 		select {
-		case <-s.frontierWake:
+		case <-wake:
 		case <-done:
-			s.stopFrontierEmitter()
+			s.announcements.stop()
 		}
-		s.executionFrontierMu.Lock()
-		if s.frontierStartupPending {
-			stopped := s.frontierStopped
-			s.executionFrontierMu.Unlock()
+		pending, stopped, held := s.announcements.drain()
+		if held {
 			if stopped {
 				return
 			}
 			continue
 		}
-		pending := s.frontierPending
-		s.frontierPending = nil
-		stopped := s.frontierStopped
-		s.executionFrontierMu.Unlock()
 		for _, id := range pending {
 			s.emit(events.ExecutionFirstRecordedData{TurnID: id})
 		}
@@ -174,52 +304,10 @@ func (s *Session) emitRecordedExecutions() {
 	}
 }
 
-// publishFrontierStartup releases construction-time commits only after the
-// session introduction entered the stream. Re-waking preserves commits whose
-// earlier wake the worker already consumed while publication was held.
-func (s *Session) publishFrontierStartup(published bool) {
-	s.executionFrontierMu.Lock()
-	defer s.executionFrontierMu.Unlock()
-	if !s.frontierStartupPending || s.frontierStopped {
-		return
-	}
-	if !published || s.sessionContext().Err() != nil {
-		s.frontierStopped = true
-		s.frontierPending = nil
-		s.frontierDeferred = nil
-	} else {
-		s.frontierStartupPending = false
-	}
-	if s.frontierWake != nil {
-		select {
-		case s.frontierWake <- struct{}{}:
-		default:
-		}
-	}
-}
-
 // Failed constructors own the pre-start worker: none of its held signals may
 // escape, and its lifetime ends before the constructor releases its binding.
 func (s *Session) abortFrontierStartup() {
-	s.stopFrontierEmitter()
+	s.announcements.stop()
 	s.cancelFunc()
 	s.frontierEmitterWG.Wait()
-}
-
-func (s *Session) stopFrontierEmitter() {
-	s.executionFrontierMu.Lock()
-	defer s.executionFrontierMu.Unlock()
-	s.frontierStopped = true
-	if s.frontierStartupPending {
-		s.frontierPending = nil
-	} else {
-		s.frontierPending = append(s.frontierPending, s.frontierDeferred...)
-	}
-	s.frontierDeferred = nil
-	if s.frontierWake != nil {
-		select {
-		case s.frontierWake <- struct{}{}:
-		default:
-		}
-	}
 }

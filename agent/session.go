@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -554,7 +555,7 @@ type Session struct {
 	// first request decodes each stub once, later rounds in the turn serve from
 	// the memo, and the sweep at a processed boundary resets it. Guarded by its
 	// own mu.
-	hydration transcriptHydration
+	hydration transcriptview.Hydration
 
 	// requestMeasurement is the history prefix and request shape the round's
 	// model request was prepared from. recordResponseUsage records the
@@ -722,20 +723,11 @@ type Session struct {
 	// the session attaches; guarded by mu. See SetTranscriptRecordedFunc.
 	transcriptRecorded func(transcript.Record)
 	transcriptFrontier transcriptFrontierBinding
-	// executionFrontierMu is a leaf: the append hook never acquires Session.mu
-	// or emits while holding it. Sampling takes mu before this leaf.
-	executionFrontierMu tracedMutex
-	executionFrontier   events.ExecutionFrontier
-	frontierWake        chan struct{}
-	frontierPending     []string
-	// frontierDeferred holds executions the history fenced behind a pending
-	// publication. They enter frontierPending only at that publication handoff,
-	// so a buffered wake cannot emit a turn the history cannot read yet.
-	frontierDeferred []string
-	frontierStopped  bool
-	// Armed only by constructors, never by bare Sessions or runtime writes.
-	frontierStartupPending bool
-	frontierEmitterWG      sync.WaitGroup // lifetime worker, joined at the event-stream close boundary
+	// announcements owns the recorded execution frontier and its first-record
+	// announcement queue; see executionAnnouncements. Its leaf lock is taken
+	// without Session.mu by the recorded hook.
+	announcements     executionAnnouncements
+	frontierEmitterWG sync.WaitGroup // lifetime worker, joined at the event-stream close boundary
 	// transcriptPublished runs after adoption, outside mu and the append lock,
 	// while attentionMu still excludes the next canonical mutation.
 	transcriptPublished func(int64, *appwire.ConversationProvenanceState)
@@ -1356,7 +1348,7 @@ func (s *Session) nameLocks() {
 	s.modelSwitchPublishMu.name("Session.modelSwitchPublishMu", s.lockTracer)
 	s.attentionMu.name("Session.attentionMu", s.lockTracer)
 	s.readFilesMu.name("Session.readFilesMu", s.lockTracer)
-	s.executionFrontierMu.name("Session.executionFrontierMu", s.lockTracer)
+	s.announcements.mu.name("executionAnnouncements.mu", s.lockTracer)
 	s.pendingJobNotifsMu.name("Session.pendingJobNotifsMu", s.lockTracer)
 }
 

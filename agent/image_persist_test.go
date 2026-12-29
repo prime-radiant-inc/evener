@@ -169,7 +169,7 @@ func historyTurnsWhere(t *testing.T, sess *Session, pred func(schema.Turn) bool)
 	sess.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so the match's
 	// payload is read back the way every production reader reads it.
-	return sess.hydrateCapturedTurnsBestEffort(out)
+	return sess.hydration.HydrateTurnsBestEffort(sess.TranscriptPath(), sess.stateDir, out)
 }
 
 // lastTurnOfKind returns the most recent history turn of the given kind.

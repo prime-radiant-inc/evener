@@ -326,7 +326,7 @@ func currentHistory(t *testing.T, s *Session) []schema.Turn {
 	s.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so a fold's
 	// assertions read the history hydrated.
-	return s.hydrateCapturedTurnsBestEffort(turns)
+	return s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, turns)
 }
 
 func TestApplyPendingForceCompact_CompactsWithNote(t *testing.T) {

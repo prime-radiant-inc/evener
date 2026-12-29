@@ -279,7 +279,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		state:                    SessionIdle,
 		stream:                   newEventStream(256),
 		history:                  resumeHistory,
-		frontierStartupPending:   true,
+		announcements:            executionAnnouncements{startupPending: true},
 		turns:                    meta.AcceptedInputTurns,
 		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turnBudgetWarningInHistory(resumeHistory),
 		modelResponses:           meta.TurnCount,

@@ -79,7 +79,7 @@ func (s *Session) skillInventorySummary(ctx context.Context) ([]schema.SkillInve
 	// The availability answer reads the carriers' skill content, which a stub
 	// drops, and an unread carrier would report a skill this session still holds
 	// as unavailable.
-	history = s.hydrateCapturedTurnsBestEffort(history)
+	history = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, history)
 	slices.Sort(names)
 	summaries := make([]schema.SkillInventorySummary, 0, len(names))
 	var diagnostics []skill.Diagnostic
