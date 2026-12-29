@@ -33,16 +33,11 @@ func (s *Session) acceptTerminalCommunicate() {
 // communicate.
 func (s *Session) discardTerminalWatchLeftovers() {
 	s.pendingJobNotifsMu.Lock()
-	kept := s.pendingJobNotifs[:0]
-	var dropped []string
-	for _, n := range s.pendingJobNotifs {
-		if !n.isWatch() {
-			kept = append(kept, n)
-			continue
-		}
+	droppedNotifs := s.jobNotifs.dropQueuedWatch()
+	dropped := make([]string, 0, len(droppedNotifs))
+	for _, n := range droppedNotifs {
 		dropped = append(dropped, describeWatchLeftover(n))
 	}
-	s.pendingJobNotifs = kept
 	s.pendingJobNotifsMu.Unlock()
 	if len(dropped) == 0 {
 		return

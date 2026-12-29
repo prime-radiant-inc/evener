@@ -949,7 +949,7 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	// stands in for that turn: it consumes the notification and accepts the
 	// terminal communicate the model's reply would have accepted.
 	f.root.pendingJobNotifsMu.Lock()
-	f.root.pendingJobNotifs = append(f.root.pendingJobNotifs, jobNotification{
+	f.root.jobNotifs.queued = append(f.root.jobNotifs.queued, jobNotification{
 		Kind:   jobNotificationKindTerminal,
 		JobID:  "job_quiet_terminal",
 		Status: "completed",
@@ -958,7 +958,7 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	turnRan := make(chan struct{}, 1)
 	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
 		f.root.pendingJobNotifsMu.Lock()
-		f.root.pendingJobNotifs = nil
+		f.root.jobNotifs.queued = nil
 		f.root.pendingJobNotifsMu.Unlock()
 		f.root.acceptTerminalCommunicate()
 		select {

@@ -21,7 +21,7 @@ type notificationWakeLog struct {
 
 func (l *notificationWakeLog) observe(s *Session) {
 	s.pendingJobNotifsMu.Lock()
-	queued := append([]jobNotification(nil), s.pendingJobNotifs...)
+	queued := append([]jobNotification(nil), s.jobNotifs.queued...)
 	s.pendingJobNotifsMu.Unlock()
 	l.mu.Lock()
 	l.wakes = append(l.wakes, queued)
@@ -80,7 +80,7 @@ func TestWatchedJobCompletionWakesTheSessionOnce(t *testing.T) {
 		s.pendingJobNotifsMu.Lock()
 		defer s.pendingJobNotifsMu.Unlock()
 		var watch, terminal bool
-		for _, n := range s.pendingJobNotifs {
+		for _, n := range s.jobNotifs.queued {
 			if n.Status == jobNotificationEventWatch {
 				watch = true
 			}

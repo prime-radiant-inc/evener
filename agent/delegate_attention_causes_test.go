@@ -276,7 +276,7 @@ func TestPresentedAttentionCauseJoinsTheRunningTurn(t *testing.T) {
 	const attentionID = "delegate:dlg_x/update/7"
 	root.delegateController.attentionCauses.remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
 	root.attentionMu.Lock()
-	root.attentionStagedIDs = map[string]struct{}{attentionID: {}}
+	root.attentionCov.staged = map[string]struct{}{attentionID: {}}
 	root.attentionMu.Unlock()
 
 	root.promoteStagedAttentionCoverage(llm.Request{})
@@ -298,7 +298,7 @@ func TestAcceptedTriggerCauseReachesTheGenerationItLaunches(t *testing.T) {
 	root.holdAcceptedTrigger(trigger) // accept latches the trigger, then resolves it
 	causes.forget(trigger)            // resolution drops the controller's copy
 	root.attentionMu.Lock()
-	root.attentionStagedIDs = map[string]struct{}{trigger: {}}
+	root.attentionCov.staged = map[string]struct{}{trigger: {}}
 	root.attentionMu.Unlock()
 	root.promoteStagedAttentionCoverage(llm.Request{})
 
@@ -324,7 +324,7 @@ func TestAcceptedTriggerCauseSurvivesTheStickyCommitRetry(t *testing.T) {
 	root.holdAcceptedTrigger(trigger) // the sticky retry re-holds the same trigger
 
 	root.attentionMu.Lock()
-	root.attentionStagedIDs = map[string]struct{}{trigger: {}}
+	root.attentionCov.staged = map[string]struct{}{trigger: {}}
 	root.attentionMu.Unlock()
 	root.promoteStagedAttentionCoverage(llm.Request{})
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
@@ -361,7 +361,7 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 		root.resetAttentionCoverage()
 		for _, update := range updates {
 			root.attentionMu.Lock()
-			root.attentionStagedIDs = map[string]struct{}{update: {}}
+			root.attentionCov.staged = map[string]struct{}{update: {}}
 			root.attentionMu.Unlock()
 			root.promoteStagedAttentionCoverage(llm.Request{})
 		}
@@ -539,7 +539,7 @@ func TestParentDelegateExchangesWithRepeatedSettledRequestsKeepTheFuseVisible(t 
 		root.resetAttentionCoverage()
 		for range 4 {
 			root.attentionMu.Lock()
-			root.attentionStagedIDs = map[string]struct{}{update: {}}
+			root.attentionCov.staged = map[string]struct{}{update: {}}
 			root.attentionMu.Unlock()
 			root.promoteStagedAttentionCoverage(llm.Request{})
 		}
@@ -571,7 +571,7 @@ func TestLaterArrivingUpdateCauseStillJoinsTheTurn(t *testing.T) {
 		for _, id := range ids {
 			staged[id] = struct{}{}
 		}
-		root.attentionStagedIDs = staged
+		root.attentionCov.staged = staged
 		root.attentionMu.Unlock()
 	}
 	root.resetAttentionCoverage()
@@ -608,7 +608,7 @@ func TestRepresentingAnItemInTheSameTurnMergesItsCauseOnce(t *testing.T) {
 		for _, id := range ids {
 			staged[id] = struct{}{}
 		}
-		root.attentionStagedIDs = staged
+		root.attentionCov.staged = staged
 		root.attentionMu.Unlock()
 	}
 	root.resetAttentionCoverage()

@@ -361,9 +361,8 @@ func (s *Session) treeHasOutstandingWork() (bool, error) {
 // armFinalizedJob persists stable shell attention before deleting the job from
 // jm.running, so checking running/pending first and persisted attention second
 // closes the handoff window between them. Attention rows already presented in
-// the currently active turn (attentionCoverageActive && attentionCoveredIDs)
-// are excluded because the model already read them and finishAttentionTurn
-// resolves them on turn exit.
+// the currently active turn's coverage are excluded because the model already
+// read them and finishAttentionTurn resolves them on turn exit.
 func (s *Session) subagentHasDrainableWork() (bool, error) {
 	outstanding, err := s.treeHasOutstandingWork()
 	if err != nil || outstanding {
@@ -386,10 +385,8 @@ func (s *Session) subagentHasDrainableWork() (bool, error) {
 		if !keepAll && !isDelegateUpdateAttentionID(id) {
 			continue
 		}
-		if s.attentionCoverageActive {
-			if _, covered := s.attentionCoveredIDs[id]; covered {
-				continue
-			}
+		if s.attentionCov.hasPresented(id) {
+			continue
 		}
 		return true, nil
 	}

@@ -780,7 +780,7 @@ type jobNotification struct {
 	finalSilenceReminderJobs []string
 	// longRunningReminder carries the structured job snapshot for a
 	// long_running_jobs reminder so replacing an undelivered entry in
-	// pendingJobNotifs can preserve still-silent jobs without locking jm.mu.
+	// jobNotifs.queued can preserve still-silent jobs without locking jm.mu.
 	longRunningReminder *longRunningReminderState
 	// receiverSessionID/receiverNotify route no-send watch notifications for
 	// concrete descendant watches back to the ancestor session that installed

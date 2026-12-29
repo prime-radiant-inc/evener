@@ -25,7 +25,7 @@ func TestEnqueueJobNotification_TimerTicksFoldIntoOnePendingEntry(t *testing.T) 
 	}
 	s.enqueueJobNotificationAndNotify(timerTick("w2"))
 	s.pendingJobNotifsMu.Lock()
-	pending := append([]jobNotification(nil), s.pendingJobNotifs...)
+	pending := append([]jobNotification(nil), s.jobNotifs.queued...)
 	s.pendingJobNotifsMu.Unlock()
 	if len(pending) != 2 || pending[0].WatchID != "w1" || pending[0].Fires != 3 || pending[1].Fires != 1 {
 		t.Fatalf("pending = %+v, want w1 folded to 3 fires and w2 separate", pending)
@@ -45,7 +45,7 @@ func TestRequeueJobNotifications_FoldsIntoPendingTick(t *testing.T) {
 	drained.Fires = 2
 	s.requeueJobNotifications([]jobNotification{drained})
 	s.pendingJobNotifsMu.Lock()
-	pending := append([]jobNotification(nil), s.pendingJobNotifs...)
+	pending := append([]jobNotification(nil), s.jobNotifs.queued...)
 	s.pendingJobNotifsMu.Unlock()
 	if len(pending) != 1 || pending[0].Fires != 3 {
 		t.Fatalf("pending = %+v, want one entry with 3 fires", pending)
@@ -62,7 +62,7 @@ func TestRequeueJobNotifications_KeepsRequeuedBatchFirst(t *testing.T) {
 	}
 	s.requeueJobNotifications(requeued)
 	s.pendingJobNotifsMu.Lock()
-	pending := append([]jobNotification(nil), s.pendingJobNotifs...)
+	pending := append([]jobNotification(nil), s.jobNotifs.queued...)
 	s.pendingJobNotifsMu.Unlock()
 	if len(pending) != 3 {
 		t.Fatalf("pending = %+v, want three entries", pending)
@@ -79,7 +79,7 @@ func TestEnqueueJobNotification_NonTimerAppendsWithoutFolding(t *testing.T) {
 	s.enqueueJobNotificationAndNotify(watchNotification("", "progress_tick"))
 	s.enqueueJobNotificationAndNotify(watchNotification("", "progress_tick"))
 	s.pendingJobNotifsMu.Lock()
-	n := len(s.pendingJobNotifs)
+	n := len(s.jobNotifs.queued)
 	s.pendingJobNotifsMu.Unlock()
 	if n != 2 {
 		t.Fatalf("non-timer notifications must not fold: pending=%d", n)

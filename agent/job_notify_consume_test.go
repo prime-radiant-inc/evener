@@ -184,10 +184,10 @@ func TestPersistedTerminalJobStatusPreservesQueuedSelfWatchNotification(t *testi
 	watcher.await(t, "self watch and terminal notification queued", func() bool {
 		s.pendingJobNotifsMu.Lock()
 		defer s.pendingJobNotifsMu.Unlock()
-		if len(s.pendingJobNotifs) != 2 {
+		if len(s.jobNotifs.queued) != 2 {
 			return false
 		}
-		for _, notification := range s.pendingJobNotifs {
+		for _, notification := range s.jobNotifs.queued {
 			if notification.JobID != jobID {
 				return false
 			}

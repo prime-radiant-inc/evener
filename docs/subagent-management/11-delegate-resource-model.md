@@ -1649,6 +1649,10 @@ queued row. Even a committed start leaves the row pending. This is a
 private generation under the ordinary lease rules.
 
 A settled model request can cover several IDs in any leased generation.
+[Attention coverage](../../agent/attention_coverage.go) counts only the request
+that successfully finishes the round. A continuation delta covers only the
+inline results it carries. A full-history fallback also covers the attention
+messages in that history.
 The [turn boundary](../../agent/session_attention.go) removes the
 presented rows from the journal even if a later step fails, exhausts
 the tool budget, or stops the turn. No second generation should read
@@ -1657,7 +1661,7 @@ arrived after the last request keeps its wake. Simply loading transcript
 history proves no presentation.
 
 If the queue resolution fails, the runtime warns, remembers the
-presented IDs in `attentionAwaitingResolution`, and retries the journal
+presented IDs in `attentionCov.awaitingResolution`, and retries the journal
 write before another drive. That protection lives in the process.
 After a crash the journal can still show an unresolved row. Test
 [the failed append and retry](../../agent/delegate_attention_consume_on_present_test.go)

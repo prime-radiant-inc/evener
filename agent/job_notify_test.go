@@ -711,7 +711,7 @@ func TestJobNotificationRetryResetInvalidatesActiveTimer(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	sess.pendingJobNotifsMu.Lock()
-	sess.jobNotifyRetry.delay = 10 * time.Millisecond
+	sess.jobNotifs.retry.delay = 10 * time.Millisecond
 	sess.pendingJobNotifsMu.Unlock()
 
 	sess.requeueJobNotifications([]jobNotification{{JobID: "job_X"}})
@@ -720,8 +720,8 @@ func TestJobNotificationRetryResetInvalidatesActiveTimer(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	sess.pendingJobNotifsMu.Lock()
-	delay := sess.jobNotifyRetry.delay
-	active := sess.jobNotifyRetry.active
+	delay := sess.jobNotifs.retry.delay
+	active := sess.jobNotifs.retry.active
 	sess.pendingJobNotifsMu.Unlock()
 	if active {
 		t.Fatal("retry timer still active after reset")
@@ -735,7 +735,7 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	sess.pendingJobNotifsMu.Lock()
-	sess.jobNotifyRetry.delay = 10 * time.Millisecond
+	sess.jobNotifs.retry.delay = 10 * time.Millisecond
 	sess.pendingJobNotifsMu.Unlock()
 
 	// scheduleJobNotificationRetryLocked's AfterFunc calls s.notify() exactly
@@ -762,8 +762,8 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 	}
 
 	sess.pendingJobNotifsMu.Lock()
-	delay := sess.jobNotifyRetry.delay
-	active := sess.jobNotifyRetry.active
+	delay := sess.jobNotifs.retry.delay
+	active := sess.jobNotifs.retry.active
 	sess.pendingJobNotifsMu.Unlock()
 	if active {
 		t.Fatal("retry timer still active after firing")
@@ -1491,7 +1491,7 @@ func TestJobNotificationRetryDoublesItsDelayUpToTheMaximum(t *testing.T) {
 	retryState := func() (bool, time.Duration) {
 		s.pendingJobNotifsMu.Lock()
 		defer s.pendingJobNotifsMu.Unlock()
-		return s.jobNotifyRetry.active, s.jobNotifyRetry.delay
+		return s.jobNotifs.retry.active, s.jobNotifs.retry.delay
 	}
 
 	s.requeueJobNotifications([]jobNotification{{JobID: "retry-first"}})
@@ -1505,7 +1505,7 @@ func TestJobNotificationRetryDoublesItsDelayUpToTheMaximum(t *testing.T) {
 	s.resetJobNotificationRetry()
 
 	s.pendingJobNotifsMu.Lock()
-	s.jobNotifyRetry.delay = jobNotificationRetryMaxDelay
+	s.jobNotifs.retry.delay = jobNotificationRetryMaxDelay
 	s.pendingJobNotifsMu.Unlock()
 	s.requeueJobNotifications([]jobNotification{{JobID: "retry-capped"}})
 	clk.Advance(jobNotificationRetryMaxDelay)
