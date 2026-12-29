@@ -936,42 +936,21 @@ func retainedFactsHostManager(t *testing.T, online *bool, live *appwire.Client, 
 // live facts, and a later offline row keeps those last-known facts.
 func TestHostManageRowsRetainAttachState(t *testing.T) {
 	live := &appwire.Client{}
-	sources := appsource.NewRegistry()
 	online := false
-	cfg := hubcore.WebConfig{
-		RemoteHostOnline: func(string) bool { return online },
-		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
-			if host == "h" && online {
-				return live, true
-			}
-			return nil, false
-		},
-		RemoteHostHandshake: func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
+	m, status := retainedFactsHostManager(t, &online, live,
+		func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
 			if host == "h" && client == live {
 				return appwire.InitializeResponse{ServerInfo: appwire.ServerInfo{Name: "evener-hub", Version: "0.1.0"}}, true
 			}
 			return appwire.InitializeResponse{}, false
 		},
-		RemoteHostFacts: func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
+		func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
 			if host == "h" && client == live {
 				return appsource.HostFacts{HubVersion: "9.9.9", OS: "linux", Arch: "amd64"}, nil
 			}
 			return appsource.HostFacts{}, errors.New("no facts")
 		},
-	}
-	hosts, err := hostreg.New([]hostreg.Host{{Name: "h", SSH: "h.example"}})
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	m := newHubHostManager(sources, nil, cfg, "", hosts, nil)
-	status := func() appwire.HostRow {
-		t.Helper()
-		resp, err := m.Status(context.Background(), appwire.HostStatusParams{Name: "h"})
-		if err != nil {
-			t.Fatalf("Status = %v", err)
-		}
-		return resp.Host
-	}
+	)
 	// In-progress: a preflighting event renders midAttach on the offline row.
 	m.observeEvent(sshconn.Event{Host: "h", Kind: sshconn.EventState, State: sshconn.StatePreflighting})
 	if row := status(); row.Attached || !row.MidAttach {
@@ -1208,41 +1187,20 @@ func TestHostManageTransientProbeFailureKeepsLastKnownFacts(t *testing.T) {
 	live := &appwire.Client{}
 	var handshakeOK, factsOK bool
 	online := true
-	sources := appsource.NewRegistry()
-	cfg := hubcore.WebConfig{
-		RemoteHostOnline: func(string) bool { return online },
-		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
-			if host == "h" && online {
-				return live, true
-			}
-			return nil, false
-		},
-		RemoteHostHandshake: func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
+	m, status := retainedFactsHostManager(t, &online, live,
+		func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
 			if host == "h" && client == live && handshakeOK {
 				return appwire.InitializeResponse{ServerInfo: appwire.ServerInfo{Name: "evener-hub", Version: "0.1.0"}}, true
 			}
 			return appwire.InitializeResponse{}, false
 		},
-		RemoteHostFacts: func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
+		func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
 			if host == "h" && client == live && factsOK {
 				return appsource.HostFacts{HubVersion: "9.9.9", OS: "linux", Arch: "amd64"}, nil
 			}
 			return appsource.HostFacts{}, errors.New("transient probe failure")
 		},
-	}
-	hosts, err := hostreg.New([]hostreg.Host{{Name: "h", SSH: "h.example"}})
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	m := newHubHostManager(sources, nil, cfg, "", hosts, nil)
-	status := func() appwire.HostRow {
-		t.Helper()
-		resp, err := m.Status(context.Background(), appwire.HostStatusParams{Name: "h"})
-		if err != nil {
-			t.Fatalf("Status = %v", err)
-		}
-		return resp.Host
-	}
+	)
 	// Attached with healthy probes: the live facts render and are retained.
 	handshakeOK, factsOK = true, true
 	m.observeEvent(sshconn.Event{Host: "h", Kind: sshconn.EventAttached})
@@ -1285,41 +1243,20 @@ func TestHostManageRetainedFactsFollowPerLookupValidity(t *testing.T) {
 	var handshakeOK, factsOK bool
 	var handshakeName, factsVersion string
 	online := true
-	sources := appsource.NewRegistry()
-	cfg := hubcore.WebConfig{
-		RemoteHostOnline: func(string) bool { return online },
-		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
-			if host == "h" && online {
-				return live, true
-			}
-			return nil, false
-		},
-		RemoteHostHandshake: func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
+	m, status := retainedFactsHostManager(t, &online, live,
+		func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
 			if host == "h" && client == live && handshakeOK {
 				return appwire.InitializeResponse{ServerInfo: appwire.ServerInfo{Name: handshakeName, Version: "0.1.0"}}, true
 			}
 			return appwire.InitializeResponse{}, false
 		},
-		RemoteHostFacts: func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
+		func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
 			if host == "h" && client == live && factsOK {
 				return appsource.HostFacts{HubVersion: factsVersion, OS: "linux", Arch: "amd64"}, nil
 			}
 			return appsource.HostFacts{}, errors.New("transient probe failure")
 		},
-	}
-	hosts, err := hostreg.New([]hostreg.Host{{Name: "h", SSH: "h.example"}})
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	m := newHubHostManager(sources, nil, cfg, "", hosts, nil)
-	status := func() appwire.HostRow {
-		t.Helper()
-		resp, err := m.Status(context.Background(), appwire.HostStatusParams{Name: "h"})
-		if err != nil {
-			t.Fatalf("Status = %v", err)
-		}
-		return resp.Host
-	}
+	)
 	// First healthy attach: server identity and facts both retained.
 	handshakeOK, factsOK = true, true
 	handshakeName, factsVersion = "evener-hub", "9.9.9"
