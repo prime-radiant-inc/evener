@@ -192,7 +192,7 @@ func TestSession_PromoteQueuedAsSteer_ShiftedIndex(t *testing.T) {
 		t.Fatalf("QueuePreview after the promote of a consumed message: got %#v, want [bravo]", preview)
 	}
 	sess.mu.Lock()
-	steeringDepth := sess.inbox.SteeringDepth()
+	steeringDepth := len(sess.inbox.SteeringSnapshot())
 	sess.mu.Unlock()
 	if steeringDepth != 0 {
 		t.Fatalf("steeringQueue after the promote of a consumed message: got %d, want 0", steeringDepth)

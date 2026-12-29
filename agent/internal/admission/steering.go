@@ -91,6 +91,10 @@ func (h Holds) Keep[Image any](msg Steering[Image]) bool {
 // a dedicated matcher-aware resume path that persisting would make inject a
 // second time.
 func DaemonSourced[Image any](queue []Steering[Image]) []Steering[Image] {
+	return daemonSourced(queue)
+}
+
+func daemonSourced[Image any](queue []Steering[Image]) []Steering[Image] {
 	var out []Steering[Image]
 	for _, m := range queue {
 		if m.Source != events.SteeringSourceUser && m.Source != events.SteeringSourcePeer && m.Kind != events.SteeringKindHookContext {

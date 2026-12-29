@@ -696,8 +696,8 @@ func TestCovPrependSteering(t *testing.T) {
 	entries := []steeringMessage{{Text: "first"}, {Text: "second"}}
 	s.prependSteering(entries)
 	s.mu.Lock()
-	if s.inbox.SteeringDepth() != 2 {
-		t.Fatalf("want 2 entries, got %d", s.inbox.SteeringDepth())
+	if len(s.inbox.SteeringSnapshot()) != 2 {
+		t.Fatalf("want 2 entries, got %d", len(s.inbox.SteeringSnapshot()))
 	}
 	if s.inbox.SteeringSnapshot()[0].Text != "first" || s.inbox.SteeringSnapshot()[1].Text != "second" {
 		t.Fatalf("order mismatch: %+v", s.inbox.SteeringSnapshot())
@@ -1062,8 +1062,8 @@ func TestCovDeliverHookContext(t *testing.T) {
 	// with no mu set will work since sync.Mutex zero value is usable).
 	s.deliverHookContext("additional model context")
 	s.mu.Lock()
-	if s.inbox.SteeringDepth() != 1 {
-		t.Fatalf("should have 1 steering entry, got %d", s.inbox.SteeringDepth())
+	if len(s.inbox.SteeringSnapshot()) != 1 {
+		t.Fatalf("should have 1 steering entry, got %d", len(s.inbox.SteeringSnapshot()))
 	}
 	if s.inbox.SteeringSnapshot()[0].Kind != events.SteeringKindHookContext {
 		t.Fatalf("kind = %q, want %q", s.inbox.SteeringSnapshot()[0].Kind, events.SteeringKindHookContext)

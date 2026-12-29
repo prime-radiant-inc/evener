@@ -409,7 +409,7 @@ func TestCovTrySteerEnqueue_Success(t *testing.T) {
 		t.Fatal("valid msg should return true")
 	}
 	s.mu.Lock()
-	if s.inbox.SteeringDepth() != 1 || s.inbox.SteeringSnapshot()[0].Text != "hello" {
+	if len(s.inbox.SteeringSnapshot()) != 1 || s.inbox.SteeringSnapshot()[0].Text != "hello" {
 		t.Fatalf("steering queue: %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
@@ -424,7 +424,7 @@ func TestCovTrySteerEnqueue_UserSource(t *testing.T) {
 	}
 	// User-sourced steering is not persisted by the snapshot; verify it's queued.
 	s.mu.Lock()
-	if s.inbox.SteeringDepth() != 1 || s.inbox.SteeringSnapshot()[0].Text != "user msg" || s.inbox.SteeringSnapshot()[0].Source != events.SteeringSourceUser {
+	if len(s.inbox.SteeringSnapshot()) != 1 || s.inbox.SteeringSnapshot()[0].Text != "user msg" || s.inbox.SteeringSnapshot()[0].Source != events.SteeringSourceUser {
 		t.Fatalf("user steering queue = %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
@@ -454,8 +454,8 @@ func TestCovPopSteeringHead_Success(t *testing.T) {
 	}
 	// Queue should now be empty.
 	s.mu.Lock()
-	if s.inbox.SteeringDepth() != 0 {
-		t.Fatalf("queue should be empty, got %d", s.inbox.SteeringDepth())
+	if len(s.inbox.SteeringSnapshot()) != 0 {
+		t.Fatalf("queue should be empty, got %d", len(s.inbox.SteeringSnapshot()))
 	}
 	s.mu.Unlock()
 }
@@ -483,8 +483,8 @@ func TestCovPushQueueHead_NoClientMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	if s.inbox.InputDepth() != 1 || s.inbox.InputsSnapshot()[0].Text != "hello" {
-		t.Fatalf("input queue: %+v", s.inbox.InputsSnapshot())
+	if data := s.inbox.QueueChangedData(); data.Depth != 1 || data.Texts[0] != "hello" {
+		t.Fatalf("input queue: %+v", data)
 	}
 	s.mu.Unlock()
 }

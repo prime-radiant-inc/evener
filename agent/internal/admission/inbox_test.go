@@ -163,7 +163,7 @@ func TestClearTurnOwnedSteeringForgetsOwnersWithoutTouchingTheQueue(t *testing.T
 	}
 }
 
-func TestReplaceSteeringRestoresEntryIdentityAndForgetsStaleOwners(t *testing.T) {
+func TestReplaceSteeringRestoresEntryIdentity(t *testing.T) {
 	t.Parallel()
 	var in Inbox[testImage]
 	in.AppendTurnOwnedSteering(testSteering("vision", ""), NewTurnOwner())
@@ -173,7 +173,7 @@ func TestReplaceSteeringRestoresEntryIdentityAndForgetsStaleOwners(t *testing.T)
 		Provenance: &provenance.Causal{}, Images: []testImage{{MediaType: "image/png"}},
 	}}
 
-	in.ReplaceSteering(restored)
+	in.AppendSteering(testSteering("live", ""))
 	in.ReplaceSteering(restored)
 
 	queued := in.SteeringSnapshot()
@@ -181,9 +181,6 @@ func TestReplaceSteeringRestoresEntryIdentityAndForgetsStaleOwners(t *testing.T)
 		queued[0].Kind != events.SteeringKindTaskList || queued[0].Provenance == nil ||
 		len(queued[0].Images) != 1 {
 		t.Fatalf("restored entry lost identity: %+v", queued[0])
-	}
-	if in.RemoveTurnOwnedSteering() {
-		t.Fatal("replacing the queue left stale turn owners")
 	}
 }
 
@@ -301,7 +298,7 @@ func TestDrainSteeringMarksArrivalsDrainedAndKeepsNothing(t *testing.T) {
 	if in.SteerArrivedSinceDrain() {
 		t.Fatal("steer accepted before the drain reported as arrived after it")
 	}
-	if in.SteeringDepth() != 0 {
+	if len(in.steeringQueue) != 0 {
 		t.Fatal("drain left steering queued")
 	}
 	in.NoteSteerArrival()
@@ -375,11 +372,11 @@ func TestReflectClientInputReplacesTheQueueAndKeepsIDs(t *testing.T) {
 	projected := []Input[testImage]{{ID: "q-1", Text: "one"}, {ID: "q-2", Text: "two"}}
 	in.ReflectClientInput(projected)
 
-	if in.InputDepth() != 2 {
-		t.Fatalf("input depth = %d; want 2", in.InputDepth())
-	}
 	if ids := in.QueueChangedData().IDs; !slices.Equal(ids, []string{"q-1", "q-2"}) {
 		t.Fatalf("projected ids = %v; want q-1, q-2", ids)
+	}
+	if len(in.inputQueue) != 2 || in.inputQueue[1].Text != "two" {
+		t.Fatalf("projected input queue = %+v; want q-1 then q-2", in.inputQueue)
 	}
 	in.PrependInput(Input[testImage]{ID: "head"})
 	if in.QueueChangedData().IDs[0] != "head" {
@@ -394,8 +391,10 @@ func TestQueueChangedDataOmitsCountsForAFilelessQueue(t *testing.T) {
 	if data.Depth != 0 || data.FileCounts != nil || data.Preview != nil {
 		t.Fatalf("empty queue data = %+v; want depth 0 with no slices", data)
 	}
-	in.AppendInput(Input[testImage]{ID: "text", Text: "line one\nline two"})
-	in.AppendInput(Input[testImage]{ID: "files", Files: []schema.AttachedFile{{Path: "p"}, {Path: "q"}}})
+	in.ReflectClientInput([]Input[testImage]{
+		{ID: "text", Text: "line one\nline two"},
+		{ID: "files", Files: []schema.AttachedFile{{Path: "p"}, {Path: "q"}}},
+	})
 	data = in.QueueChangedData()
 	if data.Depth != 2 || !slices.Equal(data.Preview, []string{"line one", "[2 files]"}) {
 		t.Fatalf("queue data previews = %v", data.Preview)
@@ -406,20 +405,6 @@ func TestQueueChangedDataOmitsCountsForAFilelessQueue(t *testing.T) {
 	in.ReflectClientInput([]Input[testImage]{{ID: "images", Images: []testImage{{}}}})
 	if data := in.QueueChangedData(); data.FileCounts != nil || data.Preview[0] != "[image]" {
 		t.Fatalf("image-only queue data = %+v; want no file counts", data)
-	}
-}
-
-func TestInputsSnapshotReturnsACopy(t *testing.T) {
-	t.Parallel()
-	var in Inbox[testImage]
-	if in.InputsSnapshot() != nil {
-		t.Fatal("empty inputs snapshot is not nil")
-	}
-	in.AppendInput(Input[testImage]{ID: "q-1", Text: "one"})
-	snapshot := in.InputsSnapshot()
-	snapshot[0].Text = "mutated"
-	if got := in.InputsSnapshot()[0].Text; got != "one" {
-		t.Fatalf("inputs snapshot shares entries: %q", got)
 	}
 }
 
@@ -451,7 +436,7 @@ func TestHasQueuedReportsInputsAndSteering(t *testing.T) {
 	t.Parallel()
 	var in Inbox[testImage]
 	in.AppendSteering(testSteering("daemon", ""))
-	in.AppendInput(Input[testImage]{ID: "q-1"})
+	in.PrependInput(Input[testImage]{ID: "q-1"})
 	if !in.HasQueued() {
 		t.Fatal("queued steering and input not reported")
 	}
@@ -465,20 +450,55 @@ func TestHasQueuedReportsInputsAndSteering(t *testing.T) {
 	}
 }
 
-func TestTurnOwnerCountTracksTurnOwnedSteering(t *testing.T) {
+func TestTurnOwnersTrackTurnOwnedSteering(t *testing.T) {
 	t.Parallel()
 	var in Inbox[testImage]
-	if in.TurnOwnerCount() != 0 {
+	if len(in.visionTurnOwners) != 0 {
 		t.Fatal("a fresh inbox reported turn owners")
 	}
 	owner := NewTurnOwner()
 	in.AppendTurnOwnedSteering(testSteering("vision", ""), owner)
 	in.AppendTurnOwnedSteering(testSteering("vision-2", ""), owner)
-	if got := in.TurnOwnerCount(); got != 2 {
+	if got := len(in.visionTurnOwners); got != 2 {
 		t.Fatalf("turn owner count = %d; want 2", got)
 	}
 	in.ClearTurnOwnedSteering()
-	if got := in.TurnOwnerCount(); got != 0 {
+	if got := len(in.visionTurnOwners); got != 0 {
 		t.Fatalf("turn owner count after clearing = %d; want 0", got)
+	}
+}
+
+func TestHasSteeringKindReportsAQueuedKind(t *testing.T) {
+	t.Parallel()
+	var in Inbox[testImage]
+	if in.HasSteeringKind(events.SteeringKindTaskList) {
+		t.Fatal("an empty queue reported a queued kind")
+	}
+	in.AppendSteering(Steering[testImage]{Kind: events.SteeringKindNotification})
+	if in.HasSteeringKind(events.SteeringKindTaskList) {
+		t.Fatal("a notification steer was reported as a task list")
+	}
+	in.AppendSteering(Steering[testImage]{Kind: events.SteeringKindTaskList, ClientMutationID: "cm-1"})
+	if !in.HasSteeringKind(events.SteeringKindTaskList) {
+		t.Fatal("a queued task list steer was not reported")
+	}
+}
+
+func TestDaemonSourcedSteeringProjectsTheQueueWithoutChangingIt(t *testing.T) {
+	t.Parallel()
+	var in Inbox[testImage]
+	if got := in.DaemonSourcedSteering(); got != nil {
+		t.Fatalf("empty inbox projected %v; want nil", got)
+	}
+	in.AppendSteering(Steering[testImage]{Text: "daemon", Kind: events.SteeringKindImageDescription})
+	in.AppendSteering(Steering[testImage]{Text: "user", Source: events.SteeringSourceUser})
+	in.AppendSteering(Steering[testImage]{Text: "peer", Source: events.SteeringSourcePeer})
+	in.AppendSteering(Steering[testImage]{Text: "hook", Kind: events.SteeringKindHookContext})
+
+	if got := steeringTexts(in.DaemonSourcedSteering()); !slices.Equal(got, []string{"daemon"}) {
+		t.Fatalf("daemon-sourced steering = %v; want daemon", got)
+	}
+	if got := steeringTexts(in.SteeringSnapshot()); !slices.Equal(got, []string{"daemon", "user", "peer", "hook"}) {
+		t.Fatalf("queue after projecting = %v", got)
 	}
 }

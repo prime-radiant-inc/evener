@@ -397,7 +397,7 @@ func TestTaskListTool_UpdateAutoAdvanceFiresSteeringNotOutput(t *testing.T) {
 
 	// Steering queue should carry the current-task SYSTEM-REMINDER for task 2.
 	sess.mu.Lock()
-	queue := make([]string, 0, sess.inbox.SteeringDepth())
+	queue := make([]string, 0, len(sess.inbox.SteeringSnapshot()))
 	for _, m := range sess.inbox.SteeringSnapshot() {
 		queue = append(queue, m.Text)
 	}
@@ -526,7 +526,7 @@ func TestTaskListTool_ManualInProgressFiresSteering(t *testing.T) {
 
 	// Steering should include the current-task reminder for task 2.
 	sess.mu.Lock()
-	queue := make([]string, 0, sess.inbox.SteeringDepth())
+	queue := make([]string, 0, len(sess.inbox.SteeringSnapshot()))
 	for _, m := range sess.inbox.SteeringSnapshot() {
 		queue = append(queue, m.Text)
 	}

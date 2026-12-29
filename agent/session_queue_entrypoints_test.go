@@ -130,14 +130,7 @@ func (s *Session) CancelQueued(_ context.Context, index int, expectedID string) 
 func (s *Session) QueuePreview() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inbox.InputDepth() == 0 {
-		return nil
-	}
-	out := make([]string, s.inbox.InputDepth())
-	for i, entry := range s.inbox.InputsSnapshot() {
-		out[i] = entry.PreviewLine()
-	}
-	return out
+	return s.inbox.QueueChangedData().Preview
 }
 
 // QueueIDs returns the stable per-entry ids of the queued messages in FIFO
@@ -148,14 +141,7 @@ func (s *Session) QueuePreview() []string {
 func (s *Session) QueueIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inbox.InputDepth() == 0 {
-		return nil
-	}
-	out := make([]string, s.inbox.InputDepth())
-	for i, entry := range s.inbox.InputsSnapshot() {
-		out[i] = entry.ID
-	}
-	return out
+	return s.inbox.QueueChangedData().IDs
 }
 
 // QueueTexts returns the full untruncated text of the queued messages in
@@ -166,14 +152,7 @@ func (s *Session) QueueIDs() []string {
 func (s *Session) QueueTexts() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inbox.InputDepth() == 0 {
-		return nil
-	}
-	out := make([]string, s.inbox.InputDepth())
-	for i, entry := range s.inbox.InputsSnapshot() {
-		out[i] = entry.Text
-	}
-	return out
+	return s.inbox.QueueChangedData().Texts
 }
 
 // WithQueuedInputDrainOnInterrupt marks ctx as a per-turn interrupt context
@@ -217,11 +196,12 @@ type SteeringEntry struct {
 func (s *Session) SteeringQueueSnapshot() []SteeringEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.inbox.SteeringDepth() == 0 {
+	entries := s.inbox.SteeringSnapshot()
+	if len(entries) == 0 {
 		return nil
 	}
-	out := make([]SteeringEntry, s.inbox.SteeringDepth())
-	for i, entry := range s.inbox.SteeringSnapshot() {
+	out := make([]SteeringEntry, len(entries))
+	for i, entry := range entries {
 		copyImages := append([]ImageAttachment(nil), entry.Images...)
 		out[i] = SteeringEntry{Text: entry.Text, Images: copyImages, SkillNames: append([]string(nil), entry.SkillNames...), CommandNames: append([]string(nil), entry.CommandNames...)}
 	}

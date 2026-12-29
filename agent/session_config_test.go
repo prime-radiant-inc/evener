@@ -858,7 +858,7 @@ func TestSession_CompactionReminderUsesTranscriptTool(t *testing.T) {
 	sess.steerCompactionTranscriptReminder()
 
 	sess.mu.Lock()
-	queue := append([]steeringMessage(nil), sess.inbox.SteeringSnapshot()...)
+	queue := sess.inbox.SteeringSnapshot()
 	sess.mu.Unlock()
 
 	if len(queue) == 0 {

@@ -47,7 +47,7 @@ func TestSetHumanNoteInterleavedRetryKeepsLatestNote(t *testing.T) {
 	}
 	current, _ := s.notesSnapshot()
 	s.mu.Lock()
-	n := s.inbox.SteeringDepth()
+	n := len(s.inbox.SteeringSnapshot())
 	s.mu.Unlock()
 	if current != "note B" {
 		t.Fatalf("stored note after retry A = %q, want B to stand", current)
@@ -78,7 +78,7 @@ func TestSetHumanNoteReusedIDWithDifferentInputConflicts(t *testing.T) {
 	}
 	current, _ := s.notesSnapshot()
 	s.mu.Lock()
-	n := s.inbox.SteeringDepth()
+	n := len(s.inbox.SteeringSnapshot())
 	s.mu.Unlock()
 	if current != "first" {
 		t.Fatalf("stored note = %q, want %q (conflict must not mutate)", current, "first")

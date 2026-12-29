@@ -240,7 +240,7 @@ func TestAutonomyInFlightCountsQueuedInputAndPendingNotifications(t *testing.T) 
 		t.Fatal("a pending notification was not reported as work in flight")
 	}
 	queued := &Session{state: SessionIdle}
-	queued.inbox.AppendInput(queuedInput{})
+	queued.inbox.PrependInput(queuedInput{})
 	if !queued.autonomyInFlight() {
 		t.Fatal("queued input was not reported as work in flight")
 	}

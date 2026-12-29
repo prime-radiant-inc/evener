@@ -122,7 +122,7 @@ func TestRestartCancellationRoutesThroughParentSystemNotificationQueue(t *testin
 	}
 
 	parent.mu.Lock()
-	if parent.inbox.SteeringDepth() != 1 {
+	if len(parent.inbox.SteeringSnapshot()) != 1 {
 		parent.mu.Unlock()
 		t.Fatalf("parent steering queue = %+v, want one system notification", parent.inbox.SteeringSnapshot())
 	}

@@ -1371,7 +1371,7 @@ func TestSession_DrainAsSteer_JoinsWithDoubleNewline(t *testing.T) {
 	// The combined message must have landed on the steeringQueue with the
 	// expected join.
 	sess.mu.Lock()
-	steering := make([]string, 0, sess.inbox.SteeringDepth())
+	steering := make([]string, 0, len(sess.inbox.SteeringSnapshot()))
 	for _, m := range sess.inbox.SteeringSnapshot() {
 		steering = append(steering, m.Text)
 	}

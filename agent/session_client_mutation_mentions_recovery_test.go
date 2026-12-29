@@ -50,10 +50,10 @@ func assertMentionRecoveryQueue(t *testing.T, s *Session, ids, mutationIDs []str
 		t.Fatalf("queue arrays not aligned: %+v", queue)
 	}
 	s.mu.Lock()
-	runtimeQueue := append([]queuedInput(nil), s.inbox.InputsSnapshot()...)
+	runtime := s.inbox.QueueChangedData()
 	s.mu.Unlock()
-	if len(runtimeQueue) != len(want) {
-		t.Fatalf("runtime queue depth = %d, want %d", len(runtimeQueue), len(want))
+	if runtime.Depth != len(want) {
+		t.Fatalf("runtime queue depth = %d, want %d", runtime.Depth, len(want))
 	}
 	for i, expected := range want {
 		if queue.Texts[i] != expected.Text || !reflect.DeepEqual(queue.SkillNames[i], expected.SkillNames) || !reflect.DeepEqual(queue.CommandNames[i], expected.CommandNames) {
@@ -62,9 +62,8 @@ func assertMentionRecoveryQueue(t *testing.T, s *Session, ids, mutationIDs []str
 		if !reflect.DeepEqual(queue.Mentions[i], expected.Mentions) {
 			t.Errorf("queue mentions[%d] = %+v, want %+v", i, queue.Mentions[i], expected.Mentions)
 		}
-		got := runtimeQueue[i]
-		if got.ID != ids[i] || got.Text != expected.Text || !reflect.DeepEqual(got.Images, expected.Images) || !reflect.DeepEqual(got.SkillNames, expected.SkillNames) || !reflect.DeepEqual(got.CommandNames, expected.CommandNames) || !reflect.DeepEqual(got.Mentions, expected.Mentions) {
-			t.Errorf("runtime queue[%d] = %+v, want %+v", i, got, expected)
+		if runtime.IDs[i] != ids[i] || runtime.Texts[i] != expected.Text || runtime.ImageCounts[i] != len(expected.Images) || !reflect.DeepEqual(runtime.SkillNames[i], expected.SkillNames) || !reflect.DeepEqual(runtime.CommandNames[i], expected.CommandNames) || !reflect.DeepEqual(runtime.Mentions[i], expected.Mentions) {
+			t.Errorf("runtime queue[%d] = %+v, want %+v", i, runtime, expected)
 		}
 		var found bool
 		for _, mutation := range pending {

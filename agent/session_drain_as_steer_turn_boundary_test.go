@@ -820,7 +820,7 @@ func TestInjectDrainedSteeringStopsAtTheFirstFailedAppend(t *testing.T) {
 		}
 	}
 	s.mu.Lock()
-	queued := s.inbox.SteeringDepth()
+	queued := len(s.inbox.SteeringSnapshot())
 	s.mu.Unlock()
 	if queued != 2 {
 		t.Fatalf("steering queue holds %d after the drain, want both steers still queued", queued)

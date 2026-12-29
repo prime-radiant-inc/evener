@@ -22,7 +22,7 @@ func TestCovDeliverHookContext_Empty(t *testing.T) {
 	s.deliverHookContext("")
 	s.deliverHookContext("  ")
 	s.deliverHookContext("\t\n")
-	if s.inbox.SteeringDepth() != 0 {
+	if len(s.inbox.SteeringSnapshot()) != 0 {
 		t.Fatalf("empty hook context queued steering: %+v", s.inbox.SteeringSnapshot())
 	}
 }
@@ -80,8 +80,8 @@ func TestCovSteerFromUserWithImages_Empty(t *testing.T) {
 	// Both empty — should return without doing anything.
 	s.SteerFromUserWithImages("", nil)
 	s.SteerFromUserWithImages("  ", nil)
-	if s.inbox.SteeringDepth() != 0 || s.inbox.InputDepth() != 0 {
-		t.Fatalf("empty user steering changed queues: steering=%+v input=%+v", s.inbox.SteeringSnapshot(), s.inbox.InputsSnapshot())
+	if data := s.inbox.QueueChangedData(); len(s.inbox.SteeringSnapshot()) != 0 || data.Depth != 0 {
+		t.Fatalf("empty user steering changed queues: steering=%+v input=%+v", s.inbox.SteeringSnapshot(), data)
 	}
 }
 

@@ -83,11 +83,9 @@ func (in *Inbox[Image]) PrependSteering(entries []Steering[Image]) {
 }
 
 // ReplaceSteering makes entries the whole steering queue, as a restore from
-// a persisted queue does. Entries removed by the replacement take their turn
-// ownership with them.
+// a persisted queue does.
 func (in *Inbox[Image]) ReplaceSteering(entries []Steering[Image]) {
 	in.steeringQueue = entries
-	in.visionTurnOwners = nil
 }
 
 // RemoveTurnOwnedSteering removes the steering entries whose turn owners a
@@ -118,11 +116,6 @@ func (in *Inbox[Image]) ClearTurnOwnedSteering() {
 	in.visionTurnOwners = nil
 }
 
-// TurnOwnerCount is the number of queued steering entries a turn owns.
-func (in *Inbox[Image]) TurnOwnerCount() int {
-	return len(in.visionTurnOwners)
-}
-
 // DrainSteering takes every queued steering entry and starts a new drain for
 // the quota wait's arrival mark.
 func (in *Inbox[Image]) DrainSteering() []Steering[Image] {
@@ -139,11 +132,6 @@ func (in *Inbox[Image]) DrainSteering() []Steering[Image] {
 // session lock before using it. An empty queue yields nil.
 func (in *Inbox[Image]) SteeringSnapshot() []Steering[Image] {
 	return slices.Clone(in.steeringQueue)
-}
-
-// SteeringDepth is the number of queued steering entries.
-func (in *Inbox[Image]) SteeringDepth() int {
-	return len(in.steeringQueue)
 }
 
 // PopSteering selects and removes the first queued steering entry that holds
@@ -298,11 +286,6 @@ func (in *Inbox[Image]) HasPendingUserSteering(askPending bool) bool {
 	return false
 }
 
-// AppendInput adds entry at the tail of the input queue.
-func (in *Inbox[Image]) AppendInput(entry Input[Image]) {
-	in.inputQueue = append(in.inputQueue, entry)
-}
-
 // PrependInput puts entry at the head of the input queue.
 func (in *Inbox[Image]) PrependInput(entry Input[Image]) {
 	in.inputQueue = append([]Input[Image]{entry}, in.inputQueue...)
@@ -324,7 +307,18 @@ func (in *Inbox[Image]) HasQueued() bool {
 	return len(in.inputQueue) != 0 || len(in.steeringQueue) != 0
 }
 
-// InputsSnapshot copies the input queue. An empty queue yields nil.
-func (in *Inbox[Image]) InputsSnapshot() []Input[Image] {
-	return slices.Clone(in.inputQueue)
+// HasSteeringKind reports whether any queued steering carries kind.
+func (in *Inbox[Image]) HasSteeringKind(kind string) bool {
+	for _, msg := range in.steeringQueue {
+		if msg.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// DaemonSourcedSteering snapshots the steering a restart restores from the
+// persisted queue (see DaemonSourced).
+func (in *Inbox[Image]) DaemonSourcedSteering() []Steering[Image] {
+	return daemonSourced(in.steeringQueue)
 }

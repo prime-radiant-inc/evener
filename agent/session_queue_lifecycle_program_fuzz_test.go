@@ -105,9 +105,10 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			}
 			if err == nil && len(images) > 0 {
 				images[0] = ImageAttachment{Name: "replacement"}
-				s.mu.Lock()
-				copied := s.inbox.InputsSnapshot()[s.inbox.InputDepth()-1].Images[0].Name
-				s.mu.Unlock()
+				// The inbox queue is rebuilt from the committed store, so the
+				// store's image is what a drain reads.
+				committed := s.clientMutations.Committed()
+				copied := queuedInputFromClientMutation(committed.InputQueue[len(committed.InputQueue)-1]).Images[0].Name
 				if copied == images[0].Name {
 					t.Fatal("EnqueueWithImages retained caller image storage")
 				}
@@ -225,9 +226,10 @@ type qlifQueueEntry struct{ ID, Text string }
 func qlifQueueSnapshot(s *Session) []qlifQueueEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	got := make([]qlifQueueEntry, 0, s.inbox.InputDepth())
-	for _, entry := range s.inbox.InputsSnapshot() {
-		got = append(got, qlifQueueEntry{ID: entry.ID, Text: entry.Text})
+	data := s.inbox.QueueChangedData()
+	got := make([]qlifQueueEntry, 0, data.Depth)
+	for i, id := range data.IDs {
+		got = append(got, qlifQueueEntry{ID: id, Text: data.Texts[i]})
 	}
 	return got
 }

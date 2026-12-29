@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
@@ -104,7 +103,7 @@ func (s *Session) persistQueuesSnapshot() {
 	s.queuePersistMu.Lock()
 	defer s.queuePersistMu.Unlock()
 	s.mu.Lock()
-	steering := admission.DaemonSourced[ImageAttachment](s.inbox.SteeringSnapshot())
+	steering := s.inbox.DaemonSourcedSteering()
 	stateDir := s.stateDir
 	id := s.id
 	s.mu.Unlock()

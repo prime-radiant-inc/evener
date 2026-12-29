@@ -81,7 +81,7 @@ func TestDelegatePlanIsOneQueuedMessage(t *testing.T) {
 	}
 
 	root.mu.Lock()
-	queued := append([]steeringMessage(nil), root.inbox.SteeringSnapshot()...)
+	queued := root.inbox.SteeringSnapshot()
 	root.mu.Unlock()
 	if len(queued) != 1 {
 		t.Fatalf("startup steering = %d messages, want exactly one: %#v", len(queued), queued)
