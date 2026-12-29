@@ -249,7 +249,7 @@ export interface CredentialInstancesDeps {
 interface WrittenModel {
   instance: string;
   model: string;
-  remove?: boolean;
+  kind: "toggle" | "edit" | "remove";
 }
 
 interface MutationReconcile<R = InstanceListResponse> {
@@ -332,37 +332,16 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
   };
   let requestVersion = 0;
   let requestedList = false;
-  // landedMutations counts listing writes that LANDED, PER INSTANCE, whose own
-  // answer installed that instance's held row (create/edit/remove/setDefault/
-  // setModelDisabled). refreshModels captures its instance's count at start, and
-  // only such a write on THAT instance landing while the refresh is out - never
-  // a routine read, never a write on another instance - supersedes it: counting
-  // globally dropped a refresh for one instance whenever anything was written to
-  // another, and the sheet silently lost the live rows it asked for. The count
-  // is also what lets a read keep the store's newer row (keepWrittenRows), an
-  // invariant only a write that installed its own row satisfies - a credential
-  // write installs none, so it is deliberately absent here and retires an
-  // in-flight refresh directly instead (retireInFlightRefresh, authMutation).
+  // A full listing read keeps rows installed by writes that landed while it
+  // was out (keepWrittenRows). Credential writes install no row of their own.
   const landedMutations = new Map<string, number>();
-  // refreshVersions tracks one version per refreshed instance: two sheets may
-  // refresh different instances concurrently, and starting B's refresh must not
-  // cancel A's. The token is monotonic within a bookkeeping generation and is
-  // never deleted - deleting it when the newest of several overlapping refreshes
-  // settled let a later refresh reuse a version an older, still-out refresh was
-  // holding, so that stale answer could land. A retired token is likewise left
-  // in place. That is why refreshVersions' own presence cannot answer "is a
-  // refresh in flight".
-  const refreshVersions = new Map<string, number>();
-  // inFlightRefreshes counts, per instance, refreshModels calls that have not
-  // settled yet: the one thing that answers "is a refresh out for this
-  // instance" (retireInFlightRefresh). Distinct from refreshVersions because the
-  // token outlives its refresh.
+  // Each refresh gets a distinct set. Its identity selects the latest refresh
+  // for this instance; its members are the switches saved while it was out.
+  const refreshToggles = new Map<string, Set<string>>();
+  // Superseded requests still count as refreshing until they settle.
   const inFlightRefreshes = new Map<string, number>();
-  // bookkeepingGeneration increments whenever clearClientBookkeeping drops the
-  // bookkeeping written under one client. A refresh captures it at start and is
-  // stale whole once it moves: clearing lets a client swap back to an earlier
-  // object, so neither connection identity nor a version token alone can tell a
-  // late reply from a current one.
+  // A late request must not decrement a new connection's pending counts,
+  // even when the store swaps back to the same client object.
   let bookkeepingGeneration = 0;
   // refreshedInstances counts, per instance, the refreshes that landed since the
   // last full-list apply: a read that started before one merges around those rows
@@ -410,21 +389,11 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
 
-  // retireInFlightRefresh invalidates one instance's in-flight refreshModels by
-  // advancing its version token, so an answer computed before the caller's write
-  // cannot land over the post-write listing. This is the credential-write
-  // counterpart to a landed mutation: a credential write installs no row, so it
-  // must NOT be counted in landedMutations (that count also makes a read keep
-  // the pre-write held row - keepWrittenRows - an invariant only a write with
-  // its own row satisfies), yet it still supersedes a refresh by name. Reports
-  // whether a refresh was actually out and retired - inFlightRefreshes, never
-  // the token's presence, since the token outlives its refresh - so the
-  // ambiguous-write path can tell that it discarded a live read. Bumps nothing
-  // when no refresh is out.
+  // A credential or configuration change invalidates the live inventory. An
+  // uncertain credential write needs a replacement read if one was in flight.
   function retireInFlightRefresh(name: string): boolean {
-    if ((inFlightRefreshes.get(name) ?? 0) === 0) return false;
-    refreshVersions.set(name, (refreshVersions.get(name) ?? 0) + 1);
-    return true;
+    refreshToggles.delete(name);
+    return inFlightRefreshes.has(name);
   }
 
   // publishRefreshingInstances mirrors the private in-flight refresh counts into
@@ -455,10 +424,8 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
 
   // keepRefreshedModels keeps, for the instances a refresh landed for during a
   // write's flight, the store's own (newer) model inventory instead of the
-  // answer's older one. Every other field comes from the answer, which is
-  // authoritative for the write itself; the written model row, when the caller
-  // names one, is upserted from the answer (or removed on removeCustom) so the
-  // row it wrote still shows what the server recorded.
+  // answer's older one. Only a model edit adds, replaces or removes a row.
+  // A switch owns just the disabled flag of a model still in the inventory.
   function keepRefreshedModels(
     instances: InstanceEntry[],
     names: Set<string>,
@@ -468,17 +435,21 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
     return instances.map((entry) => {
       if (!names.has(entry.name)) return entry;
       const held = current.find((row) => row.name === entry.name);
-      if (!held?.models) return entry;
+      if (!held) return entry;
       if (written?.instance !== entry.name) return { ...entry, models: held.models };
-      if (written.remove) {
-        return { ...entry, models: held.models.filter((model) => model.id !== written.model) };
+      const inventory = held.models ?? [];
+      if (written.kind === "remove") {
+        return { ...entry, models: inventory.filter((model) => model.id !== written.model) };
       }
       const answered = entry.models?.find((model) => model.id === written.model);
       if (!answered) return { ...entry, models: held.models };
-      const exists = held.models.some((model) => model.id === answered.id);
+      if (written.kind === "toggle") {
+        return { ...entry, models: withToggledFlag(inventory, answered.id, answered.disabled) };
+      }
+      const exists = inventory.some((model) => model.id === answered.id);
       const models = exists
-        ? held.models.map((model) => (model.id === answered.id ? { ...answered } : model))
-        : [...held.models, { ...answered }];
+        ? inventory.map((model) => (model.id === answered.id ? { ...answered } : model))
+        : [...inventory, { ...answered }];
       return { ...entry, models };
     });
   }
@@ -566,7 +537,12 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
     try {
       const response = await request({ originClientId: deps.ownClientId() });
       const sameClient = connection.client === client;
-      if (sameClient) bump(landedMutations, reconcile.instance);
+      if (sameClient) {
+        bump(landedMutations, reconcile.instance);
+        if (reconcile.written?.kind === "toggle") {
+          refreshToggles.get(reconcile.instance)?.add(reconcile.written.model);
+        } else retireInFlightRefresh(reconcile.instance);
+      }
       // The write reached the hub - whether or not a newer request outran its
       // answer, since every return below is still this request's own echo - so
       // re-stamp so a late echo inside the window still correlates. A reconnect
@@ -692,7 +668,7 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
   function clearClientBookkeeping(): void {
     bookkeepingGeneration += 1;
     refreshedInstances.clear();
-    refreshVersions.clear();
+    refreshToggles.clear();
     inFlightRefreshes.clear();
     landedMutations.clear();
     publishRefreshingInstances();
@@ -707,16 +683,9 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
     // connection's it is not applied at all (see the apply below) - what makes a
     // row a refresh can speak about is this connection's own listing read.
     const client = requireClient();
-    // Per-instance version, not the global counter: a refresh for B must not
-    // cancel an in-flight refresh for A. Only a newer refresh for THIS
-    // instance, a row-installing write on THIS instance landing while this read
-    // is out (landedMutations), or a credential write for it (which advances
-    // refreshVersions directly - retireInFlightRefresh) supersedes it - routine
-    // reads and writes on other instances never do.
-    const basis = landedMutations.get(name) ?? 0;
     const generation = bookkeepingGeneration;
-    const version = (refreshVersions.get(name) ?? 0) + 1;
-    refreshVersions.set(name, version);
+    const toggled = new Set<string>();
+    refreshToggles.set(name, toggled);
     const marker = noteLocalMutation(undefined);
     bump(inFlightRefreshes, name);
     publishRefreshingInstances();
@@ -730,17 +699,11 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
       // re-stamp so a late echo inside the window still correlates. A reconnect
       // already cleared the marker, making this a no-op.
       restampLocalMutation(marker);
-      if (
-        generation !== bookkeepingGeneration ||
-        refreshVersions.get(name) !== version ||
-        (landedMutations.get(name) ?? 0) !== basis ||
-        !connectionStillCurrent(client)
-      )
-        return;
+      if (refreshToggles.get(name) !== toggled || !connectionStillCurrent(client)) return;
       const row = response.instances.find((entry) => entry.name === name);
       if (!row) return;
       const state = store.getState();
-      const known = state.instances.some((existing) => existing.name === name);
+      const known = state.instances.find((existing) => existing.name === name);
       // A removal that landed while this refresh was out: merging nothing
       // preserves it instead of resurrecting a phantom stub row. Only this
       // connection's own listing can say a name was removed; a replaced
@@ -761,11 +724,14 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
         store.setState({ instances: [...state.instances, { ...row }] });
         return;
       }
-      // Only the MODEL INVENTORY comes from this answer: every other field
-      // of the row may have been updated by a newer read or write that
-      // landed while this refresh was in flight, and a refresh only ever
-      // knows about live models.
-      const merged = state.instances.map((entry) => (entry.name === name ? { ...entry, models: row.models } : entry));
+      // Keep the refreshed inventory and metadata, even for switched rows.
+      // Only their saved flags can be newer than this snapshot.
+      let models = row.models;
+      for (const id of toggled) {
+        const saved = known?.models?.find((model) => model.id === id);
+        if (models && saved) models = withToggledFlag(models, id, saved.disabled);
+      }
+      const merged = state.instances.map((entry) => (entry.name === name ? { ...entry, models } : entry));
       if (!known) merged.push({ ...row });
       bump(refreshedInstances, name);
       store.setState({ instances: merged, error: null });
@@ -777,13 +743,8 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
       retireLocalMutation(marker);
       throw err;
     } finally {
-      // Drop this request's own in-flight count only while its bookkeeping
-      // generation still stands: a cleared generation has already forgotten it,
-      // and its count must not be decremented against whatever the next
-      // generation (a client swapped back to the same object included) put
-      // there. The version token is deliberately left in place - it is the
-      // monotonic guard that keeps a later refresh from reusing this version.
       if (generation === bookkeepingGeneration) {
+        if (refreshToggles.get(name) === toggled) refreshToggles.delete(name);
         const remaining = (inFlightRefreshes.get(name) ?? 1) - 1;
         if (remaining > 0) inFlightRefreshes.set(name, remaining);
         else inFlightRefreshes.delete(name);
@@ -1147,7 +1108,7 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
       await applyMutation((origin) => client.request("evener/instance/setModelDisabled", { ...params, ...origin }), {
         instance: params.name,
         supersededFor: (response) => reconcileToggledModel(response, params),
-        written: { instance: params.name, model: params.model },
+        written: { instance: params.name, model: params.model, kind: "toggle" },
       });
     },
 
@@ -1169,7 +1130,7 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
           written: {
             instance: params.name,
             model: params.model,
-            remove: params.removeCustom === true,
+            kind: params.removeCustom ? "remove" : "edit",
           },
         },
       );
