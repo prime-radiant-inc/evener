@@ -83,14 +83,7 @@ type responsesContinuationDisabledKey struct {
 }
 
 func responsesContinuationDisabledKeyForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) responsesContinuationDisabledKey {
-	return responsesContinuationDisabledKey{
-		Provider:                strings.TrimSpace(req.Provider),
-		Model:                   strings.TrimSpace(req.Model),
-		EndpointFamily:          strings.TrimSpace(string(plan.EndpointFamily)),
-		StorageScopeFingerprint: strings.TrimSpace(plan.StorageScopeFingerprint),
-		StoragePolicyLabel:      strings.TrimSpace(plan.StoragePolicyLabel),
-		Stream:                  stream,
-	}
+	return responsesContinuationDisabledKeyForMetadata(req, responsesContinuationMetadata(plan, ""), stream)
 }
 
 func responsesContinuationDisabledKeyForMetadata(req llm.Request, meta *llm.ContinuationMetadata, stream bool) responsesContinuationDisabledKey {
