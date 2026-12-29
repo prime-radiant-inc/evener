@@ -1764,7 +1764,8 @@ test("a generation-fenced queued write's row error clears on the next confirmed 
 // After an un-apply ROLLBACK on support loss the hubError alert reports the
 // old overrides still in effect; the status line must not contradict it by
 // claiming the built-in defaults. (Clean unsupported keeps the defaults
-// wording.)
+// wording - pinned by the "a hub that predates the feature shows a quiet
+// unsupported status and the defaults" test.)
 test("a wedged support loss keeps the overrides firing and the status does not claim the defaults are in effect", async () => {
   const client = await wireEditableClient([{ action: ACTIONS.paletteOpen, chord: "Control+P" }]);
   renderEditor();
