@@ -1,4 +1,4 @@
-import type { ThreadReadResponse } from "@evener/appwire-client";
+import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
 import { AppwireClient, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
@@ -43,6 +43,24 @@ import {
 stubSessionSlots();
 
 const getMutationStorage = installSessionSuite();
+
+function renderRoutedSession(client: AppwireClientLike) {
+  const subscribe = (notify: () => void) => {
+    window.addEventListener("popstate", notify);
+    return () => window.removeEventListener("popstate", notify);
+  };
+  function RoutedSession() {
+    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
+    const route = urlToPane(pathname);
+    if (route?.type !== "session") throw new Error("expected session route");
+    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
+  }
+  render(
+    <ClientProvider client={client}>
+      <RoutedSession />
+    </ClientProvider>,
+  );
+}
 
 test("an incompatible session shows a plain degraded notice with no buttons", async () => {
   const fake = connectReadyFakeClient();
@@ -192,21 +210,7 @@ test("a fenced remote session's Send drives the resume and then dispatches", asy
   connectionStore.getState().connect(client);
   await client.connect();
   window.history.replaceState({}, "", `/s/${encodeURIComponent(ref)}`);
-  const subscribe = (notify: () => void) => {
-    window.addEventListener("popstate", notify);
-    return () => window.removeEventListener("popstate", notify);
-  };
-  function RoutedSession() {
-    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
-    const route = urlToPane(pathname);
-    if (route?.type !== "session") throw new Error("expected session route");
-    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
-  }
-  render(
-    <ClientProvider client={client}>
-      <RoutedSession />
-    </ClientProvider>,
-  );
+  renderRoutedSession(client);
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   // No standalone Resume control: Send is the recovery action.
   await resumeViaSend(ref, "the pressed text");
@@ -824,21 +828,7 @@ test("Send follows the returned identity through transcript and new sends", asyn
   connectionStore.getState().connect(client);
   await client.connect();
   window.history.replaceState({}, "", "/s/local%3Astable-a");
-  const subscribe = (notify: () => void) => {
-    window.addEventListener("popstate", notify);
-    return () => window.removeEventListener("popstate", notify);
-  };
-  function RoutedSession() {
-    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
-    const route = urlToPane(pathname);
-    if (route?.type !== "session") throw new Error("expected session route");
-    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
-  }
-  render(
-    <ClientProvider client={client}>
-      <RoutedSession />
-    </ClientProvider>,
-  );
+  renderRoutedSession(client);
   await screen.findByText("Saved transcript before clear");
   await act(async () => {
     const row = await getMutationStorage().enqueueIntent({
@@ -921,21 +911,7 @@ test("a newer draft typed during the notice's Resume follows the resumed identit
     return heldResume;
   });
   window.history.replaceState({}, "", `/s/${encodeURIComponent(stableRef)}`);
-  const subscribe = (notify: () => void) => {
-    window.addEventListener("popstate", notify);
-    return () => window.removeEventListener("popstate", notify);
-  };
-  function RoutedSession() {
-    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
-    const route = urlToPane(pathname);
-    if (route?.type !== "session") throw new Error("expected session route");
-    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
-  }
-  render(
-    <ClientProvider client={fake}>
-      <RoutedSession />
-    </ClientProvider>,
-  );
+  renderRoutedSession(fake);
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(stableRef)).toBe(true));
   const user = userEvent.setup();
   // Send drives the resume on every ref shape, non-local included.
@@ -994,21 +970,7 @@ test("a newer draft typed before the resume lands follows the pane to the resume
     return heldResume;
   });
   window.history.replaceState({}, "", "/s/local%3Adraft-stable");
-  const subscribe = (notify: () => void) => {
-    window.addEventListener("popstate", notify);
-    return () => window.removeEventListener("popstate", notify);
-  };
-  function RoutedSession() {
-    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
-    const route = urlToPane(pathname);
-    if (route?.type !== "session") throw new Error("expected session route");
-    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
-  }
-  render(
-    <ClientProvider client={fake}>
-      <RoutedSession />
-    </ClientProvider>,
-  );
+  renderRoutedSession(fake);
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(stableRef)).toBe(true));
   const user = userEvent.setup();
   // The Send parks the row and starts the resume, which is held open.
@@ -1076,21 +1038,7 @@ test("a Stop on the resumed identity cancels the stale post-resume publish", asy
     await threadsStore.getState().ensureThread(currentRef);
   });
   window.history.replaceState({}, "", "/s/local%3Astable-a");
-  const subscribe = (notify: () => void) => {
-    window.addEventListener("popstate", notify);
-    return () => window.removeEventListener("popstate", notify);
-  };
-  function RoutedSession() {
-    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
-    const route = urlToPane(pathname);
-    if (route?.type !== "session") throw new Error("expected session route");
-    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
-  }
-  render(
-    <ClientProvider client={fake}>
-      <RoutedSession />
-    </ClientProvider>,
-  );
+  renderRoutedSession(fake);
   holdNext = true;
   await resumeViaSend(stableRef);
   await act(async () => {
@@ -1161,21 +1109,7 @@ test("a Stop on the resumed identity while the resume RPC is in flight cancels t
     await threadsStore.getState().ensureThread(currentRef);
   });
   window.history.replaceState({}, "", "/s/local%3Astable-a");
-  const subscribe = (notify: () => void) => {
-    window.addEventListener("popstate", notify);
-    return () => window.removeEventListener("popstate", notify);
-  };
-  function RoutedSession() {
-    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
-    const route = urlToPane(pathname);
-    if (route?.type !== "session") throw new Error("expected session route");
-    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
-  }
-  render(
-    <ClientProvider client={fake}>
-      <RoutedSession />
-    </ClientProvider>,
-  );
+  renderRoutedSession(fake);
   await resumeViaSend(stableRef);
   await act(async () => {
     await requested;
@@ -1218,21 +1152,7 @@ test("a Stop on the resumed identity before the resume RPC leaves suppresses the
     await threadsStore.getState().ensureThread(currentRef);
   });
   window.history.replaceState({}, "", "/s/local%3Astable-a");
-  const subscribe = (notify: () => void) => {
-    window.addEventListener("popstate", notify);
-    return () => window.removeEventListener("popstate", notify);
-  };
-  function RoutedSession() {
-    const pathname = useSyncExternalStore(subscribe, () => window.location.pathname);
-    const route = urlToPane(pathname);
-    if (route?.type !== "session") throw new Error("expected session route");
-    return <Session params={route.params as { ref: string }} paneId="p1" focused={true} />;
-  }
-  render(
-    <ClientProvider client={fake}>
-      <RoutedSession />
-    </ClientProvider>,
-  );
+  renderRoutedSession(fake);
   // R09: the resume now runs from the store's send path, so the Stop is staged
   // at the same point the old button staged it - in the reconnect window after
   // the driver's pre-resume baseline and before beforeRequest. Wrapping
