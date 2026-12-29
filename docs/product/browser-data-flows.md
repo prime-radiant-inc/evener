@@ -422,7 +422,10 @@ for the background queue.
   provider, model and plugin discovery and directory checks follow the selected
   host. Access asks for a directory until the form has one. Choosing a
   directory starts the launch settings lookup; clearing it discards the
-  preview. The inherited effort preview leaves out any Advanced effort override.
+  preview. When Advanced overrides the model, the composer picker opens on
+  that model. Dismissing the picker preserves both choices. Choosing a model
+  in the composer replaces the draft's model and clears the Advanced override.
+  The inherited effort preview leaves out any Advanced effort override.
   Like Start, it reads `effective.reasoningEffort` first, then
   `effective.env.EVENER_REASONING_EFFORT` if the first value is blank.
   It ignores case and surrounding spaces, treats `off`, `null`, `false` and `0` as `none`, and

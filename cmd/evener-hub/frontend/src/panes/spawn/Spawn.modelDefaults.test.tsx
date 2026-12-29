@@ -20,6 +20,7 @@ import Spawn from "./Spawn";
 import {
   accessRowTrigger,
   chooseHost,
+  completionDraft,
   effortControl,
   effortOptionValues,
   effortSelect,
@@ -374,9 +375,7 @@ test("changing the top-level Effort clears a standing Advanced-options effort ov
   expect(params.launchOverrides?.reasoningEffort).toBeUndefined();
 });
 
-// The reverse order stays intact: an Advanced override set AFTER the
-// top-level control is the user's newest intent and still wins at submit.
-test("an Advanced-options model override set after the top-level Model still wins (roborev)", async () => {
+test.each(["untouched", "Escape", "Enter"])("a later Advanced model wins at Start (picker: %s)", async (action) => {
   const user = setupUser();
   const fake = modelOverrideClient();
   renderSpawn(fake);
@@ -394,10 +393,21 @@ test("an Advanced-options model override set after the top-level Model still win
   await user.click(await screen.findByText("openai/gpt-5"));
 
   expect(modelValue().textContent).toBe("openai/gpt-5");
+  if (action !== "untouched") {
+    await user.click(modelTrigger());
+    const reopened = (await screen.findByRole("combobox", { expanded: true })) as HTMLInputElement;
+    expect(reopened.value).toBe("openai/gpt-5");
+    await user.keyboard(`{${action}}`);
+    expect(modelValue().textContent).toBe("openai/gpt-5");
+  }
+  if (action === "Escape") {
+    expect(completionDraft("/tmp/project").fields.getState()).toMatchObject({
+      model: "anthropic/claude-sonnet-4-5",
+      advancedOverrides: { model: "openai/gpt-5" },
+    });
+  }
   await fillPrompt(user, "override wins");
-  await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
-  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
+  const params = await submitAndReadStart(user, fake);
   expect(params.model).toBe("openai/gpt-5");
 });
 

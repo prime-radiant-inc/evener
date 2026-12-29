@@ -2161,6 +2161,7 @@ function SpawnForm({
     allowAutomaticFallback,
   };
   const availabilityDecision = resolveSessionLaunchModel(decisionInput);
+  const draftModel = advancedModel || model;
   const slashPreview = slashModelMatch
     ? resolveSpawnBuiltinLaunch({
         match: slashModelMatch,
@@ -2170,7 +2171,7 @@ function SpawnForm({
         modelCatalogScopeMismatch,
         effortModel: slashEffortValidationModel({
           requested: slashModelMatch.command.id === "reasoning-effort" ? slashModelMatch.argsText.trim() : "",
-          originalModel: advancedModel || model || resolvedDefaultModel,
+          originalModel: draftModel || resolvedDefaultModel,
           selectedModel: availabilityDecision.primary,
           catalog: scopedModelCatalog,
         }),
@@ -2194,8 +2195,7 @@ function SpawnForm({
       (!explicitModel && !remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
       (!explicitModel && noSessionModels));
   const advancedOverrideOwnsModel = advancedModel !== "" && model === "" && slashPreviewModel === null;
-  const providerChoiceRequired =
-    !remoteLaunch && providerConnectionScopeMatches && model === "" && advancedModel === "";
+  const providerChoiceRequired = !remoteLaunch && providerConnectionScopeMatches && draftModel === "";
   const modelTriggerState =
     providerChoiceRequired || modelRequired
       ? "required"
@@ -3452,7 +3452,7 @@ function SpawnForm({
                     <ComposerModelSlot
                       state={modelTriggerState}
                       label={modelTriggerLabel}
-                      value={model}
+                      value={draftModel}
                       loadCatalog={loadCatalog}
                       refreshKey={modelListRevision}
                       onPick={handleModelPickEntry}
