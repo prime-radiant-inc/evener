@@ -15,7 +15,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
+import { MemoryStorage } from "../../../storageTestUtils";
 import { connectionStore } from "../../../stores/connection";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import {
@@ -61,7 +61,6 @@ beforeAll(() => {
   // These cases exercise the production cross-tab path through the
   // file-scoped channel installed below.
   vi.stubEnv("MODE", "production");
-  installLocalStorage(new MemoryStorage());
   if (fileScopedBroadcastChannel !== undefined) globalThis.BroadcastChannel = fileScopedBroadcastChannel;
 });
 

@@ -2,16 +2,11 @@ import type { LaunchConfigResolved } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { RepositoryConfigSection } from "./inrepo";
 import { shownReasons } from "./reasonTestUtils";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 function connectFakeClient(): FakeClient {
   return connectReadyFakeClient((fake) => {
