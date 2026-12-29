@@ -228,6 +228,23 @@ func newWorkInstancesFixture(t *testing.T) *instancesFixture {
 	return f
 }
 
+// breakProvidersConfigWrite makes the removal's config write fail by replacing
+// providers.toml with a directory from inside the deleteAuth seam, so the
+// rename-based write fails without depending on permissions or uid.
+func breakProvidersConfigWrite(t *testing.T, f *instancesFixture) {
+	t.Helper()
+	originalDelete := f.ctl.auth.deleteAuth
+	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
+		if err := os.Remove(f.tomlPath); err != nil {
+			t.Errorf("Remove(%s): %v", f.tomlPath, err)
+		}
+		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
+			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
+		}
+		return originalDelete(dir, name)
+	}
+}
+
 // entry finds one instance in a list response.
 func entry(t *testing.T, resp appwire.InstanceListResponse, name string) appwire.InstanceEntry {
 	t.Helper()
@@ -1437,16 +1454,7 @@ func TestInstances_RemoveRestoresCredentialsWhenTheConfigWriteFails(t *testing.T
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
@@ -1478,16 +1486,7 @@ func TestInstances_RemoveRestoresARefreshRefusalMarkerWhenTheConfigWriteFails(t 
 	if err := authopenai.RecordRefreshRejection(f.stateDir, "work", record, time.Now()); err != nil {
 		t.Fatalf("RecordRefreshRejection: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 
 	if err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"}); err == nil {
 		t.Fatal("Remove = nil, want the config write failure")
@@ -1750,16 +1749,7 @@ func TestInstances_RemoveRestoresACorruptOAuthRecordWhenTheConfigWriteFails(t *t
 	if err := os.WriteFile(authPath, corrupt, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
 
