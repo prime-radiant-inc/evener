@@ -47,9 +47,9 @@ function announced(row: HTMLElement): { delegate?: string; status?: string } {
 
 // A minimal, test-only "session" pane registration - real registerPane/
 // paneFor/openPane machinery, just without pulling in the actual
-// panes/session module (a heavier, T1-owned dependency this test doesn't
-// need: it only asserts openPane was called correctly, never that a real
-// SessionPane renders).
+// panes/session module (a heavier dependency this test doesn't need: it only
+// asserts openPane was called correctly, never that a real SessionPane
+// renders).
 afterAll(
   registerPaneForTests({
     id: "session",
@@ -299,8 +299,8 @@ test("delegate cards with the same ids read stable status only from their own se
 
 // --- row content ----------------------------------------------------------
 
-// Approved editorial specification §Delegates: invocation timestamps are not
-// child runtime. Stable projection timing is tested independently below.
+// Invocation timestamps are not child runtime. Stable projection timing is
+// tested independently below.
 test("a settled delegate never presents the launch-call duration as child runtime", () => {
   const d = toolRendererFor("delegate");
   const Body = d.body!;
@@ -337,7 +337,7 @@ test("a failed card carries the danger rail itself - there is no module chrome t
 });
 
 // The hub's reason is a code; a failed card leads with the run's cause, else
-// the code in words (#3327).
+// the code in words.
 test.each([
   ["failed", { error: "provider returned 500" }, "✕ provider returned 500"],
   ["runtime_lost", {}, "✕ runtime lost"],
@@ -356,8 +356,7 @@ test.each([
 });
 
 // With no stable delegate to read, the card and its launch receipt read the
-// tool output's reason, a code too: both say it in words, never snake_case
-// (#3375 review).
+// tool output's reason, a code too: both say it in words, never snake_case.
 test("a failed card with no stable delegate says the tool output's reason code in words", () => {
   const d = toolRendererFor("delegate");
   const Body = d.body!;
@@ -378,12 +377,12 @@ test("a failed card with no stable delegate says the tool output's reason code i
   expect(row.textContent).not.toContain("runtime_lost");
 });
 
-// 3zf8: a child deliberately killed with job_stop (or reconciled to
+// A child deliberately killed with job_stop (or reconciled to
 // stopped/runtime_lost after a hub restart - agent/internal/jobstore/
-// reconcile.go) must never render byte-identical to one that finished its
-// task cleanly - same glyph, same tone, same label was the exact defect.
-// Nothing broke, so it's still not "failed", but it is not "done" either.
-test("3zf8: a cancelled child gets its own distinct stopped kind", () => {
+// reconcile.go) renders its own stopped kind, not byte-identical to one that
+// finished its task cleanly. Nothing broke, so it is not "failed", and it is
+// not "done" either.
+test("A cancelled child gets its own distinct stopped kind", () => {
   const d = toolRendererFor("delegate");
   const Body = d.body!;
   const stopped = delegateItem({
@@ -429,14 +428,14 @@ test("opening the conversation takes the plain full-screen main slot (mobile / n
   expect(button.getAttribute("aria-label")).toBeTruthy();
   await user.click(button);
   const panes = workspaceStore.getState().panes;
-  // The row opens the child's live conversation pane - the read-only
-  // transcript surface no longer exists - against the child's own ref.
+  // The row opens the child's live conversation pane against the child's own
+  // ref.
   const opened = panes.find((p) => p.type === "session");
   expect(opened?.params).toEqual({ ref: "ref_child_open" });
   // Slots are desktop geometry; StackHost has no groups and shows the focused
   // pane full-screen, so the first-pane-takes-main rule is all that applies.
   expect(opened?.slot).toBe("main");
-  // The read-only pane is gone from the product: nothing opens one.
+  // The conversation opens no transcript-type pane.
   expect(panes.some((p) => p.type === "transcript")).toBe(false);
 });
 
@@ -463,7 +462,7 @@ test("opening the conversation lands in the secondary group, not the main one (d
   expect(opened?.slot).toBe("secondary");
 });
 
-test("kata 0pzz: opening the conversation keeps the enclosing session as the reader's return target", async () => {
+test("Opening the conversation keeps the enclosing session as the reader's return target", async () => {
   registerDockviewApi(fakeApi());
   const user = userEvent.setup();
   const turn: TurnModel = { id: "turn_open_parentref", status: "completed", items: [] };
@@ -476,10 +475,10 @@ test("kata 0pzz: opening the conversation keeps the enclosing session as the rea
     />,
   );
   await user.click(screen.getByRole("button", { name: /open conversation/i }));
-  // The conversation pane no longer carries a parentRef param; the return path
-  // lives in the workspace instead: with no main pane to destroy, the funnel
-  // places the enclosing session in main and the child opens beside it, so
-  // the reader always has the enclosing session to go back to.
+  // The conversation pane carries no parentRef param; the return path lives
+  // in the workspace instead: with no main pane to destroy, the funnel places
+  // the enclosing session in main and the child opens beside it, so the
+  // reader always has the enclosing session to go back to.
   const opened = workspaceStore
     .getState()
     .panes.find((p) => p.type === "session" && (p.params as { ref?: unknown }).ref === "ref_child_open");
@@ -491,7 +490,7 @@ test("kata 0pzz: opening the conversation keeps the enclosing session as the rea
   expect(opened?.slot).toBe("secondary");
 });
 
-test("kata 0pzz: with no enclosing session ref available the conversation still opens (no crash)", async () => {
+test("With no enclosing session ref available the conversation still opens (no crash)", async () => {
   registerDockviewApi(fakeApi());
   const user = userEvent.setup();
   const turn: TurnModel = { id: "turn_open_noparent", status: "completed", items: [] };
@@ -519,9 +518,9 @@ test("no open-conversation button when the row has no transcriptRef yet", () => 
   expect(screen.queryByRole("button", { name: /open conversation/i })).toBeNull();
 });
 
-// yt2q §4.4: the child-transcript link must be available while the subagent is
-// still RUNNING, not gated on the child being done - the opened pane watches
-// the live child thread.
+// The child-transcript link must be available while the subagent is still
+// RUNNING, not gated on the child being done - the opened pane watches the
+// live child thread.
 test("a still-running row (with a transcriptRef) offers Open conversation, not gated on the child being done", () => {
   const running = delegateItem({
     id: "d_run_link",
@@ -536,14 +535,14 @@ test("a still-running row (with a transcriptRef) offers Open conversation, not g
   expect(within(tool).getByRole("button", { name: /open conversation/i })).toBeTruthy();
 });
 
-// --- expanded card: disclosure + Mandate / Activity / Summary (qb8e, tv5k) -
+// --- expanded card: disclosure + Mandate / Activity / Summary --------------
 
 // A child thread/read that carries a real Activity feed (two tool-call items
 // with a `description` intent) plus a final agentMessage summary - but ONLY
 // when the caller asked for turns. A lean (includeTurns:false) read returns
 // none, so a passing Activity/Summary assertion proves the expanded card's
-// watch upgraded to { includeTurns: true } (Task 9's Option B), not that the
-// lean row-dot watch happened to carry them.
+// watch asks for { includeTurns: true }, not that the lean row-dot watch
+// happened to carry them.
 function childThreadRead(params: unknown, childStatus: string) {
   const includeTurns = (params as { includeTurns: boolean }).includeTurns;
   return {
@@ -808,10 +807,11 @@ test("expanding a card lists recent quotes - intents plain, messages italic - ea
   const quotes = await within(row).findByTestId("subagent-quotes");
   const items = within(quotes).getAllByRole("listitem") as HTMLLIElement[];
   // Two real steps plus the final message; the whitespace-only description
-  // contributed no quote (the same statedIntentOf rule the old feed used).
+  // contributes no quote (the same statedIntentOf rule the main transcript's
+  // tool row applies).
   expect(items).toHaveLength(3);
   // The activity feed is a sequence, not an enumeration: no <li> carries an
-  // ordinal value attribute, so the "72. 73. …" numbering is gone.
+  // ordinal value attribute.
   expect(items.every((li) => li.getAttribute("value") === null)).toBe(true);
 
   // Each stamped quote shows its per-step runtime and a relative start time
@@ -867,7 +867,7 @@ test("a closed card with no child activity yet says so through the shared empty 
   expect(within(empty).getByTestId("empty-state").dataset.reason).toBe("empty");
 });
 
-// mhcf: a child thread/read fixture with MANY intent-bearing steps.
+// A child thread/read fixture with MANY intent-bearing steps.
 // childThreadRead above hard-codes exactly two real steps - useful for the
 // Mandate/Activity/Summary shape, but far too few to exercise a cap. `status`
 // is fixed "active" (childRunning: true) so the same fixture also exercises
@@ -905,7 +905,7 @@ function manyStepsThreadRead(params: unknown, stepCount: number) {
   };
 }
 
-test("mhcf: the Activity feed caps to the 5 most recent steps, not the first 5", async () => {
+test("The Activity feed caps to the 5 most recent steps, not the first 5", async () => {
   const running = delegateItem({
     id: "d_cap",
     callId: "call_cap",
@@ -988,7 +988,7 @@ test("the Activity feed elides round_timings items and ordinals count only real 
   expect(items.every((li) => li.getAttribute("value") === null)).toBe(true);
 });
 
-test("dr7e: no Job detail section renders when no exhaustion fields are set", async () => {
+test("No Job detail section renders when no exhaustion fields are set", async () => {
   const d = toolRendererFor("delegate");
   const Body = d.body!;
   const settled = delegateItem({
@@ -1005,14 +1005,13 @@ test("dr7e: no Job detail section renders when no exhaustion fields are set", as
   expect(screen.queryByTestId("subagent-job-detail")).toBeNull();
 });
 
-// Pins the dropped "Job resumable" line staying dropped, and the exhaustion
-// evidence that explains an "Exhausted" lifecycle staying visible.
+// A resumable delegate renders no Job section; the exhaustion evidence that
+// explains an "Exhausted" lifecycle still renders alone.
 test("a resumable delegate renders no Job section; exhaustion evidence still renders alone", async () => {
   const Body = toolRendererFor("delegate").body!;
   const user = userEvent.setup();
 
-  // Resumable on the stable projection: the dropped section rendered
-  // "Resumable" from exactly this shape.
+  // Resumable on the stable projection: the seed carries resumable: true.
   seedCurrentDelegate("ref_job", "dlg_job", "running", undefined, { resumable: true });
   const resumable = delegateItem({
     id: "d_job_resumable",
@@ -1473,8 +1472,8 @@ test("the status word and status line carry one identity across both surfaces", 
   expect(container.querySelectorAll('[data-status-line="delegate"]')).toHaveLength(1);
   expect(container.querySelectorAll('[data-testid="delegate-status-word"]')).toHaveLength(1);
 });
-// The card's head (tag + open) duplicated the delegate tool row it sits under.
-// Both are gone from the card: the row carries identity and the open control.
+// The card has no head (tag + open): the delegate tool row it sits under
+// carries identity and the open control.
 test("the card is headless: no tag, no open button inside it", () => {
   const Body = toolRendererFor("delegate").body!;
   const running = delegateItem({
@@ -1622,8 +1621,8 @@ test("a historical session read hydrates a card's kind, tokens, and clock from t
                   projectionRevision: 3,
                   // No originTurnId - deliberately. Real stored projections
                   // can lack it (the delegate descriptor records
-                  // origin_tool_call_id, and older daemons never recorded a
-                  // turn id at all), and the card must still hydrate.
+                  // origin_tool_call_id, and a stored projection can carry no
+                  // turn id), and the card must still hydrate.
                   runStartedAt: new Date(t0).toISOString(),
                   runEndedAt: new Date(t0 + 22 * 60_000).toISOString(),
                   usage: { inputTokens: 41200, outputTokens: 6100 },
@@ -1700,8 +1699,7 @@ test("a terminal delegate without a parseable run window shows the projection's 
   expect(within(row).getByTestId("subagent-stats").dataset.clockMs).toBe("1320000");
 });
 
-// --- live-data lessons (2026-08-20): real delegates exposed three fixture-blind
-// spots ---------------------------------------------------------------------
+// --- real delegate shapes: three spots a fixture-built delegate can miss ----
 
 // A final report is markdown: "## Summary\n\nFixed 9 files…". Flattened raw,
 // the heading markers are noise in a one-line quote. The quote lands on the
