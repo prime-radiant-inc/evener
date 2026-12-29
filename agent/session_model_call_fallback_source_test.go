@@ -11,7 +11,6 @@ package agent
 import (
 	"context"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -95,42 +94,38 @@ func TestRequestMessagesLaysOutTheSystemPromptAndHistory(t *testing.T) {
 	}
 }
 
-// TestCompletedRoundLeavesNoFallbackSource pins that a completed round hands
-// its source to its model call and leaves no source on the session for a later
-// preparation to inherit.
+// A fallback after a successful round must see the new input as well as the
+// first one. Reusing the completed round's source would lose the new input.
 func TestCompletedRoundLeavesNoFallbackSource(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t,
-		withAdapter(&agenttest.ScriptedAdapter{
-			Provider:  "openai",
-			Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
-		}),
-		withConfig(SessionConfig{testOnly: testConfig{skipGitSnapshot: true}}),
-	)
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := sess.ProcessInput(ctx, "task", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
+	const first, second = "first input", "second input"
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "openai",
+		FaultResponder: func(req llm.Request) error {
+			if req.Model == "primary" && countMessageText(req.Messages, second) > 0 {
+				return llm.ErrorFromHTTPStatus("openai", 404, "model not found", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
 	}
-	sess.mu.Lock()
-	sess.history = nil
-	sess.mu.Unlock()
-	sess.appendTurn(schema.TurnUserInput, llm.User("next round history"))
-	var timings events.RoundTimings
-	prepared, err := sess.prepareModelRequestWithError(ctx, 0, &timings)
-	if err != nil {
-		t.Fatalf("prepareModelRequestWithError: %v", err)
+	sess := newSession(t, withAdapter(adapter), withProfile(NewOpenAIProfile("primary")),
+		withConfig(SessionConfig{ModelFallbacks: []string{"fallback"}}))
+	ctx := tripwireCtx(t)
+	for _, input := range []string{first, second} {
+		if _, err := sess.ProcessInput(ctx, input, nil); err != nil {
+			t.Fatalf("ProcessInput(%q): %v", input, err)
+		}
 	}
-	if got := countMessageText(prepared.fallbackSource.history, "task"); got != 0 {
-		t.Fatalf("a completed round left its source behind: later preparation's fallback source carried %d prior task message(s)", got)
+	for _, req := range adapter.Requests() {
+		if req.Model == "fallback" {
+			if countMessageText(req.Messages, first) != 1 || countMessageText(req.Messages, second) != 1 {
+				t.Fatal("fallback did not receive both inputs exactly once")
+			}
+			return
+		}
 	}
-	if got := countMessageText(prepared.fallbackSource.history, "next round history"); got != 1 {
-		t.Fatalf("later preparation's fallback source carried its own turn %d times, want 1", got)
-	}
-	if got := countMessageText(prepared.request.Messages, "next round history"); got != 1 {
-		t.Fatalf("later preparation's request carried its own turn %d times, want 1", got)
-	}
+	t.Fatal("second input did not reach the fallback")
 }
 
 // TestRoundWithoutFallbackRecordsNoSource pins independent preparations: two

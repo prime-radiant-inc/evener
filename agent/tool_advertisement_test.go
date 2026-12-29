@@ -90,35 +90,27 @@ func TestToolAdvertisementRebuildInstallsOneVersion(t *testing.T) {
 	}
 }
 
-// TestToolAdvertisementResetClearsAndAdvances covers the no-registry path: an
-// empty version replaces the advertised one, still counts as a new version so
-// a measurement taken against the old list cannot be mistaken for current.
+// Clearing a goal retires its tool and the measurement of the larger list.
 func TestToolAdvertisementResetClearsAndAdvances(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
+	if _, err := s.SetGoal(tripwireCtx(t), "review files"); err != nil {
+		t.Fatal(err)
+	}
 	s.mu.Lock()
 	before := s.toolAdvert
-	reg := s.reg
-	s.reg = nil
-	s.rebuildToolDefsCache()
-	cleared := s.toolAdvert
-	s.reg = reg
-	s.rebuildToolDefsCache()
-	restored := s.toolAdvert
 	s.mu.Unlock()
-
-	if cleared.advertised != nil || cleared.deferredFull != nil || cleared.jsonBytes != 0 {
-		t.Fatalf("reset version is not empty: %d advertised, %d deferred, %d bytes",
-			len(cleared.advertised), len(cleared.deferredFull), cleared.jsonBytes)
+	if err := s.ClearGoal(); err != nil {
+		t.Fatal(err)
 	}
-	if got, want := cleared.generation, before.generation+1; got != want {
-		t.Fatalf("generation after reset = %d, want %d", got, want)
+	s.mu.Lock()
+	after := s.toolAdvert
+	s.mu.Unlock()
+	if !hasToolDef(before.advertised, "update_goal") || hasToolDef(after.advertised, "update_goal") {
+		t.Fatal("clearing the goal did not retire update_goal")
 	}
-	if got, want := restored.generation, cleared.generation+1; got != want {
-		t.Fatalf("generation after restoring the registry = %d, want %d", got, want)
-	}
-	assertToolAdvertisementIsComplete(t, restored)
-	if len(restored.advertised) != len(before.advertised) {
-		t.Fatalf("restored advertisement lists %d tools, want the original %d", len(restored.advertised), len(before.advertised))
+	assertToolAdvertisementIsComplete(t, after)
+	if after.generation <= before.generation || after.jsonBytes >= before.jsonBytes {
+		t.Fatalf("generation %d -> %d, advertised bytes %d -> %d", before.generation, after.generation, before.jsonBytes, after.jsonBytes)
 	}
 }
