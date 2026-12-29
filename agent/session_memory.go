@@ -574,40 +574,9 @@ func (s *Session) appendMemoryContext(sections []memoryContextSection) {
 	s.appendTurnWithTranscriptMessage(schema.TurnMemoryContext, msg, msg)
 }
 
-// memoryIndexSection wraps body, the section reporting p, with the baseline
-// it leaves: body reports whether the model now knows p's current index.
-func (s *Session) memoryIndexSection(p memoryview.Projection, body func() (text string, known bool)) memoryContextSection {
-	return func() string {
-		text, known := body()
-		s.memoryView.RecordIndex(p, known)
-		return text
-	}
-}
-
-// memoryProjectionSection reports p in full, unless the model already has
-// exactly p in context or p is a first observation of a scope with nothing
-// in it.
-func (s *Session) memoryProjectionSection(p memoryview.Projection) memoryContextSection {
-	return s.memoryIndexSection(p, func() (string, bool) { return s.memoryView.Project(p) })
-}
-
-// knownMemoryIndexSection reports a completed read of a scope whose index
-// the session already knows. A current index delivers only the lines added
-// since the baseline, which then advances; removed lines are never reported,
-// and an index that only lost lines delivers nothing. That covers another
-// session's edit and an index it created where the session had deleted its
-// own. A missing index the session knows it deleted delivers nothing. Any other missing index, or a failed
-// read, is projected as that state, as at any boundary. A read that missed
-// the boundary budget or went stale never reaches here.
-func (s *Session) knownMemoryIndexSection(baseline memoryview.Baseline, p memoryview.Projection) memoryContextSection {
-	switch p.Status {
-	case "current":
-		return s.memoryIndexSection(p, func() (string, bool) { return memoryview.DeltaSection(baseline.Index, p), true })
-	case baseline.Status:
-		return nil
-	default:
-		return s.memoryProjectionSection(p)
-	}
+// Defer projection until appendMemoryContext has checked for close under memoryMu.
+func (s *Session) memoryIndexSection(baseline memoryview.Baseline, p memoryview.Projection) memoryContextSection {
+	return func() string { return s.memoryView.Project(baseline, p) }
 }
 
 func (s *Session) resetMemoryProjectionAfterCompaction() {
@@ -688,7 +657,7 @@ func (s *Session) maybeAppendMemoryContext(ctx context.Context, turnStart bool) 
 			s.memoryMu.Lock()
 			s.memoryView.MarkStale(scope)
 			s.memoryMu.Unlock()
-			sections = append(sections, s.memoryProjectionSection(memoryview.Projection{Scope: scope, Status: "revoked"}))
+			sections = append(sections, s.memoryIndexSection(memoryview.Baseline{}, memoryview.Projection{Scope: scope, Status: "revoked"}))
 			continue
 		}
 		s.memoryMu.Lock()
@@ -736,18 +705,12 @@ publish:
 		p, pages, observed := s.memoryView.Settle(scope)
 		baseline, known := s.memoryView.Baseline(scope)
 		s.memoryMu.Unlock()
-		switch {
-		case known && !observed:
+		if known && !observed {
 			// A read that missed the budget, or that the session's own write
 			// made stale, observed nothing: what the session knows stands.
 			continue
-		case known:
-			sections = append(sections, s.knownMemoryIndexSection(baseline, p))
-		default:
-			// Without a baseline, a read that missed the budget is projected
-			// as unavailable, never presented as freshly read.
-			sections = append(sections, s.memoryProjectionSection(p))
 		}
+		sections = append(sections, s.memoryIndexSection(baseline, p))
 		sections = append(sections, s.memoryPageChangesSection(scope, pages))
 	}
 	s.appendMemoryContext(sections)

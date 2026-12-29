@@ -11,7 +11,7 @@ import (
 // back when that save fails, the committed cut every reader observes, and the
 // record of the last NOTES_CONTEXT block appended to history. The human note is
 // not staged here: the mutation store stays its authority, and the caller hands
-// its committed value to commit and snapshot.
+// its committed value to commit.
 //
 // Session.mu guards the staged store and the projection record; notesUpdateMu
 // serializes every published writer outside construction, so a commit always

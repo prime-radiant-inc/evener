@@ -22,7 +22,7 @@ import (
 // Baseline is the index the session already knows for a scope: the whole
 // rendered index of a current scope, with the session's own page writes
 // patched in, or that the scope has no pages. Its page lines are compared as
-// a set, so their order carries no meaning.
+// a set, so their order carries no meaning. The zero value is an unknown scope.
 type Baseline struct {
 	Status, Index string
 }
@@ -219,20 +219,6 @@ func (v *View) Baseline(scope string) (Baseline, bool) {
 	return baseline, known
 }
 
-// RecordIndex records what the model now knows of p's scope after a section
-// reported it: when known, the whole rendering, p.Index, becomes the
-// baseline; anything else forgets the scope, so the next current read
-// delivers the full index: the model was last told the scope has no pages,
-// that it could not be read, or that it is revoked, or was told nothing about
-// a first such state.
-func (v *View) RecordIndex(p Projection, known bool) {
-	if known {
-		v.setBaseline(p.Scope, Baseline{Status: p.Status, Index: p.Index})
-	} else {
-		delete(v.baseline, p.Scope)
-	}
-}
-
 func (v *View) setBaseline(scope string, baseline Baseline) {
 	if v.baseline == nil {
 		v.baseline = map[string]Baseline{}
@@ -240,37 +226,50 @@ func (v *View) setBaseline(scope string, baseline Baseline) {
 	v.baseline[scope] = baseline
 }
 
-// Project reports p in full as an index section, unless the model already has
-// exactly p in context or p is a first observation of a scope with nothing in
-// it; it also reports whether the model now knows p's current index. A
-// suppressed projection is recorded too: an own write reads the state the
-// scope was last found in, even one the model was not shown.
-func (v *View) Project(p Projection) (text string, known bool) {
+// Project reports the index against the baseline captured when the read
+// settled. It advances the baseline even if the index only lost lines and
+// the model gets no change notice. A known deletion stays silent.
+func (v *View) Project(baseline Baseline, p Projection) string {
+	if baseline.Status != "" {
+		switch p.Status {
+		case "current":
+			v.setBaseline(p.Scope, Baseline{Status: p.Status, Index: p.Index})
+			return deltaSection(baseline.Index, p)
+		case baseline.Status:
+			return ""
+		}
+	}
+
+	// Even a suppressed first observation determines whether an own write
+	// can establish a baseline. Only a projected current index establishes
+	// one here, and it uses the whole index rather than the budgeted text.
 	prior, exists := v.lastProjected[p.Scope]
 	inContext := exists && prior == p
 	suppressed := !inContext && !v.everProjected[p.Scope] && (p.Status == "missing" || p.Status == "revoked" || (p.Status == "current" && p.Content == ""))
-	known = p.Status == "current" && !suppressed && p.Content != ""
+	if p.Status == "current" && p.Content != "" {
+		v.setBaseline(p.Scope, Baseline{Status: p.Status, Index: p.Index})
+	} else {
+		delete(v.baseline, p.Scope)
+	}
 	if v.lastProjected == nil {
 		v.lastProjected = map[string]Projection{}
 	}
 	v.lastProjected[p.Scope] = p
 	if inContext || suppressed {
-		return "", known
+		return ""
 	}
 	if v.everProjected == nil {
 		v.everProjected = map[string]bool{}
 	}
 	v.everProjected[p.Scope] = true
-	return apptranscript.MemoryIndexSection(p.Scope, p.Status, p.Truncated, p.Content), known
+	return apptranscript.MemoryIndexSection(p.Scope, p.Status, p.Truncated, p.Content)
 }
 
-// change is summarized as a line count with a route to memory_read.
+// DeltaCap bounds a change section in bytes. Larger changes report a count.
 const DeltaCap = 2048
 
-// DeltaSection lists the lines another session added to p's index since the
-// baseline index, or is "" when no line was added. A change whose section
-// would exceed memoryIndexDeltaCap is reported as a line count instead.
-func DeltaSection(baseline string, p Projection) string {
+// deltaSection reports only lines added since the baseline.
+func deltaSection(baseline string, p Projection) string {
 	added := memorypages.IndexAddedLines(baseline, p.Index)
 	if len(added) == 0 {
 		return ""

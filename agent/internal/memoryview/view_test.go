@@ -18,8 +18,8 @@ import (
 // project feeds p to the view as a boundary would and reports the section
 // text it produced with the baseline it left.
 func project(v *View, p Projection) (string, Baseline, bool) {
-	text, known := v.Project(p)
-	v.RecordIndex(p, known)
+	prior, _ := v.Baseline(p.Scope)
+	text := v.Project(prior, p)
 	baseline, ok := v.Baseline(p.Scope)
 	return text, baseline, ok
 }
@@ -91,8 +91,11 @@ func TestStaleReadsNeverSupersedeTheOwnWriteOrCompaction(t *testing.T) {
 	if !observed {
 		t.Fatal("fresh completed read was not observed")
 	}
-	baseline, _ := v.Baseline(scope)
-	got := section(t, DeltaSection(baseline.Index, p))
+	text, baseline, ok := project(v, p)
+	if !ok || baseline.Index != p.Index {
+		t.Fatalf("delta did not advance the index: %+v known=%v", baseline, ok)
+	}
+	got := section(t, text)
 	if got.Kind != apptranscript.MemoryContextChanges || got.Scope != scope || !strings.Contains(got.Text, strconv.Quote(c)) || strings.Contains(got.Text, strconv.Quote(b)) {
 		t.Fatalf("fresh read after own write reported %+v", got)
 	}
@@ -233,6 +236,9 @@ func TestOwnWritePatchesTheBaseline(t *testing.T) {
 	v.RecordOwnIndex("personal", true, "b.md", "", nil)
 	if baseline, ok := v.Baseline("personal"); !ok || baseline != (Baseline{Status: "missing"}) {
 		t.Fatalf("deleting every page left %+v known=%v", baseline, ok)
+	}
+	if text, baseline, ok := project(v, Projection{Scope: "personal", Status: "missing"}); text != "" || !ok || baseline.Status != "missing" {
+		t.Fatalf("own deletion echoed or lost the baseline: %q %+v known=%v", text, baseline, ok)
 	}
 	v.RecordOwnIndex("personal", false, "a.md", a, nil)
 	if baseline, _ := v.Baseline("personal"); baseline != (Baseline{Status: "missing"}) {

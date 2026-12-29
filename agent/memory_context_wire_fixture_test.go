@@ -78,7 +78,9 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 		}
 		return items[0]
 	}
-	project := func(p memoryview.Projection) memoryContextSection { return s.memoryProjectionSection(p) }
+	project := func(p memoryview.Projection) memoryContextSection {
+		return s.memoryIndexSection(memoryview.Baseline{}, p)
+	}
 
 	// Session start: both scopes' full indexes arrive in one message.
 	startTurn, startItems := capture("start",
@@ -127,9 +129,9 @@ func TestMemoryContextWireFixtures(t *testing.T) {
 	projectBaseline := memoryview.Baseline{Status: "current", Index: "- opaque-change-kept\n- opaque-change-removed\n"}
 	projectChanged := "- opaque-change-kept\n- opaque-change-added\n"
 	changedTurn, changedItems := capture("changed",
-		s.knownMemoryIndexSection(memoryview.Baseline{Status: "current", Index: "- [a note](a-note.md) — opaque-personal-index\n"},
+		s.memoryIndexSection(memoryview.Baseline{Status: "current", Index: "- [a note](a-note.md) — opaque-personal-index\n"},
 			memoryview.Projection{Scope: "personal", Status: "current", Content: personalChanged, Index: personalChanged}),
-		s.knownMemoryIndexSection(projectBaseline, memoryview.Projection{Scope: "project", Status: "current", Content: projectChanged, Index: projectChanged}),
+		s.memoryIndexSection(projectBaseline, memoryview.Projection{Scope: "project", Status: "current", Content: projectChanged, Index: projectChanged}),
 		s.memoryPageChangesSection("project", map[string]memoryview.PageRecord{
 			"opaque-notice-changed.md": {Sum: sha256.Sum256([]byte("opaque-notice-after"))},
 			"opaque-notice-removed.md": {Absent: true},

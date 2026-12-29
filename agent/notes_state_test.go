@@ -96,20 +96,26 @@ func TestNotesStatePublishesTheEverProjectedTransitionWithoutStagedValues(t *tes
 // the owner's boundary: once a populated store empties, the projection record
 // advances so the next projection re-emits instead of staying silent.
 func TestNotesStateTransitionToEmptyStillProjects(t *testing.T) {
-	n := newNotesState()
-	if !n.recordProjection("<shared-notes>\npopulated\n</shared-notes>") {
+	s := &Session{}
+	n := &s.notes
+	human := "saved"
+	n.agent = "agent"
+	n.urls = []schema.SessionURL{{ID: "u1", URL: "https://saved.test/"}}
+	n.commit(n.staged(), &human)
+	if !n.recordProjection(s.notesContextBlock()) {
 		t.Fatal("populated projection was not recorded")
 	}
 	n.publishProjected()
 	n.agent = ""
 	n.urls = nil
-	n.commit(n.staged(), nil)
+	cleared := ""
+	n.commit(n.staged(), &cleared)
 
-	if !n.recordProjection(notesClearedBlock) {
-		t.Error("projection after the store emptied stayed silent; want the cleared marker recorded")
+	if block := s.notesContextBlock(); block == "" || !n.recordProjection(block) || n.recordProjection(block) {
+		t.Error("clearing the last note must project the empty store exactly once")
 	}
 	cut := mustPublished(n, t)
-	if cut.agent != "" || len(cut.urls) != 0 || !cut.everProjected {
+	if cut.human != "" || cut.agent != "" || len(cut.urls) != 0 || !cut.everProjected {
 		t.Errorf("cut after the store emptied = %+v, want empty values with the flag still set", cut)
 	}
 }
@@ -133,7 +139,7 @@ func TestNotesStateCompactionResetForcesTheNextProjection(t *testing.T) {
 	}
 }
 
-// TestNotesStateCommitCarriesTheHumanNoteForward pins that an agent-note or
+// TestNotesStatePublishCarriesTheHumanNoteForward pins that an agent-note or
 // link commit never disturbs the human note: it is carried from the
 // previously published cut, because the mutation store alone writes it.
 func TestNotesStatePublishCarriesTheHumanNoteForward(t *testing.T) {
@@ -144,9 +150,12 @@ func TestNotesStatePublishCarriesTheHumanNoteForward(t *testing.T) {
 		t.Errorf("human note after an agent-note commit = %q, want carried forward", got.human)
 	}
 
+	cleared := ""
+	n.commit(n.staged(), &cleared)
+	n.agent = "another agent note"
 	n.commit(n.staged(), nil)
-	if got := mustPublished(n, t); got.human != "committed human note" {
-		t.Errorf("human note after an agent-note commit with no override = %q, want carried forward", got.human)
+	if got := mustPublished(n, t); got.human != "" {
+		t.Errorf("agent-note commit resurrected a cleared human note: %q", got.human)
 	}
 }
 

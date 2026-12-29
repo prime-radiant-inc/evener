@@ -8,11 +8,14 @@ precedence.
 
 ## Ownership and storage
 
-The session engine owns binding, native tools and index refresh:
-[`session_memory.go`](../../agent/session_memory.go) and
-[`session_tools_memory.go`](../../agent/session_tools_memory.go). The owning
-host's [`DefaultStateRoot`](../../envvars/userdirs/userdirs.go) supplies these
-roots:
+The [session](../../agent/session_memory.go) binds scopes, schedules reads and
+records the results in history. [Native tools](../../agent/session_tools_memory.go)
+read and edit pages. The [memory view](../../agent/internal/memoryview) tracks
+each scope's index and read pages. It rejects stale reads and decides when to
+show a full index, report changes or stay silent.
+
+The owning host's [`DefaultStateRoot`](../../envvars/userdirs/userdirs.go)
+supplies these roots:
 
 ```text
 <state-root>/memory/

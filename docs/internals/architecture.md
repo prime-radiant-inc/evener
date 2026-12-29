@@ -238,6 +238,17 @@ so the list sent to the model and the byte count used for admission agree.
 decodes the stream, and `session_tool_round.go` and `session_tools_*.go`
 execute tools. `agent/internal/contextmgr` backs `ManageContext` compaction.
 
+Compaction changes what the model has seen in its current context. It
+doesn't erase everything the session knows:
+
+- [File history](../../agent/internal/readhistory) forgets repeat-read
+  ranges but keeps read-before-write evidence and file stamps.
+- The [memory view](../../agent/internal/memoryview) drops index baselines
+  and rejects older refreshes. It keeps tracking pages the session read.
+- [Shared notes](../../agent/notes_state.go) forget the last projection so
+  the next round can show the saved notes and links again. Readers keep
+  seeing the last committed snapshot while a save is pending.
+
 The [result tool](../product/session-replies.md) takes `content`,
 `next`, and optional `output`. An update lets the agent continue. A
 quiet wait ends the turn with a muted transcript note. A final reply
