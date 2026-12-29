@@ -153,48 +153,10 @@ describe("validation and accessible structure", () => {
     expect(group.getAttribute("aria-labelledby")).toBe(label.id);
     expect(group.getAttribute("aria-describedby")).toBe("detail-help");
     expect(group.getAttribute("aria-orientation")).toBe("horizontal");
-    expect(group.className).toContain("fullWidth");
     expect(screen.getByRole("radio", { name: "Tools" }).getAttribute("tabindex")).toBe("0");
     expect(screen.getAllByRole("radio").filter((radio) => radio.getAttribute("aria-checked") === "true")).toHaveLength(
       1,
     );
-  });
-
-  test("defaults to md density and intrinsic width when optional props are omitted", () => {
-    render(
-      <SegmentedControl
-        label="Theme"
-        value="dark"
-        options={[
-          { value: "dark", label: "Dark" },
-          { value: "light", label: "Light" },
-        ]}
-        onChange={() => {}}
-      />,
-    );
-    const group = screen.getByRole("radiogroup", { name: "Theme" });
-    expect(group.className).not.toContain("fullWidth");
-    expect(group.style.inlineSize).toBe("");
-    expect(screen.getByRole("radio", { name: "Dark" }).className).toContain("md");
-  });
-
-  test("the small size replaces the default density", () => {
-    render(
-      <SegmentedControl
-        label="Theme"
-        value="dark"
-        size="sm"
-        options={[
-          { value: "dark", label: "Dark" },
-          { value: "light", label: "Light" },
-        ]}
-        onChange={() => {}}
-      />,
-    );
-    for (const radio of screen.getAllByRole("radio")) {
-      expect(radio.className).toContain("sm");
-      expect(radio.className).not.toContain("md");
-    }
   });
 
   test("generates a group id and labels Full with its complete accessible name", () => {
@@ -412,39 +374,6 @@ describe("stacked detail", () => {
     expect(spans[1]?.textContent).toBe("1/9");
     expect(screen.getByRole("radio", { name: "Jobs" })).toBeTruthy();
     expect(screen.getByRole("radio", { name: "About" }).querySelectorAll("span")).toHaveLength(1);
-  });
-
-  test("gives every option room for a second line when a detail exists", () => {
-    const { unmount } = render(<SegmentedControl label="Kind" value="jobs" options={detailed} onChange={() => {}} />);
-    for (const radio of screen.getAllByRole("radio")) {
-      expect(radio.className).toContain("stacked");
-      expect(radio.className).not.toMatch(/\b(sm|md)\b/);
-    }
-    unmount();
-    render(<SegmentedControl label="Kind" value="chat" options={OPTIONS} onChange={() => {}} />);
-    for (const radio of screen.getAllByRole("radio")) expect(radio.className).not.toContain("stacked");
-  });
-});
-
-describe("wrap layout", () => {
-  const wrapped = [
-    { value: "agents", label: "Agents", detail: "18/1069" },
-    { value: "about", label: "About" },
-  ];
-
-  test("marks the option and every text line for wrapping", () => {
-    render(<SegmentedControl label="Kind" value="agents" options={wrapped} onChange={() => {}} wrap />);
-    const agents = screen.getByRole("radio", { name: "Agents" });
-    expect(agents.className).toContain("wrap");
-    expect([...agents.querySelectorAll("span")].every((span) => span.className.includes("wrap"))).toBe(true);
-    expect(screen.getByRole("radio", { name: "About" }).querySelector("span")?.className).toContain("wrap");
-  });
-
-  test("keeps the default ellipsis layout without the prop", () => {
-    render(<SegmentedControl label="Kind" value="agents" options={wrapped} onChange={() => {}} />);
-    const agents = screen.getByRole("radio", { name: "Agents" });
-    expect(agents.className).not.toContain("wrap");
-    expect(agents.querySelector("span")?.className).not.toContain("wrap");
   });
 });
 

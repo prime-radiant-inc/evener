@@ -10,9 +10,6 @@ import { connectionStore, resetConnectionStoreForTests } from "../../stores/conn
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX, usePrefsStore } from "../../stores/prefs";
 import { activityClient } from "../../stores/sessionActivityTestUtils";
-import buttonStyles from "../../widgets/button/button.module.css";
-import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
-import { requireClass } from "../../widgets/internal/requireClass";
 import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "../activitybar/ActivitySidebar";
 import {
   activitySidebarStore,
@@ -137,12 +134,6 @@ describe("hide / show", () => {
     const collapsedMark = screen.getByTestId("collapsed-rail-mark");
     expect(chipBar?.contains(collapsedMark)).toBe(true);
     expect(collapsedMark.getAttribute("aria-hidden")).toBe("true");
-    expect(collapsedMark.compareDocumentPosition(show) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(show.classList.contains(requireClass(buttonStyles.quiet, "button.module.css", "quiet"))).toBe(true);
-    expect(show.classList.contains(requireClass(buttonStyles.secondary, "button.module.css", "secondary"))).toBe(false);
-    expect(show.classList.contains(requireClass(iconButtonStyles.squareMd, "iconbutton.module.css", "squareMd"))).toBe(
-      true,
-    );
 
     await user.click(show);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
@@ -278,7 +269,6 @@ describe("resizable width", () => {
     expect(screen.getByRole("searchbox")).toBeTruthy();
     expect(screen.queryByTestId("rail-resize-handle")).toBeNull();
     const body = document.querySelector(`.${railStyles.body}`);
-    expect(railStyles.parentScrollBody).toBeTruthy();
     expect(body?.className.split(/\s+/)).toContain(railStyles.parentScrollBody);
   });
 

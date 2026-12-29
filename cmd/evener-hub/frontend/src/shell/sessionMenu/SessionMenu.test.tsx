@@ -108,6 +108,7 @@ test("pane-only Verbosity follows Overview, precedes the first separator, and di
   if (!firstSeparator) throw new Error("Session menu is missing its first separator");
   expect(overview.compareDocumentPosition(verbosity) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(verbosity.compareDocumentPosition(firstSeparator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(menu).getAllByRole("separator")).toHaveLength(2);
 
   await user.click(verbosity);
   expect(onOpenVerbosity).toHaveBeenCalledOnce();
@@ -124,6 +125,7 @@ test("pane-only Find sits with the inspection actions and dispatches its callbac
   const firstSeparator = within(menu).getAllByRole("separator")[0];
   if (!firstSeparator) throw new Error("Session menu is missing its first separator");
   expect(find.compareDocumentPosition(firstSeparator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(menu).getAllByRole("separator")).toHaveLength(2);
 
   await user.click(find);
   expect(onFind).toHaveBeenCalledOnce();
