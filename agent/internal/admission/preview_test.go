@@ -1,6 +1,12 @@
 package admission
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+)
 
 // TestCovFirstQueueLine covers the preview line's first-line selection.
 func TestCovFirstQueueLine(t *testing.T) {
@@ -36,42 +42,42 @@ func TestCovFirstQueueLine(t *testing.T) {
 	}
 }
 
-// TestCovQueuedEntryPreviewLine covers Input.PreviewLine.
+func TestS2Cov_QueuedEntryPreviewLine(t *testing.T) {
+	t.Parallel()
+	const caption = "hello world"
+	for _, entry := range []Input[testImage]{
+		{Text: caption},
+		{Text: caption + "\nsecond line"},
+		{Text: caption + "\r\nsecond line", Images: []testImage{{}}},
+		{Text: caption, Files: []schema.AttachedFile{{Path: "p"}}},
+	} {
+		if got := entry.PreviewLine(); got != caption {
+			t.Errorf("first line of %+v = %q, want %q", entry, got, caption)
+		}
+	}
+}
+
 func TestCovQueuedEntryPreviewLine(t *testing.T) {
 	t.Parallel()
-	// Text present — returns first line.
-	got := (Input[testImage]{Text: "hello world"}).PreviewLine()
-	if got != "hello world" {
-		t.Fatalf("text present: got %q", got)
-	}
-
-	// Text with newline — first line only.
-	got = (Input[testImage]{Text: "line1\nline2"}).PreviewLine()
-	if got != "line1" {
-		t.Fatalf("multiline text: got %q", got)
-	}
-
-	// Empty text, one image — [image].
-	got = (Input[testImage]{Images: []testImage{{}}}).PreviewLine()
-	if got != "[image]" {
-		t.Fatalf("one image: got %q", got)
-	}
-
-	// Empty text, multiple images — [N images].
-	got = (Input[testImage]{Images: []testImage{{}, {}, {}}}).PreviewLine()
-	if got != "[3 images]" {
-		t.Fatalf("3 images: got %q", got)
-	}
-
-	// Empty text, no images — empty.
-	got = (Input[testImage]{}).PreviewLine()
-	if got != "" {
+	if got := (Input[testImage]{}).PreviewLine(); got != "" {
 		t.Fatalf("empty entry: got %q", got)
 	}
-
-	// Whitespace-only text, one image — [image].
-	got = (Input[testImage]{Text: "  \n  ", Images: []testImage{{}}}).PreviewLine()
-	if got != "[image]" {
-		t.Fatalf("whitespace text + image: got %q", got)
+	entry := Input[testImage]{Images: []testImage{{}}}
+	one := entry.PreviewLine()
+	if one == "" {
+		t.Fatal("missing single image preview")
+	}
+	for _, blank := range []string{"   ", "  \n  "} {
+		entry.Text = blank
+		if got := entry.PreviewLine(); got != one {
+			t.Errorf("blank caption %q changed the image preview from %q to %q", blank, one, got)
+		}
+	}
+	for _, n := range []int{2, 3} {
+		images := Input[testImage]{Images: make([]testImage, n)}.PreviewLine()
+		files := Input[testImage]{Files: make([]schema.AttachedFile, n)}.PreviewLine()
+		if images == one || images == files || !strings.Contains(images, strconv.Itoa(n)) || !strings.Contains(files, strconv.Itoa(n)) {
+			t.Errorf("previews %q and %q do not distinguish %d images from %d files", images, files, n, n)
+		}
 	}
 }

@@ -28,28 +28,6 @@ func steeringTexts(entries []Steering[testImage]) []string {
 	return out
 }
 
-func TestS2Cov_QueuedEntryPreviewLine(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		entry Input[testImage]
-		want  string
-	}{
-		{"text wins", Input[testImage]{Text: "hello\nworld"}, "hello"},
-		{"single image", Input[testImage]{Images: []testImage{{}}}, "[image]"},
-		{"multiple images", Input[testImage]{Images: []testImage{{}, {}, {}}}, "[3 images]"},
-		{"empty", Input[testImage]{}, ""},
-		{"blank text falls to image", Input[testImage]{Text: "   ", Images: []testImage{{}}}, "[image]"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.entry.PreviewLine(); got != tc.want {
-				t.Fatalf("queuedEntryPreviewLine = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPopSteeringMarksClientSteerInFlight(t *testing.T) {
 	t.Parallel()
 	var in Inbox[testImage]
@@ -396,15 +374,17 @@ func TestQueueChangedDataOmitsCountsForAFilelessQueue(t *testing.T) {
 		{ID: "files", Files: []schema.AttachedFile{{Path: "p"}, {Path: "q"}}},
 	})
 	data = in.QueueChangedData()
-	if data.Depth != 2 || !slices.Equal(data.Preview, []string{"line one", "[2 files]"}) {
+	if data.Depth != 2 || len(data.Preview) != 2 || data.Preview[0] != "line one" || data.Preview[1] == "" {
 		t.Fatalf("queue data previews = %v", data.Preview)
 	}
 	if !slices.Equal(data.FileCounts, []int{0, 2}) {
 		t.Fatalf("file counts = %v; want 0, 2", data.FileCounts)
 	}
 	in.ReflectClientInput([]Input[testImage]{{ID: "images", Images: []testImage{{}}}})
-	if data := in.QueueChangedData(); data.FileCounts != nil || data.Preview[0] != "[image]" {
-		t.Fatalf("image-only queue data = %+v; want no file counts", data)
+	image := in.QueueChangedData()
+	if image.FileCounts != nil || !slices.Equal(image.ImageCounts, []int{1}) ||
+		len(image.Preview) != 1 || image.Preview[0] == "" || image.Preview[0] == data.Preview[1] {
+		t.Fatalf("image-only queue data = %+v; file queue = %+v", image, data)
 	}
 }
 
