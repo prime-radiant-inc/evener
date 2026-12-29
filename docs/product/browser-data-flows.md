@@ -423,12 +423,15 @@ for the background queue.
   host. Access asks for a directory until the form has one. Choosing a
   directory starts the launch settings lookup; clearing it discards the
   preview. The inherited effort preview leaves out any Advanced effort override.
-  It shows the configured launch effort adjusted to the model's supported
-  levels, or the model's `defaultReasoningEffort` from `model/list` when no
-  effort is configured. A refresh can fill in missing model limits from an
+  It reads the configured effort as the runtime does: it ignores case and
+  surrounding spaces, treats `off`, `null`, `false` and `0` as `none`, and
+  adjusts the level to one the model supports. Without a configured effort it
+  uses the model's `defaultReasoningEffort` from `model/list`.
+  A refresh can fill in missing model limits from an
   earlier list for the same host, harness and directory. The latest list can
-  change or withdraw the default. The form ignores results from a previous selection and never copies
-  preview values into the draft or sends them as overrides on Start.
+  change or withdraw the default. The form ignores results from a previous
+  selection and never copies preview values into the draft or sends them as
+  overrides on Start.
   A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)

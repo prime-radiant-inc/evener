@@ -28,14 +28,16 @@ export function catalogEffortLevels(entry: ModelCatalogEntry | undefined): strin
   return null;
 }
 
-// Match llm.ClampReasoningEffort for a configured tier: round up, capped at
-// the model's highest level. The picker's fallback options are not evidence
-// of a limit, and neither off nor an unknown tier has a rank.
+// Match llm.NormalizeReasoningEffort before applying llm.ClampReasoningEffort.
+// Only model-reported levels can limit a tier, never the picker's fallback.
 export function configuredEffortPreview(requested: string, levels: string[] | null): string {
-  const rank = EFFORT_TIERS.indexOf(requested);
-  if (rank < 0 || levels === null) return requested;
-  const supported = EFFORT_TIERS.filter((tier) => levels.includes(tier));
-  return supported.find((tier) => EFFORT_TIERS.indexOf(tier) >= rank) ?? supported.at(-1) ?? requested;
+  const normalized = requested.trim().toLowerCase();
+  if (["none", "null", "off", "false", "0"].includes(normalized)) return "none";
+  const rank = EFFORT_TIERS.indexOf(normalized);
+  if (rank < 0 || levels === null) return normalized;
+  const advertised = levels.map((level) => level.trim().toLowerCase());
+  const supported = EFFORT_TIERS.filter((tier) => advertised.includes(tier));
+  return supported.find((tier) => EFFORT_TIERS.indexOf(tier) >= rank) ?? supported.at(-1) ?? normalized;
 }
 
 export interface SpawnLaunchScalars {

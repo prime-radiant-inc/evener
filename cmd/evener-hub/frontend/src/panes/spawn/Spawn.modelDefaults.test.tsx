@@ -393,7 +393,7 @@ test("the launch configuration takes priority over the model's own effort", asyn
   ]);
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => ({
-      effective: { model: "anthropic/claude-sonnet-4-5", reasoningEffort: "high" },
+      effective: { model: "anthropic/claude-sonnet-4-5", reasoningEffort: " HIGH " },
       layers: {},
       provenance: {},
     }));
@@ -420,6 +420,11 @@ test("the launch configuration takes priority over the model's own effort", asyn
   expectResolvedDefaultModel("anthropic/claude-sonnet-4-5");
   await pickModel(user, "gpt-5", "openai/gpt-5");
   expectEffortDefaultNames("medium");
+
+  await fillPrompt(user, "use the inherited effort");
+  const start = await submitAndReadStart(user, fake);
+  expect(start.reasoningEffort).toBeUndefined();
+  expect(start.launchOverrides?.reasoningEffort).toBeUndefined();
 });
 
 // Access mode is the chip-level face of the launch-config sandbox field
