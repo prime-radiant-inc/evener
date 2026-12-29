@@ -6,14 +6,9 @@ import {
   type TurnModel,
 } from "@evener/appwire-client";
 import { cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../../../../storageTestUtils";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { readSeenWatermark, writeSeenWatermark } from "./seenWatermark";
 import { type SeenBoundary, unseenOpeningTurnId, useSeenDivider } from "./useSeenDivider";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   localStorage.clear();

@@ -10,7 +10,6 @@ import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
 import { paletteStore } from "../../../shell/palette/paletteController";
 import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
@@ -50,7 +49,6 @@ import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendin
 import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
 beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
   await import("../index");
 });
 

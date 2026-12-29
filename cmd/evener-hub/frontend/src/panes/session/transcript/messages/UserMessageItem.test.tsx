@@ -3,7 +3,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { lazy } from "react";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { registerPaneForTests } from "../../../../shell/paneRegistry";
 import {
   documentPaneState,
@@ -11,7 +11,6 @@ import {
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "../../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../../storageTestUtils";
 import { BodyHydrator } from "../../../../stores/bodyHydrator";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetThreadsStoreForTests } from "../../../../stores/threads";
@@ -28,10 +27,6 @@ import { SteeringItem } from "./SteeringItem";
 import speakerStyles from "./speakerheader.module.css";
 import { UserMessageItem, UserMessageView } from "./UserMessageItem";
 import styles from "./usermessageitem.module.css";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 const turn: TurnModel = { id: "turn_1", status: "completed", items: [] };
 
