@@ -257,6 +257,10 @@ func TestManagerObservationRecoveryPageBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer writer.Close()
+			// Input fixture, not a durability test: batch the writes so seeding the
+			// 225 turns does not spend the request context on one fsync per Record.
+			// Close still flushes, so the transcript read back is byte-identical.
+			writer.SyncInterval = time.Hour
 			appendItems := func(start, count int) {
 				t.Helper()
 				for i := start; i < start+count; i++ {
