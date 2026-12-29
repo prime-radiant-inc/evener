@@ -605,6 +605,24 @@ describe("transcriptRowsForProjection action groups", () => {
     },
   );
 
+  test("Full can reopen a folded run beginning with system steering", () => {
+    const model = threadWith([
+      turn("turn_1", [
+        item("system", "steering", { text: "Use the current workspace." }),
+        readCall("first", "turn_1"),
+        readCall("second", "turn_1"),
+      ]),
+    ]);
+    const projection = projectThread(model, preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+    const [run] = rows;
+    if (run?.kind !== "toolRun") throw new Error("expected a folded tool run");
+    const ids = transcriptEligibleDisclosureIdsForRows(rows, projection);
+    expect(ids).toContain(run.id);
+    expect(ids).toContain("first");
+    expect(ids).not.toContain("system");
+  });
+
   test.each(["user", "parent", "peer"])("steering from %s remains part of the conversation", (source) => {
     const rows = intentRows([
       turn("turn_1", [

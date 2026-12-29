@@ -1109,8 +1109,7 @@ export function transcriptEligibleDisclosureIdsForRows(
         break;
       }
       case "toolRun": {
-        const first = row.run.entries[0];
-        if (first === undefined || !eligible.has(entryDisplayKey(first))) break;
+        if (!row.run.entries.some((entry) => eligible.has(entryDisplayKey(entry)))) break;
         push(row.run.id);
         for (const entry of row.run.entries) {
           if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);
