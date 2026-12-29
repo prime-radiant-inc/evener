@@ -187,14 +187,17 @@ func TestCloseAnnouncesAPendingFailClosedDiagnosticBeforeClosingTheStream(t *tes
 	consumer.resume()
 
 	// The close must deliver the pending diagnostic on what the removals did not
-	// need, before it closes the stream.
+	// need, before it closes the stream. Run Close on its own goroutine and bound
+	// both waits with testwait: close's context-unaware maybeAutoSave can block
+	// past any context deadline, while testwait.Receive reports the stalled close
+	// itself.
 	// TRIPWIRE: the close and drain complete in well under a second; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
-	closeCtx, cancelClose := context.WithTimeout(context.Background(), testwait.Budget(t))
-	defer cancelClose()
-	s.close(closeCtx, closeOptions{cleanupEnv: true})
-	if err := closeCtx.Err(); err != nil {
-		t.Fatalf("the session close spent its whole budget: %v", err)
-	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		s.Close()
+	}()
+	testwait.Receive(t, "the session to close", closed)
 	testwait.Receive(t, "the served session's events to drain", consumer.drained)
 
 	if got := consumer.failClosedDiagnostics(); got != 1 {
