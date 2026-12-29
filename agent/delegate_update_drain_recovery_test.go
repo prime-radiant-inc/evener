@@ -40,9 +40,7 @@ func drainingDelegateWithUpdate(t *testing.T, configure func(*SessionConfig)) (s
 // creditUpdate leaves the coverage a successful leased turn leaves when its
 // settled full-history request presented the update.
 func creditUpdate(sess *Session, updateID string) {
-	sess.attentionMu.Lock()
-	defer sess.attentionMu.Unlock()
-	sess.attentionCov.covered = map[string]struct{}{updateID: {}}
+	presentAttentionForTestID(sess, updateID)
 }
 
 func pendingUpdateCount(t *testing.T, c *delegateTreeController, delegateID string) int {
@@ -144,12 +142,9 @@ func TestDelegateAttention_FinishAttentionTurnResolvesConsumedQueueRows(t *testi
 		delegateID = "dlg_target"
 	)
 	coverAttention := func(sess *Session, ids ...string) {
-		sess.attentionMu.Lock()
-		sess.attentionCov.covered = make(map[string]struct{}, len(ids))
 		for _, id := range ids {
-			sess.attentionCov.covered[id] = struct{}{}
+			presentAttentionForTestID(sess, id)
 		}
-		sess.attentionMu.Unlock()
 	}
 	queuedRows := func(c *delegateTreeController) []string {
 		c.mu.Lock()

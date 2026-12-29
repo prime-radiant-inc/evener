@@ -47,9 +47,32 @@ func needsAttentionForTest(t *testing.T, c *delegateTreeController, delegateID s
 
 func acceptedTriggerForTest(t *testing.T, sess *Session) string {
 	t.Helper()
+	return sess.acceptedDelegateAttentionTriggerID()
+}
+
+// attentionDeliveryTurnForTest builds the steering turn an attention item
+// appends as, carrying its attention identity.
+func attentionDeliveryTurnForTest(attentionID, content string) schema.Turn {
+	turn := schema.NewTurn(schema.TurnSteering, llm.User(content))
+	turn.AttentionID = attentionID
+	return turn
+}
+
+// stageAttentionForTest stages the built-request candidate coverage a settled
+// request carrying turns presents: the attention turns' IDs. Staging is
+// candidacy, not credit; promoteStagedAttentionCoverage credits it.
+func stageAttentionForTest(sess *Session, turns ...schema.Turn) {
 	sess.attentionMu.Lock()
 	defer sess.attentionMu.Unlock()
-	return sess.attentionCov.acceptedID
+	sess.attentionCov.Stage(turns, nil)
+}
+
+// presentAttentionForTestID drives the production presentation path for one
+// attention ID: the settled full-history request that presented it promotes
+// its staged candidate into the running turn's coverage.
+func presentAttentionForTestID(sess *Session, attentionID string) {
+	stageAttentionForTest(sess, attentionDeliveryTurnForTest(attentionID, attentionID))
+	sess.promoteStagedAttentionCoverage(llm.Request{})
 }
 
 // presentAttentionForTest drives the exact production promotion step: the
@@ -57,16 +80,9 @@ func acceptedTriggerForTest(t *testing.T, sess *Session) string {
 // and clears the accepted latch.
 func presentAttentionForTest(t *testing.T, sess *Session, attentionID string) {
 	t.Helper()
-	sess.attentionMu.Lock()
-	sess.attentionCov.acceptedID = attentionID
-	sess.attentionCov.acceptedCause = nil
-	sess.attentionCov.staged = map[string]struct{}{attentionID: {}}
-	sess.attentionMu.Unlock()
-	sess.promoteStagedAttentionCoverage(llm.Request{})
-	sess.attentionMu.Lock()
-	_, covered := sess.attentionCov.covered[attentionID]
-	sess.attentionMu.Unlock()
-	if !covered {
+	sess.holdAcceptedTrigger(attentionID)
+	presentAttentionForTestID(sess, attentionID)
+	if _, covered := rootCoveredAttention(sess)[attentionID]; !covered {
 		t.Fatalf("attention %q was not marked covered by its settled request", attentionID)
 	}
 	if got := acceptedTriggerForTest(t, sess); got != "" {

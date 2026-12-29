@@ -1,4 +1,4 @@
-package agent
+package delivery
 
 import (
 	"slices"
@@ -8,14 +8,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
-
-// sortedCopy orders a credit list so a slice comparison sees both membership
-// and multiplicity: a cause that joined the turn twice fails the length.
-func sortedCopy(ids []string) []string {
-	ordered := slices.Clone(ids)
-	slices.Sort(ordered)
-	return ordered
-}
 
 // Coverage is credit for what the request that actually answered carried.
 // Staging only records candidates; a failed attempt promotes nothing, a
@@ -54,141 +46,141 @@ func TestAttentionCoverageCreditsOnlyWhatTheSettledRequestCarried(t *testing.T) 
 		schema.NewTurn(schema.TurnUserInput, llm.User("past the anchor")),
 		inlineResult(carriedID),
 	}
-	deltaWindow := deltaInlineDeliveryIDs(presented[4:])
+	deltaWindow := DeltaInlineDeliveryIDs(presented[4:])
 	// The retry's compaction folded the excluded update and the earlier inline
 	// result away; its request carries the rest.
 	retry := []schema.Turn{steering(trigger), steering(earlier), inlineResult(carriedID)}
 
 	t.Run("a failed attempt promotes nothing", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.stage(presented, nil)
-		if cov.hasPresented(earlier) || cov.hasCoverage() {
+		var cov AttentionCoverage
+		cov.Stage(presented, nil)
+		if cov.HasPresented(earlier) || cov.HasCoverage() {
 			t.Fatal("staging alone credited coverage before any call settled")
 		}
 	})
 
 	t.Run("a settled delta credits no steering and keeps the latch", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
-		cov.holdAccepted(trigger, latched)
-		cov.stage(presented, deltaWindow)
-		inline := cov.takeDeltaInline()
+		var cov AttentionCoverage
+		cov.BeginRounds()
+		cov.HoldAccepted(trigger, latched)
+		cov.Stage(presented, deltaWindow)
+		inline := cov.TakeDeltaInline()
 		if len(cov.staged) != 0 || len(cov.stagedInline) != 0 || len(cov.stagedDeltaInline) != 0 {
 			t.Fatal("the settled delta left its staged candidates behind for the retry")
 		}
-		credit := cov.adoptInline(inline)
-		if cov.hasCoverage() {
-			t.Fatalf("a settled delta credited steering coverage: %v", cov.coveredIDs())
+		credit := cov.AdoptInline(inline)
+		if cov.HasCoverage() {
+			t.Fatalf("a settled delta credited steering coverage: %v", cov.CoveredIDs())
 		}
-		if id, cause := cov.acceptedTrigger(); id != trigger || cause != latched {
+		if id, cause := cov.AcceptedTrigger(); id != trigger || cause != latched {
 			t.Fatalf("after a settled delta the latch = (%q, %v), want the trigger and its cause kept", id, cause)
 		}
-		if !slices.Equal(credit.fresh, []string{carriedKey}) || !slices.Equal(credit.spent, []string{carriedKey}) || credit.acceptedCause != nil {
+		if !slices.Equal(credit.Fresh, []string{carriedKey}) || !slices.Equal(credit.Spent, []string{carriedKey}) || credit.AcceptedCause != nil {
 			t.Fatalf("delta credit = %+v, want only the inline delivery the delta carried adopted and spent", credit)
 		}
 	})
 
 	t.Run("a delta that carried no inline delivery adopts nothing", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
-		cov.holdAccepted(trigger, latched)
-		cov.stage(presented, deltaInlineDeliveryIDs(presented[4:5]))
-		inline := cov.takeDeltaInline()
+		var cov AttentionCoverage
+		cov.BeginRounds()
+		cov.HoldAccepted(trigger, latched)
+		cov.Stage(presented, DeltaInlineDeliveryIDs(presented[4:5]))
+		inline := cov.TakeDeltaInline()
 		if len(inline) != 0 {
 			t.Fatalf("a delta carrying no tool-results turn adopted %v", inline)
 		}
-		if credit := cov.adoptInline(inline); len(credit.fresh) != 0 || len(credit.spent) != 0 {
+		if credit := cov.AdoptInline(inline); len(credit.Fresh) != 0 || len(credit.Spent) != 0 {
 			t.Fatalf("a delta with nothing to adopt credited %+v", credit)
 		}
-		if id, _ := cov.acceptedTrigger(); id != trigger {
+		if id, _ := cov.AcceptedTrigger(); id != trigger {
 			t.Fatalf("a delta with nothing to adopt spent the latch, now %q", id)
 		}
 	})
 
 	t.Run("a retry that excludes an item never credits it", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
-		cov.holdAccepted(trigger, latched)
-		cov.stage(presented, nil) // the failed full-history attempt
-		cov.stage(retry, nil)
-		credit := cov.promote()
-		if got := cov.coveredIDs(); !slices.Equal(sortedCopy(got), []string{trigger, earlier}) {
+		var cov AttentionCoverage
+		cov.BeginRounds()
+		cov.HoldAccepted(trigger, latched)
+		cov.Stage(presented, nil) // the failed full-history attempt
+		cov.Stage(retry, nil)
+		credit := cov.Promote()
+		if got := cov.CoveredIDs(); !slices.Equal(slices.Sorted(slices.Values(got)), []string{trigger, earlier}) {
 			t.Fatalf("covered after the retry = %v, want the trigger and the carried update only", got)
 		}
-		if cov.hasPresented(excluded) {
+		if cov.HasPresented(excluded) {
 			t.Fatal("the retry credited an update its request no longer carried")
 		}
-		if credit.acceptedCause != latched {
-			t.Fatalf("the request that presented the trigger returned cause %v, want the latched cause", credit.acceptedCause)
+		if credit.AcceptedCause != latched {
+			t.Fatalf("the request that presented the trigger returned cause %v, want the latched cause", credit.AcceptedCause)
 		}
-		if id, _ := cov.acceptedTrigger(); id != "" {
+		if id, _ := cov.AcceptedTrigger(); id != "" {
 			t.Fatalf("the presented trigger's latch survived as %q, want it spent", id)
 		}
 		// The trigger's cause joined through the latch: the sweep must not
 		// report it fresh, which would look it up in the registry again.
-		if fresh, spent := sortedCopy(credit.fresh), sortedCopy(credit.spent); !slices.Equal(fresh, []string{carriedKey, earlier}) || !slices.Equal(spent, []string{carriedKey}) {
+		if fresh, spent := slices.Sorted(slices.Values(credit.Fresh)), slices.Sorted(slices.Values(credit.Spent)); !slices.Equal(fresh, []string{carriedKey, earlier}) || !slices.Equal(spent, []string{carriedKey}) {
 			t.Fatalf("fresh causes = %v spent = %v, want the carried update and inline result once each and only the inline result spent", fresh, spent)
 		}
 		// A later settled request of the same turn merges nothing again.
-		cov.stage(retry, nil)
-		if again := cov.promote(); len(again.fresh) != 0 || len(again.spent) != 0 || again.acceptedCause != nil {
+		cov.Stage(retry, nil)
+		if again := cov.Promote(); len(again.Fresh) != 0 || len(again.Spent) != 0 || again.AcceptedCause != nil {
 			t.Fatalf("a re-presentation merged causes again: %+v", again)
 		}
 	})
 
 	t.Run("a presented trigger with no latched cause is not looked up either", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
-		cov.holdAccepted(trigger, nil)
-		cov.stage([]schema.Turn{steering(trigger)}, nil)
-		credit := cov.promote()
-		if credit.acceptedCause != nil || len(credit.fresh) != 0 || len(credit.spent) != 0 {
+		var cov AttentionCoverage
+		cov.BeginRounds()
+		cov.HoldAccepted(trigger, nil)
+		cov.Stage([]schema.Turn{steering(trigger)}, nil)
+		credit := cov.Promote()
+		if credit.AcceptedCause != nil || len(credit.Fresh) != 0 || len(credit.Spent) != 0 {
 			t.Fatalf("a trigger with no cause credited %+v, want the latch spent and nothing looked up", credit)
 		}
-		if !cov.covers(trigger) {
+		if !cov.Covers(trigger) {
 			t.Fatal("the presented trigger was not covered")
 		}
 	})
 
 	t.Run("a full-history fallback credits everything it carried", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
+		var cov AttentionCoverage
+		cov.BeginRounds()
 		// The request was planned as a delta; its call fell back to a
 		// full-history request that carried every staged turn.
-		cov.stage(presented, deltaWindow)
-		credit := cov.promote()
-		if got := cov.coveredIDs(); !slices.Equal(sortedCopy(got), []string{trigger, earlier, excluded}) {
+		cov.Stage(presented, deltaWindow)
+		credit := cov.Promote()
+		if got := cov.CoveredIDs(); !slices.Equal(slices.Sorted(slices.Values(got)), []string{trigger, earlier, excluded}) {
 			t.Fatalf("covered after the fallback = %v, want every presented steering turn", got)
 		}
-		if fresh, spent := sortedCopy(credit.fresh), sortedCopy(credit.spent); !slices.Equal(fresh, []string{carriedKey, beforeKey, trigger, earlier, excluded}) || !slices.Equal(spent, []string{carriedKey, beforeKey}) {
+		if fresh, spent := slices.Sorted(slices.Values(credit.Fresh)), slices.Sorted(slices.Values(credit.Spent)); !slices.Equal(fresh, []string{carriedKey, beforeKey, trigger, earlier, excluded}) || !slices.Equal(spent, []string{carriedKey, beforeKey}) {
 			t.Fatalf("fresh causes = %v spent = %v, want each presented item once and both inline results spent", fresh, spent)
 		}
 	})
 
 	t.Run("a re-hold of the latched trigger keeps its cause", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.holdAccepted(trigger, latched)
-		cov.holdAccepted(trigger, nil)
-		if id, cause := cov.acceptedTrigger(); id != trigger || cause != latched {
+		var cov AttentionCoverage
+		cov.HoldAccepted(trigger, latched)
+		cov.HoldAccepted(trigger, nil)
+		if id, cause := cov.AcceptedTrigger(); id != trigger || cause != latched {
 			t.Fatalf("re-hold left the latch = (%q, %v), want the first hold's cause kept", id, cause)
 		}
-		cov.holdAccepted("delegate:dlg_cov/report/9", nil)
-		if id, cause := cov.acceptedTrigger(); id != "delegate:dlg_cov/report/9" || cause != nil {
+		cov.HoldAccepted("delegate:dlg_cov/report/9", nil)
+		if id, cause := cov.AcceptedTrigger(); id != "delegate:dlg_cov/report/9" || cause != nil {
 			t.Fatalf("a hold of a new trigger = (%q, %v), want the new trigger with no borrowed cause", id, cause)
 		}
-		cov.clearAccepted()
-		if id, _ := cov.acceptedTrigger(); id != "" {
+		cov.ClearAccepted()
+		if id, _ := cov.AcceptedTrigger(); id != "" {
 			t.Fatalf("clear left the latch at %q", id)
 		}
 	})
 
 	t.Run("turn start clears every mark", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
-		cov.stage(presented, deltaWindow)
-		cov.promote()
-		cov.reset()
-		if cov.hasCoverage() || len(cov.staged) != 0 || len(cov.causesMerged) != 0 || len(cov.folded) != 0 {
+		var cov AttentionCoverage
+		cov.BeginRounds()
+		cov.Stage(presented, deltaWindow)
+		cov.Promote()
+		cov.Reset()
+		if cov.HasCoverage() || len(cov.staged) != 0 || len(cov.causesMerged) != 0 || len(cov.folded) != 0 {
 			t.Fatalf("coverage survived the turn reset: %+v", cov)
 		}
 	})
@@ -222,58 +214,58 @@ func TestAttentionCoverageFoldsPresentedTurnsInArrivalOrderUntilTheTurnExits(t *
 	}
 
 	t.Run("mid-turn compaction suppresses presented turns", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
-		cov.stage([]schema.Turn{turn(second)}, nil)
-		cov.promote()
-		published, at := cov.restoreUncovered(nil, pending)
+		var cov AttentionCoverage
+		cov.BeginRounds()
+		cov.Stage([]schema.Turn{turn(second)}, nil)
+		cov.Promote()
+		published, at := cov.RestoreUncovered(nil, pending)
 		if got := order(published); !slices.Equal(got, []string{first, third}) {
 			t.Fatalf("restored order = %v, want the uncovered turns only in arrival order", got)
 		}
 		if !slices.Equal(at, []int{0, 1}) {
 			t.Fatalf("restored positions = %v, want appended in order", at)
 		}
-		if len(cov.folded) != 1 || cov.folded[0].turn.AttentionID != second {
+		if len(cov.folded) != 1 || cov.folded[0].Turn.AttentionID != second {
 			t.Fatalf("folded = %+v, want only the presented turn recorded", cov.folded)
 		}
-		if folded := cov.folded[0]; !slices.Equal(folded.earlier, []string{first}) || !slices.Equal(order(folded.later), []string{third}) {
-			t.Fatalf("folded neighbours = earlier %v later %v, want the turns around it in arrival order", folded.earlier, order(folded.later))
+		if folded := cov.folded[0]; !slices.Equal(folded.earlier, []string{first}) || !slices.Equal(order(folded.Later), []string{third}) {
+			t.Fatalf("folded neighbours = earlier %v later %v, want the turns around it in arrival order", folded.earlier, order(folded.Later))
 		}
 
 		// The turn aborted without resolving the presented row.
-		settlement := cov.settleFolded(nil)
-		if len(settlement.unresolved) != 1 || settlement.folded[0].turn.AttentionID != second {
+		settlement := cov.SettleFolded(nil)
+		if len(settlement.unresolved) != 1 || settlement.folded[0].Turn.AttentionID != second {
 			t.Fatalf("settlement = %+v, want the presented turn still owed", settlement)
 		}
-		restores := settlement.restoresBehind(published)
-		if len(restores) != 1 || restores[0].turn.AttentionID != second {
+		restores := settlement.RestoresBehind(published)
+		if len(restores) != 1 || restores[0].Turn.AttentionID != second {
 			t.Fatalf("restores = %+v, want the presented turn restored", restores)
 		}
-		if later := order(restores[0].later); !slices.Contains(later, third) || slices.Contains(later, first) {
+		if later := order(restores[0].Later); !slices.Contains(later, third) || slices.Contains(later, first) {
 			t.Fatalf("restore anchors = %v, want only the turns that arrived after it", later)
 		}
-		if settlement := cov.settleFolded(nil); !settlement.empty() {
+		if settlement := cov.SettleFolded(nil); !settlement.Empty() {
 			t.Fatal("the folded turns survived their settlement")
 		}
 	})
 
 	t.Run("a resolved presented turn stays folded", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.beginRounds()
-		cov.stage([]schema.Turn{turn(second)}, nil)
-		cov.promote()
-		cov.restoreUncovered(nil, pending)
-		if settlement := cov.settleFolded([]string{second}); !settlement.empty() {
+		var cov AttentionCoverage
+		cov.BeginRounds()
+		cov.Stage([]schema.Turn{turn(second)}, nil)
+		cov.Promote()
+		cov.RestoreUncovered(nil, pending)
+		if settlement := cov.SettleFolded([]string{second}); !settlement.Empty() {
 			t.Fatalf("settlement = %+v, want nothing owed once the row resolved", settlement)
 		}
 	})
 
 	t.Run("an idle compaction keeps every pending turn", func(t *testing.T) {
-		var cov attentionCoverage
-		cov.stage([]schema.Turn{turn(second)}, nil)
-		cov.promote()
-		cov.endRounds()
-		if published, _ := cov.restoreUncovered(nil, pending); !slices.Equal(order(published), []string{first, second, third}) {
+		var cov AttentionCoverage
+		cov.Stage([]schema.Turn{turn(second)}, nil)
+		cov.Promote()
+		cov.EndRounds()
+		if published, _ := cov.RestoreUncovered(nil, pending); !slices.Equal(order(published), []string{first, second, third}) {
 			t.Fatalf("restored order = %v, want every pending turn between turns", order(published))
 		}
 		if len(cov.folded) != 0 {
@@ -288,18 +280,18 @@ func TestAttentionCoverageFoldsPresentedTurnsInArrivalOrderUntilTheTurnExits(t *
 func TestAttentionCoverageWithholdsPresentedRowsUntilTheirResolutionLands(t *testing.T) {
 	t.Parallel()
 	const presented, unpresented = "delegate:dlg_await/report/1", "delegate:dlg_await/report/2"
-	var cov attentionCoverage
-	cov.noteAwaitingResolution([]string{presented})
-	if got := cov.dropAwaitingResolution([]string{unpresented, presented}); !slices.Equal(got, []string{unpresented}) {
+	var cov AttentionCoverage
+	cov.NoteAwaitingResolution([]string{presented})
+	if got := cov.DropAwaitingResolution([]string{unpresented, presented}); !slices.Equal(got, []string{unpresented}) {
 		t.Fatalf("selectable = %v, want only the unpresented row", got)
 	}
-	got := cov.awaitingResolutionIDs()
+	got := cov.AwaitingResolutionIDs()
 	slices.Sort(got)
 	if len(got) != 1 || got[0] != presented {
 		t.Fatalf("awaiting = %v, want the presented row", got)
 	}
-	cov.clearAwaitingResolution([]string{presented})
-	if got := cov.dropAwaitingResolution([]string{unpresented, presented}); !slices.Equal(got, []string{unpresented, presented}) {
+	cov.ClearAwaitingResolution([]string{presented})
+	if got := cov.DropAwaitingResolution([]string{unpresented, presented}); !slices.Equal(got, []string{unpresented, presented}) {
 		t.Fatalf("selectable after the retry landed = %v, want both rows", got)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/transcript"
 )
 
@@ -817,7 +818,7 @@ func (c *delegateTreeController) replanStaleDelivery(plan delegateDeliveryPlan) 
 	return c.newHeadDeliveryPlanLocked(plan.delegateID, plan.deliveryID)
 }
 
-func delegateAttentionID(deliveryID string) string { return "delegate:" + deliveryID }
+func delegateAttentionID(deliveryID string) string { return delivery.DelegateAttentionID(deliveryID) }
 
 // delegateAttentionDeliveryBacked reports whether attentionID names a
 // delegate delivery, either a generation's report or an update. The

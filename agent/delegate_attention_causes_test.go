@@ -275,9 +275,7 @@ func TestPresentedAttentionCauseJoinsTheRunningTurn(t *testing.T) {
 	root := fixture.root
 	const attentionID = "delegate:dlg_x/update/7"
 	root.delegateController.attentionCauses.remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
-	root.attentionMu.Lock()
-	root.attentionCov.staged = map[string]struct{}{attentionID: {}}
-	root.attentionMu.Unlock()
+	stageAttentionForTest(root, attentionDeliveryTurnForTest(attentionID, attentionID))
 
 	root.promoteStagedAttentionCoverage(llm.Request{})
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
@@ -297,9 +295,7 @@ func TestAcceptedTriggerCauseReachesTheGenerationItLaunches(t *testing.T) {
 
 	root.holdAcceptedTrigger(trigger) // accept latches the trigger, then resolves it
 	causes.forget(trigger)            // resolution drops the controller's copy
-	root.attentionMu.Lock()
-	root.attentionCov.staged = map[string]struct{}{trigger: {}}
-	root.attentionMu.Unlock()
+	stageAttentionForTest(root, attentionDeliveryTurnForTest(trigger, trigger))
 	root.promoteStagedAttentionCoverage(llm.Request{})
 
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
@@ -323,9 +319,7 @@ func TestAcceptedTriggerCauseSurvivesTheStickyCommitRetry(t *testing.T) {
 	causes.forget(trigger)            // its resolution drops the controller's copy
 	root.holdAcceptedTrigger(trigger) // the sticky retry re-holds the same trigger
 
-	root.attentionMu.Lock()
-	root.attentionCov.staged = map[string]struct{}{trigger: {}}
-	root.attentionMu.Unlock()
+	stageAttentionForTest(root, attentionDeliveryTurnForTest(trigger, trigger))
 	root.promoteStagedAttentionCoverage(llm.Request{})
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the retried generation's lineage holds %d messages behind its trigger, want 1", got)
@@ -360,9 +354,7 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for _, update := range updates {
-			root.attentionMu.Lock()
-			root.attentionCov.staged = map[string]struct{}{update: {}}
-			root.attentionMu.Unlock()
+			stageAttentionForTest(root, attentionDeliveryTurnForTest(update, update))
 			root.promoteStagedAttentionCoverage(llm.Request{})
 		}
 		causes.forget(updates...)
@@ -538,9 +530,7 @@ func TestParentDelegateExchangesWithRepeatedSettledRequestsKeepTheFuseVisible(t 
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for range 4 {
-			root.attentionMu.Lock()
-			root.attentionCov.staged = map[string]struct{}{update: {}}
-			root.attentionMu.Unlock()
+			stageAttentionForTest(root, attentionDeliveryTurnForTest(update, update))
 			root.promoteStagedAttentionCoverage(llm.Request{})
 		}
 		causes.forget(update)
@@ -566,13 +556,11 @@ func TestLaterArrivingUpdateCauseStillJoinsTheTurn(t *testing.T) {
 	const first = "delegate:dlg_x/update/1"
 	const late = "delegate:dlg_x/update/2"
 	stage := func(ids ...string) {
-		root.attentionMu.Lock()
-		staged := make(map[string]struct{}, len(ids))
+		turns := make([]schema.Turn, 0, len(ids))
 		for _, id := range ids {
-			staged[id] = struct{}{}
+			turns = append(turns, attentionDeliveryTurnForTest(id, id))
 		}
-		root.attentionCov.staged = staged
-		root.attentionMu.Unlock()
+		stageAttentionForTest(root, turns...)
 	}
 	root.resetAttentionCoverage()
 	causes.remember(first, provenance.WithMessage(nil, "child-session", first))
@@ -603,13 +591,11 @@ func TestRepresentingAnItemInTheSameTurnMergesItsCauseOnce(t *testing.T) {
 	causes := &root.delegateController.attentionCauses
 	const update = "delegate:dlg_x/update/1"
 	stage := func(ids ...string) {
-		root.attentionMu.Lock()
-		staged := make(map[string]struct{}, len(ids))
+		turns := make([]schema.Turn, 0, len(ids))
 		for _, id := range ids {
-			staged[id] = struct{}{}
+			turns = append(turns, attentionDeliveryTurnForTest(id, id))
 		}
-		root.attentionCov.staged = staged
-		root.attentionMu.Unlock()
+		stageAttentionForTest(root, turns...)
 	}
 	root.resetAttentionCoverage()
 	causes.remember(update, provenance.WithMessage(nil, "child-session", update))
