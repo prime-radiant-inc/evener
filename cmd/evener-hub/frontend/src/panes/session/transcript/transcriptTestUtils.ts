@@ -1,3 +1,32 @@
+import { keyID } from "@evener/appwire-client/state/navigation";
+import { navigationStore } from "../../../stores/navigation/store";
+
+// A location the navigation store has already fetched: the only source that
+// can prove a nested session's top-level owner.
+export function seedLocation(ref: string, topLevelRef: string) {
+  const key = { kind: "location", ref } as const;
+  const resources = new Map(navigationStore.getState().resources);
+  resources.set(keyID(key), {
+    key,
+    data: {
+      generation_id: "generation_test",
+      revision: 1,
+      ref,
+      top_level_ref: topLevelRef,
+      top_level: ref === topLevelRef,
+    },
+    loadedRevision: 1,
+    targetRevision: null,
+    forceToken: 0,
+    etag: "etag",
+    loading: false,
+    stale: false,
+    error: null,
+    generationID: "generation_test",
+  });
+  navigationStore.setState({ resources });
+}
+
 // The text on either side of an inline element within its parent, walked
 // over ALL siblings. ToolRow's tail glue renders a line's final word as its
 // own text node (splitTrailingWord inside the TailUnit), so an assertion
