@@ -11,6 +11,7 @@ import {
 } from "../../../shell/workspace";
 import { navigationStore } from "../../../stores/navigation/store";
 import { conversationContextIncludes, OpenTranscriptButton, openTranscript } from "./openTranscript";
+import { seedLocation } from "./transcriptTestUtils";
 
 beforeAll(async () => {
   await import("../");
@@ -31,32 +32,6 @@ function sessionPane(ref: string) {
   return workspaceStore
     .getState()
     .panes.find((pane) => pane.type === "session" && (pane.params as { ref?: unknown }).ref === ref);
-}
-
-// A location the navigation store has already fetched: the only source that
-// can prove a nested session's top-level owner.
-function seedLocation(ref: string, topLevelRef: string) {
-  const key = { kind: "location", ref } as const;
-  const resources = new Map(navigationStore.getState().resources);
-  resources.set(keyID(key), {
-    key,
-    data: {
-      generation_id: "generation_test",
-      revision: 1,
-      ref,
-      top_level_ref: topLevelRef,
-      top_level: ref === topLevelRef,
-    },
-    loadedRevision: 1,
-    targetRevision: null,
-    forceToken: 0,
-    etag: "etag",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: "generation_test",
-  });
-  navigationStore.setState({ resources });
 }
 
 test("opens a session child as a conversation pane beside its origin", () => {

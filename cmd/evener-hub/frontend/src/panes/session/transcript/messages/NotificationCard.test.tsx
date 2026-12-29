@@ -1,6 +1,5 @@
 import type { ActivityJob, ActivityTree, EvenerDelegateInfo, ItemModel } from "@evener/appwire-client";
 import { buildEntityView, makeTranscriptDisplayConfig, type ParsedNotification } from "@evener/appwire-client";
-import { keyID } from "@evener/appwire-client/state/navigation";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
@@ -11,6 +10,7 @@ import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderCo
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { FailureGlyph } from "../../../../widgets/failureglyph";
 import { ToolIcon } from "../../../../widgets/toolicon";
+import { seedLocation } from "../transcriptTestUtils";
 import { NotificationCard } from "./NotificationCard";
 
 // The head's chips, by what each marks (the Chip widget's data-kind).
@@ -30,30 +30,6 @@ afterEach(() => {
   resetDisclosureStoreForTests();
   navigationStore.setState({ resources: new Map() });
 });
-
-function seedLocation(ref: string, topLevelRef: string) {
-  const key = { kind: "location", ref } as const;
-  const resources = new Map(navigationStore.getState().resources);
-  resources.set(keyID(key), {
-    key,
-    data: {
-      generation_id: "generation_test",
-      revision: 1,
-      ref,
-      top_level_ref: topLevelRef,
-      top_level: ref === topLevelRef,
-    },
-    loadedRevision: 1,
-    targetRevision: null,
-    forceToken: 0,
-    etag: "etag",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: "generation_test",
-  });
-  navigationStore.setState({ resources });
-}
 
 function notif(overrides: Partial<ParsedNotification> = {}): ParsedNotification {
   return {
