@@ -179,6 +179,98 @@ test("past the stuck threshold a retry still surfaces the silence rather than hi
   expect(el.textContent).toContain(formatExactGap(630_000));
 });
 
+type RetryTextRow = [
+  name: string,
+  lastFrameAt: number,
+  now: number,
+  primaryModel: string | undefined,
+  overrides: Parameters<typeof rawRetry>[0],
+  expected: string,
+];
+
+const retryTextRows: RetryTextRow[] = [
+  // Component 1's second honesty rule: the denominator must be the effective
+  // bound (AttemptCap), which can differ from the raw policy budget once a
+  // consume-phase failure drops it - a fail-fast group at attempt 3 of a
+  // cap-4 group, not the maxAttempts:11 the notification also still carries.
+  [
+    "renders the attemptCap denominator, not maxAttempts",
+    0,
+    30_000,
+    undefined,
+    { attempt: 3, maxAttempts: 11, attemptCap: 4, delayMs: 5_000, receivedAt: 30_000 },
+    "rate limited — attempt 3/4 — retrying in 5s — 5s on this call",
+  ],
+  // A hub too old to send AttemptCap reports it as 0 (attemptCap is a required
+  // wire field, but an old daemon's payload omits it, so the reducer stores the
+  // JSON zero value) - rendering "attempt 3/0" would promise a denominator that
+  // was never honest, so the chip drops the "/N" entirely rather than
+  // substituting maxAttempts or any other budget.
+  [
+    "omits the denominator entirely when attemptCap is 0 (a hub too old to send it)",
+    0,
+    30_000,
+    undefined,
+    { attempt: 3, maxAttempts: 11, attemptCap: 0, delayMs: 5_000, receivedAt: 30_000 },
+    "rate limited — attempt 3 — retrying in 5s — 5s on this call",
+  ],
+  [
+    "shows the retry's model tag when a fallback chain walk switched off the session's primary model",
+    0,
+    30_000,
+    "claude-opus-4",
+    { attempt: 1, attemptCap: 4, delayMs: 5_000, model: "gpt-5", receivedAt: 30_000 },
+    "rate limited (gpt-5) — attempt 1/4 — retrying in 5s — 5s on this call",
+  ],
+  [
+    "omits the model tag when the retry's model matches the session's primary model - same model, still failing",
+    0,
+    30_000,
+    "claude-opus-4",
+    { attempt: 1, attemptCap: 4, delayMs: 5_000, model: "claude-opus-4", receivedAt: 30_000 },
+    "rate limited — attempt 1/4 — retrying in 5s — 5s on this call",
+  ],
+  // Web-only difference from the TUI (task 11 brief): once a delta has landed
+  // since the retry was reported, the wait it described is over, so the line
+  // says "in progress" instead of leaving a stale "retrying in 60s" countdown
+  // sitting there next to live output.
+  [
+    "renders 'in progress' once a frame has landed since the retry was reported, instead of clearing",
+    5_000,
+    30_000,
+    undefined,
+    { receivedAt: 0 },
+    "rate limited — attempt 9/11 — in progress — 5s on this call",
+  ],
+  // The other half of the same rule (spec: "delay expired, or a delta
+  // arrived"): even with no frame yet, once the reported delay has elapsed the
+  // wait itself is over, so the line stops counting down a delay that's
+  // already spent.
+  [
+    "renders 'in progress' once the reported delay has elapsed, even with no new frame yet",
+    0,
+    70_000,
+    undefined,
+    { receivedAt: 0, delayMs: 60_000 },
+    "rate limited — attempt 9/11 — in progress — 5s on this call",
+  ],
+];
+
+test.each(retryTextRows)("%s", (_name, lastFrameAt, now, primaryModel, overrides, expected) => {
+  render(
+    <LivenessLine
+      lastFrameAt={lastFrameAt}
+      now={now}
+      active={true}
+      sessionRef="s1"
+      turnId="turn_0"
+      primaryModel={primaryModel}
+      retry={rawRetry(overrides)}
+    />,
+  );
+  expect(screen.getByTestId("liveness-line").textContent).toBe(expected);
+});
+
 // Component 1's second honesty rule: the denominator must be the effective
 // bound (AttemptCap), which can differ from the raw policy budget once a
 // consume-phase failure drops it - a fail-fast group at attempt 3 of a
