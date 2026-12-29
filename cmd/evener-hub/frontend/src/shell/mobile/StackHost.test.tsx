@@ -2723,6 +2723,45 @@ function registerScrollablePaneForTests(id: "session" | "sessionZoom" | "transcr
   });
 }
 
+function dispatchScroll(scroller: HTMLElement, top: number): void {
+  act(() => {
+    scroller.scrollTop = top;
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+}
+
+async function mountScrollPane({
+  ref,
+  barHeight,
+  scrollHeight,
+}: {
+  ref: string;
+  barHeight: number;
+  scrollHeight: number | (() => number);
+}) {
+  window.history.replaceState({}, "", "/");
+  const restorePane = registerScrollablePaneForTests("session");
+  try {
+    const host = await act(async () => render(<StackHost routeDeferred />));
+    await act(async () => {
+      workspaceStore.getState().openPane("session", { ref });
+    });
+    const bar = screen.getByTestId("topbar");
+    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: barHeight });
+    const scroller = await screen.findByTestId("pane-scroll");
+    if (typeof scrollHeight === "function") {
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: scrollHeight });
+    } else {
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: scrollHeight });
+    }
+    const scrollTo = (top: number) => dispatchScroll(scroller, top);
+    return { host, bar, scroller, scrollTo, restore: restorePane };
+  } catch (error) {
+    restorePane();
+    throw error;
+  }
+}
+
 test.each([
   { paneType: "session" as const, params: { ref: "local:a" }, collapses: true },
   {
