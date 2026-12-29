@@ -10,7 +10,6 @@ import { StubResizeObserver } from "./resizeObserverTestUtils";
 import { AppShell } from "./shell/AppShell";
 import { findShellLandmark } from "./shell/appShellTestUtils";
 import { resetWorkspaceStoreForTests } from "./shell/workspace";
-import { installLocalStorage, MemoryStorage } from "./storageTestUtils";
 import { connectionStore } from "./stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "./stores/navigation/store";
 import { resetThreadsStoreForTests } from "./stores/threads";
@@ -143,9 +142,8 @@ async function warmRoute(
 beforeAll(async () => {
   // The default route mounts AppShell -> DockHost -> real dockview-react, which
   // needs a ResizeObserver (jsdom has none, verified via a live probe) and
-  // localStorage (storageTestUtils' MemoryStorage).
+  // localStorage.
   globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
   await import("./dev/WidgetGallery");
   await import("./dev/DevHarness");
   await import("./dev/ComposerResponsiveDemo");

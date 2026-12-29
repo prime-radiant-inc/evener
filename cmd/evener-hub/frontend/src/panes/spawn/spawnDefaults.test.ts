@@ -1,6 +1,5 @@
 import type { ModelDescriptor } from "@evener/appwire-client";
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   defaultsKeyFor,
   GLOBAL_LAST_WORKING_DIR_KEY,
@@ -12,10 +11,6 @@ import {
   saveDefaults,
   sweepStaleModels,
 } from "./spawnDefaults";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => localStorage.clear());
 afterEach(() => localStorage.clear());
