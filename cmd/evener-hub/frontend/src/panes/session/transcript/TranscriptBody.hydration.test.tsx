@@ -59,6 +59,10 @@ function wireBody(item: ItemModel, text: string): ThreadItem {
   } as ThreadItem;
 }
 
+function hydratorFor(client: FakeClient): BodyHydrator {
+  return new BodyHydrator({ client, incarnation: "inc_1", threadId: "thread_hydration" });
+}
+
 afterEach(() => {
   cleanup();
   resetDisclosureStoreForTests();
@@ -66,11 +70,7 @@ afterEach(() => {
 
 test("a resident body update refreshes the message without scanning the list", async ({ onTestFinished }) => {
   const geometry = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [100, 0] }));
-  const hydrator = new BodyHydrator({
-    client: new FakeClient("ready"),
-    incarnation: "inc_1",
-    threadId: "thread_hydration",
-  });
+  const hydrator = hydratorFor(new FakeClient("ready"));
   onTestFinished(() => {
     hydrator.close();
     geometry.restore();
@@ -195,7 +195,7 @@ test("opening an omitted disclosure hydrates immediately and shows the house ske
         resolveFetch = resolve as (value: { items: ThreadItem[] }) => void;
       }),
   );
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
   const tool = outlinedItem({
     id: "tool_1",
     transcriptKey: "tk_tool",
@@ -237,7 +237,7 @@ test("an open row in a resting conversation shows its body once the hub answers 
     if (failing-- > 0) throw new Error("hub away");
     return { items: [wireBody(tool, "HYDRATED OUTPUT")] };
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
   onTestFinished(() => {
     hydrator.close();
     vi.useRealTimers();
@@ -266,7 +266,7 @@ test("an open row in a resting conversation shows its body once the hub answers 
 test("pins an expanded disclosure for its whole open lifetime, not only while its body is omitted", async () => {
   const user = userEvent.setup();
   const fake = new FakeClient("ready");
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
   const tool = outlinedItem({
     id: "tool_1",
     transcriptKey: "tk_tool",
@@ -317,7 +317,7 @@ test("keeps an outlined settled thought's row and hydrates it when its disclosur
       })),
     };
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
   render(
     <TranscriptBody
@@ -361,7 +361,7 @@ test("hydrates an outlined scaffold disclosure when it opens", async () => {
       })),
     };
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
   render(
     <TranscriptBody
@@ -405,7 +405,7 @@ test("hydrates an outlined memory refresh when its disclosure opens", async () =
       })),
     };
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
   render(
     <TranscriptBody
@@ -446,7 +446,7 @@ test("mounts an outlined delegate card before its receipt hydrates", async () =>
       delegate: { delegateId: "dlg_child", transcriptRef: "local:child", status: "running" },
     },
   });
-  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const hydrator = hydratorFor(fake);
 
   render(
     <TranscriptBody
