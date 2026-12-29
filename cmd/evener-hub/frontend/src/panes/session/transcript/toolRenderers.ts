@@ -139,9 +139,7 @@ export interface ToolRendererDescriptor {
   // ToolCallItem derives from ItemModel.error/status. It exists because a
   // clean tool RESULT can still report a failed action whose failure lives in
   // the shape of its own output, not in error/status. A nonzero exit is NOT
-  // such a signal (Jesse, 2026-10-16): it is common and expected, so exit
-  // alone is never failure - the row shows the inline exit mark instead (see
-  // ToolCallItem's shared toolExitCode read).
+  // such a signal. It belongs in the expanded output.
   failed?(item: ItemModel): boolean;
   // suppress removes the whole tool-call row from the transcript when true -
   // no summary, no body, nothing (ToolCallItem renders null). Used for a

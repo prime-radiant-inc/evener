@@ -9,15 +9,7 @@ import { DisplayBody } from "./tools/displayHtml";
 // descriptors registered under tools/.
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
-import {
-  hasErrorText,
-  isExitOnly,
-  parseArgs,
-  qualifySessionRef,
-  scopedDisclosureId,
-  str,
-  toolExitCode,
-} from "@evener/appwire-client";
+import { hasErrorText, parseArgs, qualifySessionRef, scopedDisclosureId, str } from "@evener/appwire-client";
 import { memo, useEffect, useId, useLayoutEffect, useState } from "react";
 import { useThreadsStore } from "../../../stores/threads";
 import {
@@ -268,19 +260,8 @@ const ToolCallContent = memo(function ToolCallContent({
   const hasOutputImages = (item.outputImages?.length ?? 0) > 0;
   // The row is failed when the generic wire signal (non-blank error text, a
   // failed/interrupted status - protocol/itemFailure.ts) or the descriptor's
-  // own failure signal says so. A nonzero exit is NOT a failure (Jesse,
-  // 2026-10-16): exit alone reads as a small inline mark instead, below.
+  // own failure signal says so. Shell exit codes belong in the output.
   const failed = outcome?.state !== "denied" && toolCallFailed(item);
-  // The exit code, read through the SHARED resolver (typed field first, the
-  // shell tool's own output footer as the old-daemon fallback) so the phone
-  // draws the mark on exactly the same calls. Resolved only on a NON-failed row:
-  // a failed row discards the mark, and on an old-daemon shell row the resolver
-  // scans the whole output for the footer, so there is no reason to pay that on
-  // a row whose failure already shows. The guard's second job is the descriptor
-  // half of toolCallFailed (a future descriptor's own failed signal) - error
-  // text and status are already negated by isExitOnly.
-  const exitCode = failed ? undefined : toolExitCode(item);
-  const exitOnly = !failed && isExitOnly({ error: item.error, status: item.status, exitCode });
   const showErrorText = hasErrorText(item);
 
   // summarySuffix (kata h70z) reads the FULL thread model, not just this
@@ -470,7 +451,6 @@ const ToolCallContent = memo(function ToolCallContent({
           icon={descriptor.icon}
           monoSummary={descriptor.monoSummary}
           failed={false}
-          exitCode={exitOnly ? exitCode : undefined}
           status={delegateStatus}
           expandable={false}
           expanded={false}
@@ -525,7 +505,6 @@ const ToolCallContent = memo(function ToolCallContent({
         monoSummary={descriptor.monoSummary}
         failed={failed}
         intentLabelPrefix={outcome?.state === "denied" ? "Denied" : undefined}
-        exitCode={exitOnly ? exitCode : undefined}
         status={delegateStatus}
         expandable
         expanded={expanded}

@@ -117,7 +117,6 @@ const CLASS = {
   summary: requireClass(styles.summary, "toolcallitem.module.css", "summary"),
   mono: requireClass(styles.mono, "toolcallitem.module.css", "mono"),
   status: requireClass(styles.status, "toolcallitem.module.css", "status"),
-  exitMark: requireClass(styles.exitMark, "toolcallitem.module.css", "exitMark"),
   rowIconSlot: requireClass(styles.rowIconSlot, "toolcallitem.module.css", "rowIconSlot"),
   rowIcon: requireClass(styles.rowIcon, "toolcallitem.module.css", "rowIcon"),
   failureBadge: requireClass(styles.failureBadge, "toolcallitem.module.css", "failureBadge"),
@@ -158,10 +157,6 @@ export interface ToolRowProps {
   monoSummary?: boolean;
   failed: boolean;
   intentLabelPrefix?: string;
-  /** A nonzero exit code on an otherwise-clean call: the row draws the small
-   * inline exit mark instead of a failure (Jesse, 2026-10-16). Set only when
-   * the call is NOT failed - the two never both apply to one row. */
-  exitCode?: number;
   expandable: boolean;
   expanded: boolean;
   onToggle?: () => void;
@@ -505,12 +500,11 @@ function seatAnchor(segments: SummarySegment[], measure: SummaryMeasure, cut: nu
 }
 
 /** The row's leading seat, shared by every line that draws it: the kind icon
- * slot (or the bare failure cross), the exit mark, and the status rail. */
-function RowLead({ leading, exit, status }: { leading: ReactNode; exit: ReactNode; status: ReactNode }) {
+ * slot (or the bare failure cross) and the status rail. */
+function RowLead({ leading, status }: { leading: ReactNode; status: ReactNode }) {
   return (
     <>
       {leading}
-      {exit}
       {status}
     </>
   );
@@ -540,7 +534,6 @@ export function ToolRow({
   monoSummary,
   failed,
   intentLabelPrefix,
-  exitCode,
   expandable,
   expanded,
   onToggle,
@@ -649,17 +642,6 @@ export function ToolRow({
   // from assistive tech and may recede, while the failure mark must stay
   // announced and at full strength.
   const failureNode = failed ? <FailureGlyph /> : null;
-  // The small exit mark: a nonzero exit on an otherwise-clean call. A plain
-  // cross in attention ink (ToolIcon's cross kind, attention tone), NOT the
-  // failure glyph's danger. Carries the code as its accessible name, since the
-  // row's own text says nothing about the exit (the number's home is the
-  // expanded body's own "[exit N]" footer).
-  const exitNode =
-    exitCode === undefined ? null : (
-      <span className={CLASS.exitMark} data-testid="tool-row-exit" role="img" aria-label={`exit ${exitCode}`}>
-        <ToolIcon kind="cross" size={11} tone="attention" />
-      </span>
-    );
   // The id lets the intent-only overlay trigger name the status as its
   // description: the visible status is a SIBLING of that trigger (valid DOM
   // order text/Open/chevron), so without aria-describedby a focused trigger
@@ -773,7 +755,7 @@ export function ToolRow({
           left edge down a long list of sibling rows, whereas a tool row sits
           inside flowing prose, where a blank reserved column reads as a stray
           indent. Different context, different answer. */}
-      <RowLead leading={leadingIconNode} exit={exitNode} status={statusNode} />
+      <RowLead leading={leadingIconNode} status={statusNode} />
       {hasIntent && (
         <span className={CLASS.intent} data-testid="tool-row-intent">
           {statedIntent}
@@ -996,7 +978,7 @@ export function ToolRow({
             />
           )}
           <span className={CLASS.intentTriggerContent} data-testid="tool-row-intent-trigger-content">
-            <RowLead leading={leadingIconNode} exit={exitNode} status={statusNode} />
+            <RowLead leading={leadingIconNode} status={statusNode} />
             <span className={CLASS.intent} data-testid="tool-row-intent">
               {statedIntent}
             </span>
@@ -1012,7 +994,7 @@ export function ToolRow({
         // ~34px unbounded below the 700px breakpoint and wrapping the trigger
         // on a phone column (#1253 review).
         <span className={CLASS.intentLine} data-testid="tool-row-intent-line">
-          <RowLead leading={leadingIconNode} exit={exitNode} status={statusNode} />
+          <RowLead leading={leadingIconNode} status={statusNode} />
           <span className={CLASS.intent} data-testid="tool-row-intent">
             {statedIntent}
           </span>
@@ -1025,7 +1007,7 @@ export function ToolRow({
           aria-label={intentLabelPrefix ? `${intentLabelPrefix} ${statedIntent}` : undefined}
           onClick={triggerOnClick}
         >
-          <RowLead leading={leadingIconNode} exit={exitNode} status={statusNode} />
+          <RowLead leading={leadingIconNode} status={statusNode} />
           <span className={CLASS.intent} data-testid="tool-row-intent">
             <TailUnit line="intent" segments={[{ kind: "text", text: statedIntent ?? "" }]}>
               {chevron}
@@ -1033,7 +1015,7 @@ export function ToolRow({
           </span>
         </RowTrigger>
       ) : (
-        <RowLead leading={leadingIconNode} exit={exitNode} status={statusNode} />
+        <RowLead leading={leadingIconNode} status={statusNode} />
       )}
       {!showIntentTrailing && intentLineTrailing}
       {bodyTriggerOnIntentLine && bodyTriggerButton}

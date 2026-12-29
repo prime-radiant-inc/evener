@@ -1,24 +1,6 @@
-// The shell/exec_command/run_shell_command descriptor (parity checklist
-// §2's shellRenderer). A nonzero EXIT is not a tool error (Jesse,
-// 2026-10-16: "don't call out failed in lists of tool calls just for nonzero
-// exits ... show a small x inline on the call"). The wire stamps an honest
-// settled status — "failed" only when the tool RESULT carried an error,
-// "completed" otherwise (apptranscript.SettledToolStatus,
-// appwire_projection.go:438) — and a command that ran and returned nonzero is
-// a clean tool result (empty ItemModel.error, status "completed"). So this
-// descriptor does NOT declare the exit as a failure; it exposes the exit code
-// through the exitCode hook, which ToolCallItem turns into the small inline
-// exit mark via the shared isExitOnly rule. The daemon promotes the process
-// exit code onto the item as a typed wire field (ItemModel.exitCode), and when
-// that is absent (an old daemon that doesn't populate it) the descriptor falls
-// back to the output-footer text heuristic: agent/session_tools_shell.go's
-// formatShellResult appends a trailing "[exit <N> · ...]" bracketed footer
-// whenever the command wasn't backgrounded and an exit code was captured. The
-// heuristic looks only inside the FINAL bracketed segment (never the command's
-// own stdout/stderr body) to keep false positives unlikely. ItemModel.error
-// carries a denial/failure message when the call itself failed or was denied
-// (mapped by reducer.ts's wireItemToModel); it drives the generic failed-row
-// treatment in ToolCallItem, a distinct signal from a nonzero exit.
+// Shell commands keep exit codes in the expanded output. A nonzero code
+// alone is a completed command. Tool errors and denials still use the
+// standard failure treatment in ToolCallItem.
 
 import {
   AnsiTailBuffer,
@@ -286,21 +268,10 @@ function ShellBody(props: ToolRenderProps) {
 }
 
 registerToolRenderer({
-  // These three names are mirrored by the shared toolFamily's shell family
-  // (@evener/appwire-client's toolSummaries), which toolExitCode reads the exit
-  // code under. The two lists have to agree: a name here and not there is a row
-  // whose exit the mark would miss.
   match: (name) => name === "shell" || name === "exec_command" || name === "run_shell_command",
   icon: "terminal",
   monoSummary: true,
   fold: "consequential",
-  // The exit code is NOT in the summary: a nonzero exit is announced by the
-  // row's small inline mark instead (A2 - "exit 1" as the headline made every
-  // failure look like a footnote). The number's home is the real text at the
-  // tail of the expanded body: formatShellResult bakes "[exit N]" into the
-  // captured output itself (agent/session_tools_shell.go) — and when the
-  // output carries no trailer of either shape, the body synthesizes the typed
-  // code's line instead (see ShellBodyContent's exitFooter).
   summary: shellSummary,
   body: ShellBody,
   statusLine: ShellStatusLine,

@@ -299,7 +299,7 @@ test("a live compact thought streams its body inside the disclosure once opened,
   expect(screen.queryByTestId("think-block-live-body")).toBeNull();
 });
 
-// The live and settled rows pull their bulb glyph into the icon rail via the
+// The live and settled rows pull their thought bubble glyph into the icon rail via the
 // .label/.summary gutter pull (thinkblock.module.css); the content-free row's
 // status glyph is the Loader grid, so it reaches the same seat through the
 // Loader's rail variant. Asserted as the variant class on the row's one
@@ -409,7 +409,7 @@ test("live streaming shows NO blinking caret", () => {
 // full-width body), never a label-beside-body column that squeezes the
 // thought into a narrow offset strip.
 
-// --- the kind icon: the thought row leads with the lightbulb ----------------
+// --- the kind icon: the thought row leads with the thought bubble ----------------
 // Jesse's review call: "thinking should also have an icon" - the same
 // leading-icon grammar the tool rows use (widgets/toolicon).
 

@@ -144,7 +144,7 @@ losing the conversation that made the evidence relevant.
   compact live and settled summaries share the icon rail, the transcript activity
   type, and a `--rhythm-item` vertical inset. Their chevrons disclose the same quiet,
   italic reading text. Full keeps the richer reasoning presentation with its settled
-  bulb seated in the same icon rail.
+  thought bubble seated in the same icon rail.
 - **Keep different facts distinct.** Delegate lifecycle, attention, immutable launch receipt
   and child-authored report answer different questions. A successful launch is not finished
   work; an earlier report is not current activity. Prefer an honest unknown to an inferred

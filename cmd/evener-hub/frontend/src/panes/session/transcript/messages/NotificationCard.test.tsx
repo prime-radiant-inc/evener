@@ -172,7 +172,7 @@ test("renders the title and tags the tone", () => {
 });
 
 // The head leads with a status glyph seated in the transcript's icon rail
-// (the same seat ToolRow's kind icon and ThinkBlock's bulb occupy). Shape
+// (the same seat ToolRow's kind icon and ThinkBlock's thought bubble occupy). Shape
 // carries the status for the quiet tones; ERROR renders FailureGlyph - the
 // red cross that IS the failure signal. One table maps every tone to the
 // glyph it must draw.

@@ -98,7 +98,7 @@ const CLASS = {
 };
 
 // The thought row leads with the same leading-icon grammar the tool rows use
-// (Jesse's review call: "thinking should also have an icon") - the lightbulb
+// (Jesse's review call: "thinking should also have an icon") - the thought bubble
 // kind glyph at the transcript's one icon size, in the row's own quiet ink
 // (the widget strokes currentColor in the row's ink). The live eyebrow seats
 // it in the rail; the settled Disclosure summary leads with it in the content
@@ -247,7 +247,7 @@ function ThoughtBody({
   );
 }
 
-// The settled disclosure skeleton: the bulb glyph and the summary in the
+// The settled disclosure skeleton: the thought bubble glyph and the summary in the
 // label span (which ellipsizes under pressure so the chevron stays on
 // screen), the trace body below. Shared by the full grammar, the compact
 // settled row and the redacted row so their chrome cannot drift.

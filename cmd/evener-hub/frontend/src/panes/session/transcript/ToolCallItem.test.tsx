@@ -40,7 +40,7 @@ import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
 import { registerToolRenderer, type ToolRendererDescriptor, type ToolRenderProps } from "./toolRenderers";
 import { type ignoringTurn, itemRendererFor } from "./types";
-import "./tools/shellTool"; // registers the real "shell" descriptor (its exitCode() feeds the inline exit mark)
+import "./tools/shellTool"; // registers the real "shell" descriptor
 import "./tools/fsTools"; // registers the real "read_file" (openBesidePath) + grep/list_dir/glob (opt-out)
 import "./tools/editTools"; // registers the real "write_file" (openBesidePath)
 import "./tools/jobTools"; // registers the real "delegate_send" (openTranscriptRef/openTranscriptInline)
@@ -979,7 +979,7 @@ test.each(disclosureSessionRows)("%s", (_name, target) => {
   expect(target.isOpen(rows[1]!)).toBe(false);
 });
 
-test("shell: a nonzero exit alone is NOT failed - it shows the inline exit mark and stays collapsed", () => {
+test("shell: a nonzero exit alone stays collapsed without an inline mark", () => {
   const output = "stdout\n[exit 1]";
   renderTools(
     <ToolCallItem
@@ -991,13 +991,10 @@ test("shell: a nonzero exit alone is NOT failed - it shows the inline exit mark 
   const details = screen.getByTestId("tool-call-item");
   expect(details.getAttribute("data-failed")).toBe(null);
   expect(screen.queryByTestId("failure-glyph")).toBe(null);
-  // The mark is the small attention cross (data-tone), not a danger-toned or
-  // oversized failure glyph.
-  const mark = screen.getByTestId("tool-row-exit");
-  const icon = mark.querySelector("svg");
-  expect(icon?.getAttribute("data-tone")).toBe("attention");
-  expect(icon?.getAttribute("width")).toBe("11");
   expect(rowIsOpen(details)).toBe(false);
+  expect(screen.queryByRole("img", { name: "exit 1" })).toBeNull();
+  toggleRow(details);
+  expect(details.textContent).toContain("[exit 1]");
 });
 
 test("shell: a clean exit does not auto-expand", () => {
@@ -1353,19 +1350,17 @@ test("a whitespace-only error renders no error block at all", () => {
   expect(body.querySelector(`.${itemStyles.error}`)).toBeNull();
 });
 
-type FailureExitMarkRow = [
+type FailureRowCase = [
   name: string,
   descriptor: ToolRendererDescriptor,
   overrides: Partial<ItemModel>,
   renderRow: (node: ReactElement) => unknown,
   failed: "true" | null,
   failureGlyph: boolean,
-  exitMark: boolean,
-  exitTone: "attention" | null,
   open: boolean,
 ];
 
-const failureExitMarkRows: FailureExitMarkRow[] = [
+const failureRows: FailureRowCase[] = [
   [
     "an errored tool row earns a failure marker in its summary",
     { match: "tci_err_glyph", summary: () => "did a thing" },
@@ -1373,8 +1368,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1386,8 +1379,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     renderTools,
     null,
     false,
-    false,
-    null,
     false,
   ],
   [
@@ -1401,8 +1392,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1414,8 +1403,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     "true",
     true,
     false,
-    null,
-    false,
   ],
   [
     "an interrupted tool call is a failure, exactly as the transcript projector classifies it",
@@ -1424,8 +1411,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1436,8 +1421,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     null,
     false,
     false,
-    null,
-    false,
   ],
   [
     "a nonzero exit code alone is not a failure even for a descriptor with no exitCode() hook",
@@ -1447,8 +1430,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     null,
     false,
     true,
-    "attention",
-    true,
   ],
   [
     "an error text still fails a call with a nonzero exit, and the row shows no exit mark",
@@ -1457,8 +1438,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1468,8 +1447,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     null,
     false,
-    false,
-    null,
     true,
   ],
   [
@@ -1482,26 +1459,18 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     null,
     false,
     false,
-    null,
-    false,
   ],
 ];
 
-test.each(failureExitMarkRows)(
-  "%s",
-  (_name, descriptor, overrides, renderRow, failed, failureGlyph, exitMark, exitTone, open) => {
-    registerToolRenderer(descriptor);
-    renderRow(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
-    const row = screen.getByTestId("tool-call-item");
-    expect(row.getAttribute("data-failed")).toBe(failed);
-    expect(screen.queryByTestId("failure-glyph") !== null).toBe(failureGlyph);
-    expect(screen.queryByTestId("tool-row-exit") !== null).toBe(exitMark);
-    expect(screen.queryByTestId("tool-row-exit")?.querySelector("svg")?.getAttribute("data-tone") ?? null).toBe(
-      exitTone,
-    );
-    expect(rowIsOpen(row)).toBe(open);
-  },
-);
+test.each(failureRows)("%s", (_name, descriptor, overrides, renderRow, failed, failureGlyph, open) => {
+  registerToolRenderer(descriptor);
+  renderRow(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
+  const row = screen.getByTestId("tool-call-item");
+  expect(row.getAttribute("data-failed")).toBe(failed);
+  expect(screen.queryByTestId("failure-glyph") !== null).toBe(failureGlyph);
+  expect(screen.queryByTestId("tool-row-exit")).toBeNull();
+  expect(rowIsOpen(row)).toBe(open);
+});
 
 // --- failures settle collapsed, like any other row -------------------------
 // A real execution failure/denial and a self-corrected preval-only bounce are

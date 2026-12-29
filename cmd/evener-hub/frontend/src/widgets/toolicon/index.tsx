@@ -8,7 +8,6 @@ import FileText from "lucide-react/icons/file-text";
 import Folder from "lucide-react/icons/folder";
 import Globe from "lucide-react/icons/globe";
 import Info from "lucide-react/icons/info";
-import Lightbulb from "lucide-react/icons/lightbulb";
 import Link from "lucide-react/icons/link";
 import ListChecks from "lucide-react/icons/list-checks";
 import MessageCircleQuestion from "lucide-react/icons/message-circle-question-mark";
@@ -28,7 +27,7 @@ import { requireClass } from "../internal/requireClass";
 import styles from "./toolicon.module.css";
 
 // The transcript row-kind icon: one small line-art glyph per tool FAMILY,
-// plus the thinking row's lightbulb, drawn from the icon family's 24-unit
+// plus the thinking row's thought bubble, drawn from the icon family's 24-unit
 // grid in the same grammar as widgets/chevron (stroke currentColor, one
 // optical weight at every size, round caps/joins, fill none, square block
 // box) so every icon in the app reads as one family and a consumer's own ink
@@ -61,9 +60,7 @@ export type ToolIconKind =
   | "mark"
   | "shield";
 
-/** How one kind draws: a glyph from the icon family, or - for the product
- * mark alone - path data of its own. A brand mark must not change when the
- * icon family does. */
+/** A family icon or a custom drawing on the same 24-unit grid. */
 type ToolIconDrawing = { icon: LucideIcon } | { path: string };
 
 // Two level bars (an equals sign) on the family's 24-unit grid: the rail's
@@ -95,10 +92,10 @@ export const GLYPHS: Record<ToolIconKind, ToolIconDrawing> = {
   fold: { icon: ChevronsDownUp },
   person: { icon: User },
   wrench: { icon: Wrench },
-  // A lightbulb (the thinking row): not a tool - the reasoning item leads
-  // with this so a thought is scannable as a kind alongside the tool calls
-  // it precedes.
-  thought: { icon: Lightbulb },
+  // Scalloped cloud and two trailing dots, drawn for the 14px rail.
+  thought: {
+    path: "M7 16a5 5 0 0 1-1.5-9.77 5 5 0 0 1 8.9-1.9 4.5 4.5 0 0 1 6 4.17A4.5 4.5 0 0 1 17 16H7Z M9 19a1 1 0 1 0 2 0a1 1 0 1 0-2 0 M5.5 22h.2",
+  },
   check: { icon: Check },
   cross: { icon: X },
   alert: { icon: TriangleAlert },

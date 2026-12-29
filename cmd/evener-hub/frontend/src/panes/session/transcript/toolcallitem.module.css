@@ -318,18 +318,6 @@
   gap: var(--space-1);
 }
 
-/* The small exit mark: a nonzero exit on an otherwise-clean call (Jesse,
- * 2026-10-16). It composes .status's seat wholesale (align-self: flex-start +
- * height: 1lh pins it to line 1 however the row wraps, and the 1lh box matches
- * the first line's height) rather than copying it, so the two can never drift
- * apart; only the width differs - a lone cross needs no trailing gap, which the
- * status's composed gap would add. Its hue is the ToolIcon's own attention tone
- * (--attention, amber): visible, never the failure glyph's --danger. */
-.exitMark {
-  composes: status;
-  gap: 0;
-}
-
 /* The tool-KIND glyph, in the row's seat column beside the rationale line:
  * the kind is context for the call, so it stays out of the text. The glyph
  * box is the shared icon-rail seat (styles/railseat.module.css): the
