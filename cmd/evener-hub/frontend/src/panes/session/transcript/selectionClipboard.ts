@@ -59,11 +59,7 @@ function tagOf(element: Element): string {
 
 function shouldSkip(element: Element): boolean {
   if (SKIPPED_TAGS.has(tagOf(element))) return true;
-  if (
-    element.hasAttribute("data-file-action") ||
-    element.hasAttribute("data-mermaid-diagram") ||
-    element.hasAttribute("data-code-header")
-  ) {
+  if (element.hasAttribute("data-file-action") || element.hasAttribute("data-code-header")) {
     return true;
   }
   return element.getAttribute("aria-hidden") === "true";
@@ -83,6 +79,7 @@ function escapeMarkdownText(value: string): string {
     .replace(/([\\`*_{}[\]<>#~])/g, "\\$1")
     .replace(/&(?=#?\w+;)/g, "\\&")
     .replace(/^(\s*\d+)([.)])(?=\s|$)/, "$1\\$2")
+    .replace(/^(\s*)(-)(?=(?:\s*-){2,}\s*$)/, "$1\\$2")
     .replace(/^(\s*)([-+])(?=\s|$)/, "$1\\$2");
 }
 
@@ -161,6 +158,10 @@ function htmlFromNode(node: Node): string {
     return escapeHtml(normalizeInlineText(node.nodeValue ?? ""));
   }
   if (!isElement(node) || shouldSkip(node)) return "";
+  if (node.hasAttribute("data-mermaid-diagram")) {
+    const pre = node.querySelector("pre");
+    return pre ? htmlFromNode(pre) : "";
+  }
   const tag = tagOf(node);
   const children = () => Array.from(node.childNodes).map(htmlFromNode).join("");
 
@@ -244,15 +245,16 @@ function inlineCode(content: string): string {
 
 function markdownLink(label: string, href: string | null, title: string | null): string {
   if (!href) return label;
-  const text = label.trim() || escapeMarkdownText(href);
+  const text = label.trim();
+  if (text === "") return label;
   const destination = /[\s()<>]/.test(href) ? `<${href.replace(/</g, "%3C").replace(/>/g, "%3E")}>` : href;
   const titlePart = title ? ` "${title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : "";
   return `[${text}](${destination}${titlePart})`;
 }
 
-function markdownCodeBlock(element: Element): string {
+function markdownCodeBlock(element: Element, languageOverride?: string): string {
   const content = visibleText(element);
-  const language = (element.getAttribute("data-code-language") ?? "").trim();
+  const language = (languageOverride ?? element.getAttribute("data-code-language") ?? "").trim();
   const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));
   const body = content.endsWith("\n") ? content : `${content}\n`;
   return `${fence}${language}\n${body}${fence}\n\n`;
@@ -305,9 +307,10 @@ function alignSelectedTableColumns(container: Element, range: Range, messageRoot
   if (originalTables.length !== clonedTables.length) return;
   originalTables.forEach((originalTable, tableIndex) => {
     const clonedTable = clonedTables[tableIndex];
-    if (!clonedTable || !tableHeaderRow(clonedTable)) return;
-    const selectedRows = tableRows(originalTable).filter((row) => range.intersectsNode(row));
+    if (!clonedTable) return;
     const clonedRows = tableRows(clonedTable);
+    if (!tableHeaderRow(clonedTable) && clonedRows.length <= 1) return;
+    const selectedRows = tableRows(originalTable).filter((row) => range.intersectsNode(row));
     if (selectedRows.length !== clonedRows.length) return;
     selectedRows.forEach((originalRow, rowIndex) => {
       const clonedRow = clonedRows[rowIndex];
@@ -347,7 +350,19 @@ function markdownTable(table: Element): string {
   if (rows.length === 0) return "";
   const header = tableHeaderRow(table);
   if (!header) {
-    return `${rows.map((row) => tableCells(row).map(tableCellMarkdown).join(" | ")).join("\n")}\n\n`;
+    const rowCells = rows.map(tableCells);
+    if (rows.length > 1) {
+      const width = rowCells.reduce((max, cells) => Math.max(max, cells.length), 0);
+      if (width === 0) return "";
+      const emptyHeader = Array.from({ length: width }, () => "").join(" | ");
+      const separator = Array.from({ length: width }, () => "---").join(" | ");
+      const lines = [`| ${emptyHeader} |`, `| ${separator} |`];
+      for (const cells of rowCells) {
+        lines.push(`| ${cells.map(tableCellMarkdown).join(" | ")} |`);
+      }
+      return `${lines.join("\n")}\n\n`;
+    }
+    return `${rowCells.map((cells) => cells.map(tableCellMarkdown).join(" | ")).join("\n")}\n\n`;
   }
   const headerCells = tableCells(header);
   if (headerCells.length === 0) return "";
@@ -367,11 +382,14 @@ function renderListItem(item: Element, marker: string, indent: string): string[]
   const chunks: string[] = [];
   let inline = "";
   let hasInline = false;
+  let afterNestedList = false;
   const flushInline = () => {
     const trimmed = inline.trim();
     if (trimmed !== "") {
+      if (afterNestedList && chunks.length > 0) chunks.push("");
       chunks.push(trimmed);
       hasInline = true;
+      afterNestedList = false;
     }
     inline = "";
   };
@@ -379,6 +397,7 @@ function renderListItem(item: Element, marker: string, indent: string): string[]
     if (isElement(child) && (tagOf(child) === "UL" || tagOf(child) === "OL")) {
       flushInline();
       chunks.push(renderList(child, ""));
+      afterNestedList = true;
     } else {
       inline += markdownFromNode(child);
     }
@@ -427,6 +446,10 @@ function markdownFromNode(node: Node): string {
     return escapeMarkdownText(normalizeInlineText(node.nodeValue ?? ""));
   }
   if (!isElement(node) || shouldSkip(node)) return "";
+  if (node.hasAttribute("data-mermaid-diagram")) {
+    const pre = node.querySelector("pre");
+    return pre ? markdownCodeBlock(pre, "mermaid") : "";
+  }
   const tag = tagOf(node);
   const children = () => Array.from(node.childNodes).map(markdownFromNode).join("");
 

@@ -298,3 +298,86 @@ test("keeps block separators to one blank line around a horizontal rule", () => 
     expect(formats.markdown).toBe("before\n\n---\n\nafter");
   });
 });
+
+test("aligns a multi-row body selection to its original columns", () => {
+  withFixture(
+    "<table><thead><tr><th>Name</th><th>Status</th></tr></thead><tbody>" +
+      "<tr><td>Alpha</td><td>Active</td></tr><tr><td>Beta</td><td>Inactive</td></tr></tbody></table>",
+    (root, messageRoot) => {
+      const rows = root.querySelectorAll("tbody tr");
+      const active = rows[0]?.querySelectorAll("td")[1]?.firstChild;
+      const inactive = rows[1]?.querySelectorAll("td")[1]?.firstChild;
+      if (!active || !inactive) throw new Error("fixture has no selected body cells");
+      const formats = selectionFormats(selectRange(active, 0, inactive, 8), messageRoot);
+      expect(formats.markdown).toBe("|  |  |\n| --- | --- |\n|  | Active |\n| Beta | Inactive |");
+      expect(formats.html).toContain("<tr><td></td><td>Active</td></tr>");
+      expect(formats.html).toContain("<tr><td>Beta</td><td>Inactive</td></tr>");
+      expect(formats.markdown).not.toContain("Name");
+      expect(formats.markdown).not.toContain("Status");
+    },
+  );
+});
+
+test("includes Mermaid fallback source without its status text", () => {
+  withFixture(
+    '<p>Before</p><div data-mermaid-diagram=""><div><div data-code-header=""><span>mermaid</span></div>' +
+      "<pre><code>graph TD\nA--&gt;B</code></pre><p>Couldn't render this diagram.</p></div></div><p>After</p>",
+    (root, messageRoot) => {
+      const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("Before\n\n```mermaid\ngraph TD\nA-->B\n```\n\nAfter");
+      expect(formats.html).toContain("<pre><code>graph TD\nA--&gt;B</code></pre>");
+      expect(formats.markdown).not.toContain("Couldn't render this diagram.");
+      expect(formats.html).not.toContain("Couldn't render this diagram.");
+    },
+  );
+});
+
+test("omits a rendered Mermaid diagram while keeping surrounding prose", () => {
+  withFixture(
+    '<p>Before</p><div data-mermaid-diagram=""><button aria-label="Open diagram fullscreen"><div aria-hidden="true"><svg></svg></div></button></div><p>After</p>',
+    (root, messageRoot) => {
+      const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("Before\n\nAfter");
+      expect(formats.html).toBe("<p>Before</p><p>After</p>");
+    },
+  );
+});
+
+test("escapes a literal thematic-break dash run at the start of copied prose", () => {
+  withFixture("<p>Separator: ---</p>", (root, messageRoot) => {
+    const paragraph = root.querySelector("p")?.firstChild;
+    if (!paragraph) throw new Error("fixture has no paragraph text");
+    const text = paragraph.textContent ?? "";
+    const start = text.indexOf("---");
+    const formats = selectionFormats(selectRange(paragraph, start, paragraph, text.length), messageRoot);
+    expect(formats.markdown).toBe("\\---");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("hr")).toBeNull();
+    expect(container.querySelector("p")?.textContent).toBe("---");
+  });
+});
+
+test("keeps a parent paragraph separate from a nested list", () => {
+  withFixture("<ul><li><p>Parent</p><ul><li>Nested</li></ul><p>After</p></li></ul>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("- Parent\n  - Nested\n\n  After");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("ul ul li")?.textContent).toBe("Nested");
+    const parentParagraphs = Array.from(container.querySelectorAll("ul > li > p")).map((p) => p.textContent);
+    expect(parentParagraphs).toEqual(["Parent", "After"]);
+  });
+});
+
+test("does not invent a link label when the selection stops at a link boundary", () => {
+  withFixture('<p>Read <a href="https://example.com">docs</a> now</p>', (root, messageRoot) => {
+    const paragraph = root.querySelector("p");
+    const prose = paragraph?.firstChild;
+    const linkText = paragraph?.querySelector("a")?.firstChild;
+    if (!paragraph || !prose || !linkText) throw new Error("fixture has no paragraph and link");
+    const emptyLabel = selectionFormats(selectRange(prose, 0, linkText, 0), messageRoot);
+    expect(emptyLabel.markdown).toBe("Read");
+    expect(emptyLabel.markdown).not.toContain("example.com");
+    const partialLabel = selectionFormats(selectRange(prose, 0, linkText, 1), messageRoot);
+    expect(partialLabel.markdown).toBe("Read [d](https://example.com)");
+  });
+});
