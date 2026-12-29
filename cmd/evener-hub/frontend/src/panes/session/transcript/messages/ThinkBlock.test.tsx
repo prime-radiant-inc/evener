@@ -68,6 +68,15 @@ function renderTurnTools(node: ReactElement) {
 // own config rather than rely on the ambient default context's stance.
 const fullConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
 
+const thinkingOpenConfig = makeTranscriptDisplayConfig({
+  kind: "custom",
+  toolIntent: true,
+  toolCalls: true,
+  reasoning: false,
+  expandByDefault: false,
+  thinkingOpenByDefault: true,
+});
+
 function renderFull(node: ReactElement) {
   return render(
     <TranscriptRenderProvider config={fullConfig} surface="readOnly" disclosureScope="tb:full">
@@ -228,14 +237,6 @@ test("a settled compact thought shares the live row's railed icon and summary te
 });
 
 test("the compact disclosure opens by default when thinking-open-by-default is on", () => {
-  const thinkingOpenConfig = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
   render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:open">
       <ThinkBlock
@@ -252,14 +253,6 @@ test("the compact disclosure opens by default when thinking-open-by-default is o
 });
 
 test("an explicit reader choice on a compact row beats the config default and survives a re-render", () => {
-  const thinkingOpenConfig = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
   const thought = item({ id: "compact_choice", status: "completed", reasoningSummaries: [["deliberately hidden"]] });
   const view = render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:choice">
@@ -359,14 +352,6 @@ test("redacted keeps a disclosure for an outlined thought whose body is omitted"
 });
 
 test("redacted rows open with the thinking switch like every other thinking disclosure", () => {
-  const thinkingOpenConfig = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
   render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:redacted">
       <ThinkBlock
