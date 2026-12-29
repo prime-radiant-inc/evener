@@ -896,34 +896,23 @@ func TestHostManageRuntimeSourceMatchesStartupNilOnlineSignal(t *testing.T) {
 	}
 }
 
-// TestHostManageRowsRetainAttachState pins the wire contract's retained
-// metadata: an in-progress attach renders midAttach, a terminal failure
-// renders lastAttachError, a successful attach clears both and records the
-// live facts, and a later offline row keeps those last-known facts.
-func TestHostManageRowsRetainAttachState(t *testing.T) {
-	live := &appwire.Client{}
+// retainedFactsHostManager builds a manager whose single host "h" reads its
+// live row through handshake and facts while online reports whether the host's
+// client is attached, and returns the manager and a status closure reading
+// host "h"'s row.
+func retainedFactsHostManager(t *testing.T, online *bool, live *appwire.Client, handshake func(string, *appwire.Client) (appwire.InitializeResponse, bool), facts func(context.Context, string, *appwire.Client) (appsource.HostFacts, error)) (*hubHostManager, func() appwire.HostRow) {
+	t.Helper()
 	sources := appsource.NewRegistry()
-	online := false
 	cfg := hubcore.WebConfig{
-		RemoteHostOnline: func(string) bool { return online },
+		RemoteHostOnline: func(string) bool { return *online },
 		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
-			if host == "h" && online {
+			if host == "h" && *online {
 				return live, true
 			}
 			return nil, false
 		},
-		RemoteHostHandshake: func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
-			if host == "h" && client == live {
-				return appwire.InitializeResponse{ServerInfo: appwire.ServerInfo{Name: "evener-hub", Version: "0.1.0"}}, true
-			}
-			return appwire.InitializeResponse{}, false
-		},
-		RemoteHostFacts: func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
-			if host == "h" && client == live {
-				return appsource.HostFacts{HubVersion: "9.9.9", OS: "linux", Arch: "amd64"}, nil
-			}
-			return appsource.HostFacts{}, errors.New("no facts")
-		},
+		RemoteHostHandshake: handshake,
+		RemoteHostFacts:     facts,
 	}
 	hosts, err := hostreg.New([]hostreg.Host{{Name: "h", SSH: "h.example"}})
 	if err != nil {
@@ -938,6 +927,30 @@ func TestHostManageRowsRetainAttachState(t *testing.T) {
 		}
 		return resp.Host
 	}
+	return m, status
+}
+
+// TestHostManageRowsRetainAttachState pins the wire contract's retained
+// metadata: an in-progress attach renders midAttach, a terminal failure
+// renders lastAttachError, a successful attach clears both and records the
+// live facts, and a later offline row keeps those last-known facts.
+func TestHostManageRowsRetainAttachState(t *testing.T) {
+	live := &appwire.Client{}
+	online := false
+	m, status := retainedFactsHostManager(t, &online, live,
+		func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
+			if host == "h" && client == live {
+				return appwire.InitializeResponse{ServerInfo: appwire.ServerInfo{Name: "evener-hub", Version: "0.1.0"}}, true
+			}
+			return appwire.InitializeResponse{}, false
+		},
+		func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
+			if host == "h" && client == live {
+				return appsource.HostFacts{HubVersion: "9.9.9", OS: "linux", Arch: "amd64"}, nil
+			}
+			return appsource.HostFacts{}, errors.New("no facts")
+		},
+	)
 	// In-progress: a preflighting event renders midAttach on the offline row.
 	m.observeEvent(sshconn.Event{Host: "h", Kind: sshconn.EventState, State: sshconn.StatePreflighting})
 	if row := status(); row.Attached || !row.MidAttach {
@@ -1174,41 +1187,20 @@ func TestHostManageTransientProbeFailureKeepsLastKnownFacts(t *testing.T) {
 	live := &appwire.Client{}
 	var handshakeOK, factsOK bool
 	online := true
-	sources := appsource.NewRegistry()
-	cfg := hubcore.WebConfig{
-		RemoteHostOnline: func(string) bool { return online },
-		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
-			if host == "h" && online {
-				return live, true
-			}
-			return nil, false
-		},
-		RemoteHostHandshake: func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
+	m, status := retainedFactsHostManager(t, &online, live,
+		func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
 			if host == "h" && client == live && handshakeOK {
 				return appwire.InitializeResponse{ServerInfo: appwire.ServerInfo{Name: "evener-hub", Version: "0.1.0"}}, true
 			}
 			return appwire.InitializeResponse{}, false
 		},
-		RemoteHostFacts: func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
+		func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
 			if host == "h" && client == live && factsOK {
 				return appsource.HostFacts{HubVersion: "9.9.9", OS: "linux", Arch: "amd64"}, nil
 			}
 			return appsource.HostFacts{}, errors.New("transient probe failure")
 		},
-	}
-	hosts, err := hostreg.New([]hostreg.Host{{Name: "h", SSH: "h.example"}})
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	m := newHubHostManager(sources, nil, cfg, "", hosts, nil)
-	status := func() appwire.HostRow {
-		t.Helper()
-		resp, err := m.Status(context.Background(), appwire.HostStatusParams{Name: "h"})
-		if err != nil {
-			t.Fatalf("Status = %v", err)
-		}
-		return resp.Host
-	}
+	)
 	// Attached with healthy probes: the live facts render and are retained.
 	handshakeOK, factsOK = true, true
 	m.observeEvent(sshconn.Event{Host: "h", Kind: sshconn.EventAttached})
@@ -1251,41 +1243,20 @@ func TestHostManageRetainedFactsFollowPerLookupValidity(t *testing.T) {
 	var handshakeOK, factsOK bool
 	var handshakeName, factsVersion string
 	online := true
-	sources := appsource.NewRegistry()
-	cfg := hubcore.WebConfig{
-		RemoteHostOnline: func(string) bool { return online },
-		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
-			if host == "h" && online {
-				return live, true
-			}
-			return nil, false
-		},
-		RemoteHostHandshake: func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
+	m, status := retainedFactsHostManager(t, &online, live,
+		func(host string, client *appwire.Client) (appwire.InitializeResponse, bool) {
 			if host == "h" && client == live && handshakeOK {
 				return appwire.InitializeResponse{ServerInfo: appwire.ServerInfo{Name: handshakeName, Version: "0.1.0"}}, true
 			}
 			return appwire.InitializeResponse{}, false
 		},
-		RemoteHostFacts: func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
+		func(_ context.Context, host string, client *appwire.Client) (appsource.HostFacts, error) {
 			if host == "h" && client == live && factsOK {
 				return appsource.HostFacts{HubVersion: factsVersion, OS: "linux", Arch: "amd64"}, nil
 			}
 			return appsource.HostFacts{}, errors.New("transient probe failure")
 		},
-	}
-	hosts, err := hostreg.New([]hostreg.Host{{Name: "h", SSH: "h.example"}})
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	m := newHubHostManager(sources, nil, cfg, "", hosts, nil)
-	status := func() appwire.HostRow {
-		t.Helper()
-		resp, err := m.Status(context.Background(), appwire.HostStatusParams{Name: "h"})
-		if err != nil {
-			t.Fatalf("Status = %v", err)
-		}
-		return resp.Host
-	}
+	)
 	// First healthy attach: server identity and facts both retained.
 	handshakeOK, factsOK = true, true
 	handshakeName, factsVersion = "evener-hub", "9.9.9"
@@ -1349,6 +1320,12 @@ func writeSideHostConfig(t *testing.T, configPath string) *hostreg.Registry {
 // after the commit point is reported as a committed-with-teardown-failure with
 // the seam named, and recovery is forward (retry the teardown / re-apply),
 // never a restore of the prior bytes".
+// This test pins that the committed removal's remnant carries the removed
+// incarnation's pinned pair — the identity `teardown-retry` validates against,
+// never the registry's current values. This test also pins the remnant's
+// durability: a boot over the file the failed removal wrote reads the same
+// open remnant back, with its pinned target and cleanup handle intact — "the
+// disk wins" (spec §6).
 func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "hub.toml")
@@ -1360,6 +1337,10 @@ func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	sources := appsource.NewRegistry()
 	m := newHubHostManager(sources, manager, hubcore.WebConfig{}, configPath, sideHosts, nil)
 
+	before, ok := m.cfg.hosts.Get("side")
+	if !ok || !completeIdentity(before) {
+		t.Fatalf("the boot left no complete live identity: %+v", before)
+	}
 	result, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
 	if err != nil {
 		t.Fatalf("Remove = %v, want the committed-with-teardown-failure arm", err)
@@ -1423,34 +1404,7 @@ func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	// Replaying the original mutationId is a no-op receipt return of the same
 	// arm — never a second teardown (asserted against a fresh attempt's counted
 	// teardown calls in TestHostRemoveTeardownFailureCommitsWithRemnant).
-}
-
-// TestHostManageRemoveRemnantKeepsThePinnedIdentity pins that the committed
-// removal's remnant carries the removed incarnation's pinned pair — the identity
-// `teardown-retry` validates against, never the registry's current values.
-func TestHostManageRemoveRemnantKeepsThePinnedIdentity(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	// The manager has no registry of its own, so the removal's live teardown
-	// can never complete and the removal commits with a remnant.
-	sideHosts := writeSideHostConfig(t, configPath)
-	manager := sshconn.New(nil, sshconn.Options{})
-	t.Cleanup(func() { _ = manager.Close() })
-	m := newHubHostManager(appsource.NewRegistry(), manager, hubcore.WebConfig{}, configPath, sideHosts, nil)
-
-	before, ok := m.cfg.hosts.Get("side")
-	if !ok || !completeIdentity(before) {
-		t.Fatalf("the boot left no complete live identity: %+v", before)
-	}
-	result, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
-	if err != nil {
-		t.Fatalf("Remove = %v", err)
-	}
-	arm := result.HostMutationTeardownFailureRemoved
-	if arm == nil {
-		t.Fatalf("Remove = %+v, want the teardown-failure arm", result)
-	}
-	remnant, ok := m.cfg.store.remnantByID(arm.RemnantID)
+	remnant, ok = m.cfg.store.remnantByID(arm.RemnantID)
 	if !ok {
 		t.Fatalf("no durable remnant %q", arm.RemnantID)
 	}
@@ -1462,6 +1416,28 @@ func TestHostManageRemoveRemnantKeepsThePinnedIdentity(t *testing.T) {
 	if remnant.CleanupHandle.Generation != before.Generation ||
 		remnant.CleanupHandle.IncarnationID != before.IncarnationID {
 		t.Fatalf("cleanup handle = %+v, want the pinned identity", remnant.CleanupHandle)
+	}
+	// The next boot reads the durable records: the tombstone, the receipt, and
+	// the open remnant with the pinned identity the commit staged.
+	restarted := bootHostManager(t, configPath)
+	remnant, ok = restarted.cfg.store.remnantByID(arm.RemnantID)
+	if !ok || !remnant.open() {
+		t.Fatalf("the restarted manager lost remnant %q: %+v", arm.RemnantID, remnant)
+	}
+	if remnant.Generation != before.Generation || remnant.IncarnationID != before.IncarnationID {
+		t.Fatalf("remnant = %+v, want the pinned pair %d/%s", remnant, before.Generation, before.IncarnationID)
+	}
+	if _, tombstoned := restarted.cfg.store.tombstoneSnapshot()["side"]; !tombstoned {
+		t.Fatal("the restarted manager lost the removal's tombstone")
+	}
+	// The fence is live on the restarted manager too: the name is tombstone-only
+	// and its fence answers `remnant-open`, never not-found.
+	if _, err := restarted.AddResult(context.Background(), appwire.HostAddParams{
+		Entry: appwire.HostEntry{Name: "side", Address: "x.example"},
+	}); err == nil {
+		t.Fatal("Add over the restarted fence succeeded")
+	} else if data, ok := wireData(err).(appwire.RemnantOpenErrorData); !ok || data.RemnantID != arm.RemnantID {
+		t.Fatalf("Add refusal = %v, want remnant-open naming %q", err, arm.RemnantID)
 	}
 }
 
@@ -1895,65 +1871,6 @@ func TestHostManageRemoveWindowFencesTheNameAndKeepsConcurrentCommits(t *testing
 		t.Fatalf("re-Add after the removal finished: %v", err)
 	}
 	assertHubTOMLHostNames(t, pr.configPath, "keep", "other", "side")
-}
-
-// TestHostManageRemoveRollbackKeepsTheLiveIdentity pins the property roborev
-// round 7's rollback finding asks for, on the branch it names: a compensated
-// removal leaves the live entry's whole (generation, incarnation id, presence
-// epoch) triple exactly as it was, and hub.toml's records and the store row stay
-// that same triple. Compensation touches the store row and the file only — no
-// rollback path re-applies a captured entry through the registry's minting
-// methods (Add/Update), which would mint a fresh identity there while the
-// restored file kept the old triple. If such a re-apply were ever introduced,
-// this test would fail on the mismatched triple.
-// TestHostManageRemoveRemnantIsDurableAcrossRestart pins the remnant's
-// durability: a boot over the file the failed removal wrote reads the same
-// open remnant back, with its pinned target and cleanup handle intact — "the
-// disk wins" (spec §6).
-func TestHostManageRemoveRemnantIsDurableAcrossRestart(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	// The manager has no registry of its own, so the removal's live teardown
-	// can never complete and the removal commits with a remnant.
-	sideHosts := writeSideHostConfig(t, configPath)
-	manager := sshconn.New(nil, sshconn.Options{})
-	t.Cleanup(func() { _ = manager.Close() })
-	m := newHubHostManager(appsource.NewRegistry(), manager, hubcore.WebConfig{}, configPath, sideHosts, nil)
-	before, ok := m.cfg.hosts.Get("side")
-	if !ok || !completeIdentity(before) {
-		t.Fatalf("the boot left no complete live identity: %+v", before)
-	}
-	result, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
-	if err != nil {
-		t.Fatalf("Remove = %v", err)
-	}
-	arm := result.HostMutationTeardownFailureRemoved
-	if arm == nil {
-		t.Fatalf("Remove = %+v, want the teardown-failure arm", result)
-	}
-
-	// The next boot reads the durable records: the tombstone, the receipt, and
-	// the open remnant with the pinned identity the commit staged.
-	restarted := bootHostManager(t, configPath)
-	remnant, ok := restarted.cfg.store.remnantByID(arm.RemnantID)
-	if !ok || !remnant.open() {
-		t.Fatalf("the restarted manager lost remnant %q: %+v", arm.RemnantID, remnant)
-	}
-	if remnant.Generation != before.Generation || remnant.IncarnationID != before.IncarnationID {
-		t.Fatalf("remnant = %+v, want the pinned pair %d/%s", remnant, before.Generation, before.IncarnationID)
-	}
-	if _, tombstoned := restarted.cfg.store.tombstoneSnapshot()["side"]; !tombstoned {
-		t.Fatal("the restarted manager lost the removal's tombstone")
-	}
-	// The fence is live on the restarted manager too: the name is tombstone-only
-	// and its fence answers `remnant-open`, never not-found.
-	if _, err := restarted.AddResult(context.Background(), appwire.HostAddParams{
-		Entry: appwire.HostEntry{Name: "side", Address: "x.example"},
-	}); err == nil {
-		t.Fatal("Add over the restarted fence succeeded")
-	} else if data, ok := wireData(err).(appwire.RemnantOpenErrorData); !ok || data.RemnantID != arm.RemnantID {
-		t.Fatalf("Add refusal = %v, want remnant-open naming %q", err, arm.RemnantID)
-	}
 }
 
 // wireData returns a wire error's data, or nil when err is not one.
