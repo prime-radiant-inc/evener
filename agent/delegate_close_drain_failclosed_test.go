@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // A fail-closed announcement made while recording a close-dispatched hook
@@ -187,8 +188,14 @@ func TestCloseAnnouncesAPendingFailClosedDiagnosticBeforeClosingTheStream(t *tes
 
 	// The close must deliver the pending diagnostic on what the removals did not
 	// need, before it closes the stream.
-	s.Close()
-	<-consumer.drained
+	// TRIPWIRE: the close and drain complete in well under a second; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), testwait.Budget(t))
+	defer cancelClose()
+	s.close(closeCtx, closeOptions{cleanupEnv: true})
+	if err := closeCtx.Err(); err != nil {
+		t.Fatalf("the session close spent its whole budget: %v", err)
+	}
+	testwait.Receive(t, "the served session's events to drain", consumer.drained)
 
 	if got := consumer.failClosedDiagnostics(); got != 1 {
 		t.Fatalf("the close delivered %d typed fail-closed diagnostic(s), want exactly 1: a diagnostic "+
