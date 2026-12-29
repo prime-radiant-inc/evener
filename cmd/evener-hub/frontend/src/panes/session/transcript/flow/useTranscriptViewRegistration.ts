@@ -298,6 +298,18 @@ export function useTranscriptViewRegistration(
           measured.find((position) => position.members?.includes(restored.id) === true);
         if (current) {
           if (!current.height || current.height <= 0) return;
+          // A display transition can close a group whose expanded row is
+          // still measured until the disclosure baseline commits. Keep the
+          // selected group pending until the closed summary is measured
+          // instead of accepting the old expanded row and losing its anchor
+          // on the next layout.
+          if (
+            !pending.viewportReflow &&
+            anchor?.members !== undefined &&
+            anchor.closedGroup !== true &&
+            current.closedGroup !== true
+          )
+            return;
           // A member can disappear inside a group that folded or closed around
           // it: the item rows become one run summary, and the capture resolves
           // through that summary's members. The member's deep offset cannot

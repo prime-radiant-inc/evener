@@ -64,6 +64,7 @@ async function mountReadingBodyTracked(options: MountReadingBodyOptions) {
 
 /** Disposes every reading body the tests mounted, in mount order, then empties the list. */
 afterEach(() => {
+  vi.useRealTimers();
   for (const body of mountedReadingBodies.splice(0)) body.dispose();
 });
 
@@ -2375,13 +2376,18 @@ test("width-only reflow mounts its known source after shrink removes it from the
   }
 });
 
-test.each(["tools", "intent"] as const)(
-  "width-only reflow aligns a closed %s alias without opening or focusing it",
-  async (level) => {
+test.each([
+  { level: "tools", order: "old width" },
+  { level: "tools", order: "new width" },
+  { level: "intent", order: "old width" },
+  { level: "intent", order: "new width" },
+] as const)(
+  "width-only reflow aligns a closed $level alias in $order observer order without opening or focusing it",
+  async ({ level, order }) => {
     const geometry = {
       width: 152,
       viewportHeight: 400,
-      rowHeights: [1600, 0, 1000, 0, 0],
+      rowHeights: [1600, 2000, 100],
       entryBoxes: { summary: { top: 0, height: 40 } },
     };
     const mounted = await mountReadingBodyTracked({
@@ -2400,6 +2406,7 @@ test.each(["tools", "intent"] as const)(
       before: <button type="button">Outside reader</button>,
     });
     const port = mounted.port();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await act(async () => {
       mounted.notify();
       port.scrollTop = 1000;
@@ -2435,11 +2442,23 @@ test.each(["tools", "intent"] as const)(
     // attach in a microtask, which a browser finishes before it delivers the
     // next observation. Flush that before the reflow arrives.
     await act(async () => {});
-    // The width reflow arrives after the mode switch, as a browser's
-    // observer delivers it, so the new row set is measured at the new width.
-    geometry.width = 352;
-    geometry.rowHeights = [80, 0, 1000, 0, 0];
-    await act(async () => mounted.notify());
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+    });
+    vi.useRealTimers();
+    if (order === "old width") {
+      // A browser can deliver the closed row's resize at the old width before
+      // the width reflow follows.
+      geometry.rowHeights = [80, 2000, 100];
+      await act(async () => mounted.notify());
+      geometry.width = 352;
+      await act(async () => mounted.notify());
+    } else {
+      // Or it delivers the width reflow and the closed row's resize together.
+      geometry.width = 352;
+      geometry.rowHeights = [80, 2000, 100];
+      await act(async () => mounted.notify());
+    }
     await waitFor(() => expect(port.scrollTop).toBe(0));
     const closed = port.querySelector<HTMLDetailsElement>(
       `details[data-testid="${level === "tools" ? "tool-run" : "intent-group"}"]`,
