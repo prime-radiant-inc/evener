@@ -3,6 +3,8 @@ package agent
 import (
 	"slices"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/backoff"
 )
 
 // inboxCompletion is a durable completion whose reminder is in the transcript.
@@ -179,20 +181,20 @@ func TestJobNotificationInboxRetryKeepsBackingOffWhileAnythingIsOwed(t *testing.
 	if !inbox.fireRetry(generation, delay) {
 		t.Fatal("fireRetry woke nothing, want the standing generation to fire on the owed completion")
 	}
-	if got := inbox.retry.delay; got != delay*2 {
+	if got := inbox.retry.Delay(); got != delay*2 {
 		t.Fatalf("delay after a firing with work owed = %s, want %s", got, delay*2)
 	}
 	if inbox.retryActive() {
 		t.Fatal("the rail stayed armed after its firing")
 	}
 	inbox.resetRetry()
-	if got := inbox.retry.delay; got != delay*2 {
+	if got := inbox.retry.Delay(); got != delay*2 {
 		t.Fatalf("reset while owed changed the delay to %s, want the backoff kept at %s", got, delay*2)
 	}
 	inbox.takeCarried()
 	inbox.resetRetry()
-	if got := inbox.retry.delay; got != jobNotificationRetryInitialDelay {
-		t.Fatalf("delay after a reset with nothing owed = %s, want the rail started over at %s", got, jobNotificationRetryInitialDelay)
+	if got := inbox.retry.Delay(); got != backoff.InitialDelay {
+		t.Fatalf("delay after a reset with nothing owed = %s, want the rail started over at %s", got, backoff.InitialDelay)
 	}
 
 	newDelay, newGeneration, _ := inbox.armRetry()
@@ -215,7 +217,7 @@ func TestJobNotificationInboxRetryKeepsBackingOffWhileAnythingIsOwed(t *testing.
 	if !inbox.retryActive() {
 		t.Fatal("a superseded firing disarmed the newer arming")
 	}
-	if got := inbox.retry.delay; got != newDelay {
+	if got := inbox.retry.Delay(); got != newDelay {
 		t.Fatalf("a superseded firing moved the delay to %s, want %s", got, newDelay)
 	}
 }

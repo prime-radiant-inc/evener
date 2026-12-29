@@ -511,16 +511,15 @@ func TestCovResetDelegateAttentionArmRetryLocked(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.attentionMu.Lock()
-	s.delegateAttentionArmRetry.active = true
-	s.delegateAttentionArmRetry.generation = 8
+	_, armed := s.delegateAttentionArmRetry.Arm()
 	s.attentionMu.Unlock()
 	s.attentionMu.Lock()
 	s.resetDelegateAttentionArmRetryLocked()
-	if s.delegateAttentionArmRetry.active {
+	if s.delegateAttentionArmRetry.Active() {
 		t.Fatal("active should be false")
 	}
-	if s.delegateAttentionArmRetry.generation != 9 {
-		t.Fatalf("generation = %d, want 9", s.delegateAttentionArmRetry.generation)
+	if s.delegateAttentionArmRetry.Fire(armed) {
+		t.Fatal("the reset must strand the firing armed before it")
 	}
 	s.attentionMu.Unlock()
 }
@@ -551,16 +550,15 @@ func TestCovResetDelegateAttentionRetry(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.active = true
-	s.stableAttentionRetry.generation = 4
+	_, armed := s.stableAttentionRetry.Arm()
 	s.attentionMu.Unlock()
 	s.resetDelegateAttentionRetry()
 	s.attentionMu.Lock()
-	if s.stableAttentionRetry.active {
+	if s.stableAttentionRetry.Active() {
 		t.Fatal("should be inactive after reset")
 	}
-	if s.stableAttentionRetry.generation != 5 {
-		t.Fatalf("generation = %d, want 5", s.stableAttentionRetry.generation)
+	if s.stableAttentionRetry.Fire(armed) {
+		t.Fatal("the reset must strand the firing armed before it")
 	}
 	s.attentionMu.Unlock()
 }

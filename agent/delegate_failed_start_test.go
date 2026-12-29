@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
@@ -299,7 +300,7 @@ func failDelegateStart(t *testing.T, root *Session, point string) {
 
 // runFailedStartRetry lets a retry that is due run to its end.
 func runFailedStartRetry(clk *agenttest.FakeClock) {
-	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Advance(backoff.MaxDelay)
 	clk.Drain()
 }
 

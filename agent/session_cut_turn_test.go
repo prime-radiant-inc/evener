@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
@@ -82,7 +83,7 @@ func (r *diskRun) fillBehind(last func(schema.Turn) bool) {
 
 // retry lets the session's next retry of its disk run.
 func (r *diskRun) retry() {
-	r.clk.Advance(jobNotificationRetryMaxDelay)
+	r.clk.Advance(backoff.MaxDelay)
 	r.clk.Drain()
 }
 

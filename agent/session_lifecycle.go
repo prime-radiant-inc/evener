@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/plugin"
@@ -1582,7 +1583,7 @@ func (s *Session) nameInputTurn(run *turnRun) bool {
 			case refusal == turnNameStoreFailed:
 				s.scheduleRunningTurnNameRetry(turnNameStoreRetryMaxDelay)
 			case refusal == turnNameFenced, s.runningTurnNameHasOwner():
-				s.scheduleRunningTurnNameRetry(jobNotificationRetryMaxDelay)
+				s.scheduleRunningTurnNameRetry(backoff.MaxDelay)
 			default:
 				s.emit(events.WarningData{
 					Message: "a turn name is held with no pending mutation to release it; deferring this wake would never resume",

@@ -101,9 +101,9 @@ func (s *Session) retirementAttentionBlocked(parked bool) bool {
 // stableAttentionRetry is deliberately absent: the full read does not count it,
 // so counting it here would change the decision read.
 func (s *Session) retirementAttentionBlockedLocked(parked bool) bool {
-	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.active
+	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.Active()
 	rootAttentionPending := len(s.rootAttentionWakeIDs) != 0 && !parked && !deferred
-	return rootAttentionPending || s.rootAttentionRetry.active || s.attentionCallbacks != 0 || len(s.delegateAttentionArmIDs) != 0 || s.delegateAttentionArmRetry.active
+	return rootAttentionPending || s.rootAttentionRetry.Active() || s.attentionCallbacks != 0 || len(s.delegateAttentionArmIDs) != 0 || s.delegateAttentionArmRetry.Active()
 }
 
 // retirementNonBlockingAttention reads the attention registry without waiting

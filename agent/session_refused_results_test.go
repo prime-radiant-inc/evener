@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -61,7 +62,7 @@ func TestRefusedResultsAreRecordedOnceBehindTheirCalls(t *testing.T) {
 				t.Fatal("setup: the full disk took the results")
 			}
 			full.Store(false)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if _, err := s.ProcessInput(context.Background(), "next", nil); err != nil {
 				t.Fatalf("the next input did not run: %v", err)

@@ -248,7 +248,7 @@ func (s *Session) settleJobNotificationsCarriedByRequest(ctx context.Context) {
 // undispatched settles instead. A wake that stood down before admission
 // spends nothing, so a stand-down that lasts (a failing mutation store) keeps
 // the completion owed under the paced retry, which backs off to
-// jobNotificationRetryMaxDelay.
+// backoff.MaxDelay.
 func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
 	s.pendingJobNotifsMu.Lock()
 	exhausted, owed := s.jobNotifs.endTurn(admitted)

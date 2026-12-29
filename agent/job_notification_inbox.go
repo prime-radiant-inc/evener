@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -32,7 +33,7 @@ type jobNotificationInbox struct {
 	// retry is the paced re-wake rail for owed notifications. Session arms the
 	// clock timer; this owner decides when it is armed, when a firing still
 	// counts and how its delay grows.
-	retry backoffTimer
+	retry backoff.Timer
 }
 
 // maxUndispatchedNotificationTurns bounds how many turns may end without
@@ -259,23 +260,23 @@ func (in *jobNotificationInbox) deliveredCount() uint64 {
 // armRetry arms the paced retry unless it is already armed, returning the
 // delay to schedule and the generation the firing must still own.
 func (in *jobNotificationInbox) armRetry() (delay time.Duration, generation int, armed bool) {
-	if in.retry.active {
+	if in.retry.Active() {
 		return 0, 0, false
 	}
-	delay, generation = in.retry.arm()
+	delay, generation = in.retry.Arm()
 	return delay, generation, true
 }
 
 // retryActive reports whether a scheduled retry firing may still wake the
 // session.
 func (in *jobNotificationInbox) retryActive() bool {
-	return in.retry.active
+	return in.retry.Active()
 }
 
 // retrySuperseded reports whether a reset or a newer arming invalidated the
 // firing that captured generation.
 func (in *jobNotificationInbox) retrySuperseded(generation int) bool {
-	return in.retry.superseded(generation)
+	return in.retry.Superseded(generation)
 }
 
 // fireRetry settles the firing that captured generation, when it still owns
@@ -283,11 +284,11 @@ func (in *jobNotificationInbox) retrySuperseded(generation int) bool {
 // notification is owed. It reports whether the session should be woken; a
 // superseded firing wakes nothing and moves nothing.
 func (in *jobNotificationInbox) fireRetry(generation int, delay time.Duration) (shouldWake bool) {
-	if !in.retry.fire(generation) {
+	if !in.retry.Fire(generation) {
 		return false
 	}
 	shouldWake = in.owed() > 0
-	in.retry.settle(shouldWake, delay, jobNotificationRetryMaxDelay)
+	in.retry.Settle(shouldWake, delay, backoff.MaxDelay)
 	return shouldWake
 }
 
@@ -295,11 +296,7 @@ func (in *jobNotificationInbox) fireRetry(generation int, delay time.Duration) (
 // refused, so its caller schedules it again and the backoff chain survives.
 // A firing a reset or newer arming superseded owns nothing and is left alone.
 func (in *jobNotificationInbox) rearmRetryAfterRefusal(generation int) bool {
-	if in.retry.superseded(generation) {
-		return false
-	}
-	in.retry.active = false
-	return true
+	return in.retry.Fire(generation)
 }
 
 // resetRetry starts the rail's delay over once nothing is owed; anything still
@@ -308,5 +305,5 @@ func (in *jobNotificationInbox) resetRetry() {
 	if in.owed() > 0 {
 		return
 	}
-	in.retry.reset()
+	in.retry.Reset()
 }

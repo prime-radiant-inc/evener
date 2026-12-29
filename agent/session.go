@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -1250,7 +1251,7 @@ type Session struct {
 	// sole durable authority; restart rebuilds this map from that fold.
 	rootAttentionWakeIDs map[string]struct{}
 	rootAttentionWake    bool
-	rootAttentionRetry   backoffTimer
+	rootAttentionRetry   backoff.Timer
 	// rootAttentionPaused records that a permanent provider failure deferred
 	// the pending root attention and the session has said so (see
 	// finishRootDelegateAttentionTurn); a delivery or a model switch ends
@@ -1273,7 +1274,7 @@ type Session struct {
 	turnNameRetryMu sync.Mutex
 	// turnNameRetry paces the re-wake for a notification that stood down
 	// unnamed. See scheduleRunningTurnNameRetry (session_active_turn.go).
-	turnNameRetry backoffTimer
+	turnNameRetry backoff.Timer
 	// turnNameStoreUnhealthy latches the client-mutation-store failure warning
 	// to once per unhealthy episode. See warnStoreUnhealthyOnce.
 	turnNameStoreUnhealthy bool
@@ -1300,11 +1301,11 @@ type Session struct {
 	delegateAttentionWarnMu   sync.Mutex
 	delegateAttentionWarned   map[delegateAttentionWarning]string
 	delegateAttentionArmIDs   map[string]struct{}
-	delegateAttentionArmRetry backoffTimer
-	stableAttentionRetry      backoffTimer
+	delegateAttentionArmRetry backoff.Timer
+	stableAttentionRetry      backoff.Timer
 	delegateDeliveryWake      bool
 	delegateDeliveryPumping   bool
-	delegateDeliveryRetry     backoffTimer
+	delegateDeliveryRetry     backoff.Timer
 
 	// toolAdvert is the installed version of the advertised tool surface; see
 	// toolAdvertisement. Guarded by mu.
@@ -1348,7 +1349,7 @@ type sessionDetachedProcess struct {
 }
 
 // runningTurnReleaseRetryState paces the re-attempts of a release write the
-// client mutation store refused. It adds an attempt count to the backoffTimer
+// client mutation store refused. It adds an attempt count to the backoff.Timer
 // because this loop is finite: see runningTurnReleaseRetryLimit. Nothing
 // consults the timer's `active` flag -- every re-attempt is armed by the
 // failure of the one before it, so there is never a second arrival to
@@ -1356,12 +1357,10 @@ type sessionDetachedProcess struct {
 // landed.
 type runningTurnReleaseRetryState struct {
 	attempts int
-	backoffTimer
+	backoff.Timer
 }
 
 const (
-	jobNotificationRetryInitialDelay = 250 * time.Millisecond
-	jobNotificationRetryMaxDelay     = 5 * time.Second
 	// turnNameStoreRetryMaxDelay is the ceiling for the stand-down's re-wake
 	// when the client mutation STORE is what refused, rather than a name
 	// somebody holds. The two resolve on different timescales: a held name comes
@@ -1377,7 +1376,7 @@ const (
 	// broken mount forever because each poll costs only a wake; this loop holds
 	// the session's turn name, which no later turn can take until the write
 	// lands, so it ends -- and it ends in a diagnostic rather than in silence.
-	// Eight attempts against the jobNotificationRetryMaxDelay ceiling is a
+	// Eight attempts against backoff.MaxDelay is a
 	// little over twenty seconds of trying: long enough to ride out a transient
 	// write error, short enough not to sit on a state dir that will never be
 	// writable (kata fbmy).

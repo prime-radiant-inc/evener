@@ -19,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/provenance"
@@ -1231,7 +1232,7 @@ func (s *Session) pendingRootDelegateAttention() bool {
 		return false
 	}
 	s.attentionMu.Lock()
-	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.active
+	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.Active()
 	pending := len(s.rootAttentionWakeIDs) != 0 && !deferred
 	s.attentionMu.Unlock()
 	return pending && !s.rootAttentionRailParked()
@@ -1251,7 +1252,7 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
 		return nil
 	}
 	s.rootAttentionWake = false
-	s.rootAttentionRetry.disarmIfArmed()
+	s.rootAttentionRetry.DisarmIfArmed()
 	s.attentionMu.Unlock()
 	slices.Sort(ids)
 	return ids
@@ -1765,10 +1766,10 @@ func (s *Session) beginAttentionCallback() (func(), error) {
 }
 
 func (s *Session) scheduleRootAttentionRetryLocked() {
-	if s.rootAttentionRetry.active || s.rootAttentionWake || len(s.rootAttentionWakeIDs) == 0 {
+	if s.rootAttentionRetry.Active() || s.rootAttentionWake || len(s.rootAttentionWakeIDs) == 0 {
 		return
 	}
-	delay, generation := s.rootAttentionRetry.arm()
+	delay, generation := s.rootAttentionRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		// The rail parks with the durable holds, so read them before any
 		// lock: a firing under a standing hold disarms without a wake, and
@@ -1785,8 +1786,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 			// resetRootAttentionRetryLocked or a newer schedule, and re-arming
 			// it would resurrect a stale wake the owner already settled.
 			s.attentionMu.Lock()
-			if !s.rootAttentionRetry.superseded(generation) {
-				s.rootAttentionRetry.active = false
+			if s.rootAttentionRetry.Fire(generation) {
 				s.scheduleRootAttentionRetryLocked()
 			}
 			s.attentionMu.Unlock()
@@ -1794,7 +1794,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 		}
 		defer release()
 		s.attentionMu.Lock()
-		if !s.rootAttentionRetry.fire(generation) {
+		if !s.rootAttentionRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -1807,7 +1807,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 		if shouldWake {
 			s.rootAttentionWake = true
 		}
-		s.rootAttentionRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		s.rootAttentionRetry.Settle(pending, delay, backoff.MaxDelay)
 		s.attentionMu.Unlock()
 		// The seam fires for a callback that passed every early return above --
 		// live generation, rail not parked -- whether or not it then notifies. It
@@ -1824,7 +1824,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 }
 
 func (s *Session) resetRootAttentionRetryLocked() {
-	s.rootAttentionRetry.reset()
+	s.rootAttentionRetry.Reset()
 }
 
 // parkRootDelegateAttention silences the root attention rail when a Stop is
@@ -1884,13 +1884,13 @@ func (s *Session) rootAttentionRailParked() bool {
 }
 
 func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
-	if s.delegateAttentionArmRetry.active || len(s.delegateAttentionArmIDs) == 0 {
+	if s.delegateAttentionArmRetry.Active() || len(s.delegateAttentionArmIDs) == 0 {
 		return
 	}
-	delay, generation := s.delegateAttentionArmRetry.arm()
+	delay, generation := s.delegateAttentionArmRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		s.attentionMu.Lock()
-		if !s.delegateAttentionArmRetry.fire(generation) {
+		if !s.delegateAttentionArmRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -1914,7 +1914,7 @@ func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
 		if len(s.delegateAttentionArmIDs) == 0 {
 			s.resetDelegateAttentionArmRetryLocked()
 		} else {
-			s.delegateAttentionArmRetry.settle(true, delay, jobNotificationRetryMaxDelay)
+			s.delegateAttentionArmRetry.Settle(true, delay, backoff.MaxDelay)
 			s.scheduleDelegateAttentionArmRetryLocked()
 		}
 		s.attentionMu.Unlock()
@@ -1922,7 +1922,7 @@ func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
 }
 
 func (s *Session) resetDelegateAttentionArmRetryLocked() {
-	s.delegateAttentionArmRetry.reset()
+	s.delegateAttentionArmRetry.Reset()
 }
 
 func (s *Session) scheduleDelegateAttentionRetry() {
@@ -1930,16 +1930,15 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		return
 	}
 	s.attentionMu.Lock()
-	if s.stableAttentionRetry.active {
+	if s.stableAttentionRetry.Active() {
 		s.attentionMu.Unlock()
 		return
 	}
-	delay, generation := s.stableAttentionRetry.arm()
-	s.stableAttentionRetry.delay = delay
+	delay, generation := s.stableAttentionRetry.Arm()
 	s.attentionMu.Unlock()
 	s.sclock().AfterFunc(delay, func() {
 		s.attentionMu.Lock()
-		if !s.stableAttentionRetry.fire(generation) {
+		if !s.stableAttentionRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -1960,7 +1959,7 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		// initial delay forever. The backoff doubles the current delay, not
 		// the one this retry was armed with, so a reset that landed while it
 		// was armed holds.
-		s.stableAttentionRetry.settle(pending || runnable, s.stableAttentionRetry.delay, jobNotificationRetryMaxDelay)
+		s.stableAttentionRetry.Settle(pending || runnable, s.stableAttentionRetry.Delay(), backoff.MaxDelay)
 		s.attentionMu.Unlock()
 		if pending {
 			s.scheduleDelegateAttentionRetry()
@@ -1973,7 +1972,7 @@ func (s *Session) resetDelegateAttentionRetry() {
 		return
 	}
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.reset()
+	s.stableAttentionRetry.Reset()
 	s.attentionMu.Unlock()
 }
 
@@ -1984,7 +1983,7 @@ func (s *Session) resetDelegateAttentionRetry() {
 // delay.
 func (s *Session) resetDelegateAttentionRetryDelay() {
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.delay = jobNotificationRetryInitialDelay
+	s.stableAttentionRetry.ResetDelay()
 	s.attentionMu.Unlock()
 }
 

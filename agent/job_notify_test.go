@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -706,34 +707,30 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 
 func TestJobNotificationRetryResetInvalidatesActiveTimer(t *testing.T) {
 	t.Parallel()
-	sess := newTestSession(t)
-	sess.pendingJobNotifsMu.Lock()
-	sess.jobNotifs.retry.delay = 10 * time.Millisecond
-	sess.pendingJobNotifsMu.Unlock()
+	clk := agenttest.NewFakeClock()
+	sess := newSession(t, withConfig(SessionConfig{clock: clk}))
 
 	sess.requeueJobNotifications([]jobNotification{{JobID: "job_X"}})
 	_ = sess.drainJobNotifications()
 	sess.resetJobNotificationRetry()
-	time.Sleep(50 * time.Millisecond)
+	clk.Advance(backoff.InitialDelay)
+	clk.Drain()
 
 	sess.pendingJobNotifsMu.Lock()
-	delay := sess.jobNotifs.retry.delay
-	active := sess.jobNotifs.retry.active
+	delay := sess.jobNotifs.retry.Delay()
+	active := sess.jobNotifs.retry.Active()
 	sess.pendingJobNotifsMu.Unlock()
 	if active {
 		t.Fatal("retry timer still active after reset")
 	}
-	if delay != jobNotificationRetryInitialDelay {
-		t.Fatalf("retry delay = %s, want reset %s", delay, jobNotificationRetryInitialDelay)
+	if delay != backoff.InitialDelay {
+		t.Fatalf("retry delay = %s, want reset %s", delay, backoff.InitialDelay)
 	}
 }
 
 func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	sess.pendingJobNotifsMu.Lock()
-	sess.jobNotifs.retry.delay = 10 * time.Millisecond
-	sess.pendingJobNotifsMu.Unlock()
 
 	// scheduleJobNotificationRetryLocked's AfterFunc calls s.notify() exactly
 	// when it fires with a still-pending notification -- the same state
@@ -757,14 +754,14 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 	}
 
 	sess.pendingJobNotifsMu.Lock()
-	delay := sess.jobNotifs.retry.delay
-	active := sess.jobNotifs.retry.active
+	delay := sess.jobNotifs.retry.Delay()
+	active := sess.jobNotifs.retry.Active()
 	sess.pendingJobNotifsMu.Unlock()
 	if active {
 		t.Fatal("retry timer still active after firing")
 	}
-	if delay != 20*time.Millisecond {
-		t.Fatalf("retry delay = %s, want pending retry to advance to 20ms", delay)
+	if delay != 2*backoff.InitialDelay {
+		t.Fatalf("retry delay = %s, want pending retry to advance to %s", delay, 2*backoff.InitialDelay)
 	}
 }
 
@@ -1486,26 +1483,28 @@ func TestJobNotificationRetryDoublesItsDelayUpToTheMaximum(t *testing.T) {
 	retryState := func() (bool, time.Duration) {
 		s.pendingJobNotifsMu.Lock()
 		defer s.pendingJobNotifsMu.Unlock()
-		return s.jobNotifs.retry.active, s.jobNotifs.retry.delay
+		return s.jobNotifs.retry.Active(), s.jobNotifs.retry.Delay()
 	}
 
 	s.requeueJobNotifications([]jobNotification{{JobID: "retry-first"}})
 	s.requeueJobNotifications([]jobNotification{{JobID: "retry-second"}})
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	<-fired
-	if active, delay := retryState(); active || delay != 2*jobNotificationRetryInitialDelay {
+	if active, delay := retryState(); active || delay != 2*backoff.InitialDelay {
 		t.Fatalf("first retry state active=%v delay=%s, want unarmed with the delay doubled", active, delay)
 	}
 	_ = s.drainJobNotifications()
 	s.resetJobNotificationRetry()
 
-	s.pendingJobNotifsMu.Lock()
-	s.jobNotifs.retry.delay = jobNotificationRetryMaxDelay
-	s.pendingJobNotifsMu.Unlock()
-	s.requeueJobNotifications([]jobNotification{{JobID: "retry-capped"}})
-	clk.Advance(jobNotificationRetryMaxDelay)
-	<-fired
-	if active, delay := retryState(); active || delay != jobNotificationRetryMaxDelay {
+	// Firings that stay owed double the delay until it reaches the maximum,
+	// and a firing at the maximum leaves it there.
+	for range 5 {
+		s.requeueJobNotifications([]jobNotification{{JobID: "retry-capped"}})
+		_, delay := retryState()
+		clk.Advance(delay)
+		<-fired
+	}
+	if active, delay := retryState(); active || delay != backoff.MaxDelay {
 		t.Fatalf("capped retry state active=%v delay=%s, want unarmed at the maximum", active, delay)
 	}
 }

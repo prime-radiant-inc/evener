@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -435,7 +436,7 @@ const (
 // durabilityRetryBackoff is attempt's backoff delay: durabilityRetryDelay,
 // doubling each attempt, capped at durabilityRetryMaxDelay.
 func durabilityRetryBackoff(attempt int) time.Duration {
-	return backoffDelay(attempt, durabilityRetryDelay, durabilityRetryMaxDelay)
+	return backoff.Delay(attempt, durabilityRetryDelay, durabilityRetryMaxDelay)
 }
 
 // retainedUnsyncedError extracts a *transcript.RetainedUnsyncedError from a
