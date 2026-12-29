@@ -3,7 +3,7 @@
 import { describe, expect, test } from "vitest";
 import { readUrlPrefill } from "./urlPrefill";
 
-describe("readUrlPrefill (spec §5, ?dir=/?prompt=)", () => {
+describe("readUrlPrefill (?dir=/?prompt=)", () => {
   test("reads both dir and prompt from the query string", () => {
     expect(readUrlPrefill("?dir=%2Fhome%2Fme&prompt=fix%20the%20bug")).toEqual({
       dir: "/home/me",

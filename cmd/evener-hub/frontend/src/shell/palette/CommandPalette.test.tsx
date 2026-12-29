@@ -169,7 +169,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// --- T1 behaviors preserved ---
+// --- palette open and close behaviors ---
 
 test("renders no overlay while the palette store is closed", () => {
   renderCommandPalette();
@@ -191,7 +191,7 @@ test("Escape closes the overlay when no command is selected", async () => {
   expect(paletteStore.getState().open).toBe(false);
 });
 
-// --- empty-query view: needs-you sessions (UX fix) ------------------------
+// --- empty-query view: needs-you sessions --------------------------------
 
 function needsYouRows(): NavigationSessionSummary[] {
   return [
@@ -455,9 +455,9 @@ function openOtherModalAfterClick(): void {
   document.addEventListener("click", openLater);
 }
 
-// The whole-shell review reported that a pending deferred selection might
-// survive a host transition. A host switch replaces host-scoped panes, which
-// is a workspace write; the deferral already cancels on any such write.
+// A pending deferred selection does not survive a host transition. A host
+// switch replaces host-scoped panes, which is a workspace write; the
+// deferral cancels on any such write.
 test("a deferred needs-you selection does not survive a host-transition workspace rewrite", async () => {
   setNeedsYouRows(needsYouRows());
   focusSession("ref_source");
@@ -812,8 +812,7 @@ test("search mode keeps the side-effecting upgrade command behind the slash pref
 });
 
 // The manifest count refreshes on its own schedule, so a settled empty page
-// must end demand even while the manifest still reports rows (#4958's
-// zero-row path asked from the count alone).
+// must end demand even while the manifest still reports rows.
 test("the empty-query view does not demand a page once a settled page owns completion", async () => {
   setNeedsYouRows([]);
   navigationStore.setState({
@@ -959,16 +958,14 @@ test("running a navigation command closes the palette and navigates", async () =
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-// --- session-scoped commands: delisted, handed off to the composer
-// (2026-08-14 decision: "the palette is where you go; the composer is where
-// you act on this session") ---
+// --- session-scoped commands: delisted, handed off to the composer ---
 //
-// The palette itself is now capability-agnostic for these - it only ever
-// detects a NAME prefix match, never touches ThreadCapabilities, and never
-// makes a wire call for one. Whether a specific built-in can actually run
-// (an ended session, a false capability flag, no active turn) is entirely
-// the composer's own concern now - see builtinCommand.test.ts's own coverage
-// of that (runBuiltinCommand's unavailableReason / blocked-sentinel cases).
+// The palette itself is capability-agnostic for these - it only ever detects
+// a NAME prefix match, never touches ThreadCapabilities, and never makes a
+// wire call for one. Whether a specific built-in can actually run (an ended
+// session, a false capability flag, no active turn) is entirely the composer's
+// own concern - see builtinCommand.test.ts's own coverage of that
+// (runBuiltinCommand's unavailableReason / blocked-sentinel cases).
 
 test("a session-scoped built-in (/interrupt) is never listed as a runnable command row - only the ONE handoff row", async () => {
   const fake = new FakeClient("ready");
@@ -1039,15 +1036,13 @@ test("a failed auto-resume is attributed to the session, not blamed on the comma
   );
 });
 
-// UX fix: HELP_ROWS was stale, hand-rolled, and mono-typeface (the design
-// bar bans mono for chrome labels). It's now {keys, desc}[] rendered through
-// the shared KeyHint widget (Mod resolves to the reviewing platform's own
-// symbol), covering every real chord across the app - not just the
-// palette's own - including ones the old table never had at all (Mod+I,
-// Mod+J, Mod+', ask dock's Mod+Enter and arrow-key navigation) and the
-// composer's Enter/Shift+Enter/Mod+Enter, checked against Composer.tsx's
-// actual keydown routing (handleKeyDown). The descriptions are copy, reviewed
-// in the diff; these tests pin which chords the legend teaches.
+// HELP_ROWS is {keys, label} rows (actionId rows resolve through the
+// keybinding registry) rendered through the shared KeyHint widget (Mod
+// resolves to the platform's own symbol), covering every real chord across the
+// app - not just the palette's own - including Mod+I, Mod+J, Mod+',
+// ask dock's Mod+Enter and arrow-key navigation, and the composer's
+// Enter/Shift+Enter/Mod+Enter, checked against Composer.tsx's actual keydown
+// routing (handleKeyDown). These tests pin which chords the legend teaches.
 async function openHelpFromCommand(user: ReturnType<typeof userEvent.setup>) {
   renderCommandPalette();
   openedPalette("/help");
@@ -1129,7 +1124,7 @@ test("/help updates a sequence with repeated presses when it is rebound live", a
   expect(pressed).toEqual(["Ctrl", "W", "Ctrl", "X"]);
 });
 
-test("/help lists the UX-fix chords the old table never had", async () => {
+test("/help lists the Mod+B, Mod+I, Mod+J, Mod+' and arrow chords once each", async () => {
   const user = userEvent.setup();
   await openHelpFromCommand(user);
 
@@ -1156,9 +1151,9 @@ test("/help lists Enter, Shift+Enter, and Mod+Enter for the composer and Mod+Ent
 
 // "/" on an empty composer opens the composer's own INLINE slash-command menu
 // (Composer.tsx's own handleKeyDown), and "/" in the palette filters
-// app-global commands, handing a session command off to the composer
-// (2026-08-14). The legend teaches both, so a user hunting for /goal or
-// /model in the palette's "/" filter learns why it isn't there.
+// app-global commands, handing a session command off to the composer. The
+// legend teaches both, so a user hunting for /goal or /model in the palette's
+// "/" filter learns why it isn't there.
 test("/help lists '/' for both the palette's command filter and the composer's inline menu", async () => {
   const user = userEvent.setup();
   await openHelpFromCommand(user);
@@ -1166,7 +1161,7 @@ test("/help lists '/' for both the palette's command filter and the composer's i
   expect(chordCount(["/"])).toBe(2);
 });
 
-test("the help panel is inert: ArrowDown+Enter never fires a hidden registry command (§2.8)", async () => {
+test("the help panel is inert: ArrowDown+Enter never fires a hidden registry command", async () => {
   const user = userEvent.setup();
   renderCommandPalette();
   // No session focused -> command-filter with the empty "/" filter lists the
@@ -1180,7 +1175,7 @@ test("the help panel is inert: ArrowDown+Enter never fires a hidden registry com
   expect(paletteSection("help")).not.toBeNull();
 });
 
-test("typing after /help leaves the help panel and returns to a real command list (§2.8)", async () => {
+test("typing after /help leaves the help panel and returns to a real command list", async () => {
   const user = userEvent.setup();
   renderCommandPalette();
   openedPalette("/");
@@ -1393,13 +1388,11 @@ test("In session offers steers, human notes and memory refreshes, and hands one 
   expect(screen.getByTestId("find-request").getAttribute("data-query")).toBe("frobnitz");
 });
 
-// FIX 2 (real-user report): a user hunting for the keyboard shortcut legend
-// tried typing "?" in the palette (not "/help" or "/?" - a bare "?", the
-// conventional "show me help" gesture) and, since "?" alone stays in search
-// mode (mode.ts's computeMode only switches on a leading "/"), it searched
-// live/past sessions for a literal "?" and found nothing. Typing "?" now
-// opens the same help view HELP_ROWS renders for "/help", directly from
-// search mode, with no "/" prefix required.
+// A user hunting for the keyboard shortcut legend can type "?" in the palette
+// (a bare "?", the conventional "show me help" gesture); "?" alone stays in
+// search mode (mode.ts's computeMode only switches on a leading "/"), so the
+// palette opens the same help view HELP_ROWS renders for "/help", directly
+// from search mode, with no "/" prefix required.
 test('typing a bare "?" in search mode opens the keyboard-shortcuts help view', async () => {
   const user = userEvent.setup();
   renderCommandPalette();
@@ -1454,7 +1447,7 @@ describe("remote search results", () => {
     expect(paletteRowsOfKind("past")).toHaveLength(1);
     const [live] = paletteRowsOfKind("live");
     expect(live?.textContent).toContain("frobnitz worker");
-    // The matched substring is wrapped in <mark> (§2.3 highlighting).
+    // The matched substring is wrapped in <mark> (highlighting).
     expect(within(live as HTMLElement).getByText("frobnitz").tagName).toBe("MARK");
   });
 
@@ -1711,8 +1704,8 @@ describe("remote search results", () => {
     expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:sub1");
   });
 
-  // An older hub answers without topLevel: rows render exactly as before,
-  // flat, and the counts stay the response's own.
+  // An older hub answers without topLevel: rows render flat, and the counts
+  // stay the response's own.
   test("a topLevel-less response renders flat rows as before", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     scriptSearch({
@@ -1735,7 +1728,7 @@ describe("remote search results", () => {
   });
 
   // Typed against the real SearchResult, not Record<string, unknown>: `ref` is
-  // required now (see search.ts), and a fixture omitting it would be describing
+  // required (see search.ts), and a fixture omitting it would be describing
   // a response the hub cannot produce.
   async function searchLiveRow(user: ReturnType<typeof userEvent.setup>, result: SearchResult, term: string) {
     scriptSearch({ live: [result], past: [] });
@@ -1762,7 +1755,7 @@ describe("remote search results", () => {
 
   // An approval blocks its turn mid-tool, so the result's wire state stays
   // "active": the dot must read approval_pending, not the state alone, the
-  // same rule #2560 gave the rail's needs-you dot (#2567).
+  // same rule as the rail's needs-you dot.
   test("a live search result waiting on an approval shows a needs-you dot, not a working one", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const live = await searchLiveRow(
@@ -1888,8 +1881,8 @@ test("Enter on an exact session-scoped command name (/status) hands off to the c
 
   await user.keyboard("{Enter}");
 
-  // /status used to toggle the sessionDetails workspace pane directly - the
-  // palette no longer runs ANY session command itself (2026-08-14 decision).
+  // The palette runs no session command itself: /status hands off to the
+  // composer instead of toggling the sessionDetails workspace pane.
   expect(isPaneOpen(workspaceStore.getState(), "sessionDetails", { ref: "ref_a" })).toBe(false);
   expect(send).not.toHaveBeenCalled();
   const { result: insert } = renderHook(() => useQuoteInsertRequest("ref_a"));
@@ -1925,13 +1918,9 @@ test("Enter on an unknown slash command sends the raw query - the escape hatch f
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-// RoboRev Low (PR 1393 fresh review, 0708b9b): the slash fallthrough fired the
-// raw text at the focused session with `void` - on a recovery-fenced local
-// session the store's shared admission refuses the send, and the unhandled
-// rejection closed the palette and silently lost the typed input. The
-// fallthrough must keep the composer's failure contract for a refused send:
-// surface why the text went nowhere (the fenced admission's own refusal among
-// the reasons) and keep the palette open so the input survives.
+// The slash fallthrough keeps the composer's failure contract for a refused
+// send: surface why the text went nowhere (the fenced admission's own refusal
+// among the reasons) and keep the palette open so the input survives.
 test("Enter on an unknown slash command against a fenced session toasts the refusal and keeps the palette open", async () => {
   const user = userEvent.setup();
   focusSession("local:ref_a");
@@ -1957,7 +1946,7 @@ test("Enter on an unknown slash command against a fenced session toasts the refu
   expect((screen.getByRole("combobox") as HTMLInputElement).value).toBe("/frobnicate main");
 });
 
-// R09: the palette's slash fallthrough is one of the direct callers of the
+// The palette's slash fallthrough is one of the direct callers of the
 // shared store send, so a Send-resumes fenced ref inherits the whole journey
 // here. The raw text parks durably, the store drives the resume, and the parked
 // turn/start drains once after the resume's hydration reconciles the uncertain
@@ -2140,9 +2129,9 @@ test("a Send-resumes fallthrough whose resume fails parks the row, closes the pa
   expect(starts).toBe(0);
 });
 
-// 2026-08-14: a picked session-scoped command - built-in OR plugin catalog -
-// no longer runs from the palette at all (nor, for a plugin command, sends
-// its qualified form immediately). Both now resolve to the SAME single
+// A picked session-scoped command - built-in OR plugin catalog - does not run
+// from the palette at all (nor, for a plugin command, send its qualified form
+// immediately). Both resolve to the SAME single
 // handoff row, which inserts the RAW TEXT THE USER TYPED (not a resolved
 // invocation - sessionScopedHandoffMatch only ever answers "does something
 // match", never "which") via the SAME per-ref insert/focus seams
@@ -2166,7 +2155,7 @@ test("selecting a plugin catalog entry's handoff row inserts the raw typed text 
   expect(send).not.toHaveBeenCalled();
   const { result: insert } = renderHook(() => useQuoteInsertRequest("ref_a"));
   expect(insert.current?.text).toBe("/review ");
-  // SHOULD-FIX: "prefix", not the default "append" - a slash command only
+  // "prefix", not the default "append" - a slash command only
   // parses at the draft's start, so it must land there even ahead of
   // whatever the user already typed, not after it.
   expect(insert.current?.placement).toBe("prefix");
