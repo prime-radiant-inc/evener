@@ -347,7 +347,7 @@
  * slot's layout box stays one line tall, so the icon pins to the row's first
  * line and a second line sits tight beneath the first. */
 .rowIconSlot {
-  composes: gutterPull from "../../../styles/railseat.module.css";
+  composes: gutterPull stepMask from "../../../styles/railseat.module.css";
   position: relative;
   /* ToolRow's ROW_ICON_SIZE, which it also passes to ToolIcon. The seat
    * centres that square box in its wider avatar column, and the badge anchors
@@ -365,19 +365,6 @@
  * terminal strokes span 10px of the 14px square. */
 .rowIconSlot[data-icon="terminal"] {
   --glyph-height: 10px;
-}
-
-.rowIconSlot::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset-inline-start: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: var(--speaker-avatar-size);
-  height: calc(var(--glyph-height, var(--tool-row-icon-size)) + var(--space-3));
-  background: var(--step-icon-surface, transparent);
-  pointer-events: none;
 }
 
 /* The failure cross's overlay seat on the icon: pinned to the ICON's

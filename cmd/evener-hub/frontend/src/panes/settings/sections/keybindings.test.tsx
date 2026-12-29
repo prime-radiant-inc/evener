@@ -1970,6 +1970,8 @@ test.each([
     await enterCapture("Focus the composer");
     await user.click(screen.getByRole("button", { name: "Shift" }));
     const key = screen.getByRole("combobox", { name: "Shortcut key" });
+    expect(within(key).queryByRole("option", { name: "?" })).toBeNull();
+    expect(within(key).queryByRole("option", { name: "+" })).toBeNull();
     await user.selectOptions(key, within(key).getByRole("option", { name: label }));
     expect(keysOf(captureBox())).toEqual(["Shift", label]);
     await user.click(screen.getByRole("button", { name: "Save" }));

@@ -63,3 +63,17 @@
     margin-left: calc(-1 * var(--speaker-gutter));
   }
 }
+
+/* Clear the shared step connector around each glyph. */
+.stepMask::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--speaker-avatar-size);
+  height: calc(var(--glyph-height, var(--tool-row-icon-size, 14px)) + var(--space-3));
+  background: var(--step-icon-surface, transparent);
+  pointer-events: none;
+}

@@ -9,21 +9,54 @@
 //
 //   - a LIVE turn never folds. While the agent is still working, each call
 //     appearing is the progress signal;
-//   - anything that is not a plain, completed, unremarkable call BREAKS the
+//   - anything other than a plain, completed call or system step breaks the
 //     run and stays visible on its own: a failure, a call still in flight, a
 //     descriptor that auto-expands, a `fold: "never"` card (a delegate, an
 //     ask, a task list), any descriptor that has not opted in at all (an
 //     unregistered or MCP tool may have side effects the reader must see,
 //     so only `fold: "quiet"` and `fold: "consequential"` join a run), and
-//     any non-tool entry (prose, reasoning, a system notice). A break
+//     other entries (prose, reasoning, a system notice). A break
 //     flushes the run rather than spanning it, so a folded row can never
 //     gather calls the reader saw separated by an answer;
 //   - a run has to be worth folding. Two rows are not clutter; three are.
-import { hasItemFailure, type ProjectedEntry, type ProjectedTurn } from "@evener/appwire-client";
+import {
+  hasItemFailure,
+  type ItemModel,
+  isAgentSteer,
+  isSuppressedSteeringKind,
+  type ProjectedEntry,
+  type ProjectedTurn,
+  steeringNotificationFragments,
+} from "@evener/appwire-client";
 import { stableEntryKey } from "./stableEntryKey";
 import { type ResolvedToolRendererDescriptor, toolRendererFor } from "./toolRenderers";
 
-export type ToolItemEntry = Extract<ProjectedEntry, { kind: "item" }>;
+import { weakMemo } from "./tools/toolFields";
+
+type SystemStep = Extract<ProjectedEntry, { kind: "critical" }>;
+
+/** Only the ordinary system divider is a step. Messages, notes and notification
+ * cards (including older ones identified by their markup) keep their own rows. */
+export function isSystemStep(entry: ProjectedEntry): entry is SystemStep {
+  return entry.kind === "critical" && entry.item.type === "steering" && isSystemDivider(entry.item);
+}
+
+const isSystemDivider = weakMemo((item: ItemModel) => {
+  return (
+    item.source !== "user" &&
+    !isAgentSteer(item.source) &&
+    item.steeringKind !== "human-note" &&
+    item.steeringKind !== "notification" &&
+    item.steeringKind !== "session-message" &&
+    !isSuppressedSteeringKind(item.steeringKind) &&
+    !item.bodyOmitted &&
+    !hasItemFailure(item) &&
+    !!item.text &&
+    !steeringNotificationFragments(item.text)
+  );
+});
+
+export type ToolItemEntry = Extract<ProjectedEntry, { kind: "item" }> | SystemStep;
 
 export interface ToolRun {
   kind: "run";
@@ -46,6 +79,7 @@ export function toolRunMemberAliases(run: ToolRun): readonly string[] {
 export interface FoldOptions {
   /** False while the turn is still running - see the header. */
   turnSettled: boolean;
+  grouped?: ReadonlyMap<ProjectedEntry, unknown>;
   descriptorFor: (
     toolName: string,
   ) => Pick<ResolvedToolRendererDescriptor, "summary" | "fold" | "failed" | "autoExpand">;
@@ -56,6 +90,7 @@ export interface FoldOptions {
 const MIN_RUN = 3;
 
 function foldable(entry: ProjectedEntry, opts: FoldOptions): entry is ToolItemEntry {
+  if (isSystemStep(entry)) return !opts.grouped?.has(entry);
   if (entry.kind !== "item" || entry.item.type !== "commandExecution") return false;
   const { item } = entry;
   if (item.status !== "completed") return false;
@@ -120,10 +155,14 @@ export function runLabel(run: ToolRun): string {
  * while the run is closed. "inProgress" is TurnModel.status's live literal
  * (the projector reads the same one).
  */
-export function foldTurnEntries(turn: ProjectedTurn): (ProjectedEntry | ToolRun)[] {
+export function foldTurnEntries(
+  turn: ProjectedTurn,
+  grouped?: ReadonlyMap<ProjectedEntry, unknown>,
+): (ProjectedEntry | ToolRun)[] {
   return foldToolRuns(turn.entries, {
     turnSettled: turn.source.status !== "inProgress",
     descriptorFor: toolRendererFor,
+    ...(grouped ? { grouped } : {}),
   });
 }
 
@@ -134,7 +173,7 @@ export function intentGroupId(firstEntryId: string | undefined): string {
   return `intent-group:${firstEntryId ?? "empty"}`;
 }
 
-export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }>;
+export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }> | SystemStep;
 
 export interface ActionGroupFacts {
   readonly firstAction: IntentGroupEntry | undefined;
@@ -142,12 +181,12 @@ export interface ActionGroupFacts {
 }
 
 /** The one rule for which entry names an action group and how many actions it
- * counts: the first intent entry in reading order, never a thought. */
+ * counts: the first intent or system step in reading order, never a thought. */
 export function actionGroupFacts(entries: readonly ProjectedEntry[]): ActionGroupFacts {
   let firstAction: IntentGroupEntry | undefined;
   let actionCount = 0;
   for (const entry of entries) {
-    if (entry.kind !== "intent") continue;
+    if (entry.kind !== "intent" && !isSystemStep(entry)) continue;
     firstAction ??= entry;
     actionCount += 1;
   }

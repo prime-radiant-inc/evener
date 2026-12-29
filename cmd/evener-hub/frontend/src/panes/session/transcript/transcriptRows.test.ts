@@ -3,6 +3,7 @@ import { createTranscriptProjector, makeTranscriptDisplayConfig, projectThread }
 import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
 import { describe, expect, test } from "vitest";
 import "./tools";
+import { actionGroupFacts, runLabel } from "./toolRuns";
 import {
   createTranscriptAnchorPlanner,
   createTranscriptRowPlanner,
@@ -579,6 +580,40 @@ describe("transcriptRowsForProjection action groups", () => {
     if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
     expect(footer.id).toBe("turn-footer:turn_2");
     expect(footer.showTurnSeparator).toBe(true);
+  });
+
+  test.each(["intent", "tools", "full"] as const)(
+    "system steering counts as a step between calls at %s detail",
+    (level) => {
+      const model = threadWith([
+        turn("turn_1", [
+          readCall("before", "turn_1"),
+          item("system", "steering", { text: "Use the current workspace." }),
+          readCall("after", "turn_1"),
+        ]),
+      ]);
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level)));
+      expect(rows).toHaveLength(1);
+      const [group] = rows;
+      if (group?.kind === "intentGroup") {
+        expect(actionGroupFacts(group.entries).actionCount).toBe(3);
+        expect(groupIds(group)).toEqual(["before", "system", "after"]);
+      } else if (group?.kind === "toolRun") {
+        expect(runLabel(group.run)).toBe("3 steps");
+        expect(group.run.entries.map((entry) => entry.item.id)).toEqual(["before", "system", "after"]);
+      } else throw new Error("expected grouped steps");
+    },
+  );
+
+  test.each(["user", "parent", "peer"])("steering from %s remains part of the conversation", (source) => {
+    const rows = intentRows([
+      turn("turn_1", [
+        readCall("before", "turn_1"),
+        item("message", "steering", { source, text: "Wait" }),
+        readCall("after", "turn_1"),
+      ]),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "item", "intentGroup"]);
   });
 
   test("a hidden-steering turn does not split the action group around it", () => {

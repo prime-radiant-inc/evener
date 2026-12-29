@@ -93,7 +93,7 @@ const KEY_OPTIONS = [
     "End",
     "PageUp",
     "PageDown",
-    ..."/.,;[]-'=+?\\`",
+    ..."/.,;[]-'=\\`",
     ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
   ].map((key) => ({ value: pickerKeyCode(key), label: key })),
 ];

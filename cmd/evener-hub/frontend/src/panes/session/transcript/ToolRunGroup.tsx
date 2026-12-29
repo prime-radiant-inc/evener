@@ -23,6 +23,7 @@ import {
 import { Disclosure } from "../../../widgets";
 import { disclosureDefault } from "../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import { SteeringItem } from "./messages/SteeringItem";
 import { ToolCallItem } from "./ToolCallItem";
 import { runLabel, type ToolRun } from "./toolRuns";
 import styles from "./toolrungroup.module.css";
@@ -83,18 +84,22 @@ function ToolRunBody({ run, turn, sessionRef, renderContext, thread, memberAncho
         // run marks and scrolls to the anchored row rather than a bare
         // inner node.
         <div key={entry.id} className={CLASS.step} data-item-id={entry.id} {...memberAnchorFor?.(entry)}>
-          <ToolCallItem
-            grouped
-            item={entry.item}
-            turn={turn}
-            // Every folded entry is a settled call by construction
-            // (toolRuns.ts's foldable), so none of them is live.
-            live={false}
-            sessionRef={sessionRef}
-            renderContext={renderContext}
-            thread={thread}
-            threadFingerprint={threadFingerprintForEntry(entry, thread)}
-          />
+          {entry.item.type === "steering" ? (
+            <SteeringItem item={entry.item} turn={turn} live={false} sessionRef={sessionRef} />
+          ) : (
+            <ToolCallItem
+              grouped
+              item={entry.item}
+              turn={turn}
+              // Every folded entry is a settled call by construction
+              // (toolRuns.ts's foldable), so none of them is live.
+              live={false}
+              sessionRef={sessionRef}
+              renderContext={renderContext}
+              thread={thread}
+              threadFingerprint={threadFingerprintForEntry(entry, thread)}
+            />
+          )}
         </div>
       ))}
     </div>

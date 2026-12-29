@@ -659,12 +659,17 @@ function NavigationRail({
   const filterInputRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  // Edge controls add a slide surface between the list and its sheet.
+  const scrollViewport = useCallback(() => {
+    if (scrollOwner !== "parent") return bodyRef.current;
+    return railRef.current?.closest<HTMLElement>("[data-overlay-body]") ?? railRef.current?.parentElement;
+  }, [scrollOwner]);
   // On phones the sheet scrolls and the rail grows to its full content.
   // Moving only the inner body strands readers halfway down the new results.
   const resetResults = useCallback(() => {
-    const viewport = scrollOwner === "parent" ? railRef.current?.parentElement : bodyRef.current;
+    const viewport = scrollViewport();
     if (viewport) viewport.scrollTop = 0;
-  }, [scrollOwner]);
+  }, [scrollViewport]);
   const updateFilterQuery = useCallback(
     (next: string) => {
       resetResults();
@@ -1436,7 +1441,7 @@ function NavigationRail({
   const lastSelection = useRef(initialPlace?.selected);
   useLayoutEffect(() => {
     const body = bodyRef.current;
-    const viewport = parentOwnsScroll ? railRef.current?.parentElement : body;
+    const viewport = scrollViewport();
     if (!body || !viewport || !displayed) return;
     if (!restored.current) {
       restored.current = true;
@@ -1512,6 +1517,7 @@ function NavigationRail({
     displayed,
     grouping,
     parentOwnsScroll,
+    scrollViewport,
     initialPlace,
     revealTarget,
     selectedSessionRef,

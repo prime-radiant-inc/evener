@@ -37,7 +37,14 @@ import { type SystemRun, shouldGroup, systemRunFor } from "./messages/systemGrou
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
 import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
-import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import {
+  actionGroupFacts,
+  foldTurnEntries,
+  intentGroupId,
+  isSystemStep,
+  type ToolRun,
+  toolRunMemberAliases,
+} from "./toolRuns";
 import { isHookFailure } from "./transcriptVisibility";
 import { asTurnError } from "./turnFailure";
 import "./tools";
@@ -407,7 +414,7 @@ function isActionStretchThought(entry: ProjectedEntry): boolean {
 }
 
 function isActionStretchEntry(entry: ProjectedEntry): boolean {
-  return entry.kind === "intent" || isActionStretchThought(entry);
+  return entry.kind === "intent" || isActionStretchThought(entry) || isSystemStep(entry);
 }
 
 /** A stretch member that renders nothing: an empty settled thought, or a call
@@ -561,7 +568,7 @@ function planTurn(
   segmentByEntry: ReadonlyMap<ProjectedEntry, IntentSegment>,
   spannedTurnIndexes: ReadonlySet<number>,
 ): TurnBlockPlan {
-  const laidOut = foldTurnEntries(turn);
+  const laidOut = foldTurnEntries(turn, segmentByEntry);
   const positions = toolCardPositions(laidOut);
   const content: TranscriptBodyRow[] = [];
   const entriesByItemId = new Map<string, ItemBearingEntry>();
@@ -584,7 +591,18 @@ function planTurn(
       });
       continue;
     }
-    const segment = segmentByEntry.get(laid);
+    // A system divider outside a longer run still uses the step disclosure.
+    const segment =
+      segmentByEntry.get(laid) ??
+      (isSystemStep(laid)
+        ? {
+            id: intentGroupId(laid.id),
+            entries: [laid],
+            turns: [displayed],
+            sourceTurnIndexes: [turnIndex],
+            sourceTurnIds: [turn.id],
+          }
+        : undefined);
     if (segment !== undefined) {
       if (segment.entries[0] === laid) {
         content.push({

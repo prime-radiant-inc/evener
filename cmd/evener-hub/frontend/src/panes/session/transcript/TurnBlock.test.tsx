@@ -1103,17 +1103,19 @@ test("speaker rows render outside any run-content wrapper: userMessage always", 
   expect(screen.queryByTestId("run-content")).toBeNull();
 });
 
-test("daemon-sourced steering, systemMessage, and warning are run rows: they render INSIDE a run-content wrapper (the consistency fix)", () => {
+test("system steering is a step while notices and warnings keep their run wrappers", () => {
   const items = [
     item({ id: "st", type: "steering", text: "keep going" }),
     systemItem("s", { eventKind: "skill_activated", text: "Activated skill: x" }),
     item({ id: "w", type: "warning", text: "context nearly full" }),
   ];
   render(<TurnBlock turn={turn(items)} />);
-  expectInsideRunContent(screen.getByTestId("steering-item"));
+  const group = screen.getByTestId("intent-group");
+  expect(group.querySelector("summary")?.textContent).toBe("1 step");
+  expect(group.contains(screen.getByTestId("steering-item"))).toBe(true);
   expectInsideRunContent(screen.getByTestId("system-notice-line"));
   expectInsideRunContent(screen.getByTestId("warning-item"));
-  expect(screen.getAllByTestId("run-content")).toHaveLength(3);
+  expect(screen.getAllByTestId("run-content")).toHaveLength(2);
 });
 
 test("a user-typed steer is a speaker row: it renders OUTSIDE the wrapper, because its own avatar column IS the gutter", () => {

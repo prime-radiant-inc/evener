@@ -823,6 +823,27 @@ test("reopening a drawer restores its filter, band and scroll position", () => {
   expect(screen.getByRole("button", { name: /^Working / }).getAttribute("aria-pressed")).toBe("true");
 });
 
+test("the edge drawer restores and resets the sheet, not the slide surface", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  const place = { current: null };
+  const drawer = (
+    <RailPlaceContext.Provider value={place}>
+      <div data-overlay-body="" data-testid="sheet">
+        <div data-motion="open">
+          <Rail scrollOwner="parent" />
+        </div>
+      </div>
+    </RailPlaceContext.Provider>
+  );
+  const first = render(drawer);
+  screen.getByTestId("sheet").scrollTop = 320;
+  first.unmount();
+  render(drawer);
+  expect(screen.getByTestId("sheet").scrollTop).toBe(320);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Review" } });
+  expect(screen.getByTestId("sheet").scrollTop).toBe(0);
+});
+
 test("external navigation reveals an offscreen selection without scrolling on later edits", () => {
   installState([
     sectionResource("live", [
