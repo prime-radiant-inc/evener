@@ -1,6 +1,6 @@
 import type { NavigationSessionLocation } from "@evener/appwire-client";
 import * as paneActions from "../../../shell/paneActions";
-import { refParam } from "../../../shell/routing";
+import { OVERVIEW_HISTORY_KEY, refParam } from "../../../shell/routing";
 import { openTopLevelSession } from "../../../shell/sessionPlacement";
 import { isMobileViewport } from "../../../shell/useIsMobile";
 import {
@@ -68,6 +68,30 @@ function canonicalTranscriptPane(ref: string, params: { ref: string; parentRef?:
     if (pane.id !== exact?.id) workspace.closePane(pane.id);
   }
   return exact?.id;
+}
+
+function recordJobHistory(log: string, origin: string | null) {
+  if (!isMobileViewport() || !origin || origin === log || workspaceStore.getState().focusedPaneId !== log) return;
+  // A job has no URL of its own. Reuse the sheet's entry when it opens
+  // the log, or add an entry above the invoking transcript.
+  const previous = window.history.state?.[OVERVIEW_HISTORY_KEY];
+  const marker = `job:${log}`;
+  const state = { ...window.history.state, [OVERVIEW_HISTORY_KEY]: marker };
+  if (typeof previous === "string" && !previous.startsWith("job:")) window.history.replaceState(state, "");
+  else window.history.pushState(state, "");
+  watchJobReturn(log, origin, marker);
+}
+
+export function watchJobReturn(log: string, origin: string | null, marker: string) {
+  // Native Back already consumed the entry. Toolbar Back moves focus first,
+  // so consume it here only when returning directly to the invoking session.
+  const unsubscribe = workspaceStore.subscribe(({ focusedPaneId }) => {
+    if (focusedPaneId === log) return;
+    unsubscribe();
+    if (focusedPaneId === origin && window.history.state?.[OVERVIEW_HISTORY_KEY] === marker) {
+      window.history.back();
+    }
+  });
 }
 
 // Opens the conversation a row points at. A session ref opens the live
@@ -138,6 +162,7 @@ export function openTranscript(ref: string, parentRef?: string, delegateId?: str
       if (retained) {
         recordTranscriptOpenOrigin(retained, origin);
         workspaceStore.getState().focusPane(retained.id);
+        if (parentRef) recordJobHistory(retained.id, origin?.id ?? null);
         return;
       }
     }
@@ -148,7 +173,10 @@ export function openTranscript(ref: string, parentRef?: string, delegateId?: str
     const opened = presentedPanes(workspaceStore.getState().panes).find(
       (pane) => pane.type === "transcript" && sameParams(pane.params, params),
     );
-    if (opened) recordTranscriptOpenOrigin(opened, origin);
+    if (opened) {
+      recordTranscriptOpenOrigin(opened, origin);
+      if (parentRef) recordJobHistory(opened.id, origin?.id ?? null);
+    }
     return;
   }
 

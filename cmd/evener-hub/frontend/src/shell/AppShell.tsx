@@ -19,7 +19,7 @@ import { isEditableTarget } from "../keybindings/dispatcher";
 import { MotionProvider } from "../motion";
 import { initNotifications } from "../notifications";
 import { requestComposerFocus } from "../panes/session/composer/composerFocus";
-import { conversationContextIncludes } from "../panes/session/transcript/openTranscript";
+import { conversationContextIncludes, watchJobReturn } from "../panes/session/transcript/openTranscript";
 import { SnapshotWorkspace } from "../panes/session/transcript/tools/SnapshotWorkspace";
 import { isKnownSettingsSection, resolveSettingsSection } from "../panes/settings/sections";
 import { zoomParamsColumnRefs, zoomParamsCoverConversation } from "../panes/zoom/cascadeCoverage";
@@ -44,7 +44,6 @@ import { acquireSessionActivity, sessionActivitySnapshot } from "../stores/sessi
 import { syncSettingsHostToRoute } from "../stores/settingsHost";
 import { initTranscriptDisplay, transcriptDisplayStore, useTranscriptDisplayStore } from "../stores/transcriptDisplay";
 import { ActivitySidebar } from "./activitybar/ActivitySidebar";
-import { watchJobReturn } from "./activitybar/openActivityJob";
 import {
   currentAttentionEntryToken,
   restoreCurrentAttentionEntry,
