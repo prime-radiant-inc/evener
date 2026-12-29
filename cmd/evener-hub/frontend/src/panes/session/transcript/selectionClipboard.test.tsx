@@ -602,3 +602,41 @@ test("preserves a thematic break inside a list item", () => {
     expect(container.querySelector("li h2")).toBeNull();
   });
 });
+
+test("alternates ordered-list markers so adjacent lists stay separate", () => {
+  withFixture(
+    '<ol start="3"><li>three</li><li>four</li></ol><ol start="7"><li>seven</li></ol>',
+    (root, messageRoot) => {
+      const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("3. three\n4. four\n\n7) seven");
+      const { container } = render(<Markdown source={formats.markdown} />);
+      const lists = container.querySelectorAll("ol");
+      expect(lists).toHaveLength(2);
+      expect(lists[0]?.getAttribute("start")).toBe("3");
+      expect(lists[1]?.getAttribute("start")).toBe("7");
+    },
+  );
+});
+
+test("alternates bullet-list markers so adjacent lists stay separate", () => {
+  withFixture("<ul><li>a</li></ul><ul><li>b</li></ul>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("- a\n\n+ b");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelectorAll("ul")).toHaveLength(2);
+  });
+});
+
+test("keeps a blank line before a nested ordered list starting above one", () => {
+  withFixture('<ul><li><p>Parent</p><ol start="3"><li>three</li><li>four</li></ol></li></ul>', (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("- Parent\n\n  3. three\n  4. four");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    const nested = container.querySelector("ul > li > ol");
+    expect(nested?.getAttribute("start")).toBe("3");
+    expect(Array.from(nested?.querySelectorAll(":scope > li") ?? []).map((item) => item.textContent)).toEqual([
+      "three",
+      "four",
+    ]);
+  });
+});

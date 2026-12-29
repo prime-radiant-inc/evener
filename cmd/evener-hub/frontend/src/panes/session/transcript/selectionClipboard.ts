@@ -471,6 +471,14 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
   for (const child of Array.from(item.childNodes)) {
     if (isElement(child) && (tagOf(child) === "UL" || tagOf(child) === "OL")) {
       flushInline();
+      if (
+        tagOf(child) === "OL" &&
+        listStartNumber(child) > 1 &&
+        chunks.length > 0 &&
+        chunks[chunks.length - 1] !== ""
+      ) {
+        chunks.push("");
+      }
       chunks.push(renderList(child, ""));
       afterNestedList = true;
     } else {
@@ -504,12 +512,20 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
 function renderList(list: Element, indent: string): string {
   const ordered = tagOf(list) === "OL";
   const start = listStartNumber(list);
+  let familyIndex = 0;
+  let previous = list.previousElementSibling;
+  while (previous && tagOf(previous) === tagOf(list)) {
+    familyIndex += 1;
+    previous = previous.previousElementSibling;
+  }
+  const orderedDelimiter = familyIndex % 2 === 0 ? "." : ")";
+  const bulletMarker = familyIndex % 2 === 0 ? "-" : "+";
   const items = Array.from(list.children).filter((child) => tagOf(child) === "LI");
   const hasSiblings = items.length > 1;
   const lines: string[] = [];
   let itemIndex = 0;
   for (const child of items) {
-    const marker = ordered ? `${start + itemIndex}. ` : "- ";
+    const marker = ordered ? `${start + itemIndex}${orderedDelimiter} ` : `${bulletMarker} `;
     lines.push(...renderListItem(child, marker, indent, hasSiblings));
     itemIndex += 1;
   }
