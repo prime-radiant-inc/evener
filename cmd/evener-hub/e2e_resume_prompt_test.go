@@ -80,18 +80,8 @@ func TestE2E_SendPromptToARetiredSession(t *testing.T) {
 		if waitGone {
 			// Poll the roster rather than sleep: the send below must land after
 			// the exit is complete, and the roster is what says so.
-			goneAt := time.Now()
-			for {
-				list, err := clientRequest[appwire.DaemonListResponse](ctx, client, appwire.MethodEvenerDaemonList, appwire.DaemonListParams{})
-				if err == nil {
-					if _, still := residentIdentityForRef(list, ref); !still {
-						break
-					}
-				}
-				if time.Since(goneAt) > 30*time.Second {
-					t.Fatalf("round %d: the retired daemon never left the roster", round)
-				}
-				time.Sleep(100 * time.Millisecond)
+			if err := awaitDaemonGone(ctx, client, ref); err != nil {
+				t.Fatalf("round %d: the retired daemon never left the roster", round)
 			}
 		}
 
