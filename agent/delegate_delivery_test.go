@@ -1437,6 +1437,21 @@ func TestInlineTeardownBetweenDeliveryAdmissionAndResolutionAbandonsReceipt(t *t
 	}
 }
 
+func TestInlineTeardownAfterPublishedResolutionAbortsReceipt(t *testing.T) {
+	c, plan, waiter, lease, token := beginInlineDeliveryWithAdmittedReceipt(t)
+	resolveDelegateInlineClaim(waiter, c.inlineDeliveryResolution(plan, token))
+	host, handle := inlineTeardownHost(c, lease, waiter)
+	stop := abortInlineTeardownHandle(t, c, host, handle)
+
+	reconcileInlineTeardownStop(t, c, stop)
+	if got := len(waiter.resolution); got != 0 {
+		t.Fatalf("teardown left %d published resolution(s), want none", got)
+	}
+	if pending := pendingDeliveryIDs(c, lease.delegateID); len(pending) != 0 {
+		t.Fatalf("PendingDeliveries after published teardown = %v, want empty", pending)
+	}
+}
+
 func TestInlineTeardownBetweenAdmissionAndResolutionHandlesCarriedReceipts(t *testing.T) {
 	c, _, _, carrying, waiter := heldDeliveryFixture(t)
 	c.rootRuntime = &Session{delegateController: c}

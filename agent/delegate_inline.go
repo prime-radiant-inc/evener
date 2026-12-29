@@ -962,11 +962,15 @@ func (h *sessionCodeAgentHost) withdrawAndAbortHandle(handle *InlineDelegateHand
 			resolveDelegateInlineClaim(waiter, delegateInlineResolution{fallback: true})
 		} else if !waiting {
 			// Delivery already claimed the waiter and no concurrent Wait is
-			// draining it. Mark it abandoned so either buffered resolution or
-			// the one still between admission and resolution is aborted, and
-			// stop does not wait on a receipt with no consumer.
-			if res, ok := waiter.abandon(); ok {
+			// draining it. Seal the single resolution slot with a fallback
+			// before draining it: a publication already in flight completes
+			// and is aborted here, while a later publication loses the
+			// resolveOnce and aborts its own receipt.
+			resolveDelegateInlineClaim(waiter, delegateInlineResolution{fallback: true})
+			select {
+			case res := <-waiter.resolution:
 				abortResolutionCommits(res)
+			default:
 			}
 		}
 	}

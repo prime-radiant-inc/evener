@@ -22,56 +22,11 @@ var errDelegateDeliveryReceiverUnavailable = errors.New("delegate delivery recei
 type delegateWaiterToken struct{ id uint64 }
 
 type delegateInlineWaiter struct {
-	token      delegateWaiterToken
-	delegateID string
-	generation uint64
-	resolution chan delegateInlineResolution
-	// mu orders resolution delivery against teardown abandonment. Exactly one
-	// side consumes a delivered resolution: a waiting caller drains it, or an
-	// abandoning teardown does; after abandoned, a later producer aborts its
-	// receipts instead of sending them to a waiter nobody will read.
-	mu        sync.Mutex
-	resolved  bool
-	abandoned bool
-}
-
-// resolve delivers res to the waiter's single consumer, reporting whether it
-// was delivered. A false return means the waiter was already resolved or has
-// been abandoned, so the producer must abort any receipts res carries.
-func (w *delegateInlineWaiter) resolve(res delegateInlineResolution) bool {
-	if w == nil {
-		return false
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.resolved || w.abandoned {
-		return false
-	}
-	w.resolved = true
-	w.resolution <- res
-	return true
-}
-
-// abandon marks that no waiting caller will drain the waiter and returns a
-// resolution already queued for it so the caller can abort its receipts. A
-// producer that resolves after abandonment gets false from resolve and owns
-// the same abort.
-func (w *delegateInlineWaiter) abandon() (delegateInlineResolution, bool) {
-	if w == nil {
-		return delegateInlineResolution{}, false
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.resolved {
-		w.abandoned = true
-		return delegateInlineResolution{}, false
-	}
-	select {
-	case res := <-w.resolution:
-		return res, true
-	default:
-		return delegateInlineResolution{}, false
-	}
+	token       delegateWaiterToken
+	delegateID  string
+	generation  uint64
+	resolution  chan delegateInlineResolution
+	resolveOnce sync.Once
 }
 
 type delegateInlineResolution struct {
@@ -1758,10 +1713,19 @@ func (c *delegateTreeController) dropStoppedDelegateWaiter(lease delegateLease) 
 	return c.claimDelegateWaiterLocked(lease.delegateID, lease.generation) != nil
 }
 
-// resolveDelegateInlineClaim gives an unclaimed resolution to its waiter or,
-// when no consumer remains, aborts the receipts it carries exactly once.
+// resolveDelegateInlineClaim delivers the waiter's single resolution or, when
+// another resolution already won, aborts the losing producer's receipts.
 func resolveDelegateInlineClaim(waiter *delegateInlineWaiter, resolution delegateInlineResolution) {
-	if waiter == nil || !waiter.resolve(resolution) {
+	if waiter == nil {
+		abortResolutionCommits(resolution)
+		return
+	}
+	sent := false
+	waiter.resolveOnce.Do(func() {
+		waiter.resolution <- resolution
+		sent = true
+	})
+	if !sent {
 		abortResolutionCommits(resolution)
 	}
 }
